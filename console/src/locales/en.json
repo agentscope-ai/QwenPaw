@@ -4747,6 +4747,12 @@
     "outputTruncated": "The model reached its output limit. This answer is incomplete. Ask it to continue or increase the output limit."
   },
   "security": {
+    "governanceRules": {
+      "title": "Built-in Policy Rules",
+      "description": "These rules ask for approval before a tool touches credentials or runs a privileged command. They work separately from the detection rules above and stay active when Tool Guard is off, so a command such as sudo may need to be switched off in both lists. A saved allow rule only takes effect once the matching rule here is off.",
+      "loadFailed": "Failed to load built-in policy rules",
+      "saveFailed": "Failed to save built-in policy rules"
+    },
     "parent": "Settings",
     "security": "Security",
     "title": "Security",

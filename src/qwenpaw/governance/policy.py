@@ -760,12 +760,41 @@ class GovernancePolicy:
         """
         return list(self.builtin_rules) + list(self.user_rules)
 
+    def _active_builtin_rules(self) -> List[GovernanceRule]:
+        """Return builtin rules minus those the operator switched off.
+
+        ``security.governance.disabled_builtin_rules`` in config.json names
+        rules by their exact ``match`` string. It is read on every
+        evaluation so a change applies without restarting. Only ASK rules
+        can be switched off: DENY rules are hard walls. If the config
+        cannot be read, every builtin rule stays active (fail closed).
+        """
+        try:
+            from ..config import load_config
+
+            disabled = set(
+                load_config().security.governance.disabled_builtin_rules,
+            )
+        except Exception as exc:
+            logger.warning(
+                "_active_builtin_rules: config load failed: %s; "
+                "keeping all builtin rules active",
+                exc,
+            )
+            return list(self.builtin_rules)
+        return [
+            rule
+            for rule in self.builtin_rules
+            if rule.action != GovernanceAction.ASK
+            or rule.match not in disabled
+        ]
+
     def _subcommand_allowed_by_rules(
         self,
         sub_spec: ToolCallSpec,
     ) -> bool:
         """Return whether a single parsed subcommand resolves to ALLOW."""
-        for rule in (*self.builtin_rules, *self.user_rules):
+        for rule in (*self._active_builtin_rules(), *self.user_rules):
             if rule.matches_tool_call(sub_spec, tool_type=f"shell"):
                 return GovernanceAction(rule.action.value) == (
                     GovernanceAction.ALLOW
@@ -903,7 +932,7 @@ class GovernancePolicy:
         # ── Phase 2: builtin_rules + user_rules (first-match-wins) ──
         is_strict = self.execution_level == "strict"
 
-        for rule in self.builtin_rules:
+        for rule in self._active_builtin_rules():
             if rule.matches_tool_call(
                 tc_spec,
                 tool_type=tool_type,
@@ -1257,7 +1286,7 @@ class GovernancePolicy:
             "fallback" — no match, global fallback
         """
         tool_type = self._registry.get_type(tc_spec.tool_name)
-        for rule in self.builtin_rules:
+        for rule in self._active_builtin_rules():
             if rule.matches_tool_call(
                 tc_spec,
                 tool_type=tool_type,
@@ -1453,12 +1482,15 @@ def load_governance_policy(
     # ``.env`` / ``.ssh``). Honoring a YAML override here would let a
     # tampered or accidentally truncated policy file silently weaken those
     # protections. Any ``builtin_rules`` key in YAML is intentionally
-    # ignored.
+    # ignored. Operators switch off individual ASK rules through
+    # ``security.governance.disabled_builtin_rules`` in config.json, which
+    # is applied at evaluation time (see ``_active_builtin_rules``).
     if "builtin_rules" in data:
         logger.warning(
             "load_governance_policy: ignoring 'builtin_rules' in %s; "
             "builtin rules are managed in code and cannot be overridden "
-            "via YAML.",
+            "via YAML. To switch one off, use "
+            "security.governance.disabled_builtin_rules in config.json.",
             path,
         )
     builtin_rules = copy.deepcopy(DEFAULT_BUILTIN_RULES)

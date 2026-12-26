@@ -22,6 +22,20 @@ export interface ToolGuardConfig {
   shell_evasion_checks: Record<string, boolean>;
 }
 
+// ── Governance builtin rule types ──────────────────────────────
+
+export interface GovernanceBuiltinRule {
+  match: string;
+  action: string;
+  reason: string;
+  enabled: boolean;
+  configurable: boolean;
+}
+
+export interface GovernanceBuiltinRulesUpdateBody {
+  disabled_builtin_rules: string[];
+}
+
 // ── Sandbox switch types ──────────────────────────────
 
 export interface SandboxSetting {
@@ -127,6 +141,22 @@ export const securityApi = {
 
   getBuiltinRules: () =>
     request<ToolGuardRule[]>("/config/security/tool-guard/builtin-rules"),
+
+  // ── Governance builtin rules ─────────────────
+
+  getGovernanceBuiltinRules: () =>
+    request<GovernanceBuiltinRule[]>(
+      "/config/security/governance/builtin-rules",
+    ),
+
+  updateGovernanceBuiltinRules: (body: GovernanceBuiltinRulesUpdateBody) =>
+    request<GovernanceBuiltinRule[]>(
+      "/config/security/governance/builtin-rules",
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      },
+    ),
 
   // ── Sandbox switch ───────────────────────────
 

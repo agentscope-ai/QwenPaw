@@ -2449,6 +2449,12 @@
     "modelNotConfigured": "Konfigurasi model di Pengaturan sebelum memakai chat"
   },
   "security": {
+    "governanceRules": {
+      "title": "Aturan Kebijakan Bawaan",
+      "description": "Aturan ini meminta persetujuan sebelum alat mengakses kredensial atau menjalankan perintah dengan hak istimewa. Aturan ini terpisah dari aturan deteksi di atas dan tetap aktif saat perlindungan alat dimatikan, sehingga perintah seperti sudo mungkin perlu dinonaktifkan di kedua daftar. Aturan izin yang tersimpan baru berlaku setelah aturan terkait di sini dinonaktifkan.",
+      "loadFailed": "Gagal memuat aturan kebijakan bawaan",
+      "saveFailed": "Gagal menyimpan aturan kebijakan bawaan"
+    },
     "parent": "Pengaturan",
     "security": "Keamanan",
     "title": "Keamanan",

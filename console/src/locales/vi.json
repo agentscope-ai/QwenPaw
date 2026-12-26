@@ -3442,6 +3442,12 @@
     }
   },
   "security": {
+    "governanceRules": {
+      "title": "Quy tắc chính sách tích hợp",
+      "description": "Các quy tắc này yêu cầu phê duyệt trước khi công cụ truy cập thông tin xác thực hoặc chạy lệnh đặc quyền. Chúng độc lập với các quy tắc phát hiện ở trên và vẫn hoạt động khi tắt bảo vệ công cụ, vì vậy một lệnh như sudo có thể cần được tắt ở cả hai danh sách. Quy tắc cho phép đã lưu chỉ có hiệu lực khi quy tắc tương ứng tại đây được tắt.",
+      "loadFailed": "Không thể tải quy tắc chính sách tích hợp",
+      "saveFailed": "Không thể lưu quy tắc chính sách tích hợp"
+    },
     "parent": "Cài đặt",
     "security": "Bảo mật",
     "title": "Bảo mật",

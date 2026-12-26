@@ -315,3 +315,21 @@ describe("securityApi - allow no auth hosts", () => {
     ).rejects.toThrow("host not allowed");
   });
 });
+
+describe("securityApi - governance builtin rules", () => {
+  const URL = "/config/security/governance/builtin-rules";
+
+  it("getGovernanceBuiltinRules GETs with a single argument", async () => {
+    await securityApi.getGovernanceBuiltinRules();
+    expect(request).toHaveBeenCalledWith(URL);
+  });
+
+  it("updateGovernanceBuiltinRules PUTs the disabled match expressions", async () => {
+    const body = { disabled_builtin_rules: ["Bash(sudo *)"] };
+    await securityApi.updateGovernanceBuiltinRules(body);
+    expect(request).toHaveBeenCalledWith(URL, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    });
+  });
+});

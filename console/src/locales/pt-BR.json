@@ -3981,6 +3981,12 @@
     "outputTruncated": "O modelo atingiu o limite de saída. Esta resposta está incompleta. Peça ao modelo para continuar ou aumente o limite de saída."
   },
   "security": {
+    "governanceRules": {
+      "title": "Regras de política integradas",
+      "description": "Estas regras pedem aprovação antes que uma ferramenta acesse credenciais ou execute um comando privilegiado. Elas são independentes das regras de detecção acima e continuam ativas mesmo com a proteção de ferramentas desativada, portanto um comando como sudo pode precisar ser desativado nas duas listas. Uma regra de permissão salva só passa a valer quando a regra correspondente aqui está desativada.",
+      "loadFailed": "Falha ao carregar as regras de política integradas",
+      "saveFailed": "Falha ao salvar as regras de política integradas"
+    },
     "parent": "Configuracoes",
     "security": "Seguranca",
     "title": "Seguranca",

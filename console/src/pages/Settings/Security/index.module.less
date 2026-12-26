@@ -262,6 +262,25 @@
   margin-right: 12px;
 }
 
+.governanceRulesList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+.governanceRuleMatch {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--app-text);
+}
+
+.governanceRuleReason {
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
 .shellEvasionItemName {
   display: inline-flex;
   align-items: center;
@@ -423,7 +442,8 @@
     }
   }
 
-  .shellEvasionGrid {
+  .shellEvasionGrid,
+  .governanceRulesList {
     grid-template-columns: 1fr;
   }
 

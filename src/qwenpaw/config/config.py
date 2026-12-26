@@ -3222,6 +3222,22 @@ class FileGuardConfig(BaseModel):
     allow_preview_outside_workspace: bool = True
 
 
+class GovernanceConfig(BaseModel):
+    """Governance policy settings under ``security.governance``."""
+
+    disabled_builtin_rules: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Built-in governance ASK rules to switch off, identified by "
+            "their exact match expression, e.g. 'Bash(sudo *)'. Entries "
+            "are compared literally (they are not globs), so one entry "
+            "never disables more than one rule. DENY rules cannot be "
+            "disabled, and Tool Guard detection rules are configured "
+            "separately in security.tool_guard."
+        ),
+    )
+
+
 class SkillScannerWhitelistEntry(BaseModel):
     """A whitelisted skill (identified by name + content hash)."""
 
@@ -3267,6 +3283,7 @@ class SecurityConfig(BaseModel):
 
     tool_guard: ToolGuardConfig = Field(default_factory=ToolGuardConfig)
     file_guard: FileGuardConfig = Field(default_factory=FileGuardConfig)
+    governance: GovernanceConfig = Field(default_factory=GovernanceConfig)
     skill_scanner: SkillScannerConfig = Field(
         default_factory=SkillScannerConfig,
     )

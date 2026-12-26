@@ -14,6 +14,7 @@ import type { MergedRule } from "../useToolGuard";
 import type { ToolGuardConfig } from "../../../../api/modules/security";
 import type { FormInstance } from "antd";
 import { RuleTable, ShellEvasionSection } from "./index";
+import { GovernanceRulesSection } from "./GovernanceRulesSection";
 import styles from "../index.module.less";
 
 interface ToolGuardTabProps {
@@ -192,6 +193,8 @@ export function ToolGuardTab({
           />
         </div>
       </div>
+
+      <GovernanceRulesSection />
     </div>
   );
 }

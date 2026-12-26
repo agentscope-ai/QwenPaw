@@ -17,7 +17,12 @@ from fastapi.testclient import TestClient
 
 from qwenpaw.app.exception_handlers import register_exception_handlers
 from qwenpaw.app.routers.config import router as config_router
-from qwenpaw.config.config import ACPAgentConfig, ACPConfig
+from qwenpaw.config.config import ACPAgentConfig, ACPConfig, Config
+from qwenpaw.governance.policy import (
+    DEFAULT_BUILTIN_RULES,
+    GovernanceAction,
+    GovernanceRule,
+)
 
 
 def _root_transaction(config, calls=None):
@@ -685,3 +690,76 @@ class TestAllowNoAuthHosts:
         detail = response.json()["detail"]
         assert "not-an-ip" in detail
         assert "999.1.1.1" in detail
+
+
+# ---------------------------------------------------------------------------
+# governance builtin rules
+# ---------------------------------------------------------------------------
+
+
+class TestGovernanceBuiltinRules:
+    URL = "/api/config/security/governance/builtin-rules"
+
+    @pytest.fixture
+    def config(self):
+        config = Config()
+        with (
+            patch(
+                "qwenpaw.app.routers.config.load_config",
+                return_value=config,
+            ),
+            patch(
+                "qwenpaw.app.routers.config.mutate_config",
+                side_effect=_root_transaction(config),
+            ),
+        ):
+            yield config
+
+    def test_lists_every_rule_enabled_by_default(self, client, config):
+        response = client.get(self.URL)
+        assert response.status_code == 200
+        rules = response.json()
+        assert [r["match"] for r in rules] == [
+            r.match for r in DEFAULT_BUILTIN_RULES
+        ]
+        assert all(r["enabled"] and r["reason"] for r in rules)
+
+    def test_put_saves_and_returns_new_state(self, client, config):
+        response = client.put(
+            self.URL,
+            json={"disabled_builtin_rules": ["Bash(sudo *)", "Bash(sudo *)"]},
+        )
+        assert response.status_code == 200
+        assert config.security.governance.disabled_builtin_rules == [
+            "Bash(sudo *)",
+        ]
+        assert response.json() == client.get(self.URL).json()
+        assert [r["match"] for r in response.json() if not r["enabled"]] == [
+            "Bash(sudo *)",
+        ]
+
+        client.put(self.URL, json={"disabled_builtin_rules": []})
+        assert config.security.governance.disabled_builtin_rules == []
+
+    def test_put_rejects_unknown_rule_without_saving(self, client, config):
+        response = client.put(
+            self.URL,
+            json={"disabled_builtin_rules": ["Bash(sudo *)", "*"]},
+        )
+        assert response.status_code == 400
+        assert config.security.governance.disabled_builtin_rules == []
+
+    def test_deny_rule_is_not_configurable(self, client, config):
+        deny = GovernanceRule(match="Bash(x)", action=GovernanceAction.DENY)
+        config.security.governance.disabled_builtin_rules = [deny.match]
+        with patch(
+            "qwenpaw.governance.policy.DEFAULT_BUILTIN_RULES",
+            [deny],
+        ):
+            rule = client.get(self.URL).json()[0]
+            response = client.put(
+                self.URL,
+                json={"disabled_builtin_rules": [deny.match]},
+            )
+        assert (rule["enabled"], rule["configurable"]) == (True, False)
+        assert response.status_code == 400

@@ -274,6 +274,28 @@ QwenPaw 的安全系统由五个核心安全层组成:
 - 可通过 `shell_evasion_checks` 逐个控制 Shell 规避检查的开关(默认全部关闭)
 - 可通过 `custom_rules` 添加组织特定的安全规则
 
+### 内置策略规则
+
+除上述检测规则外,治理策略还有一组自己的内置规则,例如 `Bash(sudo *)` 和 `*(**/.ssh/**)`,在工具访问凭据或执行特权命令之前请求审批。它们是独立的一层:`security.tool_guard.disabled_rules` 对其无效,关闭工具防护后仍然生效,并且先于 `policy.yaml` 中的用户规则匹配,因此用户的放行规则无法覆盖它们。
+
+如需关闭某条规则,可在控制台 **设置 → 安全 → 工具防护 → 内置策略规则** 中操作,或在 `config.json` 中填写其匹配表达式:
+
+```json
+{
+  "security": {
+    "governance": {
+      "disabled_builtin_rules": ["Bash(sudo *)"]
+    }
+  }
+}
+```
+
+- 条目必须与规则的匹配表达式完全一致,不支持通配,因此填写 `*` 不会关闭所有规则。
+- 修改对所有智能体的下一次工具调用生效,无需重启。
+- `policy.yaml` 中的 `builtin_rules` 键仍会被忽略。
+- `rm -rf /` 等灾难性命令的硬性拦截无法关闭。
+- `sudo` 等命令同时受两层规则约束。如需免审批执行,还要将 `TOOL_CMD_PRIVILEGE_ESCALATION` 加入 `security.tool_guard.disabled_rules`。此后智能体可直接使用 `sudo`,请在 `/etc/sudoers.d/` 中限制其可执行的命令。
+
 ---
 
 ## 邮箱安全

@@ -278,6 +278,40 @@ The engine also runs **`ShellEvasionGuardian`** on `execute_shell_command`. It t
 
 ---
 
+### Built-in policy rules
+
+Besides the detection rules above, the governance policy has its own built-in
+rules, such as `Bash(sudo *)` and `*(**/.ssh/**)`. They ask for approval before
+a tool touches credentials or runs a privileged command. They are a separate
+layer: `security.tool_guard.disabled_rules` does not affect them, they stay
+active when Tool Guard is turned off, and they are checked before your own rules
+in `policy.yaml`, so an allow rule there cannot override them.
+
+To switch one off, use **Settings → Security → Tool Guard → Built-in Policy
+Rules** in the Console, or list its match expression in `config.json`:
+
+```json
+{
+  "security": {
+    "governance": {
+      "disabled_builtin_rules": ["Bash(sudo *)"]
+    }
+  }
+}
+```
+
+- Entries must equal the rule's match expression exactly. They are not globs, so
+  `*` does not disable every rule.
+- The change applies to the next tool call, for all agents. No restart is needed.
+- A `builtin_rules` key in `policy.yaml` is still ignored.
+- Hard blocks for catastrophic commands such as `rm -rf /` cannot be disabled.
+- Commands such as `sudo` are covered by both layers. To run them without
+  approval, also add `TOOL_CMD_PRIVILEGE_ESCALATION` to
+  `security.tool_guard.disabled_rules`. The agent can then use `sudo` without
+  asking, so limit what it may run in `/etc/sudoers.d/`.
+
+---
+
 ## Mailbox Security
 
 A mailbox authorization code grants full IMAP/SMTP send and receive access. The

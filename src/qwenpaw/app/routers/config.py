@@ -26,6 +26,7 @@ from ...agents.acp.node_runtime import (
 )
 from ...config import (
     ChannelConfig,
+    GovernanceConfig,
     ToolGuardConfig,
     ToolGuardRuleConfig,
     load_config,
@@ -1304,6 +1305,82 @@ async def get_builtin_rules() -> List[ToolGuardRuleConfig]:
         )
         for r in rules
     ]
+
+
+# ── Security / Governance builtin rules ──────────────────────────────
+
+
+class GovernanceBuiltinRule(BaseModel):
+    """A built-in governance rule and its current state."""
+
+    match: str = Field(description="Match expression; identifies the rule.")
+    action: str
+    reason: str
+    enabled: bool
+    configurable: bool = Field(
+        description="False for DENY rules, which cannot be switched off.",
+    )
+
+
+def _governance_builtin_rules(
+    disabled: List[str],
+) -> List[GovernanceBuiltinRule]:
+    from ...governance.policy import DEFAULT_BUILTIN_RULES, GovernanceAction
+
+    rules = []
+    for rule in DEFAULT_BUILTIN_RULES:
+        configurable = rule.action == GovernanceAction.ASK
+        rules.append(
+            GovernanceBuiltinRule(
+                match=rule.match,
+                action=rule.action.value,
+                reason=rule.reason,
+                enabled=not (configurable and rule.match in disabled),
+                configurable=configurable,
+            ),
+        )
+    return rules
+
+
+@router.get(
+    "/security/governance/builtin-rules",
+    response_model=List[GovernanceBuiltinRule],
+    summary="List built-in governance rules",
+)
+async def get_governance_builtin_rules() -> List[GovernanceBuiltinRule]:
+    config = load_config()
+    return _governance_builtin_rules(
+        config.security.governance.disabled_builtin_rules,
+    )
+
+
+@router.put(
+    "/security/governance/builtin-rules",
+    response_model=List[GovernanceBuiltinRule],
+    summary="Set which built-in governance rules are disabled",
+)
+async def put_governance_builtin_rules(
+    body: GovernanceConfig = Body(...),
+) -> List[GovernanceBuiltinRule]:
+    disabled = list(dict.fromkeys(body.disabled_builtin_rules))
+    configurable = {
+        rule.match
+        for rule in _governance_builtin_rules([])
+        if rule.configurable
+    }
+    # Reject typos instead of saving a setting that silently does nothing.
+    invalid = [match for match in disabled if match not in configurable]
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Not a configurable built-in rule: {', '.join(invalid)}",
+        )
+
+    def apply_governance(config: Any) -> None:
+        config.security.governance.disabled_builtin_rules = disabled
+
+    await run_sync_io(mutate_config, apply_governance)
+    return _governance_builtin_rules(disabled)
 
 
 # ── Security / Sandbox ───────────────────────────────────────────────
