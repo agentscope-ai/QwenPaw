@@ -96,7 +96,7 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
     : null;
   const canTriggerUpdate = hasUpdate && !isDownloading;
   const mlxInfo = engines.find((item) => item.id === "mlx");
-  const mlxDisabled = mlxInfo ? !mlxInfo.installable : false;
+  const mlxDisabled = mlxInfo?.installable !== true;
   const accelerator = serverStatus?.accelerator;
   const acceleratorPending = Boolean(installed) && accelerator === null;
   const hasGpuAccelerator = accelerator === "metal" || accelerator === "cuda";
@@ -160,7 +160,11 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
             {
               label: (
                 <span
-                  title={mlxDisabled ? t("models.localMlxUnsupported") : ""}
+                  title={
+                    mlxInfo && !mlxInfo.installable
+                      ? t("models.localMlxUnsupported")
+                      : undefined
+                  }
                 >
                   {t("models.localEngineMlx")}
                 </span>

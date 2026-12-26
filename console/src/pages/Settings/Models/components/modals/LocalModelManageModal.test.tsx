@@ -1,5 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { screen, waitFor, fireEvent, within } from "@testing-library/react";
+import {
+  act,
+  screen,
+  waitFor,
+  fireEvent,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
@@ -906,6 +912,23 @@ describe("LocalModelManageModal", () => {
       });
     });
 
+    it("引擎信息不可用时禁用 MLX 选项", async () => {
+      vi.mocked(api.getLocalEngines).mockRejectedValueOnce(
+        new Error("engines unavailable"),
+      );
+      renderModal();
+
+      const mlxOption = await screen.findByRole("radio", {
+        name: "models.localEngineMlx",
+      });
+      expect(mlxOption).toBeDisabled();
+
+      fireEvent.click(mlxOption);
+
+      expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
+      expect(api.getLocalServerStatus).not.toHaveBeenCalledWith("mlx");
+    });
+
     it("保存引擎选择失败时保持当前引擎", async () => {
       const user = userEvent.setup();
       vi.mocked(api.configureLocalModelSettings).mockRejectedValueOnce(
@@ -1170,6 +1193,50 @@ describe("LocalModelManageModal", () => {
         },
         { timeout: 5000 },
       );
+    });
+
+    it("加速器探测完成后即使版本未知也停止轮询", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(api.getLocalServerStatus)
+          .mockResolvedValueOnce({
+            ...mockServerStatus,
+            accelerator: null,
+            device_name: null,
+            version: null,
+          })
+          .mockResolvedValue({
+            ...mockServerStatus,
+            version: null,
+          });
+
+        renderModal();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        expect(api.getLocalServerStatus).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByText("models.localRuntimeAcceleratorPending"),
+        ).toBeInTheDocument();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+
+        expect(api.getLocalServerStatus).toHaveBeenCalledTimes(2);
+        expect(
+          screen.getByText("models.localRuntimeAcceleratorMetal"),
+        ).toBeInTheDocument();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(6000);
+        });
+
+        expect(api.getLocalServerStatus).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

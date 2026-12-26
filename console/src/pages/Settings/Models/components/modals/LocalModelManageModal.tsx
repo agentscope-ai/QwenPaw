@@ -78,10 +78,7 @@ function getInitialLocalModelConfig(config?: LocalModelConfig | null): {
 function isRuntimeMetadataPending(
   status: LocalServerStatus | null | undefined,
 ): boolean {
-  return (
-    Boolean(status?.installed) &&
-    (status?.accelerator === null || status?.version === null)
-  );
+  return Boolean(status?.installed) && status?.accelerator === null;
 }
 
 function isSameServerStatus(
