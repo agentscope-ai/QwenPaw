@@ -898,9 +898,36 @@ describe("LocalModelManageModal", () => {
       await user.click(screen.getByText("models.localEngineMlx"));
 
       await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          engine: "mlx",
+        });
         expect(api.getLocalServerStatus).toHaveBeenCalledWith("mlx");
         expect(api.listRecommendedLocalModels).toHaveBeenCalledWith("mlx");
       });
+    });
+
+    it("保存引擎选择失败时保持当前引擎", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.configureLocalModelSettings).mockRejectedValueOnce(
+        new Error("save failed"),
+      );
+      renderModal();
+
+      await waitFor(() => {
+        expect(api.getLocalServerStatus).toHaveBeenCalledWith("llamacpp");
+      });
+
+      await user.click(screen.getByText("models.localEngineMlx"));
+
+      await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          engine: "mlx",
+        });
+      });
+      expect(api.getLocalServerStatus).not.toHaveBeenCalledWith("mlx");
+      expect(
+        screen.getByText("models.localEngineLlamacppDescription"),
+      ).toBeInTheDocument();
     });
 
     it("保存 GPU 加速开关", async () => {
@@ -1015,6 +1042,32 @@ describe("LocalModelManageModal", () => {
       expect(
         screen.getByText("models.localEngineCurrentModelLabel"),
       ).toBeInTheDocument();
+    });
+
+    it("按本地路径识别当前运行的模型", async () => {
+      const mlxModel: LocalModelInfo = {
+        id: "mlx-community/Qwen3-0.6B-4bit",
+        name: "Qwen3-0.6B-4bit",
+        size_bytes: 351_000_000,
+        downloaded: true,
+        source: "huggingface",
+        format: "mlx",
+        local_path: "/models/mlx-community/Qwen3-0.6B-4bit",
+      };
+      vi.mocked(api.listRecommendedLocalModels).mockResolvedValue([mlxModel]);
+      vi.mocked(api.getLocalServerStatus).mockResolvedValue({
+        ...mockServerStatus,
+        model_name: mlxModel.local_path ?? null,
+      });
+
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localStopServer"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("models.localStartServer"),
+      ).not.toBeInTheDocument();
     });
   });
 

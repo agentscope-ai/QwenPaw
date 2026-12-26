@@ -511,21 +511,31 @@ export function LocalModelManageModal({
       if (nextEngine === engine) {
         return;
       }
-      stopPolling();
-      engineRef.current = nextEngine;
-      setEngine(nextEngine);
-      if (nextEngine === "mlx") {
-        setCatalogSource("huggingface");
-        setCustomModelSource("huggingface");
-      }
-      serverStatusRef.current = null;
-      setServerStatus(null);
-      setLocalModels([]);
-      setRuntimeDownload(null);
-      setServerUpdateStatus({ has_update: false });
-      previousRuntimeStatusRef.current = null;
-
       void (async () => {
+        try {
+          await api.configureLocalModelSettings({ engine: nextEngine });
+        } catch (error) {
+          const errMsg =
+            error instanceof Error
+              ? error.message
+              : t("models.localAdvancedConfigSaveFailed");
+          message.error(errMsg);
+          return;
+        }
+        stopPolling();
+        engineRef.current = nextEngine;
+        setEngine(nextEngine);
+        if (nextEngine === "mlx") {
+          setCatalogSource("huggingface");
+          setCustomModelSource("huggingface");
+        }
+        serverStatusRef.current = null;
+        setServerStatus(null);
+        setLocalModels([]);
+        setRuntimeDownload(null);
+        setServerUpdateStatus({ has_update: false });
+        previousRuntimeStatusRef.current = null;
+
         const statuses = await refreshStatus(true, nextEngine);
         await fetchLocalModels(nextEngine);
         void refreshUpdateStatus(statuses?.server ?? null, nextEngine);
@@ -542,10 +552,12 @@ export function LocalModelManageModal({
     [
       engine,
       fetchLocalModels,
+      message,
       refreshStatus,
       refreshUpdateStatus,
       startPolling,
       stopPolling,
+      t,
     ],
   );
 
@@ -802,6 +814,8 @@ export function LocalModelManageModal({
       const errMsg =
         error instanceof Error
           ? error.message
+          : engine === "mlx"
+          ? t("models.localMlxInstallFailed")
           : t("models.localLlamacppInstallFailed");
       message.error(errMsg);
     }
