@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import subprocess
 import time
 
 import pytest
@@ -195,11 +196,11 @@ async def test_install_timeout_records_failure(
         def kill(self):
             self.returncode = -1
 
-        async def wait(self):
+        def wait(self, timeout=None):
             return None
 
-        async def communicate(self):
-            await asyncio.sleep(10)
+        def communicate(self):
+            time.sleep(0.5)
             return b"", None
 
     _patch_fake_install(monkeypatch, managed_state, tmp_path, _Proc)
@@ -293,9 +294,6 @@ def test_ready_wins_over_cooldown(managed_state, monkeypatch):
 
 
 def _patch_fake_install(monkeypatch, module, tmp_path, factory):
-    async def fake_exec(*_args, **_kwargs):
-        return factory()
-
     monkeypatch.setattr(module, "_INSTALL_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(module, "_PROCESS_STOP_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(module, "_cache_dir", lambda: tmp_path)
@@ -307,7 +305,9 @@ def _patch_fake_install(monkeypatch, module, tmp_path, factory):
         "playwright._impl._driver.get_driver_env",
         lambda: {},
     )
-    monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_exec)
+    # The installer is a sync Popen drained via asyncio.to_thread (AppContainer
+    # runtimes cannot create the named pipes asyncio subprocesses need).
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: factory())
 
 
 @pytest.mark.asyncio
@@ -325,12 +325,14 @@ async def test_unkillable_process_blocks_second_install(
         def kill(self):
             return None
 
-        async def wait(self):
-            await asyncio.sleep(10)
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                time.sleep(timeout if timeout is not None else 0)
+                raise subprocess.TimeoutExpired("cmd", 0)
             return None
 
-        async def communicate(self):
-            await asyncio.sleep(10)
+        def communicate(self):
+            time.sleep(0.5)
             return b"", None
 
     _patch_fake_install(monkeypatch, managed_state, tmp_path, _Proc)
@@ -371,13 +373,14 @@ async def test_stop_kills_after_terminate_does_not(
         def kill(self):
             self.returncode = -1
 
-        async def wait(self):
+        def wait(self, timeout=None):
             if self.returncode is None:
-                await asyncio.sleep(10)
+                time.sleep(timeout if timeout is not None else 0)
+                raise subprocess.TimeoutExpired("cmd", 0)
             return None
 
-        async def communicate(self):
-            await asyncio.sleep(10)
+        def communicate(self):
+            time.sleep(0.5)
             return b"", None
 
     _patch_fake_install(monkeypatch, managed_state, tmp_path, _Proc)
@@ -409,7 +412,7 @@ class _Alive:
     def kill(self):
         self.returncode = -1
 
-    async def wait(self):
+    def wait(self, timeout=None):
         return None
 
 
@@ -503,11 +506,11 @@ async def test_stop_logs_warning_when_process_fails_to_exit(
         def kill(self):
             return None
 
-        async def wait(self):
-            await asyncio.sleep(10)
-            return None
+        def wait(self, timeout=None):
+            time.sleep(timeout if timeout is not None else 0)
+            raise subprocess.TimeoutExpired("cmd", 0)
 
     monkeypatch.setattr(managed_state, "_PROCESS_STOP_TIMEOUT_SECONDS", 0.05)
     with caplog.at_level(logging.WARNING):
-        await managed_state._stop_install_process(_Zombie())
+        managed_state._stop_install_process(_Zombie())
     assert "did not exit" in caplog.text.lower()
