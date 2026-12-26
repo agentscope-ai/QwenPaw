@@ -4634,6 +4634,10 @@
       "characters": "{{count}} characters"
     },
     "historyLoadFailed": "Could not load this conversation. Try again.",
+    "historyUnavailable": "Conversation unavailable",
+    "historyReload": "Reload conversation",
+    "instructionStatusUnavailable": "Could not confirm the follow-up status",
+    "checkInstructionStatus": "Check status",
     "routeNotFound": "This conversation is unavailable or has been deleted.",
     "routeNotFoundTitle": "Conversation not found or deleted",
     "routeNotFoundDescription": "You can start a new task or select another conversation from the sidebar.",

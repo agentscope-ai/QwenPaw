@@ -4459,6 +4459,10 @@
       "characters": "{{count}} 个字符"
     },
     "historyLoadFailed": "会话加载失败，请重试。",
+    "historyUnavailable": "会话暂时无法加载",
+    "historyReload": "重新加载",
+    "instructionStatusUnavailable": "暂时无法确认追加指令的状态",
+    "checkInstructionStatus": "检查状态",
     "routeNotFound": "此会话不可用或已被删除。",
     "routeNotFoundTitle": "对话不存在或已被删除",
     "routeNotFoundDescription": "可以新建任务，或从左侧选择其他对话。",

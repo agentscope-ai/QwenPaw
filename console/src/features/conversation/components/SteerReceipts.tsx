@@ -1,5 +1,3 @@
-import { Button } from "antd";
-import { RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SteerTargetChanged, type SteerSnapshot } from "../runtime/steer";
 import type { HistoryRecord } from "../domain/history";
@@ -7,6 +5,7 @@ import { matchesSteerMessage } from "../domain/steerProjection";
 import { MessageContent } from "./MessageContent";
 import { ConversationErrorNotice } from "./ConversationErrorNotice";
 import styles from "./SteerReceipts.module.less";
+import recoveryStyles from "./ConversationErrorNotice.module.less";
 
 /** Receipt presentation with reconciliation supplied by the main-chat owner. */
 export function SteerReceipts({
@@ -32,6 +31,7 @@ export function SteerReceipts({
   };
   if (!visible.length && !state.pending && !state.error && !state.storageError)
     return null;
+  const targetChanged = state.error instanceof SteerTargetChanged;
   return (
     <aside
       className={styles.receipts}
@@ -48,45 +48,45 @@ export function SteerReceipts({
               t("chat.steer.unknown", "追加结果待确认")}
           </span>
           <MessageContent content={receipt.content} />
-          {receipt.reason && <ConversationErrorNotice error={receipt.reason} />}
+          {receipt.reason && (
+            <ConversationErrorNotice
+              error={receipt.reason}
+              collapseDiagnostic
+            />
+          )}
         </div>
       ))}
-      {state.pending && (
-        <p>
-          {t(
-            "chat.steer.pendingNotice",
-            "上次追加结果尚未确认，请先核对；不会自动重发。",
-          )}
-        </p>
-      )}
-      {state.error !== undefined &&
+      {state.pending && targetChanged && <p>{t("chat.steer.pendingNotice")}</p>}
+      <div className={styles.statusRow}>
+        {targetChanged ? (
+          <p role="alert">{t("chat.steer.targetChanged")}</p>
+        ) : state.pending ? (
+          <p>{t("chat.steer.pendingNotice")}</p>
+        ) : state.error !== undefined ? (
+          <p role="status">{t("chat.instructionStatusUnavailable")}</p>
+        ) : null}
+        <button
+          type="button"
+          className={recoveryStyles.textAction}
+          disabled={state.loading || state.submitting}
+          onClick={onRefresh}
+        >
+          {t("chat.checkInstructionStatus")}
+        </button>
+      </div>
+      {!targetChanged &&
+        state.error !== undefined &&
         !visible.some((receipt) => receipt.reason === String(state.error)) && (
-          <ConversationErrorNotice
-            error={
-              state.error instanceof SteerTargetChanged
-                ? t("chat.steer.targetChanged")
-                : state.error
-            }
-          />
+          <ConversationErrorNotice error={state.error} collapseDiagnostic />
         )}
       {state.storageError !== undefined && (
-        <div role="alert">
+        <div role="alert" className={styles.storageError}>
           {t(
             "chat.steer.storageUnavailable",
             "无法保存追加请求的恢复记录；离开或刷新前请先核对结果。",
           )}
         </div>
       )}
-      <Button
-        htmlType="button"
-        size="small"
-        className={styles.verify}
-        icon={<RefreshCw size={14} aria-hidden />}
-        disabled={state.loading || state.submitting}
-        onClick={onRefresh}
-      >
-        {t("chat.steer.verify", "核对追加结果")}
-      </Button>
     </aside>
   );
 }

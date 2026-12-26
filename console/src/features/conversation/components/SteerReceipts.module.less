@@ -11,17 +11,18 @@
   p {
     margin: 0;
   }
-  > [role="alert"] {
-    color: var(--app-error-text);
-  }
-  .verify {
-    justify-self: start;
-    max-width: 100%;
-    white-space: normal;
-    height: auto;
-    min-height: var(--app-control-sm);
-    text-align: start;
-  }
+}
+
+.storageError {
+  color: var(--app-error-text);
+}
+
+.statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--app-space-2);
+  min-width: 0;
 }
 
 .entry {

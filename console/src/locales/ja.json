@@ -3766,6 +3766,10 @@
       "characters": "{{count}} 文字"
     },
     "historyLoadFailed": "会話を読み込めませんでした。再試行してください。",
+    "historyUnavailable": "会話を読み込めません",
+    "historyReload": "会話を再読み込み",
+    "instructionStatusUnavailable": "追加指示の状態を確認できませんでした",
+    "checkInstructionStatus": "状態を確認",
     "routeNotFound": "この会話は利用できないか、削除されています。",
     "routeNotFoundTitle": "会話が存在しないか、削除されています",
     "routeNotFoundDescription": "新しいタスクを開始するか、サイドバーから別の会話を選択してください。",

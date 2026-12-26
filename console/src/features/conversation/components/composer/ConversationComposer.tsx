@@ -1,5 +1,13 @@
 import { SettingsFeedbackTarget } from "./settingsFeedbackTarget";
-import { ArrowUp, SlidersHorizontal, Square, Upload, X } from "lucide-react";
+import {
+  ArrowUp,
+  ChevronDown,
+  CircleAlert,
+  SlidersHorizontal,
+  Square,
+  Upload,
+  X,
+} from "lucide-react";
 import { ConversationComposerControl } from "../plugins/ConversationComposerControl";
 import { useComposerTriggers } from "../../hooks/useComposerTriggers";
 import { bindChatComposer } from "../../../../plugins/hostSdk/composer";
@@ -177,6 +185,26 @@ export const ConversationComposer = forwardRef<
   const [feedbackTarget, setFeedbackTarget] = useState<HTMLDivElement | null>(
     null,
   );
+  const feedbackId = useId();
+  const [feedbackLabels, setFeedbackLabels] = useState<Record<string, string>>(
+    {},
+  );
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const registerFeedback = useCallback((id: string, label: string) => {
+    setFeedbackLabels((current) => ({ ...current, [id]: label }));
+    return () => {
+      setFeedbackLabels((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    };
+  }, []);
+  const labels = Object.values(feedbackLabels);
+  const groupedFeedback = labels.length > 1;
+  useLayoutEffect(() => {
+    if (!groupedFeedback) setFeedbackOpen(false);
+  }, [groupedFeedback]);
   const [toolsOpen, setToolsOpen] = useState(false);
   const usageSlot = useRef<HTMLSpanElement>(null);
   const [usageTarget, setUsageTarget] = useState<HTMLElement | null>(null);
@@ -1222,7 +1250,29 @@ export const ConversationComposer = forwardRef<
           }
         />
       )}
-      {toolbar && <div className={styles.feedback} ref={setFeedbackTarget} />}
+      {toolbar && (
+        <div className={styles.feedback} hidden={!labels.length}>
+          {groupedFeedback && (
+            <button
+              className={styles.feedbackSummary}
+              type="button"
+              aria-expanded={feedbackOpen}
+              aria-controls={feedbackId}
+              onClick={() => setFeedbackOpen((open) => !open)}
+            >
+              <CircleAlert size={15} aria-hidden="true" />
+              <span>{labels.join(" · ")}</span>
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+          )}
+          <div
+            id={feedbackId}
+            className={styles.feedbackRows}
+            hidden={groupedFeedback && !feedbackOpen}
+            ref={setFeedbackTarget}
+          />
+        </div>
+      )}
       <div className={styles.controls}>
         {attachmentControl}
         {toolbar && (
@@ -1260,6 +1310,7 @@ export const ConversationComposer = forwardRef<
                 value={{
                   target: feedbackTarget,
                   usageTarget,
+                  registerFeedback,
                   focusTools: () => {
                     const toggle = toolsToggle.current;
                     if (toggle && getComputedStyle(toggle).display !== "none")

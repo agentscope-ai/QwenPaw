@@ -3729,17 +3729,18 @@ it("keeps welcome hidden during pending and failed history, then reveals it only
   try {
     expect(welcome).not.toHaveBeenCalled();
     await act(async () => rejectHistory(new Error("History unavailable")));
-    const error = await screen.findByText(
-      /历史加载失败|Could not load this conversation/,
-    );
+    const error = await screen.findByText(i18n.t("chat.historyUnavailable"));
     expect(welcome).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("button", { name: "Verified empty welcome" }),
     ).toBeNull();
     fireEvent.click(
-      within(error).getByRole("button", {
-        name: i18n.t("common.retry"),
-      }),
+      within(error.closest('[role="alert"]') as HTMLElement).getByRole(
+        "button",
+        {
+          name: i18n.t("chat.historyReload"),
+        },
+      ),
     );
     await screen.findByRole("button", { name: "Verified empty welcome" });
     expect(readPage).toHaveBeenCalledTimes(2);
@@ -3776,7 +3777,7 @@ it("ignores a late history retry after switching agents", async () => {
   );
   try {
     fireEvent.click(
-      await screen.findByRole("button", { name: i18n.t("common.retry") }),
+      await screen.findByRole("button", { name: i18n.t("chat.historyReload") }),
     );
     await waitFor(() => expect(readPage).toHaveBeenCalledTimes(2));
     view.rerender(
@@ -4062,6 +4063,49 @@ it("keeps plugin stop controls on the host execution path and retires their call
   }
 });
 
+it("reloads the missing conversation without sending or clearing the draft", async () => {
+  const { transport, steer } = setup();
+  const readPage = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({
+      messages: [
+        { id: "restored", role: "assistant", content: "Restored history" },
+      ],
+      has_more: false,
+    });
+  const runtime = createConversationRuntime(session, {
+    execution: transport,
+    steer,
+    history: { readPage },
+  });
+  const view = await renderWithComposer(
+    <ChatNext
+      target={{ kind: "chat", session }}
+      createRuntime={() => runtime}
+    />,
+  );
+  try {
+    const draft = view.container.querySelector("textarea")!;
+    fireEvent.change(draft, { target: { value: "Keep my draft" } });
+    const action = await screen.findByRole("button", {
+      name: i18n.t("chat.historyReload"),
+    });
+    expect(action.closest('[role="alert"]')).toHaveTextContent(
+      i18n.t("chat.historyUnavailable"),
+    );
+    fireEvent.click(action);
+    await screen.findByText("Restored history");
+    expect(action).not.toBeInTheDocument();
+    expect(readPage).toHaveBeenCalledTimes(2);
+    expect(draft).toHaveValue("Keep my draft");
+    expect(transport.send).not.toHaveBeenCalled();
+    expect(steer.submit).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
 it.each([
   [true, true],
   [true, false],
@@ -4104,7 +4148,7 @@ it.each([
       const reconnect = await screen.findByRole("button", {
         name: i18n.t("chat.reconnect"),
       });
-      await screen.findByText(i18n.t("chat.historyLoadFailed"));
+      await screen.findByText(i18n.t("chat.historyUnavailable"));
       await screen.findByText(i18n.t("chat.loopUnknown"));
       readPage.mockClear();
       mode.mockClear();
@@ -4116,7 +4160,7 @@ it.each([
         expect(runtime.read.getSnapshot().execution.connection).toBe(
           "connected",
         );
-        expect(!!screen.queryByText(i18n.t("chat.historyLoadFailed"))).toBe(
+        expect(!!screen.queryByText(i18n.t("chat.historyUnavailable"))).toBe(
           !historyReady,
         );
         expect(!!screen.queryByText(i18n.t("chat.loopUnknown"))).toBe(

@@ -1584,6 +1584,10 @@
       "characters": "{{count}} karakter"
     },
     "historyLoadFailed": "Percakapan tidak dapat dimuat. Silakan coba lagi.",
+    "historyUnavailable": "Percakapan untuk sementara tidak tersedia",
+    "historyReload": "Muat ulang percakapan",
+    "instructionStatusUnavailable": "Status instruksi tambahan belum dapat dikonfirmasi",
+    "checkInstructionStatus": "Periksa status",
     "routeNotFound": "Percakapan ini tidak tersedia atau telah dihapus.",
     "routeNotFoundTitle": "Percakapan tidak ditemukan atau telah dihapus",
     "routeNotFoundDescription": "Mulai tugas baru atau pilih percakapan lain dari bilah sisi.",

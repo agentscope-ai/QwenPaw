@@ -1,4 +1,4 @@
-import { useId, useContext } from "react";
+import { useId, useContext, useLayoutEffect } from "react";
 import { SettingsFeedbackTarget } from "./settingsFeedbackTarget";
 import { createPortal } from "react-dom";
 import { ChevronRight, CircleAlert } from "lucide-react";
@@ -21,6 +21,8 @@ export function SettingsFeedback({
 }) {
   const labelId = useId();
   const host = useContext(SettingsFeedbackTarget);
+  const register = host?.registerFeedback;
+  useLayoutEffect(() => register?.(labelId, label), [register, labelId, label]);
   const row = (
     <div className={styles.row} role="alert">
       {!detail && <CircleAlert size={15} aria-hidden />}

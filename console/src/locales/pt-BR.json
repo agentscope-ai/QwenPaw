@@ -4049,6 +4049,10 @@
       "characters": "{{count}} caracteres"
     },
     "historyLoadFailed": "Não foi possível carregar a conversa. Tente novamente.",
+    "historyUnavailable": "Conversa temporariamente indisponível",
+    "historyReload": "Recarregar conversa",
+    "instructionStatusUnavailable": "Não foi possível confirmar o status da instrução adicional",
+    "checkInstructionStatus": "Verificar status",
     "routeNotFound": "Esta conversa não está disponível ou foi excluída.",
     "routeNotFoundTitle": "Conversa não encontrada ou excluída",
     "routeNotFoundDescription": "Você pode iniciar uma nova tarefa ou escolher outra conversa na barra lateral.",

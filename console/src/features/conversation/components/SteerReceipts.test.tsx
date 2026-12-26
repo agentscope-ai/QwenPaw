@@ -3,8 +3,8 @@ import { expect, it, vi } from "vitest";
 import i18n from "../../../i18n";
 import { SteerReceipts } from "./SteerReceipts";
 
-it("keeps long diagnostics expandable and verification available only when idle", () => {
-  const diagnostic = "request_id_".repeat(40);
+it("keeps even short request diagnostics collapsed and verification available only when idle", () => {
+  const diagnostic = "Request timeout: GET /chats/sample/steer";
   const onRefresh = vi.fn();
   const state = {
     receipts: [],
@@ -17,8 +17,9 @@ it("keeps long diagnostics expandable and verification available only when idle"
   const alert = screen.getByRole("alert");
   const details = within(alert).getByText(i18n.t("chat.composer.stopDetails"));
   const button = screen.getByRole("button", {
-    name: i18n.t("chat.steer.verify"),
+    name: i18n.t("chat.checkInstructionStatus"),
   });
+  expect(screen.getByText(diagnostic)).not.toBeVisible();
   expect(button).toBeDisabled();
   fireEvent.click(button);
   expect(onRefresh).not.toHaveBeenCalled();
@@ -60,7 +61,10 @@ it("shows one diagnostic for a lost response and keeps a distinct refresh failur
   const props = { state, records: [], onRefresh: vi.fn() };
   const view = render(<SteerReceipts {...props} />);
   expect(screen.getAllByRole("alert")).toHaveLength(1);
-  expect(screen.getByRole("alert")).toHaveTextContent("offline");
+  const lostResponse = screen.getByText("Error: offline");
+  expect(lostResponse).not.toBeVisible();
+  fireEvent.click(lostResponse.closest("details")!.querySelector("summary")!);
+  expect(lostResponse).toBeVisible();
   view.rerender(
     <SteerReceipts
       {...props}
@@ -68,6 +72,9 @@ it("shows one diagnostic for a lost response and keeps a distinct refresh failur
     />,
   );
   expect(screen.getAllByRole("alert")).toHaveLength(2);
-  expect(screen.getByText("refresh failed")).toBeVisible();
+  const refreshFailure = screen.getByText("refresh failed");
+  expect(refreshFailure).not.toBeVisible();
+  fireEvent.click(refreshFailure.closest("details")!.querySelector("summary")!);
+  expect(refreshFailure).toBeVisible();
   view.unmount();
 });

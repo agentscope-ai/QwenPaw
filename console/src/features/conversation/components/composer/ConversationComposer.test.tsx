@@ -1,6 +1,7 @@
 import { editorCopyScopeKey } from "../../../files-workspace/filesWorkspaceScope";
 import { AgentModelDialog } from "./AgentModelDialog";
 import { ConversationLoop } from "./ConversationLoop";
+import { SettingsFeedback } from "./SettingsFeedback";
 import { chatExtensions } from "../../../../plugins/registry/chatExtensions";
 import { composer } from "../../../../plugins/hostSdk/composer";
 import { ConfigProvider } from "antd";
@@ -3463,6 +3464,74 @@ it("recovers the current send control and retires callbacks after a plugin rende
     chatExtensions.disposeAll(pluginId);
     errors.mockRestore();
   }
+});
+
+it("discloses several settings failures in one place while retaining independent recovery", () => {
+  const recoverModel = vi.fn();
+  const retryShortcuts = vi.fn();
+  const submit = vi.fn();
+  const panel = (showModel: boolean, showShortcuts: boolean) => (
+    <ConversationComposer
+      initialText="keep draft"
+      onOpenReference={vi.fn()}
+      onSubmit={submit}
+      submitDisabled={showModel}
+      toolbar={
+        <>
+          {showModel && (
+            <SettingsFeedback
+              label="Model unavailable"
+              retryLabel="Reload model"
+              onRetry={recoverModel}
+            />
+          )}
+          {showShortcuts && (
+            <SettingsFeedback
+              label="Shortcuts unavailable"
+              retryLabel="Reload shortcuts"
+              onRetry={retryShortcuts}
+            />
+          )}
+        </>
+      }
+    />
+  );
+  const view = render(panel(true, true));
+  const settings = screen.getByRole("button", {
+    name: /Model unavailable.*Shortcuts unavailable/,
+  });
+  expect(settings).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: "Reload model" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Reload shortcuts" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: i18n.t("chat.send") }),
+  ).toBeDisabled();
+
+  fireEvent.click(settings);
+  expect(settings).toHaveAttribute("aria-expanded", "true");
+  const reloadModel = screen.getByRole("button", { name: "Reload model" });
+  const reloadShortcuts = screen.getByRole("button", {
+    name: "Reload shortcuts",
+  });
+  reloadModel.focus();
+  fireEvent.click(reloadModel);
+  expect(recoverModel).toHaveBeenCalledOnce();
+  expect(retryShortcuts).not.toHaveBeenCalled();
+  expect(reloadShortcuts).toHaveFocus();
+
+  fireEvent.click(settings);
+  expect(screen.queryByRole("button", { name: "Reload shortcuts" })).toBeNull();
+  view.rerender(panel(false, true));
+  expect(settings).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Reload shortcuts" }));
+  expect(retryShortcuts).toHaveBeenCalledOnce();
+  expect(
+    screen.getByRole("button", { name: i18n.t("chat.send") }),
+  ).toBeEnabled();
+  view.rerender(panel(false, false));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(view.container.querySelector("textarea")).toHaveValue("keep draft");
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("exposes mode failures outside the hidden toolbar and keeps the draft when checking", async () => {

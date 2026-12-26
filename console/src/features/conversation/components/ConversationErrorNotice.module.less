@@ -1,3 +1,43 @@
+.textAction {
+  display: inline-block;
+  min-height: var(--app-control-sm);
+  max-width: 100%;
+  padding: var(--app-space-1) var(--app-space-2);
+  border: 0;
+  border-radius: var(--app-radius);
+  background: transparent;
+  color: var(--app-accent-text);
+  font: inherit;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  text-align: start;
+  text-underline-offset: 3px;
+  cursor: pointer;
+
+  &:enabled:hover {
+    background: var(--app-accent-faint);
+    text-decoration: underline;
+  }
+  &:disabled {
+    color: var(--app-text-tertiary);
+    cursor: default;
+  }
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+}
+
+.notice.quiet {
+  color: var(--app-text-secondary);
+
+  summary {
+    width: fit-content;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
 .notice {
   min-width: 0;
   overflow-wrap: anywhere;

@@ -85,6 +85,7 @@ import type {
   ComposerActivity,
 } from "../../features/conversation/components/composer/ConversationComposer";
 import styles from "./index.module.less";
+import recoveryStyles from "../../features/conversation/components/ConversationErrorNotice.module.less";
 import { useAgentStore } from "../../stores/agentStore";
 import {
   supportsAgentAttachments,
@@ -1030,16 +1031,20 @@ export default function ActiveConversation({
               </Suspense>
             )}
           {snapshot?.history.phase === "error" && (
-            <div role="alert">
-              {t("chat.historyLoadFailed", "历史加载失败")}
+            <div role="alert" className={styles.historyFailure}>
+              <span>
+                {snapshot.history.page
+                  ? t("chat.historyLoadFailed")
+                  : t("chat.historyUnavailable")}
+              </span>
               {!snapshot.history.page && (
-                <Button
-                  htmlType="button"
-                  autoInsertSpace={false}
+                <button
+                  type="button"
+                  className={recoveryStyles.textAction}
                   onClick={() => void activation.refresh()}
                 >
-                  {t("common.retry")}
-                </Button>
+                  {t("chat.historyReload")}
+                </button>
               )}
             </div>
           )}

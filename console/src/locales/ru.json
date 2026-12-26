@@ -3783,6 +3783,10 @@
       "characters": "Символов: {{count}}"
     },
     "historyLoadFailed": "Не удалось загрузить диалог. Повторите попытку.",
+    "historyUnavailable": "Диалог временно недоступен",
+    "historyReload": "Загрузить диалог заново",
+    "instructionStatusUnavailable": "Не удалось подтвердить статус дополнительной инструкции",
+    "checkInstructionStatus": "Проверить статус",
     "routeNotFound": "Этот диалог недоступен или был удалён.",
     "routeNotFoundTitle": "Диалог не найден или удалён",
     "routeNotFoundDescription": "Вы можете начать новую задачу или выбрать другой диалог на боковой панели.",
