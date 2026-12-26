@@ -10,6 +10,7 @@ import logging
 import re
 import secrets
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -182,6 +183,8 @@ class Grant:
     chat: Conversation
     endpoint: LiveEndpoint
     login: str = field(repr=False)
+    # Without a login: what let the request in, see ``_exemption``.
+    exemption: Any = field(default=None, repr=False)
     token: str = field(
         default_factory=lambda: secrets.token_urlsafe(32),
         repr=False,
@@ -198,11 +201,52 @@ class Grant:
         if (
             ws is not self.workspace
             or ws.config.backend != "qwenpaw"
-            or (self.username and verify_token(self.login) != self.username)
+            or not self._admitted()
             or not _owns(await self.chat.current(ws), self.username)
         ):
             raise PermissionError
         _ = self.ref.spec  # raises if the plugin was unloaded meanwhile
+
+    def _admitted(self) -> bool:
+        """Whether the login still holds, or the exemption from one.
+
+        A request without a login was let in for where it came from. The
+        settings that decided so can change, and so can whether anybody
+        has to log in.
+        """
+        if self.username:
+            return verify_token(self.login) == self.username
+        peer, headers = self.exemption
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": f"/api{router.prefix}/sessions",
+                "client": (peer, 0) if peer else None,
+                "headers": [
+                    (name.encode("latin-1"), value.encode("latin-1"))
+                    for name, value in headers.items()
+                ],
+            },
+        )
+        # The middleware's own decision, for a request like the first one.
+        # pylint: disable-next=protected-access
+        return AuthMiddleware._should_skip_auth(request)
+
+
+def _exemption(request: Request) -> tuple[str, dict[str, str]]:
+    """What the middleware let a request without a login in by.
+
+    That is its direct peer and what a proxy said of the client. Nothing
+    else of the request is kept, and no credential.
+    """
+    peer = request.client.host if request.client else ""
+    headers = {
+        name: request.headers[name]
+        for name in ("x-forwarded-for", "x-real-ip")
+        if name in request.headers
+    }
+    return peer, headers
 
 
 def _grants(state: Any) -> dict[str, Grant]:
@@ -210,6 +254,30 @@ def _grants(state: Any) -> dict[str, Grant]:
     if not hasattr(state, "voice_grants"):
         state.voice_grants = {}
     return state.voice_grants
+
+
+def _expire(grants: dict[str, Grant], grant: Grant) -> None:
+    """Drop the grant when it expires, unless a call has taken it.
+
+    Unused, it would stay for as long as its user starts no other call,
+    with its workspace, its plugin and its login. A call that connected
+    removes it when it ends.
+    """
+    username, unused = grant.username, weakref.ref(grant)
+
+    def drop() -> None:
+        current = grants.get(username)
+        if (
+            current is not None
+            and current is unused()
+            and current.connection is None
+        ):
+            del grants[username]
+
+    asyncio.get_running_loop().call_later(
+        max(0.0, grant.expires - time.monotonic()),
+        drop,
+    )
 
 
 def _attempts(state: Any) -> dict[str, object]:
@@ -305,11 +373,13 @@ async def create(body: StartCall, request: Request) -> dict:
             endpoint,
             # pylint: disable-next=protected-access
             AuthMiddleware._extract_token(request) if username else "",
+            None if username else _exemption(request),
         )
         if attempts.get(username) is not attempt:
             raise HTTPException(409, "A newer call was started")
         previous = _grants(state).get(username)
         _grants(state)[username] = grant
+        _expire(_grants(state), grant)
         if previous and previous.connection:
             previous.connection.cancel()
     finally:

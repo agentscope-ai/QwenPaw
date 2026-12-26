@@ -4,8 +4,11 @@
 
 import asyncio
 import base64
+import gc
 import importlib.util
 import json
+import time
+import weakref
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +19,7 @@ from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from qwenpaw.app import realtime_voice
+from qwenpaw.app import auth, realtime_voice
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.realtime_voice import VoiceCall, history_text
 from qwenpaw.app.routers import realtime_voice as routes
@@ -348,6 +351,18 @@ def test_grants_are_scoped_single_use_and_replaced(monkeypatch, voice_app):
 # Transport
 
 
+def asked(app, peer="", **forwarded):
+    """A request for a call that the middleware let in without a login."""
+    return SimpleNamespace(
+        app=app,
+        state=SimpleNamespace(),
+        client=SimpleNamespace(host=peer) if peer else None,
+        headers={
+            name.replace("_", "-"): value for name, value in forwarded.items()
+        },
+    )
+
+
 class Browser:
     """The browser's end of a stream, without a server."""
 
@@ -397,9 +412,9 @@ def connect(voice_app, monkeypatch, tmp_path):
     worker.health_snapshot = lambda: worker.health
     monkeypatch.setattr(routes, "PluginProcess", lambda: worker)
     monkeypatch.setattr(routes, "_launch", lambda *_: None)
-    request = SimpleNamespace(app=voice_app.app, state=SimpleNamespace())
+    request = asked(voice_app.app)
 
-    async def run():
+    async def run(request=request):
         row = await routes.create(routes.StartCall(**voice_app.body), request)
         browser = Browser(voice_app.app, row["token"])
         task = asyncio.create_task(routes.stream(browser, row["session_id"]))
@@ -468,7 +483,7 @@ async def test_hanging_up_before_ready_never_reaches_the_provider(
     worker = connect.worker
     worker.call.return_value = {"protocol": 3, "finish": True}
     worker.health = {"state": "starting", "component_state": "starting"}
-    request = SimpleNamespace(app=voice_app.app, state=SimpleNamespace())
+    request = asked(voice_app.app)
     row = await routes.create(routes.StartCall(**voice_app.body), request)
     browser = Browser(voice_app.app, row["token"])
     task = asyncio.create_task(routes.stream(browser, row["session_id"]))
@@ -831,7 +846,7 @@ async def test_call_ends_with_its_transport_worker_or_grant(
 @pytest.mark.parametrize("opened", [{}, {"protocol": 2}])
 async def test_an_older_worker_cannot_open_a_call(voice_app, connect, opened):
     connect.worker.call.return_value = opened
-    request = SimpleNamespace(app=voice_app.app, state=SimpleNamespace())
+    request = asked(voice_app.app)
     row = await routes.create(routes.StartCall(**voice_app.body), request)
     browser = Browser(voice_app.app, row["token"])
     stream = routes.stream(browser, row["session_id"])
@@ -892,7 +907,7 @@ async def test_an_overtaken_request_cannot_end_the_newer_call(
         await release.wait()
 
     voice_app.ref.admit = hold
-    request = SimpleNamespace(app=voice_app.app, state=SimpleNamespace())
+    request = asked(voice_app.app)
     body = routes.StartCall(**voice_app.body)
     abandoned = asyncio.create_task(routes.create(body, request))
     await held.wait()
@@ -907,6 +922,134 @@ async def test_an_overtaken_request_cannot_end_the_newer_call(
     assert not task.cancelling() and not voice_app.app.state.voice_attempts
     browser.frames.put_nowait('{"type": "stop"}')
     await asyncio.wait_for(task, 2)
+
+
+# Grants that end without a call ending them
+
+
+@pytest.fixture
+def security(monkeypatch):
+    """Everybody has to log in, except one host behind one proxy."""
+    settings = SimpleNamespace(
+        login=True,
+        allow_no_auth_hosts=["192.0.2.7"],
+        trusted_proxies=["10.0.0.1"],
+    )
+
+    def cached():
+        networks = auth._parse_networks(settings.trusted_proxies)
+        return SimpleNamespace(security=settings), networks
+
+    monkeypatch.setattr(auth, "is_auth_enabled", lambda: settings.login)
+    monkeypatch.setattr(auth, "has_registered_users", lambda: True)
+    monkeypatch.setattr(auth, "_get_config_cached", cached)
+    return settings
+
+
+@pytest.mark.parametrize("change", ["host", "proxy", "login"])
+async def test_a_grant_without_a_login_ends_with_what_allowed_it(
+    voice_app,
+    security,
+    change,
+):
+    state = voice_app.app.state
+    if change == "login":
+        security.login = False  # nobody has to log in yet
+        request = asked(voice_app.app, "203.0.113.9")
+        kept = ("203.0.113.9", {})
+    else:
+        proxied = {"x_forwarded_for": "192.0.2.7"}
+        request = asked(voice_app.app, "10.0.0.1", **proxied)
+        kept = ("10.0.0.1", {"x-forwarded-for": "192.0.2.7"})
+    request.headers.update(authorization="Bearer secret", cookie="secret")
+    await routes.create(routes.StartCall(**voice_app.body), request)
+    grant = state.voice_grants[""]
+    # Of the request, only where it came from is kept.
+    assert (grant.login, grant.exemption) == ("", kept)
+    await grant.check(state)
+    if change == "host":
+        security.allow_no_auth_hosts.remove("192.0.2.7")
+    elif change == "proxy":  # so the proxy itself is the client now
+        security.trusted_proxies.clear()
+    else:
+        security.login = True
+    with pytest.raises(PermissionError):
+        await grant.check(state)
+
+
+@pytest.mark.parametrize("when", ["before the connection", "during the call"])
+async def test_a_withdrawn_exemption_ends_the_call(
+    voice_app,
+    connect,
+    security,
+    when,
+):
+    request = asked(voice_app.app, "192.0.2.7")
+    if when == "during the call":
+        browser, task = await connect(request)
+        security.allow_no_auth_hosts.clear()
+    else:
+        row = await routes.create(routes.StartCall(**voice_app.body), request)
+        security.allow_no_auth_hosts.clear()
+        browser = Browser(voice_app.app, row["token"])
+        task = asyncio.create_task(routes.stream(browser, row["session_id"]))
+    await asyncio.wait_for(task, 3)
+    assert browser.code == 1011
+    assert not voice_app.app.state.voice_grants
+    if when == "before the connection":  # so the provider was never reached
+        connect.worker.call.assert_not_awaited()
+        assert browser.sent.empty()
+
+
+async def test_a_grant_that_no_call_took_is_dropped_when_it_expires(
+    voice_app,
+    monkeypatch,
+):
+    monkeypatch.setattr(routes, "TOKEN_SECONDS", 0.05)
+    grants = routes._grants(voice_app.app.state)
+    body = routes.StartCall(**voice_app.body)
+    await routes.create(body, asked(voice_app.app))
+    unused = weakref.ref(grants[""])
+    await asyncio.sleep(0.2)
+    gc.collect()
+    # Nothing holds it any more, so neither its workspace nor its plugin.
+    assert not grants and unused() is None
+
+
+async def test_an_expired_grant_leaves_the_one_that_replaced_it(
+    voice_app,
+    monkeypatch,
+):
+    grants = routes._grants(voice_app.app.state)
+    body, request = routes.StartCall(**voice_app.body), asked(voice_app.app)
+    monkeypatch.setattr(routes, "TOKEN_SECONDS", 0.05)
+    await routes.create(body, request)
+    monkeypatch.setattr(routes, "TOKEN_SECONDS", 30)
+    await routes.create(body, request)
+    newer = grants[""]
+    await asyncio.sleep(0.2)  # the first one has expired by now
+    assert grants[""] is newer
+
+
+async def test_a_call_goes_on_after_its_grant_expired(
+    voice_app,
+    connect,
+    monkeypatch,
+):
+    monkeypatch.setattr(routes, "TOKEN_SECONDS", 0.3)
+    grants = routes._grants(voice_app.app.state)
+    browser, task = await connect()
+    grant = grants[""]
+    await asyncio.sleep(0.5)
+    assert grant.expires < time.monotonic()
+    assert grants[""] is grant and not task.done()
+    browser.frames.put_nowait(b"ab")
+    browser.frames.put_nowait('{"type": "stop"}')
+    await asyncio.wait_for(task, 2)
+    sent = [c.args for c in connect.worker.call.await_args_list]
+    assert ("voice.audio", {"pcm": "YWI="}) in sent
+    # The call removes it, as it does with one that has not expired.
+    assert browser.code == 1000 and not grants
 
 
 # Local test recording
