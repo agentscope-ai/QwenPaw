@@ -4475,6 +4475,32 @@ describe("ChatPage coverage", () => {
     }
   });
 
+  it("keeps the loaded history range when a message is accepted (#9505)", async () => {
+    const { default: sessionApi } = await import("./sessionApi");
+    const invalidate = vi.mocked(sessionApi.invalidateConvertedCache);
+    global.fetch = vi
+      .fn()
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        body: null,
+      }) as unknown as typeof fetch;
+
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    invalidate.mockClear();
+
+    await capturedOptions.api.fetch({
+      input: [{ role: "user", content: "hello" }],
+      signal: undefined,
+    });
+
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith("test-session", true);
+  });
+
   it("keeps a requested JEV level while decision settings are loading", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],

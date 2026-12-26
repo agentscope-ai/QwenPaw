@@ -4192,8 +4192,12 @@ export default function ChatPage() {
             { preserveTabs: true },
           );
         }
+        // A new turn only makes the converted messages stale. The loaded range
+        // still owns the cursor for everything above the reader, and dropping
+        // it would leave the top of the list with nothing left to load.
         sessionApi.invalidateConvertedCache(
           sessionApi.getRealIdForSession(localIdToResolve) || localIdToResolve,
+          true,
         );
         sessionApi.triggerResolve(localIdToResolve);
       }
