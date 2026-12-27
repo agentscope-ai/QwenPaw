@@ -11,6 +11,8 @@ How it works:
 1. QPM sliding window: tracks request timestamps in a 60-second window.
    Before each call, if the window is full, the caller waits until the
    oldest timestamp slides out — proactively preventing 429s.
+   Providers whose quota is account-wide add a second window, shared by all
+   of their models (see ``ProviderQpmWindow``); a call needs room in both.
 2. asyncio.Semaphore caps the number of concurrent in-flight LLM calls.
 3. Per-model pause timestamp: when a 429 is received, every subsequent
    acquire() on the *same model* waits until the pause expires.
@@ -34,6 +36,39 @@ import random
 import time
 
 logger = logging.getLogger(__name__)
+
+
+_QPM_WINDOW_SECONDS = 60.0
+
+
+class ProviderQpmWindow:
+    """Request window shared by every model drawing on one provider quota.
+
+    Limiters are per model, but providers usually meter requests per account.
+    Calls to different models of the same provider therefore also claim a slot
+    here, so that together they stay within the account's limit.
+    """
+
+    def __init__(self, max_qpm: int) -> None:
+        self.max_qpm = max_qpm
+        self.request_times: collections.deque[float] = collections.deque()
+
+
+def _qpm_wait(
+    request_times: collections.deque[float],
+    max_qpm: int,
+    now: float,
+) -> float:
+    """Prune expired requests and return seconds until a slot is free."""
+    cutoff = now - _QPM_WINDOW_SECONDS
+    while request_times and request_times[0] < cutoff:
+        request_times.popleft()
+    if max_qpm <= 0 or len(request_times) < max_qpm:
+        return 0.0
+    # A lowered limit can leave more entries than slots: wait until enough of
+    # them expire, not just the oldest.  The margin is 50 ms.
+    blocking = request_times[len(request_times) - max_qpm]
+    return max(0.0, blocking - cutoff) + 0.05
 
 
 class LLMRateLimiter:
@@ -88,7 +123,10 @@ class LLMRateLimiter:
         self._total_qpm_waited: int = 0
         self._total_rate_limited: int = 0
 
-    async def acquire(self) -> float:
+    async def acquire(
+        self,
+        provider_window: ProviderQpmWindow | None = None,
+    ) -> float:
         """Acquire an execution permit.
 
         Execution order:
@@ -102,6 +140,10 @@ class LLMRateLimiter:
 
         The hard upper-bound timeout is enforced by asyncio.wait_for() at
         every call site in RetryChatModel.
+
+        Args:
+            provider_window: Quota shared with the provider's other models,
+                if it has one.
 
         Returns:
             The ``time.monotonic()`` value captured immediately before the
@@ -134,8 +176,8 @@ class LLMRateLimiter:
             await asyncio.sleep(wait_time)
 
         # Step 2 — QPM sliding window.
-        if self._max_qpm > 0:
-            await self._acquire_qpm_slot()
+        if self._max_qpm > 0 or provider_window is not None:
+            await self._acquire_qpm_slot(provider_window)
 
         # Step 3 — concurrency semaphore.
         await self._semaphore.acquire()
@@ -143,39 +185,55 @@ class LLMRateLimiter:
         self._total_acquired += 1
         return acquired_at
 
-    async def _acquire_qpm_slot(self) -> None:
-        """Wait until the 60-second sliding window has room, then record the
-        current timestamp to claim the slot.
+    async def _acquire_qpm_slot(
+        self,
+        provider_window: ProviderQpmWindow | None,
+    ) -> None:
+        """Wait until every applicable 60-second window has room, then
+        record the current timestamp to claim a slot in each.
 
         Under the qpm_lock we atomically prune expired entries, check capacity,
-        and append the new timestamp.  If the window is full we compute the
-        minimum wait time, release the lock, sleep, then retry.
+        and append the new timestamp.  If a window is full we compute the
+        minimum wait time, release the lock, sleep, then retry.  Slots are
+        claimed together, so a call held back by the provider window does not
+        use up its model's quota while it waits.
+
+        The lock belongs to this model, but the provider window is shared.
+        That is safe because the check and the claim run without an await
+        between them.
         """
         while True:
             async with self._qpm_lock:
                 now = time.monotonic()
-                cutoff = now - 60.0
-                # Evict timestamps that have slid out of the window.
-                while self._request_times and self._request_times[0] < cutoff:
-                    self._request_times.popleft()
-
-                if len(self._request_times) < self._max_qpm:
-                    # Slot available — record and return.
-                    self._request_times.append(now)
+                wait_time = _qpm_wait(self._request_times, self._max_qpm, now)
+                provider_wait = 0.0
+                if provider_window is not None:
+                    provider_wait = _qpm_wait(
+                        provider_window.request_times,
+                        provider_window.max_qpm,
+                        now,
+                    )
+                if wait_time <= 0 and provider_wait <= 0:
+                    # Slots available — record and return.
+                    if self._max_qpm > 0:
+                        self._request_times.append(now)
+                    if provider_window is not None:
+                        provider_window.request_times.append(now)
                     return
-
-                # Window full — compute how long until the oldest entry
-                # expires.
-                oldest = self._request_times[0]
-                wait_time = oldest + 60.0 - now + 0.05  # 50 ms margin
 
             self._total_qpm_waited += 1
             logger.debug(
-                "LLM QPM limit (%d/min) reached, waiting %.1fs for slot",
-                self._max_qpm,
-                wait_time,
+                "LLM %s QPM limit (%d/min) reached, waiting %.1fs for slot",
+                "provider" if provider_wait > wait_time else "model",
+                (
+                    provider_window.max_qpm
+                    if provider_window is not None
+                    and provider_wait > wait_time
+                    else self._max_qpm
+                ),
+                max(wait_time, provider_wait),
             )
-            await asyncio.sleep(wait_time)
+            await asyncio.sleep(max(wait_time, provider_wait))
 
     def release(self) -> None:
         """Release the semaphore slot.
@@ -269,6 +327,28 @@ class LLMRateLimiter:
 # completely different provider (e.g. OpenRouter, Anthropic).
 _limiters: dict[str, LLMRateLimiter] = {}
 _limiters_lock: asyncio.Lock | None = None
+
+# Provider-wide request windows keyed by quota scope.
+_provider_windows: dict[str, ProviderQpmWindow] = {}
+
+
+def get_provider_qpm_window(
+    scope: str,
+    max_qpm: int,
+) -> ProviderQpmWindow | None:
+    """Return the shared window for *scope*, or None when it has no limit.
+
+    Unlike the per-model limiters, the limit is refreshed on every call, so
+    changing a provider's setting takes effect without a restart and keeps
+    the requests already counted.
+    """
+    if not scope or max_qpm <= 0:
+        return None
+    window = _provider_windows.get(scope)
+    if window is None:
+        window = _provider_windows[scope] = ProviderQpmWindow(max_qpm)
+    window.max_qpm = max_qpm
+    return window
 
 
 def _get_limiters_lock() -> asyncio.Lock:

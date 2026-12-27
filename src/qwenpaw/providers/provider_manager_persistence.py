@@ -130,7 +130,8 @@ class ProviderManagerPersistenceMixin(
             updates = {
                 key: value
                 for key, value in values.items()
-                if value is not None
+                # max_qpm uses None to restore the automatic preset.
+                if value is not None or key == "max_qpm"
             }
             before = ProviderInfo.model_validate(current)
             if self._normalize_provider_id(before.id) != provider_key:
@@ -1457,6 +1458,7 @@ class ProviderManagerPersistenceMixin(
             declared.auth_mode = provider.auth_mode
         if provider.custom_headers:
             declared.custom_headers = provider.custom_headers
+        declared.max_qpm = provider.max_qpm
         if hasattr(declared, "max_inline_media_bytes"):
             declared.max_inline_media_bytes = provider.max_inline_media_bytes
 

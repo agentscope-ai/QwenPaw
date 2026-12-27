@@ -125,7 +125,7 @@ async def test_acquire_timeout_leaves_no_pending_tasks() -> None:
         jitter_range=0.0,
     )
 
-    async def _hang_forever() -> float:
+    async def _hang_forever(*_args: Any) -> float:
         await asyncio.sleep(3600)
         return 0.0
 
@@ -193,7 +193,7 @@ async def test_normal_call_after_timeout_succeeds() -> None:
     )
 
     # First call: acquire times out.
-    async def _hang() -> float:
+    async def _hang(*_args: Any) -> float:
         await asyncio.sleep(3600)
         return 0.0
 

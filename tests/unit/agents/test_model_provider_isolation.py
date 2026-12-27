@@ -40,6 +40,7 @@ def test_personal_model_uses_personal_provider_in_hub(monkeypatch):
     selected = ModelSlotConfig(provider_id=f"kilo", model=f"qwen")
     provider = Mock(id=f"kilo", enabled=True)
     provider.get_model_info.return_value = SimpleNamespace(name=f"Qwen 27B")
+    provider.qpm_quota.return_value = (f"kilo", 0)
     model = SimpleNamespace()
     provider.get_chat_model_instance.return_value = model
     with (

@@ -58,6 +58,7 @@ vi.mock("@agentscope-ai/design", async (importOriginal) => {
     ...original,
     Form: antd.Form,
     Input: antd.Input,
+    InputNumber: antd.InputNumber,
     Select: antd.Select,
     Radio: antd.Radio,
     Modal: Object.assign(modalLike, {
@@ -580,6 +581,44 @@ describe("ProviderConfigModal", () => {
           expect.objectContaining({ custom_headers: { "X-Keep": "v" } }),
         ),
       );
+    });
+
+    it("saves a provider rate limit and clears it back to automatic", async () => {
+      const user = userEvent.setup();
+      renderModal(
+        makeProvider({ max_qpm: 30, support_connection_check: false }),
+      );
+      await openAdvanced(user);
+      const input = screen.getByLabelText("models.maxQpm");
+      expect(input).toHaveValue("30");
+
+      await user.clear(input);
+      await user.type(input, "0");
+      await user.click(screen.getByText("models.save"));
+      await waitFor(() =>
+        expect(apiMocks.configureProvider).toHaveBeenLastCalledWith(
+          "custom-provider",
+          expect.objectContaining({ max_qpm: 0 }),
+        ),
+      );
+
+      await user.clear(input);
+      await user.click(screen.getByText("models.save"));
+      await waitFor(() =>
+        expect(apiMocks.configureProvider).toHaveBeenLastCalledWith(
+          "custom-provider",
+          expect.objectContaining({ max_qpm: null }),
+        ),
+      );
+    });
+
+    it("shows the free-tier preset as the automatic value", async () => {
+      const user = userEvent.setup();
+      renderModal(makeProvider({ free_tier_qpm: 20 }));
+      await openAdvanced(user);
+      expect(
+        screen.getByPlaceholderText("models.maxQpmFreePreset"),
+      ).toBeInTheDocument();
     });
 
     it("switches anthropic auth mode and sends it in the payload", async () => {

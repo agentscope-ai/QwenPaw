@@ -70,6 +70,10 @@ class _FakeProvider(SimpleNamespace):
         """Return the stub's already configured model information."""
         return self.get_model_info(model_id)
 
+    def qpm_quota(self, _model):
+        """Report no provider-wide request limit."""
+        return "", 0
+
 
 def _patched_load_agent_config(_agent_id):  # noqa: ARG001
     """Return fake agent config with an overridable active model."""

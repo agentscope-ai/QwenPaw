@@ -424,6 +424,8 @@ PROVIDER_OPENROUTER = OpenRouterProvider(
     models=[],
     freeze_url=True,
     support_model_discovery=True,
+    # https://openrouter.ai/docs/api/reference/limits
+    free_tier_qpm=20,
     meta={
         "supports_oauth": True,
     },
