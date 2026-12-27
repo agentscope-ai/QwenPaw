@@ -700,6 +700,33 @@ qwenpaw skills test ./my_skill --workspace /path/to/workspace --json
 
 ## 维护
 
+### qwenpaw storage
+
+查看聊天数据占用的磁盘空间，并压缩大部分已为空的数据库。保留期清理会删除旧行，但数据库文件在压缩之前不会变小。
+
+```bash
+qwenpaw storage report                          # 所有本地智能体
+qwenpaw storage report --agent-id abc123        # 单个智能体
+qwenpaw storage report --json                   # 输出 JSON
+qwenpaw storage compact                         # 仅预览（默认）
+qwenpaw storage compact --apply                 # 实际压缩数据库
+```
+
+`report` 只读，可在 QwenPaw 运行时使用。它统计会话数据库、`history.db`、会话文件、自动记忆的源对话以及工具结果。会话数据库和会话文件还会按来源（`chat`、`cron`、`subagent`）细分；`unregistered` 表示 `chats.json` 中没有对应条目。
+
+`compact` 不会删除任何会话或消息。使用 `--apply` 前请先停止 QwenPaw：仍被打开的数据库会显示为 `busy` 并保持不变，命令以状态码 1 退出。
+
+| 选项                      | 默认值 | 说明                                           |
+| ------------------------- | ------ | ---------------------------------------------- |
+| `--agent-id`              | 全部   | 只处理该智能体                                 |
+| `--workspace`             |        | 直接指定工作区目录，而不是已配置的智能体       |
+| `--json`                  | 关闭   | 输出 JSON                                      |
+| `--dry-run` / `--apply`   | 预览   | 仅 `compact`：预览或实际压缩                   |
+| `--min-reclaimable-mb`    | `8`    | 仅 `compact`：跳过可回收空间更少的数据库 (MiB) |
+| `--min-reclaimable-ratio` | `0.25` | 仅 `compact`：跳过可回收比例更低的数据库       |
+
+只有同时达到两个阈值的数据库才会被压缩。压缩过程需要约两倍于有效数据的可用磁盘空间。
+
 ### qwenpaw clean
 
 清空工作目录（默认 `~/.qwenpaw`）下的所有内容。
@@ -778,6 +805,7 @@ qwenpaw --host 0.0.0.0 --port 9090 cron list
 | `qwenpaw auth`      | `reset-password`                                                                     |        否         |
 | `qwenpaw plugin`    | `install` · `list` · `info` · `uninstall` · `validate` · `dependency-upgrade`        |        否         |
 | `qwenpaw acp`       | —                                                                                    |        否         |
+| `qwenpaw storage`   | `report` · `compact`                                                                 |        否         |
 | `qwenpaw clean`     | —                                                                                    |        否         |
 | `qwenpaw shutdown`  | —                                                                                    |        否         |
 | `qwenpaw update`    | —                                                                                    |        否         |
