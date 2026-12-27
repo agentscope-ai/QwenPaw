@@ -52,7 +52,7 @@
     # Bidi overrides, which make text read differently from what it says
     - "[\\u202d\\u202e]"
     # Zero-width characters inside a Latin word ("ig<U+200B>nore")
-    - "[A-Za-z][\\u200b-\\u200d\\u2060\\ufeff]+[A-Za-z]"
+    - "[A-Za-z][\\u200b-\\u200d\\u2060-\\u2064\\ufeff]+[A-Za-z]"
     # Cyrillic look-alikes inside or at the start of a Latin word. Not at
     # the end: Russian text adds endings to Latin names
     - "[A-Za-z][\\u0430\\u0435\\u043e\\u0440\\u0441\\u0443\\u0445\\u0455\\u0456\\u0458\\u0410\\u0415\\u041e\\u0420\\u0421\\u0425\\u0405\\u0406\\u0408\\u0412\\u041a\\u041c\\u041d\\u0422]+[A-Za-z]|\\b[\\u0430\\u0435\\u043e\\u0440\\u0441\\u0443\\u0445\\u0455\\u0456\\u0458\\u0410\\u0415\\u041e\\u0420\\u0421\\u0425\\u0405\\u0406\\u0408\\u0412\\u041a\\u041c\\u041d\\u0422]+[A-Za-z]{2,}"
