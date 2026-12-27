@@ -88,7 +88,7 @@ $QWENPAW_SECRET_DIR/                       # Default ~/.qwenpaw.secret
 | `.browser-profile/`        | Browser persistent profile (see [Browser](./browser))                         |
 | `browser/`                 | Browser user data of the legacy implementation                                |
 
-> **Persona files:** Agent behavior and personality are defined by persona files. Running `qwenpaw init` automatically creates template files based on your chosen language (`zh` / `en` / `ru`). For detailed explanation and management, see [Agent Persona](./persona).
+> **Persona files:** Agent behavior and personality are defined by persona files. Running `qwenpaw init` automatically creates template files based on your chosen language (`zh` / `en` / `id` / `ru` / `pt-br`). For detailed explanation and management, see [Agent Persona](./persona).
 
 > **Multi-Agent:** See the [Multi-Agent](./multi-agent) documentation for details.
 
@@ -664,7 +664,7 @@ request succeeded. Changes affect runtime state only after the configuration is 
 
 | Field                 | Type          | Default                                  | Description                                     |
 | --------------------- | ------------- | ---------------------------------------- | ----------------------------------------------- |
-| `language`            | string        | `"zh"`                                   | Agent language (`zh` / `en` / `ru`)             |
+| `language`            | string        | `"zh"`                                   | Agent language (`zh` / `en` / `id` / `ru` / `pt-br`)             |
 | `system_prompt_files` | array[string] | `["AGENTS.md", "SOUL.md", "PROFILE.md"]` | List of persona files loaded into system prompt |
 
 **Persona files** define agent behavior and personality, stored in the workspace directory. You can:

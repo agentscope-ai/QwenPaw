@@ -343,6 +343,19 @@ def build_bootstrap_guidance(
     Returns:
         Formatted bootstrap guidance message
     """
+    if language == "pt-br":
+        return (
+            "# MODO DE CONFIGURAÇÃO INICIAL\n\n"
+            "`BOOTSTRAP.md` existe — configuração inicial.\n\n"
+            "1. Leia BOOTSTRAP.md, cumprimente o usuário e ajude-o na configuração.\n"
+            "2. Siga as instruções de BOOTSTRAP.md para definir "
+            "identidade e preferências.\n"
+            "3. Crie ou atualize os arquivos descritos (PROFILE.md, MEMORY.md etc.).\n"
+            "4. Exclua BOOTSTRAP.md quando terminar.\n\n"
+            "Se o usuário quiser pular esta etapa, responda diretamente "
+            "à pergunta dele.\n\n"
+            "---\n\n"
+        )
     if language == "zh":
         return (
             "# 引导模式\n"

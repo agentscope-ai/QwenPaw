@@ -43,6 +43,38 @@ class TestNormalizeAgentLanguage:
         if "en" in SUPPORTED_AGENT_LANGUAGES:
             assert normalize_agent_language("en") == "en"
 
+    def test_brazilian_portuguese_templates_are_discovered(self, tmp_path):
+        from qwenpaw.constant import SUPPORTED_AGENT_LANGUAGES
+
+        assert "pt-br" in SUPPORTED_AGENT_LANGUAGES
+        assert normalize_agent_language("pt-br") == "pt-br"
+        copy_workspace_md_files("pt-br", tmp_path)
+        expected_files = {
+            "AGENTS.md",
+            "BOOTSTRAP.md",
+            "CONTACTS.md",
+            "HEARTBEAT.md",
+            "MAIL_TRIAGE.md",
+            "MEMORY.md",
+            "PROFILE.md",
+            "SOUL.md",
+        }
+        assert expected_files <= {path.name for path in tmp_path.iterdir()}
+        assert (
+            "Você acabou de despertar"
+            in (tmp_path / "BOOTSTRAP.md").read_text()
+        )
+        assert "Árvore de triagem" in (tmp_path / "MAIL_TRIAGE.md").read_text()
+        assert "Identidade" in (tmp_path / "PROFILE.md").read_text()
+
+    def test_brazilian_portuguese_bootstrap_guidance(self):
+        from qwenpaw.agents.prompt import build_bootstrap_guidance
+
+        guidance = build_bootstrap_guidance("pt-br")
+        assert "CONFIGURAÇÃO INICIAL" in guidance
+        assert "BOOTSTRAP.md" in guidance
+        assert "PROFILE.md" in guidance
+
     def test_unsupported_language_falls_back(self):
         result = normalize_agent_language("xx")
         assert result == "en"

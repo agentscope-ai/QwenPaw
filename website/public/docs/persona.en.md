@@ -117,7 +117,7 @@ You can also directly edit the `system_prompt_files` field in the agent configur
 
 ### Initial Setup
 
-Running `qwenpaw init` automatically creates template files based on your chosen language (`zh` / `en` / `ru`):
+Running `qwenpaw init` automatically creates template files based on your chosen language (`zh` / `en` / `id` / `ru` / `pt-br`):
 
 - AGENTS.md
 - SOUL.md
@@ -132,7 +132,7 @@ You can switch the agent's language in the Console's **Settings → Configuratio
 
 ![language](https://img.alicdn.com/imgextra/i2/O1CN01rcV4TwJyzqK3FPfU_!!6000000007421-2-tps-1600-1000.png)
 
-1. The system will **overwrite** existing persona files (AGENTS.md, SOUL.md, PROFILE.md) with new language templates
+1. The system will **overwrite** existing language template files in the workspace (including AGENTS.md, SOUL.md, PROFILE.md, and other built-in Markdown templates) with templates for the new language
 2. This is the **agent's own language** setting that determines the system prompt language
 3. It's **independent of the Console UI language** (Console language is switched in the top-right corner)
 
