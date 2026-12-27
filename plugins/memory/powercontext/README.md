@@ -53,6 +53,11 @@ To use PowerContext v0.2, explicitly set `auto_memory_search_config.mode` to
 silently falls back to memory search. Legacy mode does not add Artifact or
 Prepare support to a server that lacks those endpoints.
 
+In `memory` mode and in explicit `memory_search` results, the plugin keeps
+each citation intact. It truncates only the memory text and skips hits that
+cannot fit a complete citation and some text. If no hits fit, automatic
+recall adds nothing to the conversation.
+
 `memory_remember` checks for an Atomic Memory mutation result or a legacy
 memory reference. If a successful HTTP response lacks confirmation, the
 plugin reports an unconfirmed write. It does not automatically retry the

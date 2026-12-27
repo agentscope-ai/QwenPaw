@@ -44,6 +44,10 @@ PowerContext Memory 插件将 QwenPaw 连接到单独部署的
 模式使用 `context_assembly` 中的条数设置。Prepare 请求失败时不会静默切换到记忆搜索。
 旧版模式也不会让旧服务获得其本身不支持的 Artifact 或 Prepare 接口。
 
+在 `memory` 模式和显式调用 `memory_search` 时，插件会保留每条记忆的完整引用，只截断正文。
+如果剩余字节不足以放下完整引用和部分正文，插件会跳过该条记忆。所有命中都放不下时，
+自动召回不会向对话注入内容。
+
 `memory_remember` 会检查 Atomic Memory 写入结果或旧版记忆引用。如果 HTTP 请求成功，
 但响应无法确认写入，插件会报告写入未确认。由于服务端可能已经保存了记忆，插件不会自动重发。
 

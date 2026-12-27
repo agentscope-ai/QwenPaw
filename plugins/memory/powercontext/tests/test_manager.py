@@ -694,8 +694,64 @@ async def test_auto_search_bounds_total_multibyte_context(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("atomic", "query_length"),
+    [(True, 440), (False, 400)],
+    ids=["atomic", "legacy"],
+)
+async def test_memory_recall_never_injects_a_partial_citation(
+    tmp_path,
+    atomic,
+    query_length,
+):
+    manager = _manager(tmp_path)
+    manager._config = PowerContextMemoryConfig(
+        scope_id="scope-budget",
+        auto_memory_search_config={
+            "mode": "memory",
+            "max_context_bytes": 1024,
+        },
+    )
+    ref = {
+        "family": "atomic-memory" if atomic else "memory",
+        "artifact_id": "art_" + "a" * 32,
+        "revision": 2,
+    }
+    if atomic:
+        citation = {"artifact": ref, "state_version": 3}
+        detail = "state_version: 3"
+    else:
+        citation = {
+            "memory_ref": ref,
+            "entry_id": "ent_" + "b" * 32,
+            "entry_version_id": "ver_" + "c" * 32,
+        }
+        detail = (
+            f"entry_id: {citation['entry_id']}, "
+            f"entry_version_id: {citation['entry_version_id']}"
+        )
+    hit = {"text": "核桃" * 300, "score": 0.9, "citation": citation}
+    manager._client = SimpleNamespace(search=AsyncMock(return_value=[hit]))
+
+    query = "walnut" + " " * (query_length - 12) + "walnut"
+    assert await manager.auto_memory_search([user(query)]) is None
+    manager._client.search.assert_awaited_once_with(query=query, limit=3)
+
+    result = await manager.auto_memory_search([user("walnut")])
+    hint = result["msg"][-1].content[0].hint
+    assert len(hint.encode("utf-8")) <= 1024
+    assert (
+        f"family: {ref['family']}, artifact_id: {ref['artifact_id']}, "
+        f"revision: 2, {detail}, scope: scope-budget)\n核桃"
+    ) in hint
+    assert result["text"].endswith("… [truncated]")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_length", [400, 500])
 async def test_memory_search_counts_result_separators_in_total_context_budget(
     tmp_path,
+    first_length,
 ):
     manager = _manager(tmp_path, "agent-1")
     manager._config = PowerContextMemoryConfig(
@@ -705,7 +761,7 @@ async def test_memory_search_counts_result_separators_in_total_context_budget(
         search=AsyncMock(
             return_value=[
                 {
-                    "text": "a" * 500,
+                    "text": "a" * first_length,
                     "score": 0.9,
                     "citation": {
                         "memory_ref": {
@@ -738,9 +794,15 @@ async def test_memory_search_counts_result_separators_in_total_context_budget(
     text = result.content[0].text
 
     assert "[1]" in text
-    assert "[2]" in text
+    assert "a" * first_length in text
     assert len(text.encode("utf-8")) <= 1024
-    assert text.endswith("… [truncated]")
+    if first_length == 500:
+        assert "[2]" not in text
+        assert text.endswith("a" * first_length)
+    else:
+        assert "[2]" in text
+        assert "entry_version_id: version-b, scope: agent:agent-1)\nb" in text
+        assert text.endswith("… [truncated]")
 
 
 @pytest.mark.asyncio

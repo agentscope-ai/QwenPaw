@@ -666,7 +666,8 @@ class PowerContextMemoryManager(BaseMemoryManager):
             POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE.encode("utf-8"),
         )
         used_bytes = notice_bytes
-        was_truncated = False
+        separator = "\n\n"
+        separator_bytes = len(separator.encode("utf-8"))
         try:
             for hit in await self._client.search(
                 query=query,
@@ -674,39 +675,23 @@ class PowerContextMemoryManager(BaseMemoryManager):
             ):
                 score = float(hit.get("score", 0.0))
                 text = hit.get("text", "")
-                citation = self._memory_citation(hit)
-                if text and score >= min_score:
-                    separator = "\n\n"
-                    remaining = (
-                        max_context_bytes
-                        - used_bytes
-                        - len(separator.encode("utf-8"))
-                    )
-                    if remaining <= 0:
-                        was_truncated = True
-                        break
-                    rendered = self._format_memory_hit(
-                        index=len(parts) + 1,
-                        score=score,
-                        text=text,
-                        citation=citation,
-                    )
-                    bounded = truncate_utf8_text(
-                        rendered,
-                        max_bytes=remaining,
-                        marker=TRUNCATION_MARKER,
-                    )
-                    if not bounded:
-                        break
-                    parts.append(bounded)
-                    used_bytes += len(separator.encode("utf-8")) + len(
-                        bounded.encode("utf-8"),
-                    )
-                    if len(bounded.encode("utf-8")) < len(
-                        rendered.encode("utf-8"),
-                    ):
-                        was_truncated = True
-                        break
+                if not (text and score >= min_score):
+                    continue
+                remaining = max_context_bytes - used_bytes - separator_bytes
+                if remaining <= 0:
+                    break
+                rendered = self._format_memory_hit(
+                    index=len(parts) + 1,
+                    score=score,
+                    text=text,
+                    citation=self._memory_citation(hit),
+                    max_bytes=remaining,
+                )
+                if rendered is None:
+                    # A later hit may have a shorter reference.
+                    continue
+                parts.append(rendered)
+                used_bytes += separator_bytes + len(rendered.encode("utf-8"))
         except Exception as exc:
             summary = self._safe_exception_summary(exc)
             logger.warning("PowerContext memory search failed: %s", summary)
@@ -714,20 +699,10 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 f"PowerContext memory search failed: {summary}",
             )
         rendered_result = (
-            POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE + "\n\n" + "\n\n".join(parts)
+            separator.join([POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE, *parts])
             if parts
             else NO_RELEVANT_MEMORIES
         )
-        if (
-            was_truncated
-            and parts
-            and not rendered_result.endswith(TRUNCATION_MARKER)
-        ):
-            rendered_result = truncate_utf8_text(
-                rendered_result + ("x" * max_context_bytes),
-                max_bytes=max_context_bytes,
-                marker=TRUNCATION_MARKER,
-            )
         return ToolChunk(
             is_last=True,
             state=ToolResultState.SUCCESS,
@@ -1022,7 +997,9 @@ class PowerContextMemoryManager(BaseMemoryManager):
         score: float,
         text: str,
         citation: dict[str, Any] | None,
-    ) -> str:
+        max_bytes: int,
+    ) -> str | None:
+        """Keep the citation intact and spend the remaining bytes on text."""
         if citation is None:
             citation_text = "citation: unavailable"
         elif "artifact" in citation:
@@ -1044,10 +1021,23 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 f"entry_version_id: {citation['entry_version_id']}, "
                 f"scope: {self._scope_id()}"
             )
-        return (
+        header = (
             f"[{index}] (powercontext, score: {score:.2f}, "
-            f"{citation_text})\n{text}"
+            f"{citation_text})\n"
         )
+        available = max_bytes - len(header.encode("utf-8"))
+        if available <= 0:
+            return None
+        if len(text.encode("utf-8")) <= available:
+            return header + text if text.strip() else None
+
+        available -= len(TRUNCATION_MARKER.encode("utf-8"))
+        if available <= 0:
+            return None
+        prefix = truncate_utf8_text(text, max_bytes=available)
+        if not prefix.strip():
+            return None
+        return header + prefix + TRUNCATION_MARKER
 
     @staticmethod
     def _tool_success(text: str) -> ToolChunk:
