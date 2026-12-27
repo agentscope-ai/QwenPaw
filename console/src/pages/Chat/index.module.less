@@ -932,3 +932,17 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.recoveryHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--app-font-caption);
+}
+
+.recoveryList {
+  max-height: min(120px, 20vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}

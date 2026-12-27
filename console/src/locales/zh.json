@@ -4360,6 +4360,9 @@
     "inputPlaceholder": "\"↑↓\" 浏览消息 · \"/\" 快捷指令",
     "composer": {
       "preparing": "上一条消息正在准备发送，请稍后再发送当前草稿。",
+      "recoveryCount": "{{count}} 条草稿待恢复",
+      "discardAll": "全部清除",
+      "confirmDiscard": "清除这 {{count}} 条草稿及其附件？此操作无法撤销。",
       "unconfirmed": "发送未确认 · {{preview}}",
       "restore": "取回草稿",
       "emptyFirst": "请先发送或清空当前草稿和附件。",

@@ -3836,6 +3836,9 @@
     "inputPlaceholder": "\"↑↓\" for message navigation · \"/\" for quick commands",
     "composer": {
       "preparing": "A mensagem anterior está sendo preparada. Tente enviar este rascunho novamente em instantes.",
+      "recoveryCount": "Rascunhos para recuperar ({{count}})",
+      "discardAll": "Descartar tudo",
+      "confirmDiscard": "Descartar estes {{count}} rascunhos e seus anexos? Esta ação não pode ser desfeita.",
       "unconfirmed": "Envio não confirmado · {{preview}}",
       "restore": "Restaurar rascunho",
       "emptyFirst": "Envie ou limpe o rascunho atual e os anexos primeiro.",

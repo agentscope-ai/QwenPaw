@@ -1377,6 +1377,9 @@
     "inputPlaceholder": "\"↑↓\" điều hướng tin nhắn · \"/\" lệnh nhanh",
     "composer": {
       "preparing": "Tin nhắn trước đang được chuẩn bị. Vui lòng gửi lại bản nháp này sau ít phút.",
+      "recoveryCount": "Bản nháp có thể khôi phục ({{count}})",
+      "discardAll": "Xóa tất cả",
+      "confirmDiscard": "Xóa {{count}} bản nháp này và các tệp đính kèm? Không thể hoàn tác thao tác này.",
       "unconfirmed": "Chưa xác nhận gửi · {{preview}}",
       "restore": "Khôi phục bản nháp",
       "emptyFirst": "Hãy gửi hoặc xóa bản nháp hiện tại và tệp đính kèm trước.",

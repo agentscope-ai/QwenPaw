@@ -327,7 +327,13 @@ describe("useChatInputDraft (#8351)", () => {
 });
 
 describe("pending composer drafts", () => {
+  type Files = Parameters<
+    NonNullable<
+      ReturnType<typeof useChatInputDraft>["draftEditorRef"]["current"]
+    >["setFileList"]
+  >[0];
   function setup() {
+    let files: Files = [];
     const { result } = renderHook(() =>
       useChatInputDraft(true, "agent-a", "A"),
     );
@@ -344,21 +350,23 @@ describe("pending composer drafts", () => {
         value = text;
         revision++;
       },
-      getFileList: () => [],
-      setFileList: () => {},
+      getFileList: () => files,
+      setFileList: (next: Files) => {
+        files = next;
+      },
       revision: () => revision,
       mentionsRevision: () => 0,
       resetPrompt: () => {},
     };
     result.current.draftEditorRef.current = editor;
-    const submit = () =>
+    const submit = (sent: Files = []) =>
       result.current.beginPendingDraft(
         {
           originalContent: value,
           submitScope: result.current.getSubmitScope(),
           mentionsRevision: 0,
         },
-        [],
+        sent,
       )!;
     return {
       result,
@@ -368,6 +376,84 @@ describe("pending composer drafts", () => {
       key: getDraftStorageKey("agent-a", "A"),
     };
   }
+
+  const failedFile = {
+    uid: "error",
+    name: "failed.txt",
+    status: "error" as const,
+  };
+  const sentFile = {
+    uid: "sent",
+    name: "ok.txt",
+    response: { url: "/ok.txt" },
+  };
+  it.each([false, true])(
+    "restores around unchanged upload errors (mixed=%s)",
+    (mixed) => {
+      const { result, edit, editor, submit } = setup();
+      const files = mixed ? [failedFile, sentFile] : [failedFile];
+      editor.setFileList(files);
+      edit("restore me");
+      const pending = submit(mixed ? [sentFile] : []);
+      expect(editor.getContent()).toBe("");
+      expect(editor.getFileList()).toEqual([failedFile]);
+      act(() => pending.rollback());
+      expect(editor.getContent()).toBe("restore me");
+      expect(editor.getFileList()).toEqual(files);
+      expect(result.current.failures).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    { change: "removed", files: [] },
+    { change: "added", files: [failedFile, sentFile] },
+    { change: "replaced", files: [{ ...failedFile, uid: "other" }] },
+    {
+      change: "retried",
+      files: [{ ...failedFile, status: "uploading" as const }],
+    },
+  ])("protects attachments when an upload was $change", ({ files }) => {
+    const { result, edit, editor, submit } = setup();
+    editor.setFileList([failedFile]);
+    edit("first");
+    const pending = submit();
+    editor.setFileList(files);
+    act(() => pending.rollback());
+    expect(editor.getContent()).toBe("");
+    expect(editor.getFileList()).toEqual(files);
+    expect(result.current.failures).toHaveLength(1);
+    if (files.length)
+      expect(result.current.restore(result.current.failures[0])).toBe(false);
+  });
+
+  it("discards only the confirmed failures and preserves newer drafts", () => {
+    const { result, edit, editor, submit, key } = setup();
+    edit("one");
+    for (const next of ["two", "three"]) {
+      const pending = submit();
+      edit(next);
+      act(() => pending.rollback());
+    }
+    const selection = result.current.failures;
+    expect(selection).toHaveLength(2);
+    const later = submit();
+    edit("four");
+    act(() => later.rollback());
+    const pending = submit();
+    edit("keep");
+    act(() => result.current.dismiss(selection));
+    expect(result.current.failures.map((draft) => draft.value)).toEqual([
+      "three",
+    ]);
+    expect(result.current.hasPendingDraft()).toBe(true);
+    expect(editor.getContent()).toBe("keep");
+    expect(localStorage.getItem(key)).toContain("keep");
+    act(() => pending.rollback());
+    expect(result.current.failures.map((draft) => draft.value)).toEqual([
+      "three",
+      "four",
+    ]);
+  });
 
   it("keeps blank attachments across visits and handover but releases rotated drafts", () => {
     const agent = "agent-a";

@@ -5257,7 +5257,10 @@ export default function ChatPage() {
           backendRunning = chat.status === "running";
         } catch {
           if (!MESSAGE_QUEUE_ENABLED) {
-            message.warning(t("chat.steer.statusUnknown"));
+            message.warning({
+              key: "chat.steer.statusUnknown",
+              content: t("chat.steer.statusUnknown"),
+            });
             return false;
           }
         }
@@ -5724,36 +5727,63 @@ export default function ChatPage() {
         beforeUI:
           showSenderBeforeUI || failures.length ? (
             <>
-              {failures.map((draft) => (
-                <Alert
-                  key={draft.id}
-                  type="warning"
-                  showIcon
-                  closable
-                  onClose={() => dismiss(draft)}
-                  message={t("chat.composer.unconfirmed", {
-                    preview: (
-                      draft.value.trim() ||
-                      draft.files[0]?.name ||
-                      ""
-                    ).slice(0, 60),
-                  })}
-                  action={
-                    <Button
-                      size="small"
-                      onClick={() => {
-                        if (hasPendingDraft()) {
-                          message.info(t("chat.composer.preparing"));
-                        } else if (!restore(draft)) {
-                          message.info(t("chat.composer.emptyFirst"));
-                        }
-                      }}
-                    >
-                      {t("chat.composer.restore")}
-                    </Button>
-                  }
-                />
-              ))}
+              {failures.length > 1 && (
+                <div className={styles.recoveryHeader}>
+                  {t("chat.composer.recoveryCount", { count: failures.length })}
+                  <Button
+                    size="small"
+                    type="link"
+                    danger
+                    onClick={() => {
+                      Modal.confirm({
+                        title: t("chat.composer.confirmDiscard", {
+                          count: failures.length,
+                        }),
+                        okText: t("chat.composer.discardAll"),
+                        okButtonProps: { danger: true },
+                        cancelText: t("common.cancel"),
+                        onOk: () => dismiss(failures),
+                      });
+                    }}
+                  >
+                    {t("chat.composer.discardAll")}
+                  </Button>
+                </div>
+              )}
+              {failures.length > 0 && (
+                <div className={styles.recoveryList}>
+                  {failures.map((draft) => (
+                    <Alert
+                      key={draft.id}
+                      type="warning"
+                      showIcon
+                      closable
+                      onClose={() => dismiss(draft)}
+                      message={t("chat.composer.unconfirmed", {
+                        preview: (
+                          draft.value.trim() ||
+                          draft.files[0]?.name ||
+                          ""
+                        ).slice(0, 60),
+                      })}
+                      action={
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            if (hasPendingDraft()) {
+                              message.info(t("chat.composer.preparing"));
+                            } else if (!restore(draft)) {
+                              message.info(t("chat.composer.emptyFirst"));
+                            }
+                          }}
+                        >
+                          {t("chat.composer.restore")}
+                        </Button>
+                      }
+                    />
+                  ))}
+                </div>
+              )}
               {isQueueOnlyTab && (
                 <Alert
                   type="info"

@@ -39,6 +39,7 @@ interface PendingDraft {
   key: string;
   value: string;
   files: Files;
+  retained: { uid: string; index: number }[];
   selectionStart: number;
   selectionEnd: number;
   saved: string | null;
@@ -170,16 +171,19 @@ export function usePendingDrafts(
   );
 
   const dismiss = useCallback(
-    (draft: PendingDraft) => {
-      if (!attempts.current.delete(draft)) return;
-      if (ownsSlot(draft) && draft.saved) {
-        localStorage.removeItem(draft.key);
-        if (currentKey(scope.current) === draft.key)
-          scope.current.lastSaved = null;
-      }
-      setFailed((prior) =>
-        prior.includes(draft) ? prior.filter((item) => item !== draft) : prior,
+    (selection: PendingDraft | PendingDraft[]) => {
+      const removed = new Set(
+        Array.isArray(selection) ? selection : [selection],
       );
+      for (const draft of removed) {
+        if (!attempts.current.delete(draft)) continue;
+        if (ownsSlot(draft) && draft.saved) {
+          localStorage.removeItem(draft.key);
+          if (currentKey(scope.current) === draft.key)
+            scope.current.lastSaved = null;
+        }
+      }
+      setFailed((prior) => prior.filter((item) => !removed.has(item)));
     },
     [scope],
   );
@@ -200,14 +204,30 @@ export function usePendingDrafts(
         !attempts.current.has(draft) ||
         (!automatic && hasPendingDraft()) ||
         (target !== draft.key && !takeFromBlank) ||
-        editor.getContent() ||
-        editor.getFileList().length
+        editor.getContent()
       )
         return false;
       const { value, files, selectionStart, selectionEnd } = draft;
+      // Only unchanged upload errors left by this submission may coexist
+      // with an automatic restore. Manual recovery needs an empty editor.
+      const current = editor.getFileList();
+      const retained = automatic ? draft.retained : [];
+      if (
+        current.length !== retained.length ||
+        current.some(
+          (file, i) => file.status !== "error" || file.uid !== retained[i].uid,
+        )
+      )
+        return false;
       dismiss(draft);
       editor.setContent(value);
-      if (files.length) editor.setFileList(files);
+      if (files.length) {
+        const restored = [...files];
+        retained.forEach(({ index }, i) =>
+          restored.splice(index, 0, current[i]),
+        );
+        editor.setFileList(restored);
+      }
       // An explicit restore must not overwrite a different tab's newer write.
       if (!localStorage.getItem(target)) {
         save(value, selectionStart, selectionEnd);
@@ -245,12 +265,20 @@ export function usePendingDrafts(
       invalidate(key);
       const value = snapshot.originalContent;
       const textarea = getActiveSenderTextarea();
+      const ids = new Set(files.map((file) => file.uid));
+      const retained: PendingDraft["retained"] = [];
+      const remaining = editor.getFileList().filter((file, index) => {
+        if (ids.has(file.uid)) return false;
+        retained.push({ uid: file.uid, index });
+        return true;
+      });
       const draft: PendingDraft = {
         id: ++nextId.current,
         blankAgent,
         key,
         value,
         files,
+        retained,
         selectionStart: textarea?.selectionStart ?? value.length,
         selectionEnd: textarea?.selectionEnd ?? value.length,
         saved: scope.current.lastSaved ?? null,
@@ -260,12 +288,7 @@ export function usePendingDrafts(
       attempts.current.add(draft);
       editor.resetPrompt();
       editor.setContent("");
-      if (files.length) {
-        const ids = new Set(files.map((file) => file.uid));
-        editor.setFileList(
-          editor.getFileList().filter((file) => !ids.has(file.uid)),
-        );
-      }
+      if (files.length) editor.setFileList(remaining);
       const edit = editor.revision();
       const accept = () => {
         if (draft.failed || !attempts.current.delete(draft)) return;
