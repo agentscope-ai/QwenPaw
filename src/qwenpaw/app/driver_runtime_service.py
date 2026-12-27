@@ -45,6 +45,7 @@ class _MCPRetry(NamedTuple):
     card: DriverCard
     revision: int
     task: asyncio.Task
+    manager: DriverManager
 
 
 class LazyDriverService:  # pylint: disable=too-many-public-methods
@@ -76,6 +77,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         self._started = False
         self._start_task = None
         self._mcp_retries = {}
+        self._retired_mcp_retries = {}
         self._mcp_retry_slots = asyncio.Semaphore(2)
         self._published = asyncio.Event()
         self._reload_owner = None
@@ -456,7 +458,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
             self._recover_mcp(manager, card, revision),
             name=f"mcp-startup-retry:{card.name}",
         )
-        self._mcp_retries[card.name] = _MCPRetry(card, revision, task)
+        self._mcp_retries[card.name] = _MCPRetry(card, revision, task, manager)
 
     async def _recover_mcp(self, manager, card, revision):
         task = asyncio.current_task()
@@ -502,16 +504,51 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                 del self._mcp_retries[card.name]
             await self._reclaim()
 
-    async def _cancel_mcp_retries(self, *names):
+    async def _cancel_mcp_retries(self, *names, wait_for_cleanup=False):
         tasks = []
+        retired = []
+        if wait_for_cleanup:
+            retired.extend(
+                waiter
+                for entry, waiter in self._retired_mcp_retries.values()
+                if entry.card.name in names and entry.manager is self._manager
+            )
+
+        async def wait_for_retired(entry):
+            await asyncio.gather(entry.task, return_exceptions=True)
+            await entry.manager.wait_for_retry_cleanup(
+                entry.card.name,
+                entry.revision,
+            )
+
+        def forget_retired(done, retry_task):
+            self._retired_mcp_retries.pop(retry_task, None)
+            if not done.cancelled():
+                done.exception()
+
         for name in names:
             entry = self._mcp_retries.pop(name, None)
             if entry:
                 task = entry.task
                 task.cancel()
-                tasks.append(task)
+                if wait_for_cleanup:
+                    # Config waiters may themselves be cancelled. Keep the
+                    # exact retired source alive until its cleanup settles.
+                    waiter = asyncio.create_task(wait_for_retired(entry))
+                    self._retired_mcp_retries[task] = (entry, waiter)
+                    waiter.add_done_callback(
+                        lambda done, retry_task=task: forget_retired(
+                            done,
+                            retry_task,
+                        ),
+                    )
+                    retired.append(waiter)
+                else:
+                    tasks.append(task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        for waiter in retired:
+            await asyncio.shield(waiter)
 
     async def deactivate_protocol(self, protocol):
         self._inactive.add(protocol)
@@ -730,7 +767,12 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
     ):
         async with self._operation(card.protocol):
             if not startup:
-                await self._cancel_mcp_retries(card.name)
+                # A cancelled retry can have a shielded shutdown still running.
+                # Await that exact retired source before applying a new card.
+                await self._cancel_mcp_retries(
+                    card.name,
+                    wait_for_cleanup=True,
+                )
             if self._configured(card):
                 self._monitoring.add(card.protocol)
                 await self._reconcile_watcher()

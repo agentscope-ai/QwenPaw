@@ -386,22 +386,50 @@ class DriverManager:  # pylint: disable=too-many-public-methods
         on_open_timeout=None,
     ) -> DriverRuntimeInfo | None:
         """Apply an on-disk card change with the lightest safe action."""
-        path = await self._card_store.stored_path(name)
-        if path is None:
-            raise DriverNotFoundError(name)
-        card = await self._card_store.load_path(path)
-        card = self._validate_card_for_registered_protocol(card)
+        waited_cleanup = False
+        while True:
+            path = await self._card_store.stored_path(name)
+            if path is None:
+                raise DriverNotFoundError(name)
+            card = await self._card_store.load_path(path)
+            card = self._validate_card_for_registered_protocol(card)
 
-        async with self._lock:
-            handler = self._handlers.get(name)
-            if handler is not None and not self._requires_reconnect(
-                handler.card,
-                card,
-            ):
-                if handler.card != card:
-                    handler.sync_runtime_metadata(card)
-                self._accepted_sources[name] = deepcopy(card)
-                return self._runtime_info_from_card(card)
+            async with self._lock:
+                handler = self._handlers.get(name)
+                if handler is not None and not self._requires_reconnect(
+                    handler.card,
+                    card,
+                ):
+                    if handler.card != card:
+                        handler.sync_runtime_metadata(card)
+                    self._accepted_sources[name] = deepcopy(card)
+                    return self._runtime_info_from_card(card)
+
+                # Ordinary refresh only: a cancelled replacement can leave
+                # its own shielded cleanup running. Startup retry scheduling
+                # has its existing separate lifetime and timeout policy.
+                closing = ()
+                revision = self._revisions.get(name)
+                if (
+                    on_open_timeout is None
+                    and not waited_cleanup
+                    and revision is not None
+                    and not any(
+                        owned.name == name for owned in self._failed_cleanup
+                    )
+                ):
+                    closing = tuple(
+                        task
+                        for owned, task in self._closing.items()
+                        if owned.name == name
+                        and owned._source_revision == revision
+                    )
+            if not closing:
+                break
+            for task in closing:
+                await asyncio.shield(task)
+            # Re-read the latest card and revision once cleanup has settled.
+            waited_cleanup = True
 
         if on_open_timeout is None:
             return await self.reload_driver(name)
@@ -1065,6 +1093,17 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             logger.warning("Managed Driver cleanup was cancelled")
         elif task.exception() is not None:
             logger.error("Managed Driver cleanup failed: %s", task.exception())
+
+    async def wait_for_retry_cleanup(self, name, revision):
+        """Wait for shutdown already started by the retired retry only."""
+        tasks = tuple(
+            task
+            for handler, task in self._closing.items()
+            if handler.name == name
+            and handler._source_revision == revision
+        )
+        for task in tasks:
+            await asyncio.shield(task)
 
     async def _wait_for_handler_cleanups(self):
         while self._cleanup_tasks:
