@@ -1419,6 +1419,18 @@ class LightContextConfig(BaseModel):
         ),
     )
 
+    token_count_cjk_factor: float = Field(
+        default=1.0,
+        ge=0.5,
+        le=3.0,
+        description=(
+            "Estimated tokens per CJK character in token estimation. "
+            "Real tokenizers spend about one token per ideograph, so the "
+            "default corrects the byte-based divisor that undercounts "
+            "CJK-heavy context (#9295)."
+        ),
+    )
+
     context_compact_config: ContextCompactConfig = Field(
         default_factory=ContextCompactConfig,
     )
