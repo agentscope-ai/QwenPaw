@@ -31,6 +31,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
   const rawUrl = providerIcon(providerId);
   const imageUrl = rawUrl === DEFAULT_FALLBACK_URL ? undefined : rawUrl;
   const [imageFailed, setImageFailed] = useState(false);
+  const imageFit = providerId === "maritaca" ? "contain" : "cover";
 
   const borderRadius = size * 0.25;
 
@@ -62,7 +63,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
           width: size,
           height: size,
           borderRadius,
-          objectFit: "cover",
+          objectFit: imageFit,
           flexShrink: 0,
         }}
         onError={() => setImageFailed(true)}

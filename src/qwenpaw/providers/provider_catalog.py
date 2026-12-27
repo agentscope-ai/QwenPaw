@@ -246,6 +246,16 @@ PROVIDER_OPENAI = OpenAIProvider(
     freeze_url=True,
 )
 
+PROVIDER_MARITACA = OpenAIProvider(
+    id="maritaca",
+    name="Maritaca AI",
+    base_url="https://chat.maritaca.ai/api",
+    models=_models("maritaca"),
+    support_model_discovery=True,
+    freeze_url=True,
+    meta={"api_key_url": "https://plataforma.maritaca.ai/"},
+)
+
 PROVIDER_CHATGPT = ChatGPTProvider(
     id=f"openai-chatgpt",
     name=f"ChatGPT Subscription",
@@ -552,6 +562,7 @@ BUILTIN_PROVIDERS: tuple[Provider, ...] = (
     PROVIDER_OPENCODE,
     PROVIDER_KILO,
     PROVIDER_OPENAI,
+    PROVIDER_MARITACA,
     PROVIDER_OPENAI_RESPONSE,
     PROVIDER_CHATGPT,
     PROVIDER_AZURE_OPENAI,
@@ -624,6 +635,7 @@ __all__ = [
     "PROVIDER_MIMO_TOKENPLAN",
     "PROVIDER_MINIMAX",
     "PROVIDER_MINIMAX_CN",
+    "PROVIDER_MARITACA",
     "PROVIDER_MODELSCOPE",
     "PROVIDER_OLLAMA",
     "PROVIDER_OPENCODE",
