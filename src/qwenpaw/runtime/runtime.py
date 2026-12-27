@@ -26,7 +26,11 @@ from .._session_signals import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
     TURN_COMMIT_KEY,
 )
-from ..constant import EXTERNAL_USER_QUERY_MESSAGE_TAG
+from ..constant import (
+    EXTERNAL_USER_QUERY_MESSAGE_TAG,
+    QWENPAW_MESSAGE_TAG_KEY,
+    RUNTIME_CONTEXT_MESSAGE_TAG,
+)
 from ..exceptions import ConfigurationException
 from ..utils.daily_telemetry import record_agent_activity
 from ..utils.io_utils import run_async_to_completion
@@ -40,6 +44,8 @@ from .phases import Phase
 from .provider_turn import ProviderTurn
 
 logger = logging.getLogger(__name__)
+
+_APPLIED_CONTEXT_MESSAGE_ID_KEY = "_runtime_context_message_id"
 
 
 class Runtime:
@@ -216,6 +222,11 @@ class Runtime:
                             break
                         yield ev
 
+                # AgentScope appends reply_stream inputs to agent context.
+                # Dynamic context is request-local and must be removed before
+                # POST_RESPONSE hooks persist the session.
+                self._remove_applied_context_injection(ctx)
+
             # --- [phase 6] POST_RESPONSE ---
             await hooks.run(Phase.POST_RESPONSE, ctx)
 
@@ -377,6 +388,8 @@ class Runtime:
                     envelope,
                     cancel_reason=cancel_reason,
                 )
+
+            self._remove_applied_context_injection(ctx)
 
             from ..hooks.cron.cron_hook import restore_cron_context
             from ._state_utils import StateProxy
@@ -701,7 +714,7 @@ class Runtime:
         """Merge context_injections into input_msgs as a system hint.
 
         Sorts injections by priority (ascending) and prepends a
-        single system-role message so the agent sees the dynamic
+        single tagged user-role message so the agent sees the dynamic
         context in its current turn.
         """
         injections = ctx.context_injections
@@ -726,13 +739,44 @@ class Runtime:
                         text="\n\n".join(parts),
                     ),
                 ],
+                metadata={
+                    QWENPAW_MESSAGE_TAG_KEY: RUNTIME_CONTEXT_MESSAGE_TAG,
+                },
             )
             ctx.input_msgs.insert(0, hint_msg)
+            ctx.extras[_APPLIED_CONTEXT_MESSAGE_ID_KEY] = hint_msg.id
         except Exception:
             logger.debug(
                 "runtime: failed to inject context: %d items",
                 len(parts),
             )
+
+    @staticmethod
+    def _remove_applied_context_injection(ctx: HookContext) -> bool:
+        """Remove this request's exact dynamic-context message from state."""
+        message_id = ctx.extras.pop(
+            _APPLIED_CONTEXT_MESSAGE_ID_KEY,
+            None,
+        )
+        if not message_id:
+            return False
+
+        agent = getattr(ctx, "agent", None)
+        state = getattr(agent, "state", None) if agent is not None else None
+        context = (
+            getattr(state, "context", None) if state is not None else None
+        )
+        if not isinstance(context, list):
+            return False
+
+        kept = [
+            message
+            for message in context
+            if getattr(message, "id", None) != message_id
+        ]
+        removed = len(kept) != len(context)
+        context[:] = kept
+        return removed
 
 
 __all__ = ["Runtime"]
