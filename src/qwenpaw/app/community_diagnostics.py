@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .community_report import redact_report_text
 from ..installation_origin import InstallationOrigin, validated_origin
+from ..utils.platform import display_os_release
 
 
 class DiagnosticsRequest(BaseModel):
@@ -129,7 +130,7 @@ def environment_evidence(resources: list[dict]) -> str:
             {
                 "qwenpaw_version": __version__,
                 "system": platform.system(),
-                "system_release": platform.release(),
+                "system_release": display_os_release(),
                 "architecture": platform.machine(),
                 "python": platform.python_version(),
                 "resources": resources,

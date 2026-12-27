@@ -8,6 +8,7 @@ import zipfile
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from ...utils.platform import display_os_release
 from .constants import META_FILE
 
 
@@ -39,7 +40,7 @@ def get_system_info() -> dict:
     return {
         "os": platform.system(),
         "os_version": platform.version(),
-        "os_release": platform.release(),
+        "os_release": display_os_release(),
         "machine": platform.machine(),
         "python_version": platform.python_version(),
         "python_implementation": platform.python_implementation(),
