@@ -95,11 +95,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# Two wordings: "At most 1 video(s) may be provided" and
+# "Video count 2 exceeds limit 1 per request" (#8474).
 _VIDEO_COUNT_LIMIT_RE = re.compile(
-    r"\bat most (\d+) video(?:\(s\)|s)?(?!\w)",
+    r"\bat most (\d+) video(?:\(s\)|s)?(?!\w)"
+    r"|\bvideo count \d+ exceeds (?:the )?limit (?:of )?(\d+)",
 )
 _AUDIO_COUNT_LIMIT_RE = re.compile(
-    r"\bat most (\d+) audio(?:\(s\)|s)?(?!\w)",
+    r"\bat most (\d+) audio(?:\(s\)|s)?(?!\w)"
+    r"|\baudio count \d+ exceeds (?:the )?limit (?:of )?(\d+)",
 )
 _MULTIPLE_AUDIO_RE = re.compile(r"\bmultiple audio(?:\(s\)|s)?(?!\w)")
 _IMAGE_COUNT_LIMIT_RE = re.compile(
@@ -111,6 +115,7 @@ _IMAGE_COUNT_LIMIT_RE = re.compile(
 _MODALITY_ONLY_LIMIT_RE = re.compile(
     r"\bat most \d+ (?:audio|video)(?:\(s\)|s)?(?!\w)"
     r"|\bmultiple (?:audio|video)(?:\(s\)|s)?(?!\w)"
+    r"|\b(?:audio|video) count \d+ exceeds\b"
     r"|\b(?:unknown|unexpected)\s+(?:variant|field|part|content(?: type)?)"
     r"\s*[`'\"](?:audio|video)_url",
 )
@@ -820,6 +825,13 @@ class QwenPawAgent(Agent):
             return False
         return get_capability_cache().get(key, "rejects_video", False)
 
+    def _model_max_videos(self) -> int:
+        """Return the learned per-request video limit, or 0 if unknown."""
+        key = self._get_model_key()
+        if key is None:
+            return 0
+        return get_capability_cache().get(key, "max_videos", 0)
+
     def _video_account_scope_fingerprint(
         self,
         model_key: str,
@@ -919,17 +931,23 @@ class QwenPawAgent(Agent):
             return
         setattr(formatter, "_qwenpaw_force_strip_audio", enabled)
 
-    def _set_formatter_video_strip(self, enabled: bool) -> None:
+    def _set_formatter_video_strip(
+        self,
+        enabled: bool,
+        keep_newest: int = 0,
+    ) -> None:
         """Toggle request-time video stripping on the active formatter.
 
         Narrower than ``_qwenpaw_force_strip_media``: images and audio in the
         same request stay untouched, so a session that only tripped over an
-        unsupported ``video_url`` part keeps its other media.
+        unsupported ``video_url`` part keeps its other media. ``keep_newest``
+        leaves that many of the newest videos in the request.
         """
         formatter = self._get_active_formatter()
         if formatter is None:
             return
         setattr(formatter, "_qwenpaw_force_strip_video", enabled)
+        setattr(formatter, "_qwenpaw_keep_newest_videos", keep_newest)
 
     def _set_formatter_thinking_omit_ids(self, block_ids: set[str]) -> bool:
         """Propagate reasoning omissions through model wrappers."""
@@ -1271,17 +1289,24 @@ class QwenPawAgent(Agent):
             and (count > 0)
         )
 
+    def _last_wire_video_count(self) -> int:
+        """Return how many videos the last completed formatting emitted."""
+        formatter = self._get_active_formatter()
+        count = getattr(formatter, "_qwenpaw_last_wire_video_count", 0)
+        if not isinstance(count, int) or isinstance(count, bool):
+            return 0
+        return count
+
     def _last_wire_request_had_video(self) -> bool:
         """Return whether the last completed formatting emitted video."""
-        formatter = self._get_active_formatter()
-        if formatter is None:
-            return False
-        count = getattr(formatter, "_qwenpaw_last_wire_video_count", 0)
-        return (
-            isinstance(count, int)
-            and not isinstance(count, bool)
-            and (count > 0)
-        )
+        return self._last_wire_video_count() > 0
+
+    @staticmethod
+    def _video_count_limit(exc: Exception) -> int | None:
+        """Return the per-request video limit that *exc* names, if any."""
+        text = " ".join(str(exc).lower().split())
+        match = _VIDEO_COUNT_LIMIT_RE.search(text)
+        return int(match.group(1) or match.group(2)) if match else None
 
     @staticmethod
     def _is_audio_count_limit_error(exc: Exception) -> bool:
@@ -1445,8 +1470,7 @@ class QwenPawAgent(Agent):
         video_fallback = QwenPawAgent._is_video_fallback_error(exc)
         if account_rejection or not video_fallback:
             return False
-        limit = _VIDEO_COUNT_LIMIT_RE.search(str(exc).lower())
-        return limit is None or int(limit.group(1)) == 0
+        return not QwenPawAgent._video_count_limit(exc)
 
     def _is_video_only_media_rejection(self, exc: Exception) -> bool:
         """Return whether *exc* refuses video and says nothing about images.
@@ -1996,6 +2020,12 @@ class QwenPawAgent(Agent):
         should_strip_video = not should_strip_media and (
             self._model_rejects_video() or self._model_account_rejects_video()
         )
+        max_videos = (
+            0
+            if should_strip_media or should_strip_video
+            else self._model_max_videos()
+        )
+        should_strip_video = should_strip_video or max_videos > 0
         if should_strip_media:
             if self._uses_request_time_media_normalization():
                 self._set_formatter_media_strip(True)
@@ -2017,7 +2047,7 @@ class QwenPawAgent(Agent):
             should_strip_video
             and self._uses_request_time_media_normalization()
         ):
-            self._set_formatter_video_strip(True)
+            self._set_formatter_video_strip(True, max_videos)
 
         # ── Model call with passive retry on media error ──
         final_msg: Msg | None = None
@@ -2116,17 +2146,31 @@ class QwenPawAgent(Agent):
 
             model_key = self._get_model_key()
             tightened_limits: tuple[int, int] | None = None
+            keep_videos = 0
             learn_global_rejection = (
                 media_capability_retry
                 and self._is_global_media_capability_error(e)
             )
             if video_fallback_retry:
+                sent_videos = self._last_wire_video_count()
+                limit = self._video_count_limit(e) or 0
+                # Keep the newest videos that fit. If the request already
+                # respected the limit, keeping them would only resend it.
+                keep_videos = limit if limit < sent_videos else 0
                 logger.warning(
                     "_reasoning failed because the provider rejected a "
-                    "video input (%s); stripping only video and retrying.",
+                    "video input (%s); keeping the newest %d of %d video(s) "
+                    "and retrying.",
                     e,
+                    keep_videos,
+                    sent_videos,
                 )
-                self._set_formatter_video_strip(True)
+                if keep_videos:
+                    self._note_media_omission(
+                        sent_videos - keep_videos,
+                        "provider video limit",
+                    )
+                self._set_formatter_video_strip(True, keep_videos)
             elif audio_fallback_retry:
                 logger.warning(
                     "_reasoning failed because the provider rejected an "
@@ -2270,6 +2314,14 @@ class QwenPawAgent(Agent):
                         model_key,
                         "rejects_video",
                         True,
+                    )
+                elif model_key and keep_videos:
+                    # Trim later requests up front instead of paying for one
+                    # rejected request per model call.
+                    get_capability_cache().learn(
+                        model_key,
+                        "max_videos",
+                        keep_videos,
                     )
                 if model_key and learn_global_rejection:
                     get_capability_cache().learn(
