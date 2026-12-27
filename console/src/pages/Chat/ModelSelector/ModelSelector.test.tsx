@@ -1134,6 +1134,26 @@ describe("ModelSelector", () => {
     );
   });
 
+  it("keeps the memory picker loaded when its parent rerenders", async () => {
+    const { rerender } = renderWithProviders(<MemoryModelChoice />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "agentConfig.memoryModelLabel" }),
+    );
+    const option = await screen.findByText("GPT-3.5 Turbo");
+
+    const onChange = vi.fn();
+    rerender(<MemoryModelChoice onChange={onChange} />);
+    expect(providerApi.getActiveModels).toHaveBeenCalledOnce();
+    expect(providerApi.listProviders).toHaveBeenCalledOnce();
+    await user.click(option);
+    expect(onChange).toHaveBeenCalledWith({
+      provider_id: "openai",
+      model: "gpt-3.5-turbo",
+    });
+    expect(providerApi.setActiveLlm).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "refreshes the memory label after saving a provider's first model (initial request pending: %s)",
     async (delayInitial) => {

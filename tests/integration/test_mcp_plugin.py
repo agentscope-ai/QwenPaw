@@ -283,6 +283,7 @@ async def test_qwenpaw_mcp_management_and_authentication(tmp_path):
                 "echo",
             ]
             assert (await api("GET", "/echo")).json()["enabled"] is False
+            await api("POST", "/reconnect/echo", 409)
             await api("PUT", "/echo", json={"name": "Renamed"})
             assert (await api("GET", "/echo")).json()["name"] == "Renamed"
             workspace = host._workspaces["test"]
@@ -350,15 +351,16 @@ async def test_qwenpaw_mcp_management_and_authentication(tmp_path):
             assert (await api("PATCH", "/toggle/echo")).json()[
                 "enabled"
             ] is True
-            # Exercise the connection after the host's reload finishes.
-            tasks = [
-                task
-                for task in asyncio.all_tasks()
-                if task.get_name() == "driver-reload:echo"
-            ]
-            await asyncio.gather(*tasks)
+            # An immediate query should join the background connection.
             tools = (await api("GET", "/tools/echo")).json()
             assert any(tool["name"] == "echo" for tool in tools)
+            before = path.read_bytes()
+            await api("POST", "/reconnect/echo", 202)
+            assert (await api("GET", "/tools/echo")).json() == tools
+            assert (await api("GET", "/echo")).json()[
+                "connection_status"
+            ] == "active"
+            assert path.read_bytes() == before
             await echo(host)
             await api("DELETE", "/oauth/echo")
             assert (await api("GET", "/oauth/status/echo")).json()[

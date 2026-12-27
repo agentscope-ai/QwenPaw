@@ -105,19 +105,28 @@ class QQDriver(SharedResponseDriver):
         else:
             route["message_type"] = route["message_type"] or "c2c"
             route["sender_id"] = route["sender_id"] or user
-        _resolve_send_path(
-            route["message_type"],
-            route["sender_id"],
-            route["channel_id"],
-            route["group_openid"],
-            route["guild_id"],
-        )
+        try:
+            _resolve_send_path(
+                route["message_type"],
+                route["sender_id"],
+                route["channel_id"],
+                route["group_openid"],
+                route["guild_id"],
+            )
+        except ValueError as exc:
+            raise QQDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            ) from exc
         if any(
             value == "unknown"
             for key, value in route.items()
             if key in {"sender_id", "group_openid", "channel_id", "guild_id"}
         ):
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise QQDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
         route.update(
             session_id=str(
                 meta.get("session_id")
@@ -144,11 +153,15 @@ class QQDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "qq:reply:" + uuid.uuid4().hex
-        route = self._target(params["to_handle"], params.get("meta") or {})
-        route["response_handle"] = handle
+        handle = f"qq:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        route[f"response_handle"] = handle
         await self._persist_route(handle, route)
-        return {"response_handle": handle}
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         self._require_connected()

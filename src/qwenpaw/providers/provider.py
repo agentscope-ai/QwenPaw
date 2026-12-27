@@ -374,6 +374,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     _resolved_pool: list[ModelInfo] | None = PrivateAttr(default=None)
     _billing_blocks: set[str] = PrivateAttr(default_factory=set)
     _request_session: str = PrivateAttr(default_factory=lambda: uuid4().hex)
+    ephemeral: bool = Field(
+        default=False,
+        exclude=True,
+        description=f"Whether this provider exists only in memory.",
+    )
 
     def configuration_snapshot(self) -> Provider:
         """Copy validated configuration without live clients or locks."""
@@ -381,6 +386,7 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         # Copy another instance of the same provider's runtime identity.
         # pylint: disable-next=protected-access
         snapshot._request_session = self._request_session
+        snapshot.ephemeral = self.ephemeral
         return snapshot
 
     async def close(self) -> None:
@@ -911,6 +917,19 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     def supports_agent_thinking(self, model_id: str) -> bool:
         """Whether this model card declares a usable control surface."""
         return self.thinking_control(model_id).kind in {f"effort", f"budget"}
+
+    def get_disable_thinking_kwargs(self, model_id: str) -> dict:
+        """Return wire params to disable or minimize thinking for a model.
+
+        Models with ``supports_off=False`` (e.g. GLM-5.3) return empty kwargs
+        for ``"off"``; fall back to ``"minimal"`` so auxiliary calls such as
+        Scroll summaries still downgrade reasoning effort.
+        """
+        kwargs = self.get_agent_thinking_kwargs(model_id, f"off")
+        if not kwargs:
+            kwargs = self.get_agent_thinking_kwargs(model_id, f"minimal")
+        kwargs.pop(f"disable_thinking", None)
+        return kwargs
 
     # Keep the supported protocol cases together for review.
     # pylint: disable-next=too-many-branches

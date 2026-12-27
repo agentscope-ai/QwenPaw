@@ -1021,7 +1021,11 @@ class ToolCoordinator:
 
     @staticmethod
     def _cancel_result_state(ctx: ToolCallContext) -> ToolResultState:
-        """Map cancellation ownership to the parent agent's control flow."""
+        """Map cancellation ownership to the parent agent's control flow.
+
+        Tool-level timeout and TaskStop stay ERROR so the model can continue;
+        user stop, task-level timeout and shutdown interrupt the reply loop.
+        """
         if ctx.cancel_reason in (
             CancelReason.TIMEOUT,
             CancelReason.AGENT,
@@ -1062,8 +1066,19 @@ class ToolCoordinator:
         """Restore the Coordinator-owned reason lost by tool wrappers."""
         if result.state != ToolResultState.INTERRUPTED:
             return result
+        incoming_metadata = getattr(result, "metadata", None)
+        if (
+            isinstance(incoming_metadata, dict)
+            and ctx.cancel_reason is not None
+            and incoming_metadata.get("cancel_reason")
+            == ctx.cancel_reason.value
+        ):
+            # Coordinator-owned cancel responses already carry the final
+            # reason and message; normalizing again would append a duplicate.
+            return result
         if ctx.cancel_reason not in (
             CancelReason.TIMEOUT,
+            CancelReason.TASK_TIMEOUT,
             CancelReason.AGENT,
             CancelReason.SHUTDOWN,
         ):

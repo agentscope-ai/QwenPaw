@@ -127,6 +127,7 @@ def _stage(manifest: Path) -> None:
         candidate = any(
             Path(str(entry) + suffix).exists() for suffix in _SIDECARS
         )
+        staging_started = False
         try:
             with entry.open("rb") as handle:
                 header = handle.read(16)
@@ -136,13 +137,15 @@ def _stage(manifest: Path) -> None:
                     or (not header and database_suffix)
                 )
                 if not candidate:
+                    staging_started = True
                     with destination.open("wb") as copy:
                         copy.write(header)
                         shutil.copyfileobj(handle, copy)
         except OSError:
-            if candidate or database_suffix:
+            if candidate or database_suffix or staging_started:
                 raise
-            # Unrelated inaccessible files remain best-effort.
+            # Unrelated inaccessible sources remain best-effort, but once
+            # copying starts any failure must abort the incomplete backup.
             continue
         if candidate:
             databases.append((entry, destination))

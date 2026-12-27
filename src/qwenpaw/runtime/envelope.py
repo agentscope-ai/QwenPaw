@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 # Set on an assistant event when request media was left out. Channels read it
 # from the completed message, so the envelope has to carry it that far.
 QWENPAW_MEDIA_OMITTED_KEY = "qwenpaw_media_omitted"
+REPLY_FINISHED_REASON_METADATA_KEY = f"qwenpaw_reply_finished_reason"
 
 
 def _gen_msg_id() -> str:
@@ -790,6 +791,18 @@ class Envelope:
                     metadata.pop(COMPLETION_METADATA_KEY, None)
                 self._response.metadata = metadata or None
             if evt_type == EventType.REPLY_END.value:
+                finished_reason = getattr(event, f"finished_reason", None)
+                reason_value = getattr(
+                    finished_reason,
+                    f"value",
+                    finished_reason,
+                )
+                if str(reason_value or f"").lower() == f"exceed_max_iters":
+                    metadata = dict(self._response.metadata or {})
+                    metadata[
+                        REPLY_FINISHED_REASON_METADATA_KEY
+                    ] = f"exceed_max_iters"
+                    self._response.metadata = metadata
                 return
             input_tokens = getattr(event, "input_tokens", 0)
             output_tokens = getattr(event, "output_tokens", 0)
@@ -803,6 +816,9 @@ class Envelope:
 
         # === EXCEED_MAX_ITERS ===
         elif evt_type == EventType.EXCEED_MAX_ITERS.value:
+            metadata = dict(self._response.metadata or {})
+            metadata[REPLY_FINISHED_REASON_METADATA_KEY] = f"exceed_max_iters"
+            self._response.metadata = metadata
             agent_name = getattr(event, "name", "agent")
             err_msg_id = _gen_msg_id()
             err_message = Message(

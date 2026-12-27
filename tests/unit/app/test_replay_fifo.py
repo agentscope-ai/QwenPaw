@@ -5,6 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
@@ -14,6 +15,7 @@ from qwenpaw.app.replay_persistence import ReplayEvent, replay_receipt
 from qwenpaw.app.replay_snapshot import ReplayPrefix, materialize_replay
 from qwenpaw.app.replay_store import ReplayStore
 from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
 
 
@@ -284,5 +286,35 @@ async def test_terminal_partial_messages_survive_fifo(tmp_path, status):
         output = json.loads(materialize_replay(events)[0][6:])["output"]
         assert len(output) == 9
         assert all(item["status"] == status for item in output)
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_turn_metadata_still_enables_fifo(tmp_path):
+    """The real first event must materialize despite its turn metadata."""
+    store, recorder, _ = setup(tmp_path)
+    replay = ReplayStore(max_bytes=64 * 1024)
+    envelope = Envelope(session_id=str(uuid4()))
+    envelope.bind_turn(str(uuid4()), str(uuid4()), f"scope:{uuid4()}")
+    try:
+        await recorder.start()
+        async for event in envelope.emit_response_created():
+            sse = f"data: {event.model_dump_json()}\n\n"
+            # Guards the premise: the marker sits past the old window.
+            assert '"response"' not in sse[:256]
+            replay.append(sse)
+        assert replay.is_materialized
+        for index in range(40):
+            item = message(index)
+            item.content = [TextContent(text=f"{index}:" + "x" * 4096)]
+            await record(recorder, replay, item)
+        assert not replay.requires_resync
+        assert replay.has_evicted
+        events = [event async for event in replay.capture()]
+        output = json.loads(materialize_replay(events)[0][6:])["output"]
+        assert [item["id"] for item in output] == [
+            f"message-{index}" for index in range(40)
+        ]
     finally:
         store.close()

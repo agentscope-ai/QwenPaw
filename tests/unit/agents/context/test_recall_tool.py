@@ -11,11 +11,18 @@ no-sandbox registration contract.
 """
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 
 import pytest
-from agentscope.message import ToolResultState
+from agentscope.message import (
+    Msg,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    ToolResultState,
+)
 from agentscope.tool import FunctionTool
 
 from qwenpaw.agents.context.scroll.history import HistoryStore
@@ -26,7 +33,9 @@ from qwenpaw.agents.context.scroll.recall_tool import (
     _render_page,
     make_recall_history,
 )
+from qwenpaw.agents.context.scroll.serialize import msg_to_entries
 from qwenpaw.agents.context.types import LogEntry
+from qwenpaw.utils.tool_call_extra import TOOL_CALL_EXTRAS_METADATA_KEY
 
 
 @pytest.fixture
@@ -578,6 +587,78 @@ async def test_recall_tool_by_call_id(tool):
     chunk = await tool(op="recall_tool", tool_call_id="call_abc")
     assert chunk.state == ToolResultState.SUCCESS
     assert "RESULT-FULL" in _text(chunk)
+
+
+async def test_recall_tool_pages_full_input_of_nonfinal_call(tmp_path):
+    path = tmp_path / "history.db"
+    history = HistoryStore(path)
+    arguments = json.dumps({"content": "文件内容" * 600}, ensure_ascii=False)
+    msg = Msg(
+        name="assistant",
+        role="assistant",
+        content=[
+            ToolCallBlock(
+                id="call_abc",
+                name="write_file",
+                input=arguments,
+            ),
+            ToolResultBlock(
+                id="call_abc",
+                name="write_file",
+                output=[TextBlock(text="RESULT-FULL")],
+            ),
+            ToolCallBlock(id="other", name="shell", input="unrelated"),
+        ],
+    )
+    turn, result = msg_to_entries(msg)
+    seq = history.append(session_id="s1", agent_id="ag1", entry=turn)
+    history.append(session_id="s1", agent_id="ag1", entry=result)
+    recall = make_recall_history(
+        history_db_path=str(path),
+        session_id="s1",
+        agent_id="ag1",
+        page_max_bytes=2048,
+    )
+    cursor = None
+    parts = []
+    while True:
+        chunk = await recall(
+            op="recall_tool",
+            tool_call_id="call_abc",
+            cursor=cursor,
+        )
+        assert chunk.state == ToolResultState.SUCCESS
+        text = _text(chunk)
+        assert len(text.encode()) <= 2048
+        body = text.split("\n\n", 1)[1].rsplit("\n\n[recall page", 1)[0]
+        parts.append(body)
+        assert len(parts) < 20
+        cursor = chunk.metadata[RECALL_PAGE_METADATA_KEY]["next_cursor"]
+        if not cursor:
+            break
+        if len(parts) == 1:
+            # A later call can acquire a provider signature between pages.
+            history.update_entry(
+                seq,
+                content=turn.content,
+                headline=turn.headline,
+                blocks=turn.blocks,
+                name=turn.name,
+                tool_call_id=turn.tool_call_id,
+                tool_input=turn.tool_input,
+                metadata={
+                    TOOL_CALL_EXTRAS_METADATA_KEY: {
+                        "other": {
+                            "extra_content": {"thought_signature": "new"},
+                        },
+                    },
+                },
+            )
+    history.close()
+    recalled = "".join(parts)
+    assert "RESULT-FULL" in recalled
+    assert "unrelated" not in recalled
+    assert f"input={arguments}" in recalled
 
 
 @pytest.mark.parametrize(
