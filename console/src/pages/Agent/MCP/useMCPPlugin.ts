@@ -1,15 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
 import { request } from "../../../api/request";
 import { useAgentStore } from "../../../stores/agentStore";
-import {
-  ensureFrontendPlugin,
-  reloadFrontendPlugin,
-} from "../../../plugins/usePluginLoader";
-import { useAppMessage } from "../../../hooks/useAppMessage";
-import { installPlugin } from "../../../api/modules/plugin";
+import { ensureFrontendPlugin } from "../../../plugins/usePluginLoader";
 import { subscribeToPluginChanges } from "../../../utils/pluginChangeEvents";
-import { runPluginInstall } from "../../Settings/PluginManager/dependencyUpgrade";
 
 export interface MCPPluginState {
   id: "qwenpaw-mcp";
@@ -19,14 +12,6 @@ export interface MCPPluginState {
   status: "not_installed" | "disabled" | "active" | "inactive" | "failed";
   diagnostics: string[];
   legacy_mcp_archived?: boolean;
-  version?: string | null;
-  update?: {
-    installed_version: string;
-    version: string;
-    source: string;
-  } | null;
-  update_diagnostics?: string[];
-  upgrade?: { status: string; diagnostics: string[] };
   workspace?: {
     id: string;
     status: "unused" | "configured" | "needs_review";
@@ -36,8 +21,6 @@ export interface MCPPluginState {
 }
 
 export function useMCPPlugin(mounted: boolean) {
-  const { t } = useTranslation();
-  const { message } = useAppMessage();
   const { selectedAgent } = useAgentStore();
   const [state, setState] = useState<MCPPluginState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -120,25 +103,5 @@ export function useMCPPlugin(mounted: boolean) {
       if (alive.current) refresh();
     });
 
-  const update = () =>
-    mutate(async () => {
-      if (state?.update?.source !== "bundled:qwenpaw-mcp") return;
-      const result = await runPluginInstall(
-        () => installPlugin(state.update!.source, { force: true }),
-        t,
-      );
-      if (result === null || !alive.current) return;
-      refresh();
-      if (result.loaded && result.enabled !== false) {
-        try {
-          await reloadFrontendPlugin("qwenpaw-mcp");
-        } catch {
-          const detail = t("mcp.plugin.frontendRefreshFailed");
-          message.error(detail);
-          throw new Error(detail);
-        }
-      }
-    });
-
-  return { state, busy, error: error || loadError, activate, update, refresh };
+  return { state, busy, error: error || loadError, activate, refresh };
 }

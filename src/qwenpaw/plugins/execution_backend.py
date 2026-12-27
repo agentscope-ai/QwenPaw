@@ -170,7 +170,11 @@ class ExecutionBackend(Protocol):
     ) -> None:
         """Check execution-specific update constraints."""
 
-    def capture_restore_state(self, record: PluginRecord) -> object | None:
+    def capture_restore_state(
+        self,
+        record: PluginRecord,
+        ignored_files=(),
+    ) -> object | None:
         """Capture backend execution state for transaction recovery."""
 
     def restore_state(self, state: object | None) -> None:
@@ -254,10 +258,10 @@ class BackendBinding:
                 in_place=in_place,
             )
 
-    def capture_restore_state(self, record):
+    def capture_restore_state(self, record, ignored_files=()):
         return (
-            self.backend.capture_restore_state(record),
-            self.registration.capture_restore_state(record)
+            self.backend.capture_restore_state(record, ignored_files),
+            self.registration.capture_restore_state(record, ignored_files)
             if self.registration is not None
             else None,
         )

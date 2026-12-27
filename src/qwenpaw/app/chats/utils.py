@@ -38,6 +38,7 @@ from ...constant import (
     SCROLL_MEMORY_MESSAGE_TAG,
     SYNTHETIC_USER_MESSAGE_TAGS,
 )
+from ...utils.media_paths import normalize_windows_verbatim_file_url
 
 # Maximum characters of a single ``tool_result`` output included in served
 # chat history when ``truncate_oversized_outputs=True``. Tool outputs such as
@@ -367,7 +368,7 @@ def _is_local_file_url(url: str) -> bool:
     """True if url is a local file reference (file:// or absolute path)."""
     if not url or not isinstance(url, str):
         return False
-    s = url.strip()
+    s = normalize_windows_verbatim_file_url(url.strip())
     if not s:
         return False
     lower = s.lower()
@@ -389,7 +390,7 @@ def _abspath_from_url(url: str) -> str:
 
     Percent-decodes the path so non-ASCII filenames resolve correctly.
     """
-    s = url.strip()
+    s = normalize_windows_verbatim_file_url(url.strip())
     if s.lower().startswith("file:"):
         parsed = urlparse(s)
         if parsed.netloc and parsed.netloc.lower() != "localhost":

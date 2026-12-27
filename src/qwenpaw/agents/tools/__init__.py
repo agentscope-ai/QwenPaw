@@ -55,6 +55,9 @@ from .agent_management import (  # noqa: E402
     chat_with_agent,
     submit_to_agent,
     check_agent_task,
+    list_agent_tasks,
+    wait_agent_tasks,
+    cancel_agent_task,
     spawn_subagent,
 )  # noqa: E402
 from .delegate_external_agent import delegate_external_agent  # noqa: E402

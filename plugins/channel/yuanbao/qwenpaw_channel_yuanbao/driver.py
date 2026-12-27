@@ -91,8 +91,9 @@ class YuanbaoDriver(SharedResponseDriver):
             if decoded
             else str(params["to_handle"])
         )
-        route = platform.resolve_target(session, meta)
-        handle = "yuanbao:reply:" + uuid.uuid4().hex
+        with self.target_resolution():
+            route = platform.resolve_target(session, meta)
+        handle = f"yuanbao:reply:{uuid.uuid4().hex}"
         await self._persist_route(handle, route)
         return {"response_handle": handle}
 

@@ -145,11 +145,15 @@ class WeComDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "wecom:reply:" + uuid.uuid4().hex
-        route = self._target(params["to_handle"], params.get("meta") or {})
-        route["response_handle"] = handle
+        handle = f"wecom:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        route[f"response_handle"] = handle
         await self._persist_route(handle, route)
-        return {"response_handle": handle}
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         generation = self._connection_generation

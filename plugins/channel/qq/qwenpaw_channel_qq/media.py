@@ -18,6 +18,40 @@ from qwenpaw.app.channels.utils import (
 from .errors import QQDeliveryError
 from .formatting import _media_path, _resolve_send_path
 
+try:
+    from qwenpaw.utils.media_paths import comparison_path, windows_io_path
+except ImportError:
+    # This plugin can be upgraded independently of a 2.3.x host.
+    def comparison_path(path):
+        raw = str(path)
+        if raw[:8].lower() == f"\\\\?\\unc\\":
+            return Path(f"\\\\{raw[8:]}")
+        if raw.startswith(f"\\\\?\\") and raw[5:7] == f":\\":
+            return Path(raw[4:])
+        return Path(raw)
+
+    def windows_io_path(path):
+        if os.name != f"nt" or not Path(path).is_absolute():
+            return path
+        native = os.path.normpath(path)
+        if native.startswith((f"\\\\?\\", f"\\\\.\\")):
+            return native
+        units = len(native.encode(f"utf-16-le", errors=f"surrogatepass")) // 2
+        if units < 248:
+            if hasattr(os.path, f"isreserved"):
+                special = os.path.isreserved(native)
+            else:
+                special = any(
+                    part.endswith((f".", f" ")) or Path(part).is_reserved()
+                    for part in Path(native).parts[1:]
+                )
+            if not special:
+                return native
+        if native.startswith(f"\\\\"):
+            return f"\\\\?\\UNC\\{native[2:]}"
+        return f"\\\\?\\{native}"
+
+
 logger = logging.getLogger(__name__)
 
 _EXT_TYPE_MAP = {
@@ -72,11 +106,12 @@ def _resolve_media_url_and_path(part):
     if kind not in {"image", "video", "audio", "file"} or not raw:
         return None, None
     if raw.startswith("file://"):
-        local = file_url_to_local_path(raw) or raw
+        local = windows_io_path(file_url_to_local_path(raw) or raw)
         return None, local if os.path.isfile(local) else None
     if raw.startswith(("http://", "https://")):
         return raw, None
-    return (None, raw) if os.path.isfile(raw) else (raw, None)
+    local = windows_io_path(raw)
+    return (None, local) if os.path.isfile(local) else (raw, None)
 
 
 def _make_content_part(resolved_type, local_path, file_name):
@@ -101,14 +136,16 @@ class QQMedia:
         )
         self.directory = Path(config.get("media_dir") or default).expanduser()
         self.root = (
-            Path(workspace).expanduser().resolve()
+            Path(windows_io_path(str(workspace))).expanduser().resolve()
             if workspace
             else self.directory.resolve()
         )
 
     def _safe_path(self, value, *, exists=True):
-        path = Path(value).expanduser().resolve()
-        if not path.is_relative_to(self.root):
+        path = Path(windows_io_path(os.fspath(value))).expanduser().resolve()
+        if not comparison_path(path).is_relative_to(
+            comparison_path(self.root),
+        ):
             raise QQDeliveryError("MEDIA_PATH_UNAUTHORIZED")
         if exists and not path.is_file():
             logger.warning(f"QQ local media file unavailable")
@@ -156,7 +193,9 @@ class QQMedia:
         try:
             directory = self._safe_path(self.directory, exists=False)
             directory.mkdir(parents=True, exist_ok=True)
-            target = directory / name
+            # A short directory can still contain a verbatim-only filename.
+            target = comparison_path(directory / name)
+            target = Path(windows_io_path(str(target)))
             # Reject an existing escaped symlink instead of reading or replacing it.
             self._safe_path(target, exists=False)
             response = await self.platform._request("GET", url)

@@ -78,6 +78,35 @@ describe("plugin module", () => {
     ]);
   });
 
+  it.each([
+    ["install", () => installPlugin("/local/path")],
+    ["upload", () => uploadPlugin(new File(["zip"], "p.zip"))],
+  ])(
+    "%s marks the local installed notice as already reloaded",
+    async (_, run) => {
+      global.fetch = vi.fn().mockResolvedValue(
+        mockResponse({
+          ok: true,
+          status: 200,
+          json: { id: "p1", name: "Plugin One" },
+        }),
+      );
+      const changed = vi.fn();
+      const unsubscribe = subscribeToPluginChanges(changed);
+      try {
+        await run();
+      } finally {
+        unsubscribe();
+      }
+
+      expect(changed).toHaveBeenCalledWith({
+        pluginId: "p1",
+        reason: "installed",
+        localReloadHandled: true,
+      });
+    },
+  );
+
   it("fetchPlugins returns parsed list on success", async () => {
     const plugins = [{ id: "p1", name: "Plugin One" }];
     global.fetch = vi

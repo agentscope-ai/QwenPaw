@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { agentsApi } from "../../api/modules/agents";
 import type { MemoryTagFilePage, MemoryTagPage } from "../../api/types/agents";
-import { parseErrorDetail } from "../../utils/error";
+import { isMemoryReindexConflict, parseErrorDetail } from "../../utils/error";
 import type { FileSource, FileTarget, WorkspaceRoot } from "./types";
 import { workspacePath } from "./fileIdentity";
 import type { MemoryFileConfig } from "./useMemoryTagSupport";
@@ -48,12 +48,14 @@ export default function MemoryTagsNavigator({
   );
   const [viewState, setViewState] = useState<MemoryTagsViewState>("loading");
   const [rebuilding, setRebuilding] = useState(false);
-  const [rebuildFailed, setRebuildFailed] = useState(false);
+  const [rebuildFailure, setRebuildFailure] = useState<
+    "conflict" | "failed" | null
+  >(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setViewState("loading");
-    setRebuildFailed(false);
+    setRebuildFailure(null);
     const pending =
       tag === null
         ? agentsApi.getMemoryTags(agentId, page, controller.signal)
@@ -92,15 +94,17 @@ export default function MemoryTagsNavigator({
 
   const rebuildIndex = () => {
     setRebuilding(true);
-    setRebuildFailed(false);
+    setRebuildFailure(null);
     void agentsApi
       .rebuildMemoryIndex(agentId, "tag")
       .then(() => setRefresh((value) => value + 1))
-      .catch(() => {
+      .catch((error) => {
         // Keep the "why this pane is empty" state and surface the failure
         // beside the button. Raw ReMe exceptions are not a useful UI message;
         // the backend log keeps the diagnostic detail.
-        setRebuildFailed(true);
+        setRebuildFailure(
+          isMemoryReindexConflict(error) ? "conflict" : "failed",
+        );
       })
       .finally(() => setRebuilding(false));
   };
@@ -178,8 +182,14 @@ export default function MemoryTagsNavigator({
             >
               {rebuilding ? t("common.loading") : t("files.memoryTagsRebuild")}
             </button>
-            {rebuildFailed && (
-              <p role="alert">{t("files.memoryTagsRebuildFailed")}</p>
+            {rebuildFailure && (
+              <p role="alert">
+                {t(
+                  rebuildFailure === "conflict"
+                    ? "files.memoryTagsRebuildConflict"
+                    : "files.memoryTagsRebuildFailed",
+                )}
+              </p>
             )}
           </div>
         ) : viewState === "failed" ? (

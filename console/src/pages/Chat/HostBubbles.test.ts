@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { AgentScopeRuntimeMessageType } from "@agentscope-ai/chat";
+import { ResponseExpansionId } from "../../components/Chat/expansionState";
 import { HostRequestCard, HostResponseCard } from "./HostBubbles";
 import { isToolLikeResponseMessageType } from "./responseMessageTypes";
 
@@ -32,16 +33,17 @@ describe("host card SDK contract", () => {
     const { result, rerender } = renderHook(() =>
       HostResponseCard(responseProps),
     );
-    const responseElement = result.current;
-    // The response card is wrapped so tool cards learn whether the turn
-    // ended; its content must stay memoized behind that wrapper.
-    const responseContent = responseElement.props.children.props.children[0];
+    const getResponseContent = () => {
+      const scope = result.current.props.children.props.children[0];
+      expect(scope.type).toBe(ResponseExpansionId.Provider);
+      expect(scope.props.value).toBe(responseProps.id);
+      return scope.props.children;
+    };
+    const responseContent = getResponseContent();
 
     expect(requestElement.type).toBe(HostRequestCard(requestProps).type);
     rerender();
-    expect(responseContent.type).toBe(
-      result.current.props.children.props.children[0].type,
-    );
+    expect(responseContent.type).toBe(getResponseContent().type);
     expect(requestElement.type).toHaveProperty(
       "$$typeof",
       Symbol.for("react.memo"),

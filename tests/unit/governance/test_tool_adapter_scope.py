@@ -381,6 +381,8 @@ async def test_strict_metadata_uses_evaluated_level(
     display = service._pending.extra["display"]
     assert display["tool_source"] == source
     assert display["approval_behavior"] == "strict"
-    assert display["is_generalized"] is True
+    assert display[f"is_generalized"] is False
+    assert display[f"exact_target"] == spec.target
+    assert display[f"similar_target"] == spec.target
     expected_level = policy_level if f1_active else "strict"
     assert governor.policy.execution_level == expected_level

@@ -18,6 +18,7 @@ import {
   historyMessageWindow,
   splitHistoryMessagesIntoTurnRows,
 } from "./historyMessageWindowStore";
+import { retainReadingWindow } from "./retainReadingWindow";
 import sessionApi from "./sessionApi";
 
 vi.mock("@agentscope-ai/chat", async (importOriginal) => ({
@@ -27,10 +28,19 @@ vi.mock("@agentscope-ai/chat", async (importOriginal) => ({
       "div",
       { id, "data-role": role },
       cards
-        ?.flatMap((card) => card.data?.output ?? [])
-        .flatMap((output) => output.content ?? [])
-        .map((content) => content.text ?? "")
-        .join(""),
+        ?.flatMap((card) => card.data?.output ?? card.data?.input ?? [])
+        .map((output) =>
+          createElement(
+            "div",
+            { key: output.id, "data-window-row": output.id },
+            output.paragraphs?.map((text: string, i: number) =>
+              createElement("p", { key: i }, text),
+            ) ??
+              output.content
+                ?.map((content: { text?: string }) => content.text ?? "")
+                .join(""),
+          ),
+        ),
     ),
 }));
 
@@ -144,6 +154,109 @@ describe("history message window store", () => {
     expect(onNavigateToUserMessage).not.toHaveBeenCalled();
   });
 
+  it.each(["alias", "reply-only", "failure", "cancel"])(
+    "follows the published range only after a successful return (%s)",
+    (kind) => {
+      const id = "chat-1";
+      const cancel = vi.fn();
+      const navigate = vi.fn(() => historyMessageWindow.setLoading(id, true));
+      historyMessageWindow.begin({
+        sessionId: id,
+        turnRows: [[storedUser("old")]],
+        userMessages: [
+          {
+            messageId: "last",
+            preview: "question",
+            createdAt: "",
+            anchor: "q",
+          },
+        ],
+        canLoadOlder: false,
+        canLoadNewer: true,
+        onLoadOlder: vi.fn(),
+        onFillOlder: vi.fn(),
+        onCancelPending: cancel,
+        onNavigateToUserMessage: navigate,
+      });
+      historyMessageWindow.setLoading(id, false);
+      const view = renderWithNavigation();
+      const scroll = view.container.querySelector<HTMLElement>(
+        "[data-history-message-window]",
+      )!;
+      Object.defineProperties(scroll, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 3000 },
+      });
+      scroll.scrollTop = 600;
+      fireEvent.scroll(scroll);
+      fireEvent.click(view.getByRole("button", { name: "Scroll to bottom" }));
+      expect(navigate).toHaveBeenCalledOnce();
+      if (kind === "cancel") {
+        fireEvent.wheel(scroll, { deltaY: -20 });
+        expect(cancel).toHaveBeenCalledOnce();
+      }
+      act(() => {
+        if (kind !== "failure") {
+          historyMessageWindow.setCanLoadNewer(id, false);
+          historyMessageWindow.setTurnRows(
+            id,
+            [
+              [
+                kind === "reply-only"
+                  ? { role: "assistant", id: "answer", cards: [] }
+                  : { ...storedUser("last"), id: "sdk-user" },
+              ],
+            ],
+            true,
+          );
+        }
+        historyMessageWindow.setLoading(id, false);
+      });
+      if (kind === "cancel" || kind === "failure")
+        expect(scroll.scrollTop).toBe(600);
+      else expect(scroll.scrollTop).toBeGreaterThanOrEqual(2500);
+    },
+  );
+
+  it("recognizes the SDK question's paging ID at the bottom without replacing the window", () => {
+    const navigate = vi.fn();
+    historyMessageWindow.begin({
+      sessionId: "chat-1",
+      turnRows: [[{ ...storedUser("stored"), id: "sdk-u" }]],
+      userMessages: [
+        {
+          messageId: "stored",
+          preview: "question",
+          createdAt: "",
+          anchor: "q",
+        },
+      ],
+      canLoadOlder: false,
+      canLoadNewer: false,
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+      onNavigateToUserMessage: navigate,
+    });
+    historyMessageWindow.setLoading("chat-1", false);
+    const view = renderWithNavigation();
+    const scroll = view.container.querySelector<HTMLElement>(
+      "[data-history-message-window]",
+    )!;
+    Object.defineProperties(scroll, {
+      clientHeight: { value: 500 },
+      scrollHeight: { value: 3000 },
+    });
+    scroll.scrollTop = 600;
+    fireEvent.scroll(scroll);
+    fireEvent.click(view.getByRole("button", { name: "Scroll to bottom" }));
+    expect(scroll.scrollTop).toBe(3000);
+    fireEvent.wheel(scroll, { deltaY: 80 });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(view.container.querySelector("[data-history-message-window]")).toBe(
+      scroll,
+    );
+  });
+
   it.each(["live", "projected", "unprojected"])(
     "requires a stored paging identity for a %s UUID bubble",
     (kind) => {
@@ -225,6 +338,30 @@ describe("history message window store", () => {
       ["assistant-fragment-2"],
       ["user-2", "assistant-2"],
     ]);
+  });
+
+  it("bounds the retained window around the reading turn and leaves a newer cursor", () => {
+    const previous = Array.from({ length: 40 }, (_, i) =>
+      storedUser(String(i)),
+    );
+    const latest = [storedUser("39"), storedUser("40")];
+    const retained = retainReadingWindow(previous, latest, {
+      id: "12",
+      offsetTop: -32,
+    });
+    expect(retained?.turnRows).toHaveLength(20);
+    expect(retained?.turnRows[1]).toEqual([previous[12]]);
+    expect(retained?.canLoadNewer).toBe(true);
+  });
+
+  it("does not resurrect a removed message inside the latest page", () => {
+    const previous = ["first", "deleted", "last"].map(storedUser);
+    expect(
+      retainReadingWindow(previous, [previous[0], previous[2]], {
+        id: "deleted",
+        offsetTop: 0,
+      }),
+    ).toBeUndefined();
   });
 
   it("ignores late updates from a previous session", () => {
@@ -334,6 +471,252 @@ describe("history message window store", () => {
     scrollHeight.mockRestore();
     vi.useRealTimers();
   });
+
+  it.each([
+    ["prepend", ["A", "B"], 927],
+    ["append", ["B", "C"], 0],
+    ["both edges", ["A", "B", "C"], 927],
+    ["earlier output already present", ["A", "X", "B"], 927],
+  ] as const)(
+    "anchors the visible output within a reply on %s",
+    (_, next, shift) => {
+      const page = (ids: readonly string[]) => [
+        [
+          {
+            id: "reply",
+            role: "assistant" as const,
+            history: true,
+            cards: [
+              {
+                code: "AgentScopeRuntimeResponseCard",
+                data: {
+                  output: ids.map((id) => ({
+                    id,
+                    content: [{ type: "text", text: id }],
+                  })),
+                },
+              },
+            ],
+          },
+        ],
+      ];
+      historyMessageWindow.begin({
+        sessionId: "chat-1",
+        turnRows: page(next.some((id) => id === "X") ? ["X", "B"] : ["B"]),
+        canLoadOlder: true,
+        onLoadOlder: vi.fn(),
+        onFillOlder: vi.fn(),
+      });
+      historyMessageWindow.setLoading("chat-1", false);
+      const view = renderWithNavigation();
+      const scroll = view.container.querySelector<HTMLElement>(
+        "[data-history-message-window]",
+      )!;
+      const reply = document.getElementById("reply")!;
+      const b = reply.querySelector<HTMLElement>('[data-window-row="B"]')!;
+      vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(rect(0, 500));
+      vi.spyOn(reply, "getBoundingClientRect").mockImplementation(() =>
+        rect(-scroll.scrollTop, reply.children.length * 927),
+      );
+      vi.spyOn(b, "getBoundingClientRect").mockImplementation(() =>
+        rect(
+          Array.from(reply.children).indexOf(b) * 927 - scroll.scrollTop,
+          927,
+        ),
+      );
+      const start = next.some((id) => id === "X") ? 1027 : 100;
+      scroll.scrollTop = start;
+      fireEvent.wheel(scroll, { deltaY: -10 });
+      const before = b.getBoundingClientRect().top;
+      act(() => historyMessageWindow.setTurnRows("chat-1", page(next), false));
+      expect(b.getBoundingClientRect().top).toBe(before);
+      expect(scroll.scrollTop).toBe(start + shift);
+    },
+  );
+
+  it("keeps the same paragraph when earlier identical text is prepended", () => {
+    const page = (start: number) =>
+      [
+        [
+          {
+            id: "reply",
+            role: "assistant",
+            cards: [
+              {
+                code: "AgentScopeRuntimeResponseCard",
+                data: {
+                  output: [
+                    {
+                      id: "out",
+                      paragraphs: ["again", "again", "again", "again"].slice(
+                        start,
+                      ),
+                      metadata: {
+                        qwenpaw_history_fragment: {
+                          content_start: 0,
+                          content_end: 1,
+                          content_total: 1,
+                          text_start: start * 5,
+                          text_end: 20,
+                          text_total: 20,
+                          text_content_index: 0,
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      ] as never[][];
+    historyMessageWindow.begin({
+      sessionId: "chat-1",
+      turnRows: page(1),
+      canLoadOlder: true,
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+    });
+    historyMessageWindow.setLoading("chat-1", false);
+    const { container } = render(
+      createElement(
+        "div",
+        { className: "qwenpaw-chat-anywhere-message-list" },
+        createElement(HistoryMessageWindowCard),
+      ),
+    );
+    const scroll = container.querySelector<HTMLElement>(
+      "[data-history-message-window]",
+    )!;
+    const reply = document.getElementById("reply")!;
+    const output = reply.firstElementChild!;
+    vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(rect(0, 500));
+    for (const element of [reply, output])
+      vi.spyOn(element, "getBoundingClientRect").mockImplementation(() =>
+        rect(-scroll.scrollTop, output.children.length * 300),
+      );
+    const original = Object.getOwnPropertyDescriptor(
+      document,
+      "caretRangeFromPoint",
+    );
+    const oldRect = Object.getOwnPropertyDescriptor(
+      Range.prototype,
+      "getBoundingClientRect",
+    );
+    try {
+      Object.defineProperty(document, "caretRangeFromPoint", {
+        configurable: true,
+        value: () => {
+          const r = document.createRange();
+          r.setStart(output.children[1].firstChild!, 2);
+          return r;
+        },
+      });
+      Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+        configurable: true,
+        value: function (this: Range) {
+          return rect(
+            Array.from(output.children).indexOf(
+              this.startContainer.parentElement!,
+            ) *
+              300 +
+              100 -
+              scroll.scrollTop,
+          );
+        },
+      });
+      scroll.scrollTop = 300;
+      fireEvent.wheel(scroll, { deltaY: -10 });
+      act(() => historyMessageWindow.setTurnRows("chat-1", page(0), false));
+      expect(scroll.scrollTop).toBe(600);
+    } finally {
+      if (original)
+        Object.defineProperty(document, "caretRangeFromPoint", original);
+      else Reflect.deleteProperty(document, "caretRangeFromPoint");
+      if (oldRect)
+        Object.defineProperty(
+          Range.prototype,
+          "getBoundingClientRect",
+          oldRect,
+        );
+      else Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+    }
+  });
+
+  it.each(["assistant", "user"])(
+    "holds the visible suffix when a prefix grows the same %s bubble",
+    (role) => {
+      const page = (start: number) =>
+        [
+          [
+            {
+              id: "split-reply",
+              role,
+              history: true,
+              cards: [
+                {
+                  code:
+                    role === "user"
+                      ? "AgentScopeRuntimeRequestCard"
+                      : "AgentScopeRuntimeResponseCard",
+                  data: {
+                    [role === "user" ? "input" : "output"]: [
+                      {
+                        id: "output",
+                        metadata: {
+                          qwenpaw_history_fragment: {
+                            content_start: 0,
+                            content_end: 1,
+                            content_total: 1,
+                            text_content_index: 0,
+                            text_start: start,
+                            text_end: 10,
+                            text_total: 10,
+                          },
+                        },
+                        content: [
+                          { type: "text", text: "1234567890".slice(start) },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        ] as never[][];
+      historyMessageWindow.begin({
+        sessionId: "chat-1",
+        turnRows: page(5),
+        canLoadOlder: true,
+        onLoadOlder: vi.fn(),
+        onFillOlder: vi.fn(),
+      });
+      historyMessageWindow.setLoading("chat-1", false);
+      const { container } = render(
+        createElement(
+          "div",
+          { className: "qwenpaw-chat-anywhere-message-list" },
+          createElement(HistoryMessageWindowCard),
+        ),
+      );
+      const scroll = container.querySelector<HTMLElement>(
+        "[data-history-message-window]",
+      )!;
+      const reply = document.getElementById("split-reply")!;
+      vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(rect(0, 500));
+      vi.spyOn(reply, "getBoundingClientRect").mockImplementation(() =>
+        rect(20 - scroll.scrollTop, reply.textContent!.length * 100),
+      );
+      scroll.scrollTop = 100;
+      fireEvent.wheel(scroll, { deltaY: -10 });
+      const before = reply.getBoundingClientRect().bottom;
+      act(() => historyMessageWindow.setTurnRows("chat-1", page(0), false));
+      expect(reply.textContent).toBe("1234567890");
+      expect(scroll.scrollTop).toBe(600);
+      expect(reply.getBoundingClientRect().bottom).toBe(before);
+    },
+  );
 
   it("restores a detached live anchor instead of following the initial bottom", () => {
     vi.useFakeTimers();
@@ -503,6 +886,112 @@ describe("history message window store", () => {
       useBounds.mockRestore();
     },
   );
+
+  it("continues an opaque tool in a tall history window and stops after assembly", () => {
+    vi.useFakeTimers();
+    const fill = vi.fn();
+    const row = (pending: boolean) =>
+      [
+        [
+          storedUser("question"),
+          {
+            id: "reply",
+            role: "assistant",
+            cards: [
+              {
+                data: {
+                  output: [
+                    {
+                      metadata: pending
+                        ? {
+                            qwenpaw_history_fragment: {
+                              content_start: 0,
+                              content_end: 1,
+                              content_total: 1,
+                              serialized_start: 5,
+                              serialized_end: 7,
+                              serialized_total: 7,
+                              serialized_fragment: "1}",
+                            },
+                          }
+                        : {},
+                      content: pending ? [] : [{ text: "FAIL" }],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      ] as never[][];
+    historyMessageWindow.begin({
+      sessionId: "chat-1",
+      turnRows: row(true),
+      canLoadOlder: true,
+      onLoadOlder: vi.fn(),
+      onFillOlder: fill,
+    });
+    historyMessageWindow.setLoading("chat-1", false);
+    const { container } = render(
+      createElement(
+        "div",
+        { className: "qwenpaw-chat-anywhere-message-list" },
+        createElement(HistoryMessageWindowCard),
+      ),
+    );
+    const scroll = container.querySelector<HTMLElement>(
+      "[data-history-message-window]",
+    )!;
+    Object.defineProperties(scroll, {
+      clientHeight: { value: 500 },
+      scrollHeight: { value: 3000 },
+    });
+    act(() => vi.runAllTimers());
+    expect(fill).toHaveBeenCalledExactlyOnceWith(scroll);
+    act(() => historyMessageWindow.setTurnRows("chat-1", row(false), true));
+    act(() => vi.runAllTimers());
+    expect(fill).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("reply")?.textContent).toBe("FAIL");
+    vi.useRealTimers();
+  });
+
+  it("uses the forward cursor to finish a tool without loading older turns", () => {
+    vi.useFakeTimers();
+    const fill = vi.fn();
+    const navigate = vi.fn();
+    historyMessageWindow.begin({
+      sessionId: "chat-1",
+      turnRows: [[storedUser("boundary")]],
+      canLoadOlder: true,
+      canLoadNewer: true,
+      pendingForwardFill: true,
+      onLoadOlder: vi.fn(),
+      onFillOlder: fill,
+      onNavigateToUserMessage: navigate,
+    });
+    historyMessageWindow.setLoading("chat-1", false);
+    const { container } = render(
+      createElement(
+        "div",
+        { className: "qwenpaw-chat-anywhere-message-list" },
+        createElement(HistoryMessageWindowCard),
+      ),
+    );
+    const scroll = container.querySelector<HTMLElement>(
+      "[data-history-message-window]",
+    )!;
+    Object.defineProperties(scroll, {
+      clientHeight: { value: 500 },
+      scrollHeight: { value: 3000 },
+    });
+    act(() => vi.runAllTimers());
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "boundary" }),
+      "append-newer",
+    );
+    expect(fill).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
 
   it("fills another page when the history viewport is not scrollable", () => {
     vi.useFakeTimers();

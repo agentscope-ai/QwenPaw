@@ -20,11 +20,15 @@ import {
 import {
   activeUserAtScrollPosition,
   getNavigationUsers,
-  mergeNavigationUsers,
+  navigationDirectory,
+  type NavigationUser,
 } from "./userMessageNavigation";
 import { useUserMessageIndex } from "./useUserMessageIndex";
 import { revealCachedMessage } from "./MeasuredMessageWindow";
+import { useSteerStore } from "../../stores/steerStore";
 import styles from "./HistoryMessageWindow.module.less";
+
+const emptyIndex: HistoryUserMessage[] = [];
 
 export function ChatUserMessageNavigation({
   sessionId,
@@ -35,11 +39,12 @@ export function ChatUserMessageNavigation({
   onNavigate: (item: HistoryUserMessage) => void;
   onCancel: () => void;
 }) {
+  const receipts = useSteerStore((state) => state.receipts);
   // Assistant deltas must not trigger directory renders or network requests.
   const usersKey = useContextSelector(ChatAnywhereMessagesContext, (value) =>
-    JSON.stringify(getNavigationUsers(value.messages)),
+    JSON.stringify(getNavigationUsers(value.messages, receipts)),
   );
-  const visible = useMemo<HistoryUserMessage[]>(
+  const visible = useMemo<NavigationUser[]>(
     () => JSON.parse(usersKey),
     [usersKey],
   );
@@ -58,33 +63,25 @@ export function ChatUserMessageNavigation({
   const [active, setActive] = useState<string>();
   const [open, setOpen] = useState(false);
   const [openVersion, setOpenVersion] = useState(0);
-  const pending = useRef<HistoryUserMessage>();
-  const locatedMessage = useRef<string>();
+  const pending = useRef<NavigationUser>();
+  const locatedMessage = useRef<HistoryUserMessage>();
   const navigationIntent = useRef(0);
   const currentWindow = window?.sessionId === sessionId ? window : null;
   const persisted =
     directory && directory.sessionId === sessionId
       ? directory.items
-      : currentWindow?.userMessages ?? [];
+      : currentWindow?.userMessages ?? emptyIndex;
   const historyUsers = useMemo(
-    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? []),
-    [currentWindow?.turnRows],
+    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? [], receipts),
+    [currentWindow?.turnRows, receipts],
   );
-  const merged = mergeNavigationUsers(
-    mergeNavigationUsers(persisted, historyUsers),
-    visible,
+  const model = useMemo(
+    () => navigationDirectory(persisted, historyUsers, visible),
+    [persisted, historyUsers, visible],
   );
-  const newest = persisted[persisted.length - 1]?.createdAt;
-  const liveExtra = mergeNavigationUsers(persisted, visible)
-    .slice(persisted.length)
-    .filter(
-      (item) => !newest || !item.createdAt || item.createdAt >= newest,
-    ).length;
-  const items = [...merged].sort((a, b) =>
-    a.createdAt && b.createdAt ? a.createdAt.localeCompare(b.createdAt) : 0,
-  );
+  const { items, matchesMessage } = model;
   const total = directory
-    ? Math.max(directory.total + liveExtra, items.length)
+    ? Math.max(directory.total + model.extraCount, items.length)
     : items.length;
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -130,17 +127,9 @@ export function ChatUserMessageNavigation({
   const locate = (item: HistoryUserMessage) => {
     const scroll = getScroll();
     if (!scroll) return false;
-    const alias = visible.find(
-      (entry) =>
-        entry.messageId === item.clientMessageId ||
-        (entry.clientMessageId &&
-          entry.clientMessageId === item.clientMessageId),
-    );
     const element = Array.from(
       scroll.querySelectorAll<HTMLElement>('[data-role="user"][id]'),
-    ).find(
-      (node) => node.id === item.messageId || node.id === alias?.messageId,
-    );
+    ).find((node) => matchesMessage(item, node.id));
     if (!element) return false;
     const top = scroll.getBoundingClientRect().top;
     const header = host?.querySelector<HTMLElement>(
@@ -151,7 +140,7 @@ export function ChatUserMessageNavigation({
       (header?.getBoundingClientRect().bottom ?? top) - top,
     );
     scroll.scrollTop += element.getBoundingClientRect().top - top - inset - 24;
-    locatedMessage.current = element.id;
+    locatedMessage.current = item;
     scroll.dispatchEvent(new Event("chat-history-navigated"));
     setActive(item.messageId);
     return true;
@@ -162,13 +151,14 @@ export function ChatUserMessageNavigation({
 
   useEffect(() => {
     const scroll = getScroll();
-    if (
-      pending.current &&
-      scroll &&
-      currentWindow &&
-      !currentWindow.loading &&
-      currentWindow.canLoadOlder
-    ) {
+    if (pending.current && scroll && currentWindow && !currentWindow.loading) {
+      // Receipts belong to the tail of the restored turn. An older
+      // fragment cannot recover one missing from the returned window.
+      if (!pending.current.anchor) {
+        if (pending.current.restoreFrom) pending.current = undefined;
+        return;
+      }
+      if (!currentWindow.canLoadOlder) return;
       // Publish each bounded fragment before continuing a directory seek.
       // User interaction clears pending and cancels the in-flight request.
       currentWindow.onFillOlder(scroll);
@@ -177,9 +167,18 @@ export function ChatUserMessageNavigation({
 
   useEffect(() => {
     if (!host) return;
-    const cancel = () => {
+    const cancel = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[aria-label="User message navigation"]')
+      )
+        return;
+
       navigationIntent.current += 1;
       locatedMessage.current = undefined;
+      getScroll()?.dispatchEvent(
+        new Event("chat-history-navigation-cancelled"),
+      );
       if (!pending.current) return;
       pending.current = undefined;
       onCancel();
@@ -201,12 +200,19 @@ export function ChatUserMessageNavigation({
         id: element.id,
         top: element.getBoundingClientRect().top,
       }));
-      const located = users.find((item) => item.id === locatedMessage.current);
+      const located = users.find(
+        (item) =>
+          locatedMessage.current &&
+          matchesMessage(locatedMessage.current, item.id),
+      );
       if (located) {
         // A nested step window may measure its real height after navigation.
         // Keep the requested user visible until explicit user interaction.
         const delta = located.top - top;
-        if (Math.abs(delta) > 1) scroll.scrollTop += delta;
+        if (Math.abs(delta) > 1) {
+          scroll.scrollTop += delta;
+          scroll.dispatchEvent(new Event("chat-history-navigated"));
+        }
         setActive(located.id);
         return;
       }
@@ -256,78 +262,100 @@ export function ChatUserMessageNavigation({
       host.removeEventListener("keydown", cancel);
       host.removeEventListener("touchstart", cancel);
     };
-  }, [host, onCancel, currentWindow, getScroll, usersKey]);
+  }, [host, onCancel, currentWindow, getScroll, usersKey, matchesMessage]);
 
-  const select = (item: HistoryUserMessage) => {
+  const restoreReceipt = async (item: NavigationUser, intent: number) => {
+    const predecessor = item.ownerMessageId;
+    if (!predecessor) return;
+    let page = directory;
+    const visited = new Set<string>();
+    while (
+      intent === navigationIntent.current &&
+      sessionRef.current === sessionId &&
+      pending.current === item
+    ) {
+      const owner = (page?.items ?? persisted).find(
+        (entry) => entry.anchor && matchesMessage(entry, predecessor),
+      );
+      if (owner) {
+        // Keep the receipt pending. The owner only supplies the page cursor.
+        pending.current = { ...item, restoreFrom: owner };
+        onNavigate(owner);
+        return;
+      }
+      if (!page?.before || visited.has(page.before)) break;
+      visited.add(page.before);
+      page = await loadOlder();
+      if (!page) break;
+    }
+    if (pending.current === item && navigationIntent.current === intent) {
+      // A missing index page must not move the reader to another turn.
+      pending.current = undefined;
+    }
+  };
+
+  const select = (item: NavigationUser) => {
     navigationIntent.current += 1;
     onCancel();
+    locatedMessage.current = undefined;
     pending.current = undefined;
     setOpen(false);
     if (locate(item)) return;
     pending.current = item;
-    if (!item.anchor) {
-      currentWindow?.onReturnToLatest?.();
-      return;
-    }
     const scroll = getScroll();
     if (
       scroll &&
-      revealCachedMessage(scroll, item.messageId, () => {
+      revealCachedMessage(scroll, item.responseId ?? item.messageId, () => {
         if (pending.current === item && locate(item))
           pending.current = undefined;
       })
     )
       return;
+    if (!item.anchor) {
+      if (currentWindow?.onReturnToLatest && !item.historyReceipt) {
+        currentWindow.onReturnToLatest();
+      } else if (
+        item.restoreFrom &&
+        (!item.ownerMessageId ||
+          matchesMessage(item.restoreFrom, item.ownerMessageId))
+      ) {
+        onNavigate(item.restoreFrom);
+      } else if (item.ownerMessageId) {
+        void restoreReceipt(item, navigationIntent.current);
+      } else if (currentWindow?.onReturnToLatest) {
+        currentWindow.onReturnToLatest();
+      } else {
+        pending.current = undefined;
+      }
+      return;
+    }
     // A later turn may span many pages. Locate this turn first and let
     // viewport loading fetch its successors incrementally.
     onNavigate(item);
   };
-  const found = items.findIndex(
-    (item) =>
-      Boolean(active) &&
-      (item.messageId === active || item.clientMessageId === active),
-  );
-  const index = active ? found : items.length - 1;
+  const index = model.indexOf(active);
   const navigateAdjacent = async (direction: -1 | 1) => {
     const intent = ++navigationIntent.current;
-    const target = items[index];
-    if (!target) return;
-    let entries = persisted;
-    let position = entries.findIndex(
-      (item) =>
-        item.messageId === target.messageId ||
-        item.clientMessageId === target.messageId,
-    );
     let before = directory?.before;
-    while (before && (position < 0 || (direction === -1 && position === 0))) {
+    let entry = model.adjacent(index, direction, Boolean(before));
+    while (entry === "loadOlder") {
       const older = await loadOlder();
       if (
         !older ||
+        older.before === before ||
         sessionRef.current !== sessionId ||
         intent !== navigationIntent.current
       )
         return;
-      entries = older.items;
-      position = entries.findIndex(
-        (item) =>
-          item.messageId === target.messageId ||
-          item.clientMessageId === target.messageId,
-      );
-      if (older.before === before) return;
       before = older.before;
+      const updated = navigationDirectory(older.items, historyUsers, visible);
+      entry = updated.adjacent(
+        updated.indexOf(active),
+        direction,
+        Boolean(before),
+      );
     }
-    const entry =
-      position >= 0
-        ? entries[position + direction] ?? items[index + direction]
-        : items[index + direction];
-    if (entry) {
-      onCancel();
-      pending.current = entry;
-      setOpen(false);
-      if (locate(entry)) pending.current = undefined;
-      else if (!entry.anchor) currentWindow?.onReturnToLatest?.();
-      else onNavigate(entry);
-    }
+    if (entry) select(entry);
   };
   return (
     <span ref={marker}>

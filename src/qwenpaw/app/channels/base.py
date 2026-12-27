@@ -2865,6 +2865,26 @@ class BaseChannel(ABC):
         """
         return user_id
 
+    def prepare_replay(
+        self,
+        to_handle: str,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> tuple[str, Dict[str, Any]]:
+        """Prepare a replayable target handle and cleaned metadata.
+
+        Refuses to strip delivery state when the prior outcome is unknown
+        so idempotency fences cannot be bypassed.
+        """
+        source_meta = meta or {}
+        if source_meta.get(f"_reply_unknown"):
+            raise ValueError(f"REPLY_RESULT_UNKNOWN")
+        clean_meta = {
+            key: value
+            for key, value in source_meta.items()
+            if not (isinstance(key, str) and key.startswith(f"_"))
+        }
+        return to_handle, clean_meta
+
     async def send_event(
         self,
         *,

@@ -144,11 +144,18 @@ class AzureBotDriver(SharedResponseDriver):
             destination = session if user == "group" else f"{session}:{user}"
         else:
             destination = str(params["to_handle"])
-        route = platform.resolve_target(
-            destination,
-            dict(params.get("meta") or {}),
-        )
-        handle = "azure_bot:reply:" + uuid.uuid4().hex
+        with self.target_resolution():
+            try:
+                route = platform.resolve_target(
+                    destination,
+                    dict(params.get(f"meta") or {}),
+                )
+            except ValueError as exc:
+                raise AzureBotDeliveryError(
+                    f"OUTBOUND_TARGET_UNKNOWN",
+                    side_effect_possible=False,
+                ) from exc
+        handle = f"azure_bot:reply:{uuid.uuid4().hex}"
         await self._persist_route(
             handle,
             {k: v for k, v in route.items() if isinstance(v, str)},

@@ -55,6 +55,12 @@ from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.agents import model_factory
+from qwenpaw.agents.acp.runtime_provider import (
+    QWENPAW_MODEL_INFO_ENV,
+    OpenAIRuntimeProviderConfig,
+)
+from qwenpaw.agents.prompt import _get_active_model_info
+from qwenpaw.providers.multimodal_prober import ProbeResult
 
 
 # ---------------------------------------------------------------------------
@@ -1583,3 +1589,212 @@ class TestViewAudioFormatterIntegration:
         wire_types = [item["type"] for item in content]
         assert "input_audio" not in wire_types
         assert "audio" not in wire_types
+
+
+class TestMultimodalResolutionAndProbeConvergence:
+    """Tests for W2-3 resolved catalog lookup and single-probe convergence."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(f"model_id", [f"glm-5.3", f"glm-5.2"])
+    async def test_runtime_openai_known_text_model_skips_probe(
+        self,
+        isolated_secret_dir,
+        monkeypatch,
+        model_id,
+    ):
+        del isolated_secret_dir
+        cfg = OpenAIRuntimeProviderConfig(
+            base_url=f"https://example.invalid/v1",
+            api_key=f"secret",
+            model=model_id,
+        )
+        provider = cfg.build_provider()
+        manager = ProviderManager.get_instance()
+        manager.register_ephemeral_provider(provider)
+        manager.active_model = cfg.model_slot
+        probe_mock = AsyncMock()
+        monkeypatch.setattr(manager, f"probe_model_multimodal", probe_mock)
+        monkeypatch.setattr(
+            f"qwenpaw.agents.prompt._get_active_model_slot",
+            lambda _cfg=None: cfg.model_slot,
+        )
+
+        try:
+            info, resolved_id = _get_active_model_info()
+            assert resolved_id == model_id
+            assert info is not None
+            assert info.supports_image is False
+            assert info.supports_video is False
+            assert info.supports_audio is False
+
+            probed = await view_media._probe_multimodal_if_needed(f"image")
+            assert probed is None
+            probe_mock.assert_not_awaited()
+        finally:
+            manager.unregister_ephemeral_provider(provider.id)
+
+    @pytest.mark.asyncio
+    async def test_declared_supports_image_false_skips_probe_and_keeps_video(
+        self,
+        isolated_secret_dir,
+        monkeypatch,
+    ):
+        del isolated_secret_dir
+        cfg = OpenAIRuntimeProviderConfig.from_env(
+            {
+                f"OPENAI_BASE_URL": f"https://example.invalid/v1",
+                f"OPENAI_API_KEY": f"secret",
+                f"OPENAI_MODEL": f"custom-unknown-model",
+                QWENPAW_MODEL_INFO_ENV: f'{{"supports_image": false}}',
+            },
+        )
+        provider = cfg.build_provider()
+        manager = ProviderManager.get_instance()
+        manager.register_ephemeral_provider(provider)
+        manager.active_model = cfg.model_slot
+        probe_mock = AsyncMock()
+        monkeypatch.setattr(manager, f"probe_model_multimodal", probe_mock)
+        monkeypatch.setattr(
+            f"qwenpaw.agents.prompt._get_active_model_slot",
+            lambda _cfg=None: cfg.model_slot,
+        )
+
+        try:
+            info, _ = _get_active_model_info()
+            assert info is not None
+            assert info.supports_image is False
+            assert info.supports_video is None
+
+            probed = await view_media._probe_multimodal_if_needed(f"image")
+            assert probed is None
+            probe_mock.assert_not_awaited()
+        finally:
+            manager.unregister_ephemeral_provider(provider.id)
+
+    @pytest.mark.asyncio
+    async def test_unknown_model_probes_once_without_background_probe(
+        self,
+        isolated_secret_dir,
+        monkeypatch,
+    ):
+        del isolated_secret_dir
+        cfg = OpenAIRuntimeProviderConfig(
+            base_url=f"https://example.invalid/v1",
+            api_key=f"secret",
+            model=f"mystery-text-model",
+        )
+        provider = cfg.build_provider()
+        manager = ProviderManager.get_instance()
+        manager.register_ephemeral_provider(provider)
+        manager.active_model = cfg.model_slot
+        monkeypatch.setattr(
+            f"qwenpaw.agents.prompt._get_active_model_slot",
+            lambda _cfg=None: cfg.model_slot,
+        )
+
+        calls = []
+
+        async def fake_probe(candidate, model_id, image_only=False):
+            calls.append((candidate.id, model_id, image_only))
+            return ProbeResult(
+                supports_image=False,
+                supports_video=None,
+                image_message=f"HTTP 400",
+                video_message=f"skipped",
+            )
+
+        monkeypatch.setattr(
+            provider.__class__,
+            f"probe_model_multimodal",
+            fake_probe,
+        )
+
+        try:
+            first = await view_media._probe_multimodal_if_needed(f"image")
+            await asyncio.sleep(0)
+            assert first is False
+            assert len(calls) == 1
+            assert calls[0][2] is True
+
+            updated = manager.get_provider(provider.id)
+            assert updated is not None
+            assert updated.models[0].supports_image is False
+            assert updated.models[0].supports_video is None
+            assert not (manager.custom_path / f"{provider.id}.json").exists()
+
+            second = await view_media._probe_multimodal_if_needed(f"image")
+            assert second is None
+            assert len(calls) == 1
+        finally:
+            manager.unregister_ephemeral_provider(provider.id)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        f"declared_field",
+        [f"supports_audio", f"supports_video"],
+    )
+    async def test_audio_or_video_only_model_probes_image_once_with_hint(
+        self,
+        isolated_secret_dir,
+        monkeypatch,
+        tmp_path,
+        declared_field,
+    ):
+        """Models declaring only audio/video must still probe image once."""
+        del isolated_secret_dir
+        png_path = tmp_path / f"sample.png"
+        Image.new(f"RGB", (16, 16), color=(255, 0, 0)).save(png_path)
+
+        cfg = OpenAIRuntimeProviderConfig.from_env(
+            {
+                f"OPENAI_BASE_URL": f"https://example.invalid/v1",
+                f"OPENAI_API_KEY": f"secret",
+                f"OPENAI_MODEL": f"modality-only-model",
+                QWENPAW_MODEL_INFO_ENV: f'{{"{declared_field}": true}}',
+            },
+        )
+        provider = cfg.build_provider()
+        manager = ProviderManager.get_instance()
+        manager.register_ephemeral_provider(provider)
+        manager.active_model = cfg.model_slot
+        monkeypatch.setattr(
+            f"qwenpaw.agents.prompt._get_active_model_slot",
+            lambda _cfg=None: cfg.model_slot,
+        )
+
+        calls = []
+
+        async def fake_probe(candidate, model_id, image_only=False):
+            calls.append((candidate.id, model_id, image_only))
+            return ProbeResult(
+                supports_image=False,
+                supports_video=None,
+                image_message=f"HTTP 400",
+                video_message=f"skipped",
+            )
+
+        monkeypatch.setattr(
+            provider.__class__,
+            f"probe_model_multimodal",
+            fake_probe,
+        )
+
+        try:
+            first_res = await view_image(str(png_path))
+            await asyncio.sleep(0)
+            assert len(calls) == 1
+            assert calls[0][2] is True
+            first_text = f" ".join(
+                getattr(block, f"text", f"")
+                for block in first_res.content
+                if getattr(block, f"type", None) == f"text"
+            )
+            assert f"cannot view" in first_text.lower() or (
+                f"not support" in first_text.lower()
+            )
+
+            # Second view_image call must reuse cached supports_image=False.
+            await view_image(str(png_path))
+            assert len(calls) == 1
+        finally:
+            manager.unregister_ephemeral_provider(provider.id)

@@ -14,7 +14,9 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 
+from ...plugins.errors import SDKCompatibilityError
 from ...plugins.lifecycle import PluginState
+from ...plugins.sdk_version import validate_sdk
 from ...utils.io_utils import run_sync_io
 
 from .plugins import (
@@ -29,6 +31,40 @@ router = APIRouter(prefix="/frontend_plugin", tags=["frontend-plugin"])
 
 def _is_harness(manifest):
     return "harnesses" in (manifest.sdk or {}).get("capabilities", [])
+
+
+def _sdk_declaration(manifest):
+    """The SDK declaration, downgraded to "not declared" when it is invalid.
+
+    The loader rejects an incompatible declaration before a plugin loads, so
+    the loaded path only ever sees valid ones. The disk fallback has no loader
+    and used to forward whatever the manifest said, which made the console the
+    only judge: a pre-release spelling such as ``1.2.0rc1`` is below 1.2.0
+    under PEP 440 and may not carry ``themeTokens``, yet the console compared
+    the raw string numerically and accepted the extended roles. Asking the
+    same question on both paths keeps one decision in one place; the console
+    now reads only the capability this function returns.
+    """
+    sdk = manifest.sdk or {}
+    try:
+        # Pass the id: ``legacy_storage`` paths must stay inside the plugin's
+        # own namespace, and that check compares the path against this id.
+        # Omitting it made every valid legacy_storage declaration fail, which
+        # silently downgraded a plugin that declares 1.2.0 + themeTokens to
+        # "declares no SDK", so overrideTokens rejected its roles.
+        validate_sdk(sdk, manifest.id)
+    except SDKCompatibilityError:
+        return None, []
+    version = sdk.get("version")
+    capabilities = sdk.get("capabilities") or []
+    return (
+        version if isinstance(version, str) else None,
+        (
+            [item for item in capabilities if isinstance(item, str)]
+            if isinstance(capabilities, list)
+            else []
+        ),
+    )
 
 
 def _executable(loader, record):
@@ -47,13 +83,35 @@ def _executable(loader, record):
 
 def _disk_frontends():
     # A disk copy cannot prove an SDK Harness's live activation.
-    return [
+    rows = [
         row
         for row in _list_plugins_from_disk()
         if row["enabled"]
         and not row.get("sdk_harnesses")
         and row["plugin_type"] != "app"
     ]
+    # This listing is shared with the management endpoint, whose response
+    # shape is already fixed; fill the SDK declaration in here instead.
+    from ...config.utils import get_plugins_dir
+    from ...plugins.architecture import PluginManifest
+
+    plugins_dir = get_plugins_dir()
+    for row in rows:
+        try:
+            manifest = PluginManifest.from_dict(
+                json.loads(
+                    (plugins_dir / row["id"] / "plugin.json").read_text(
+                        encoding="utf-8",
+                    ),
+                ),
+            )
+        except (OSError, ValueError):
+            continue
+        # Same compatibility question as the loaded path.
+        row["sdk_version"], row["sdk_capabilities"] = _sdk_declaration(
+            manifest,
+        )
+    return rows
 
 
 def _has_installed_pawapp(pawapp_id: str) -> bool:
@@ -142,12 +200,14 @@ def _disk_frontend_source(plugin_id):
 async def list_frontend_plugins(
     request: Request,
     pawapp_id: str | None = None,
+    startup: bool = False,
 ):
     """Return every plugin that has a frontend entry point.
 
     Only fields required by the frontend loader are included.  Sensitive
     management data (install paths, etc.) is not exposed here.
     A targeted PawApp lookup may return 503 while discovery is pending.
+    Console startup requests include activation progress alongside the list.
     """
     state = request.app.state
     if (
@@ -161,16 +221,25 @@ async def list_frontend_plugins(
             detail={"code": "PAWAPP_DISCOVERING"},
             headers={"Cache-Control": "no-store"},
         )
+    # Snapshot progress before the disk fallback can yield to startup.
+    pending = getattr(state, "frontend_plugins_pending", False)
     loader = getattr(state, "plugin_loader", None)
-
     if loader is None:
-        return await run_sync_io(_disk_frontends)
+        plugins = await run_sync_io(_disk_frontends)
+    else:
+        plugins = _loaded_frontends(loader)
+    if startup and not pawapp_id:
+        return {"plugins": plugins, "pending": pending}
+    return plugins
 
+
+def _loaded_frontends(loader):
     result = []
     for _plugin_id, record in loader.get_all_loaded_plugins().items():
         if not _executable(loader, record):
             continue
         manifest = record.manifest
+        sdk_version, sdk_capabilities = _sdk_declaration(manifest)
         result.append(
             {
                 "id": manifest.id,
@@ -183,6 +252,8 @@ async def list_frontend_plugins(
                 "plugin_type": manifest.plugin_type,
                 "frontend_entry": manifest.entry.frontend,
                 "status": getattr(record, "status", "active"),
+                "sdk_version": sdk_version,
+                "sdk_capabilities": sdk_capabilities,
                 "harnesses": [
                     item["id"]
                     for item in (manifest.meta or {}).get("harnesses", [])

@@ -587,7 +587,7 @@ def _capture_protocol_input() -> Any:
 
 
 def _redirect_ordinary_output() -> None:
-    """Route inheritable ordinary stdout and native FD 1 to stderr."""
+    """Route inheritable ordinary stdout and native FD 1 to UTF-8 stderr."""
     try:
         os.dup2(2, 1, inheritable=True)
         redirected_stdout = open(  # pylint: disable=consider-using-with
@@ -599,6 +599,18 @@ def _redirect_ordinary_output() -> None:
             closefd=False,
         )
         sys.stdout = redirected_stdout
+        reconfigure = getattr(sys.stderr, f"reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding=f"utf-8", errors=f"backslashreplace")
+        else:
+            sys.stderr = open(  # pylint: disable=consider-using-with
+                2,
+                mode=f"w",
+                encoding=f"utf-8",
+                errors=f"backslashreplace",
+                buffering=1,
+                closefd=False,
+            )
     except (OSError, ValueError) as exc:
         raise _fail(
             "STDOUT_REDIRECT_FAILED",

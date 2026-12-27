@@ -33,12 +33,18 @@ export function SessionListPollingController() {
         const list = (await sessionApi.getSessionList()) as ExtendedSession[];
         if (!cancelled && sessionApi.isActiveOwner(owner)) {
           // SessionApi preserves this reference when metadata is unchanged.
-          if (list !== lastSessions) {
+          if (
+            list !== lastSessions ||
+            useSessionListStore.getState().loadFailed
+          ) {
             lastSessions = list;
             syncSessionsGlobal(list);
           }
         }
       } catch (error) {
+        if (!cancelled && sessionApi.isActiveOwner(owner)) {
+          useSessionListStore.setState({ loadFailed: true });
+        }
         if (showLoading)
           console.error(
             "SessionListPollingController: failed to fetch sessions",
