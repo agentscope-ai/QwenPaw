@@ -308,6 +308,24 @@ moves messages to Trash; verify the target before either action. See
 
 ---
 
+## Credential masking in chat
+
+QwenPaw masks likely credentials in new assistant replies and tool output
+before displaying them or recording them in the chat transcript. Detection
+covers known formats such as `sk-` and `nvapi-`, common credential fields,
+and some long, high-entropy strings. Model provider lists and configuration
+reads show masked API keys, including for plugin providers.
+
+Pattern matching can miss credentials in unfamiliar formats. Keep secrets out
+of prompts, tool output, and shared files. If a credential appears in a chat,
+revoke it with the issuing service, create a replacement, and update the
+provider under **Settings → Models** or the affected channel or integration.
+Test the new credential and remove exposed copies from chat history, logs,
+exports, and screenshots you control. Earlier records and local runtime state
+can still contain plaintext.
+
+---
+
 ## File Guard
 
 The **File Guard** blocks agent tools from accessing sensitive files and directories. It runs automatically on **every tool call**, scanning all file-path-related parameters to enforce a deny list of protected paths.
