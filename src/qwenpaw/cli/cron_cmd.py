@@ -693,7 +693,12 @@ def _resolve_update_spec(
     # --- text / request ---
     if text is not None:
         if payload.get("task_type") == "agent":
-            req = payload.setdefault("request", {})
+            req = payload.get("request")
+            if not isinstance(req, dict):
+                # Text jobs carry ``request: null``; setdefault would
+                # return that None and crash when converting to agent.
+                req = {}
+                payload["request"] = req
             try:
                 req["input"][0]["content"][0]["text"] = text.strip()
             except (KeyError, IndexError, TypeError):

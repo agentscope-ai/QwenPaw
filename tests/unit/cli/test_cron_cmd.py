@@ -270,6 +270,21 @@ def test_update_agent_text_replaces_prompt_keeps_extensions():
     assert result["request"]["request_context"] == {"source_tag": "ops"}
 
 
+def test_update_text_job_to_agent_with_null_request():
+    """Converting a text job (request: null) to agent builds the prompt."""
+    spec = _text_job_spec()
+    spec["request"] = None
+
+    result = _update(spec, task_type="agent", text="Summarize today")
+
+    assert result["task_type"] == "agent"
+    content = result["request"]["input"][0]["content"][0]
+    assert content["text"] == "Summarize today"
+    # Schedule and delivery settings are preserved.
+    assert result["schedule"] == spec["schedule"]
+    assert result["dispatch"] == spec["dispatch"]
+
+
 def test_update_agent_text_with_malformed_input_rebuilds():
     """--text on an agent job with empty/malformed input rebuilds it."""
     spec = _agent_job_spec()
