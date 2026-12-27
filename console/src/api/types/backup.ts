@@ -3,6 +3,8 @@ export interface BackupScope {
   include_global_config: boolean;
   include_secrets: boolean;
   include_skill_pool: boolean;
+  /** Older backup metadata omits this field and includes conversation history. */
+  include_session_history?: boolean;
 }
 
 export type BackupTrustMode = "legacy" | "foreign";

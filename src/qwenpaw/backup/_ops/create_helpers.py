@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -20,7 +22,9 @@ from .._utils.constants import (
     PREFIX_WORKSPACES,
 )
 from .._utils.history_sqlite import (
+    SQLITE_SIDECAR_SUFFIXES,
     archive_history_db_filename,
+    configured_dialog_path,
     configured_history_db_path,
     history_agent_config_bytes,
 )
@@ -182,11 +186,97 @@ def _validate_session_snapshots(
             connection.close()
 
 
+# Checkpoint Git objects can contain complete session database snapshots.
+_SESSION_DIRS = {"sessions", "transcripts", "checkpoints"}
+_OFFLOADED_DIALOG = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
+
+
+def _workspace_files_without_history(
+    workspace: Path,
+    history_db: Path,
+    dialog_dir: Path,
+) -> list[Path]:
+    """Prune session trees before enumerating files or staging snapshots."""
+    excluded = {
+        workspace / "chats.json",
+        workspace / "transcript_catalog.db",
+        workspace / ".scroll-migration.lock",
+        workspace / ".scroll-migration-pending",
+        history_db,
+        history_db.with_name(history_db.name + ".migration.lock"),
+    }
+    excluded.update(
+        path.with_name(path.name + suffix)
+        for path in (workspace / "transcript_catalog.db", history_db)
+        for suffix in SQLITE_SIDECAR_SUFFIXES
+    )
+    entries = []
+    for root, dirs, files in os.walk(workspace):
+        parent = Path(root)
+        if parent == workspace:
+            dirs[:] = [name for name in dirs if name not in _SESSION_DIRS]
+        for name in files:
+            path = parent / name
+            if parent == workspace and (
+                name in _SESSION_DIRS or name.startswith("chats.json.")
+            ):
+                continue
+            if parent == dialog_dir and _OFFLOADED_DIALOG.fullmatch(name):
+                continue
+            if path in excluded or not path.is_file():
+                continue
+            if path.is_symlink() and path.resolve() == history_db:
+                continue
+            entries.append(path)
+    return sorted(entries)
+
+
+def _write_staged_workspace_files(
+    zf: zipfile.ZipFile,
+    workspace: Path,
+    prefix: str,
+    entries: list[Path],
+    staged: tuple[dict[str, str], set[str]],
+    history_filename: str,
+    stop_event,
+) -> tuple[int, int] | None:
+    """Write staged files and return (added, skipped), or None on cancel."""
+    snapshots, sidecars = staged
+    added = 0
+    skipped = 0
+    for entry in entries:
+        if stop_event and stop_event.is_set():
+            return None
+        if str(entry) in sidecars or entry == workspace / "chats.json":
+            continue
+        source = snapshots.get(str(entry))
+        if source is None:
+            skipped += 1
+            logger.warning("Skipping inaccessible backup file: %s", entry)
+            continue
+        rel = entry.relative_to(workspace).as_posix()
+        arcname = f"{prefix}{rel}"
+        if rel == "agent.json":
+            zf.writestr(
+                arcname,
+                history_agent_config_bytes(
+                    Path(source).read_bytes(),
+                    history_filename,
+                ),
+            )
+        else:
+            _zip_add_file(zf, source, arcname)
+        added += 1
+    return added, skipped
+
+
 def add_agent_workspaces(  # pylint: disable=too-many-branches
     zf: zipfile.ZipFile,
     valid_agents: list[tuple[str, Any]],
     progress_callback=None,
     stop_event=None,
+    *,
+    include_session_history: bool = True,
 ) -> bool:
     """Add each agent's workspace directory to the zip.
 
@@ -217,20 +307,33 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
 
         ws = Path(ref.workspace_dir).expanduser().resolve()
         if ws.is_dir():
-            manifest = _session_manifest(ws)
+            manifest = (
+                _session_manifest(ws) if include_session_history else None
+            )
+            omitted_paths = None
+            if include_session_history:
+                entries = [
+                    entry for entry in sorted(ws.rglob("*")) if entry.is_file()
+                ]
+            else:
+                history_db = configured_history_db_path(ws)
+                dialog_dir = configured_dialog_path(ws, ws / "agent.json")
+                omitted_paths = (history_db, dialog_dir)
+                entries = _workspace_files_without_history(
+                    ws,
+                    history_db,
+                    dialog_dir,
+                )
             file_count = 0
-            skipped = 0
+            prefix = f"{PREFIX_WORKSPACES}{aid}/"
             with tempfile.TemporaryDirectory(
                 prefix=f"qwenpaw-history-{aid}-",
             ) as snapshot_dir:
                 staging = Path(snapshot_dir)
-                entries = [
-                    entry for entry in sorted(ws.rglob("*")) if entry.is_file()
-                ]
                 staged = stage_workspace_files(entries, staging, stop_event)
                 if staged is None:
                     return False
-                snapshots, sidecars = staged
+                snapshots, _ = staged
                 config_path = Path(
                     snapshots.get(str(ws / "agent.json"), staging / "absent"),
                 )
@@ -239,7 +342,15 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                     config_path=config_path,
                 )
                 history_filename = archive_history_db_filename(ws, history_db)
-                if history_db.is_relative_to(ws):
+                if omitted_paths is not None:
+                    if omitted_paths != (
+                        history_db,
+                        configured_dialog_path(ws, config_path),
+                    ):
+                        raise RuntimeError(
+                            "conversation storage paths changed; retry backup",
+                        )
+                elif history_db.is_relative_to(ws):
                     history_snapshot = snapshots.get(str(history_db))
                     if history_snapshot is not None:
                         validate_history_database(
@@ -256,50 +367,39 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                     _zip_add_file(
                         zf,
                         external_snapshot,
-                        f"{PREFIX_WORKSPACES}{aid}/{history_filename}",
+                        f"{prefix}{history_filename}",
                     )
                     file_count += 1
-                _validate_session_snapshots(ws, snapshots, manifest)
-                if manifest[3] is not None:
-                    zf.writestr(
-                        f"{PREFIX_WORKSPACES}{aid}/chats.json",
-                        manifest[3],
-                    )
-                    file_count += 1
-                for entry in entries:
-                    if stop_event and stop_event.is_set():
-                        return False
-                    if str(entry) in sidecars or entry == ws / "chats.json":
-                        continue
-                    source = snapshots.get(str(entry))
-                    if source is None:
-                        skipped += 1
-                        logger.warning(
-                            "Skipping inaccessible backup file: %s",
-                            entry,
-                        )
-                        continue
-                    rel = entry.relative_to(ws).as_posix()
-                    arcname = f"{PREFIX_WORKSPACES}{aid}/{rel}"
-                    if rel == "agent.json":
+                if manifest is not None:
+                    _validate_session_snapshots(ws, snapshots, manifest)
+                    if manifest[3] is not None:
                         zf.writestr(
-                            arcname,
-                            history_agent_config_bytes(
-                                Path(source).read_bytes(),
-                                history_filename,
-                            ),
+                            f"{prefix}chats.json",
+                            manifest[3],
                         )
-                    else:
-                        _zip_add_file(zf, source, arcname)
-                    file_count += 1
-                current_manifest = _session_manifest(ws)
-                if (
-                    current_manifest[:3] != manifest[:3]
-                    or current_manifest[4] != manifest[4]
-                ):
-                    raise RuntimeError(
-                        "conversation metadata changed; retry backup",
-                    )
+                        file_count += 1
+                result = _write_staged_workspace_files(
+                    zf,
+                    ws,
+                    prefix,
+                    entries,
+                    staged,
+                    history_filename,
+                    stop_event,
+                )
+                if result is None:
+                    return False
+                added, skipped = result
+                file_count += added
+                if manifest is not None:
+                    current_manifest = _session_manifest(ws)
+                    if (
+                        current_manifest[:3] != manifest[:3]
+                        or current_manifest[4] != manifest[4]
+                    ):
+                        raise RuntimeError(
+                            "conversation metadata changed; retry backup",
+                        )
             if skipped:
                 logger.warning(
                     "Agent '%s': skipped %d file(s) that could not be "
@@ -414,6 +514,7 @@ def add_files_to_zip(
         valid_agents,
         progress_callback,
         stop_event,
+        include_session_history=meta.scope.include_session_history,
     ):
         return []
 

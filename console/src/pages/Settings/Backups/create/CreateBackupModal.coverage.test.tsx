@@ -130,6 +130,7 @@ vi.mock("./BackupScopeForm", () => ({
       globalConfig: boolean;
       includeSkillPool: boolean;
       includeSecrets: boolean;
+      includeSessionHistory: boolean;
     };
     onChange: (next: Record<string, unknown>) => void;
     agents: { id: string }[];
@@ -143,6 +144,7 @@ vi.mock("./BackupScopeForm", () => ({
             props.value.globalConfig,
             props.value.includeSkillPool,
             props.value.includeSecrets,
+            props.value.includeSessionHistory,
           ])}
         </span>
         <span data-testid="scope-agents">
@@ -384,7 +386,7 @@ describe("CreateBackupModal - fresh session on open", () => {
     // defaultCreateScope: full mode, all agents selected, global config and
     // skill pool on, secrets off.
     expect(scopeValue()).toBe(
-      JSON.stringify(["full", ["a1", "a2"], true, true, false]),
+      JSON.stringify(["full", ["a1", "a2"], true, true, false, true]),
     );
     expect(screen.getByTestId("scope-agents").textContent).toBe("a1,a2");
     expect(runnerStore.reset).toHaveBeenCalledTimes(1);
@@ -393,7 +395,9 @@ describe("CreateBackupModal - fresh session on open", () => {
 
   it("seeds an empty selection when there are no agents", () => {
     renderModal({ agents: [] });
-    expect(scopeValue()).toBe(JSON.stringify(["full", [], true, true, false]));
+    expect(scopeValue()).toBe(
+      JSON.stringify(["full", [], true, true, false, true]),
+    );
     expect(screen.getByTestId("scope-agents").textContent).toBe("");
   });
 
@@ -401,7 +405,7 @@ describe("CreateBackupModal - fresh session on open", () => {
     renderModal();
     fireEvent.click(screen.getByTestId("scope-to-partial"));
     expect(scopeValue()).toBe(
-      JSON.stringify(["partial", ["a2"], false, false, true]),
+      JSON.stringify(["partial", ["a2"], false, false, true, true]),
     );
   });
 
@@ -497,12 +501,13 @@ describe("CreateBackupModal - request payload", () => {
     expect(payload.name).toBe("Nightly");
     // A whitespace-only description collapses to undefined, not "".
     expect(payload.description).toBeUndefined();
-    // buildScope("full", ...) forces every flag on.
+    // All categories, including conversation history, are included by default.
     expect(payload.scope).toEqual({
       include_agents: true,
       include_global_config: true,
       include_secrets: true,
       include_skill_pool: true,
+      include_session_history: true,
     });
     expect(payload.agents).toEqual(["a1", "a2"]);
   });
@@ -533,6 +538,7 @@ describe("CreateBackupModal - request payload", () => {
       include_global_config: false,
       include_secrets: true,
       include_skill_pool: false,
+      include_session_history: true,
     });
     expect(payload.agents).toEqual(["a2"]);
   });

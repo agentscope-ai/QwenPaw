@@ -10,6 +10,7 @@ describe("defaultCreateScope", () => {
       globalConfig: true,
       includeSkillPool: true,
       includeSecrets: false,
+      includeSessionHistory: true,
     });
   });
 
@@ -35,13 +36,21 @@ describe("buildPreRestoreScope", () => {
 });
 
 describe("buildScope — full mode", () => {
-  it("forces every include_* flag true and keeps the selected agents", () => {
-    const { scope, agents } = buildScope("full", ["a1"], false, false, false);
+  it("includes configuration and keeps the selected agents while allowing history to be skipped", () => {
+    const { scope, agents } = buildScope(
+      "full",
+      ["a1"],
+      false,
+      false,
+      false,
+      false,
+    );
     expect(scope).toEqual({
       include_agents: true,
       include_global_config: true,
       include_secrets: true,
       include_skill_pool: true,
+      include_session_history: false,
     });
     expect(agents).toEqual(["a1"]);
   });
@@ -55,23 +64,33 @@ describe("buildScope — partial mode", () => {
       true,
       true,
       true,
+      true,
     );
     expect(scope).toEqual({
       include_agents: true,
       include_global_config: true,
       include_secrets: true,
       include_skill_pool: true,
+      include_session_history: true,
     });
     expect(agents).toEqual(["a1", "a2"]);
   });
 
   it("sets include_agents=false and agents=[] when no agents selected", () => {
-    const { scope, agents } = buildScope("partial", [], true, false, false);
+    const { scope, agents } = buildScope(
+      "partial",
+      [],
+      true,
+      false,
+      false,
+      true,
+    );
     expect(scope).toEqual({
       include_agents: false,
       include_global_config: true,
       include_secrets: false,
       include_skill_pool: false,
+      include_session_history: false,
     });
     expect(agents).toEqual([]);
   });

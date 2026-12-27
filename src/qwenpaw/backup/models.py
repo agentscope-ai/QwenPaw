@@ -19,6 +19,10 @@ class BackupScope(BaseModel):
         default=True,
         description="Include agent workspaces",
     )
+    include_session_history: bool = Field(
+        default=True,
+        description="Include conversation history in agent workspaces",
+    )
     include_global_config: bool = Field(
         default=True,
         description="Include global config.json",

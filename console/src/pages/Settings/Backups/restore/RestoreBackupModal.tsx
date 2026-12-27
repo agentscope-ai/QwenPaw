@@ -555,6 +555,17 @@ export default function RestoreBackupModal({
             />
           )}
 
+          {backup.scope.include_agents &&
+            backup.scope.include_session_history === false &&
+            (restoreMode === "full" ||
+              (includeAgents && selectedAgents.length > 0)) && (
+              <Alert
+                type="warning"
+                showIcon
+                message={t("backup.restoreWithoutSessionHistoryWarning")}
+              />
+            )}
+
           <Checkbox
             checked={confirmed}
             onChange={(e) => setConfirmed(e.target.checked)}

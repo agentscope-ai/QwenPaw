@@ -6,6 +6,7 @@ It binds the archive bytes plus selected metadata to this installation's
 private signing key so restore/import can distinguish local backups from
 foreign or legacy archives that need explicit user trust.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -40,6 +41,10 @@ _EXPLICIT_UNSIGNED = frozenset({"signature"})
 def _canonical_meta_bytes(meta: BackupMeta) -> bytes:
     """Return stable JSON bytes for metadata covered by the signature."""
     raw = meta.model_dump(mode="json")
+    # Older archives implicitly include session history. Keep their signed
+    # scope bytes unchanged; an explicit opt-out remains signed.
+    if raw["scope"]["include_session_history"]:
+        del raw["scope"]["include_session_history"]
     data = {field: raw.get(field) for field in _SIGNED_FIELDS}
     return json.dumps(
         data,

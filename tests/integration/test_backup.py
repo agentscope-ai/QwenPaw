@@ -112,6 +112,72 @@ def _stream_create_backup(app_server, payload: dict) -> dict:
 
 
 @pytest.mark.integration
+@pytest.mark.p1
+def test_backup_can_omit_agent_conversation_history(app_server) -> None:
+    """Create a chat and compare both archive scopes through the API."""
+    agent_id = "integ_backup_history"
+    agent_url = f"/api/agents/{agent_id}"
+    response = app_server.api_request(
+        "POST",
+        "/api/agents",
+        json={"id": agent_id, "name": "Backup history agent"},
+    )
+    assert response.status_code == 201, app_server.logs_tail()
+
+    backup_ids = []
+    try:
+        response = app_server.api_request(
+            "POST",
+            f"{agent_url}/chats",
+            json={
+                "name": "Backup history test",
+                "session_id": "console:backup-history-test",
+                "user_id": "backup-history-test",
+                "channel": "console",
+            },
+        )
+        assert response.status_code == 200, app_server.logs_tail()
+        chat_id = response.json()["id"]
+        prefix = f"data/workspaces/{agent_id}/"
+        for history in (True, False):
+            scope = {
+                "include_agents": True,
+                "include_global_config": False,
+                "include_secrets": False,
+                "include_skill_pool": False,
+            }
+            if not history:
+                scope["include_session_history"] = False
+            meta = _stream_create_backup(
+                app_server,
+                {
+                    "name": f"History {history}",
+                    "scope": scope,
+                    "agents": [agent_id],
+                },
+            )
+            backup_ids.append(meta["id"])
+            assert meta["scope"]["include_session_history"] is history
+            archive = _export_backup_bytes(app_server, meta["id"])
+            with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+                members = zf.namelist()
+                assert prefix + "agent.json" in members
+                assert (prefix + "chats.json" in members) is history
+                if history:
+                    chats = json.loads(zf.read(prefix + "chats.json"))["chats"]
+                    assert chat_id in {chat["id"] for chat in chats}
+                else:
+                    assert not any(
+                        name.startswith(prefix + "transcripts/")
+                        for name in members
+                    )
+    finally:
+        for backup_id in backup_ids:
+            _delete_backup(app_server, backup_id)
+        app_server.api_request("DELETE", agent_url)
+
+
+@pytest.mark.integration
 @pytest.mark.p0
 def test_backup_get_detail_returns_404_for_missing(app_server) -> None:
     """Test purpose:

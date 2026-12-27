@@ -55,7 +55,14 @@ describe("backup scope selection", () => {
     expect(
       screen.getByRole("checkbox", { name: "backup.scopeAgents" }),
     ).not.toBeChecked();
+    const history = screen.getByRole("checkbox", {
+      name: "backup.includeSessionHistory",
+    });
+    expect(history).toBeDisabled();
+    expect(history).not.toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: "backup.fullBackup" }));
+    expect(history).toBeEnabled();
+    expect(history).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "backup.createTitle" }));
     expect(runner.start).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -65,10 +72,42 @@ describe("backup scope selection", () => {
           include_global_config: true,
           include_skill_pool: true,
           include_secrets: true,
+          include_session_history: true,
         },
       }),
     );
   });
+  it.each(["fullBackup", "partialBackup"])(
+    "can exclude conversation history in %s without excluding agents",
+    (mode) => {
+      render(
+        <CreateBackupModal
+          open
+          agents={agents}
+          onClose={vi.fn()}
+          onSuccess={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("radio", { name: `backup.${mode}` }));
+      const history = screen.getByRole("checkbox", {
+        name: "backup.includeSessionHistory",
+      });
+      expect(history).toBeChecked();
+      fireEvent.click(history);
+      fireEvent.click(
+        screen.getByRole("button", { name: "backup.createTitle" }),
+      );
+      expect(runner.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agents: ["one", "two"],
+          scope: expect.objectContaining({
+            include_agents: true,
+            include_session_history: false,
+          }),
+        }),
+      );
+    },
+  );
   it("retains partial choices when comparing with the full scope", async () => {
     render(
       <CreateBackupModal

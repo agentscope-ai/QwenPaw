@@ -5,6 +5,7 @@ Complements ``test_create.py`` by covering the secrets / skill-pool /
 global-config archive helpers and the scope-based ``add_files_to_zip``
 orchestrator.
 """
+
 # pylint: disable=protected-access,redefined-outer-name
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ def _zip(tmp_path: Path) -> zipfile.ZipFile:
 def _meta(**overrides) -> SimpleNamespace:
     scope = {
         "include_agents": True,
+        "include_session_history": True,
         "include_global_config": False,
         "include_secrets": False,
         "include_skill_pool": False,
