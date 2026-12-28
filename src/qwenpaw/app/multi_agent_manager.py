@@ -243,8 +243,8 @@ class MultiAgentManager:
 
         reusable = {}
         if old_instance:
-            # TaskTracker is agent-scoped rather than workspace-scoped.
-            candidate.set_task_tracker(old_instance.task_tracker)
+            # SessionRegistry is agent-scoped rather than workspace-scoped.
+            candidate.set_sessions(old_instance.sessions)
 
             # pylint: disable=protected-access
             reusable = old_instance._service_manager.get_reusable_services()
@@ -633,6 +633,11 @@ class MultiAgentManager:
         cron_manager = getattr(workspace, "cron_manager", None)
         if cron_manager is not None:
             cron_manager.resume_scheduling()
+        from ..agents.memory.proactive.proactive_trigger import (
+            rebind_proactive_workspace,
+        )
+
+        rebind_proactive_workspace(workspace)
         return True
 
     async def _complete_initial_workspace_startup(self, workspace):
@@ -820,10 +825,9 @@ class MultiAgentManager:
                 When omitted, the method captures the snapshot itself.
         """
         if active_tasks is None:
-            active_tasks = (
-                await old_instance.task_tracker.snapshot_active_tasks(
-                    owner=old_instance,
-                )
+            active_tasks = await old_instance.sessions.snapshot_active_tasks(
+                owner=old_instance,
+                drain=True,
             )
 
         cron_manager = getattr(old_instance, "cron_manager", None)
@@ -846,7 +850,7 @@ class MultiAgentManager:
                     completed = False
                     for _ in range(_OLD_WORKSPACE_TASK_MAX_WAIT_ROUNDS):
                         completed = (
-                            await old_instance.task_tracker.wait_tasks_done(
+                            await old_instance.sessions.wait_tasks_done(
                                 list(active_tasks.values()),
                                 timeout=_OLD_WORKSPACE_TASK_WAIT_SECONDS,
                             )

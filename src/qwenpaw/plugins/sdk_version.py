@@ -7,7 +7,7 @@ from packaging.version import InvalidVersion, Version
 
 from .errors import SDKCompatibilityError
 
-SDK_VERSION = "1.2.0"
+SDK_VERSION = "1.3.0"
 SDK_CAPABILITIES = frozenset(
     {
         "tools",

@@ -14,6 +14,8 @@ from packaging.markers import default_environment
 from pathlib import Path
 from typing import Callable
 
+from ..utils.io_utils import run_async_to_completion, run_sync_io
+
 from .execution_backend import (
     DefinitionResult,
     PluginDescription,
@@ -148,6 +150,13 @@ def _host_file_witness(origin, locations=()):
     return tuple(values)
 
 
+def _validate_host_witnesses(facts):
+    return all(
+        _host_file_witness(fact.origin, fact.locations) == fact.file_witness
+        for fact in facts
+    )
+
+
 def _capture_host_module_facts(code_root, loaded, known):
     from .dependency_usage import HostModuleFact
 
@@ -232,8 +241,6 @@ async def _probe_incoming(
     if entry_file is None:
         return None
     try:
-        from ..utils.io_utils import run_sync_io
-
         plugin_dir = str(source_path)
         entry_dir = str(entry_file.parent)
         search_paths = [entry_dir]
@@ -276,6 +283,7 @@ class PythonServices:
     drop_instance: Callable
     unregister_plugin: Callable
     dependency_environment: Callable | None = None
+    admission_identity: Callable | None = None
 
 
 class PythonBackend:
@@ -338,7 +346,6 @@ class PythonBackend:
     @staticmethod
     async def prepare_dependency_targets(description):
         from .execution.dependencies import dependency_sites
-        from ..utils.io_utils import run_sync_io
 
         cwd = os.getcwd()
         paths = _host_paths(cwd)
@@ -472,7 +479,6 @@ class PythonBackend:
     ):
         """Admit a candidate closure without producing full audit evidence."""
         from packaging.markers import default_environment
-        from ..utils.io_utils import run_sync_io
         from .dependency_gate import (
             _shared_observation,
             SharedDependencyError,
@@ -489,8 +495,13 @@ class PythonBackend:
         prepared = await self.prepare_dependency_targets(description)
         cwd = os.getcwd()
         paths = _host_paths(cwd)
-        factory = getattr(self.services, "dependency_environment", None)
-        context = await run_sync_io(factory) if factory is not None else None
+        identity_reader = getattr(self.services, f"admission_identity", None)
+        if identity_reader is not None:
+            identity = await run_sync_io(identity_reader)
+        else:
+            factory = getattr(self.services, f"dependency_environment", None)
+            context = await run_sync_io(factory) if factory else None
+            identity = context.runtime_identity if context else None
         async with _shared_observation(prepared.targets):
             prepared.validate()
             try:
@@ -542,8 +553,7 @@ class PythonBackend:
                 view.dependency_sites,
                 dict(default_environment()),
             )
-            if context is not None and context.runtime_identity is not None:
-                identity = context.runtime_identity
+            if identity is not None:
                 expected = {
                     "python_version": ".".join(map(str, identity["version"])),
                     "implementation_name": identity["implementation"],
@@ -574,7 +584,6 @@ class PythonBackend:
         validate=None,
     ):
         """Read this host's metadata without importing candidate modules."""
-        from ..utils.io_utils import run_sync_io
         from .execution.dependencies import observe_dependencies
         from .install_lock import environment_observation, observation_inputs
 
@@ -662,10 +671,12 @@ class PythonBackend:
         for token, progress in usage.pending_host_observations():
             try:
                 async with environment_observation(progress.roots):
-                    valid = _host_paths(os.getcwd()) == progress.paths and all(
-                        _host_file_witness(fact.origin, fact.locations)
-                        == fact.file_witness
-                        for fact in progress.facts
+                    valid = await run_sync_io(
+                        _validate_host_witnesses,
+                        progress.facts,
+                    )
+                    valid = (
+                        valid and _host_paths(os.getcwd()) == progress.paths
                     )
                     usage.finish_host_module_observation(
                         token,
@@ -686,7 +697,6 @@ class PythonBackend:
     @staticmethod
     async def observe_host_dependencies(description, usage, token):
         """Capture append-only module facts; ownership is a write-time concern."""
-        from ..utils.io_utils import run_async_to_completion, run_sync_io
         from .dependency_usage import DependencyEnvironment, HostModuleProgress
         from .execution.dependencies import dependency_sites
         from .install_lock import environment_observation
@@ -752,7 +762,8 @@ class PythonBackend:
                         captured = (paths, tail)
                     # The tail is detached before yielding. Its first file witness
                     # survives cancellation, removal and a subsequent disk upgrade.
-                    facts = _capture_host_module_facts(
+                    facts = await run_sync_io(
+                        _capture_host_module_facts,
                         description.source_path,
                         tail,
                         known,
@@ -775,10 +786,11 @@ class PythonBackend:
     def validate_update(self, old, candidate, *, in_place):
         """Python sources support both in-place and directory updates."""
 
-    def capture_restore_state(self, record):
+    def capture_restore_state(self, record, ignored_files=()):
         return snapshot_plugin_import_state(
             record.manifest.id,
             record.source_path,
+            ignored_files,
         )
 
     def restore_state(self, state):

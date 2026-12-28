@@ -347,6 +347,7 @@ export default function SidebarSessionList({
   );
 
   const storeSessionsRaw = useSessionListStore((s) => s.sessions);
+  const loadFailed = useSessionListStore((s) => s.loadFailed);
   const storeSessions = storeSessionsRaw as ExtendedChatSession[];
 
   const setSessions = useCallback((sessions: ExtendedChatSession[]) => {
@@ -1022,7 +1023,13 @@ export default function SidebarSessionList({
           )}
           {!loading && sortedSessions.length === 0 && (
             <div className={styles.emptyState}>
-              {t("chat.sessionPanel.noConversations", "No conversations")}
+              {loadFailed ? (
+                <button type="button" onClick={() => void refreshSessions()}>
+                  {t("sessions.loadFailed")}
+                </button>
+              ) : (
+                t("chat.sessionPanel.noConversations", "No conversations")
+              )}
             </div>
           )}
           {!loading && sortedSessions.length > 0 && flatRows.length === 0 && (

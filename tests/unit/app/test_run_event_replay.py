@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Functional integration tests for folded TaskTracker replay."""
+"""Live and folded replay of a session's output stream."""
 
 # pylint: disable=protected-access
 from __future__ import annotations
@@ -9,7 +9,9 @@ import json
 from typing import Any, AsyncIterator
 
 from qwenpaw.app.replay_store import ReplayStore
-from qwenpaw.app.task_tracker import REPLAY_END_SSE, TaskTracker
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.events import REPLAY_END_SSE
+from qwenpaw.app.sessions.runtime import RunRequest
 
 
 def _content(text: str) -> str:
@@ -45,14 +47,9 @@ def _gated_stream(
     return produce, reached, release
 
 
-async def _collect(queue: asyncio.Queue) -> list[str]:
-    """Collect a subscriber queue until its terminal sentinel."""
-    events: list[str] = []
-    while True:
-        event = await asyncio.wait_for(queue.get(), timeout=5)
-        if event is None:
-            return events
-        events.append(event)
+async def _collect(queue, prefix=None) -> list[str]:
+    async with asyncio.timeout(5):
+        return [event async for event in queue.events(prefix)]
 
 
 def _fold(events: list[str]) -> list[str]:
@@ -72,23 +69,21 @@ async def test_live_and_reconnect_paths_preserve_fold_then_tail_order() -> None:
         _content("world"),
         _content("!"),
     ]
-    tracker = TaskTracker()
+    sessions = SessionRegistry()
     stream_fn, reached, release = _gated_stream(events, 3)
 
-    live, is_new = await tracker.attach_or_start(
+    run = sessions.start_if_idle(
         "run-reconnect",
-        payload=None,
-        stream_fn=stream_fn,
+        RunRequest(None, stream_fn, owner=object()),
     )
-    assert is_new is True
+    live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
 
-    reconnect = await tracker.attach("run-reconnect")
-    assert reconnect is not None
+    prefix, reconnect = await sessions.attach_materialized("run-reconnect")
     release.set()
 
     assert await _collect(live) == events
-    received = await _collect(reconnect)
+    received = await _collect(reconnect, prefix)
     replayed = _fold(events[:3])
     assert received == [*replayed, REPLAY_END_SSE, events[-1]]
     assert REPLAY_END_SSE not in replayed
@@ -106,17 +101,17 @@ async def test_materialized_attach_snapshots_prefix_before_live_tail() -> None:
         '"status":"in_progress","content":[]}\n\n'
     )
     events = [response, message, _content("hello "), _content("world")]
-    tracker = TaskTracker()
+    sessions = SessionRegistry()
     stream_fn, reached, release = _gated_stream(events, 3)
 
-    live, _ = await tracker.attach_or_start(
+    run = sessions.start_if_idle(
         "run-snapshot",
-        payload=None,
-        stream_fn=stream_fn,
+        RunRequest(None, stream_fn, owner=object()),
     )
+    live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
 
-    attached = await tracker.attach_materialized("run-snapshot")
+    attached = await sessions.attach_materialized("run-snapshot")
     assert attached is not None
     prefix, future = attached
     release.set()
@@ -140,27 +135,25 @@ async def test_error_replays_after_completion() -> None:
         await release.wait()
         raise RuntimeError("boom")
 
-    tracker = TaskTracker()
-    live, _ = await tracker.attach_or_start(
+    sessions = SessionRegistry()
+    run = sessions.start_if_idle(
         "run-error",
-        payload=None,
-        stream_fn=fail,
+        RunRequest(None, fail, owner=object()),
     )
+    live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
-    reconnect = await tracker.attach("run-error")
-    assert reconnect is not None
+    prefix, reconnect = await sessions.attach_materialized("run-error")
     release.set()
 
     error = 'data: {"error": "internal server error"}\n\n'
     assert await _collect(live) == [first, error]
-    assert await _collect(reconnect) == [
+    assert await _collect(reconnect, prefix) == [
         first,
         REPLAY_END_SSE,
         error,
     ]
-    terminal = await tracker.attach("run-error")
-    assert terminal is not None
-    assert await _collect(terminal) == [
+    prefix, terminal = await sessions.attach_materialized("run-error")
+    assert await _collect(terminal, prefix) == [
         first,
         error,
         REPLAY_END_SSE,

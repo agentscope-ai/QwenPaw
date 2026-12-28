@@ -22,6 +22,7 @@ from qwenpaw.exceptions import (
 
 from ...agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
 )
 from ...agents.memory.action_provider import MemoryActionProvider
 from ...agents.memory.reme_tags import (
@@ -1489,6 +1490,18 @@ async def update_agent_model_settings(
     return updated
 
 
+def _memory_reindex_conflict(
+    exc: MemoryReindexConflictError,
+) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "memory_reindex_conflict",
+            "message": str(exc),
+        },
+    )
+
+
 @router.post(
     "/{agentId}/memory/reindex",
     summary="Rebuild agent memory index",
@@ -1530,11 +1543,11 @@ async def rebuild_agent_memory_index(
         )
     try:
         response = await memory_manager.run_action("reindex", scope=scope)
+    except MemoryReindexConflictError as exc:
+        raise _memory_reindex_conflict(exc) from exc
     except EmbeddingReindexUnavailableError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
-        if str(exc) == "Memory index rebuild is already running":
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if scope == "tag":
             # ReMe 0.4.2.0 raises when the optional tag index cannot be
             # rebuilt.  A bare 500 would reach the Console without a reason.
@@ -1594,11 +1607,11 @@ async def undo_agent_memory_reindex(
         )
     try:
         response = await memory_manager.run_action("undo_reindex")
+    except MemoryReindexConflictError as exc:
+        raise _memory_reindex_conflict(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
-        if str(exc) == "Memory index rebuild is already running":
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if response is None:
         raise HTTPException(

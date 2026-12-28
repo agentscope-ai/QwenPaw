@@ -3,14 +3,14 @@
     {
       "provider": "openrouter",
       "base_url": "https://openrouter.ai/api/v1",
-      "model": "liquid/lfm-2.5-2.6b:free",
+      "model": "liquid/lfm-3-1.7b:free",
       "secret": "MODEL_CANARY_OPENROUTER_API_KEY",
       "anonymous_verified": false
     },
     {
       "provider": "opencode",
       "base_url": "https://opencode.ai/zen/v1",
-      "model": "mimo-v2.5-free",
+      "model": "mimo-v2.6-flash-free",
       "secret": "MODEL_CANARY_OPENCODE_API_KEY",
       "anonymous_verified": false,
       "session_header": "x-opencode-session"
@@ -18,7 +18,7 @@
     {
       "provider": "kilo",
       "base_url": "https://api.kilo.ai/api/gateway",
-      "model": "inclusionai/ling-3.0-flash-fin:free",
+      "model": "nvidia/nemotron-3.5-lightning:free",
       "secret": "MODEL_CANARY_KILO_API_KEY",
       "anonymous_verified": false,
       "session_header": "X-KiloCode-TaskId"

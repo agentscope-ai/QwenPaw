@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
+  findSessionPrefillText,
   useSessionListStore,
   syncSessionsGlobal,
   type ExtendedSession,
@@ -164,5 +165,16 @@ describe("sessionListStore", () => {
     useAgentStore.setState({ agents: [] });
 
     expect(useSessionListStore.getState().sessions).toHaveLength(1);
+  });
+
+  it("reads prefill text from a listed chat without a route resolution", () => {
+    const sessions = [
+      makeSession("chat-b", { meta: { prefill_text: "platform prompt" } }),
+    ];
+    expect(findSessionPrefillText(sessions, "chat-b")).toBe("platform prompt");
+    expect(findSessionPrefillText(sessions, "chat-a")).toBeUndefined();
+    expect(findSessionPrefillText([], "chat-b", sessions[0])).toBe(
+      "platform prompt",
+    );
   });
 });

@@ -118,15 +118,6 @@ class ChatManager:  # pylint: disable=too-many-public-methods
 
     # ----- Read Operations -----
 
-    async def can_start_run(self, chat_id: str) -> bool:
-        """Validate a resolved chat again at run registration time."""
-        chat = await self.get_chat(chat_id)
-        return chat is not None
-
-    async def can_start_session(self, _identity: tuple[str, str, str]) -> bool:
-        """Allow workspace writes unless TaskTracker holds a delete lock."""
-        return True
-
     async def list_chats(
         self,
         user_id: Optional[str] = None,
@@ -146,11 +137,6 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             List of chat specifications
         """
         async with self._lock:
-            logger.debug(
-                f"list_chats: repo path={self._repo.path}, "
-                f"filters: user_id={user_id}, channel={channel}, "
-                f"archived={archived}",
-            )
             return await self._repo.filter_chats(
                 user_id=user_id,
                 channel=channel,
@@ -828,7 +814,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 return existing
             merged = existing.model_copy(update={"archived_at": None})
             await self._repo.upsert_chat(merged)
-            logger.debug(f"Unarchived chat: {chat_id}")
+            logger.debug("Unarchived chat: %s", sanitize_log_value(chat_id))
             return merged
 
     async def batch_archive(

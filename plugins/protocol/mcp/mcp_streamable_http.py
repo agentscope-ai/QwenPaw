@@ -954,6 +954,14 @@ class HttpAutoClient(_HttpClientBase):
         self._impl: Any = None
         self._lifecycle_lock = asyncio.Lock()
 
+    @property
+    def is_reconnecting(self) -> bool:
+        return self.is_connected and getattr(
+            self._impl,
+            "is_reconnecting",
+            False,
+        )
+
     def _require_impl(self) -> Any:
         if not self.is_connected or self._impl is None:
             raise _not_connected(self.name)

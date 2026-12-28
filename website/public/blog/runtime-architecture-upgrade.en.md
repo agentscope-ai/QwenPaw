@@ -60,13 +60,13 @@ The upgraded architecture adopts an OS-style layered design:
 The actual structure implemented in code:
 
 ```
-AppServiceManager (FastAPI lifespan scope, shared across workspaces)
-│   ├── TaskTracker (cross-workspace task tracking)
+FastAPI lifespan
+├── AppServiceManager
 │   ├── ToolCoordinator (cross-workspace tool lifecycle management)
 │   └── ApprovalCoordinator (sub-agent approval)
-│
 └── Workspace (per-agent)
     ├── Runtime (execution engine: 8-phase orchestration)
+    ├── SessionRegistry (sessions and active runs for this agent)
     ├── ServiceManager (per-agent resource lifecycle)
     │   ├── MemoryManager / CronManager / ChatManager
     │   ├── DriverManager (MCP / Channel / ACP / A2A)
@@ -83,26 +83,13 @@ AppServiceManager (FastAPI lifespan scope, shared across workspaces)
 
 | Layer                 | Lifecycle             | Responsibility                                                                      |
 | --------------------- | --------------------- | ----------------------------------------------------------------------------------- |
-| **AppServiceManager** | FastAPI lifespan      | Three coordinators shared across workspaces                                         |
+| **AppServiceManager** | FastAPI lifespan      | Shared tool and approval coordinators                                               |
 | **Workspace**         | per-agent (dynamic)   | Single agent's resources + complete execution unit                                  |
 | **Runtime**           | per-request           | Execution engine: 8-phase hook orchestration + build + execute                      |
 | **ServiceManager**    | per-agent             | Manages per-agent resource start/stop, dependency ordering, parallel initialization |
 | **WorkspacePlugins**  | Registered at startup | Hook / Command / Tool / Prompt / Mode registries                                    |
 
-Strict contract: `AppServiceManager` has **exactly three** fields — `task_tracker`, `tool_coordinator`, `approval_coordinator`. The code enforces this via `__slots__`; adding any other field violates the contract. Per-workspace state belongs to `WorkspacePlugins` / `ServiceManager`.
-
-Actual constraint in code:
-
-```python
-# src/qwenpaw/app/app_services/app_service_manager.py
-
-class AppServiceManager:
-    __slots__ = (
-        "task_tracker",
-        "tool_coordinator",
-        "approval_coordinator",
-    )
-```
+Each agent has its own session registry, available as `workspace.sessions`. Web and ACP hosts share the same bootstrap code to bind tool commands to their host's tool coordinator.
 
 ---
 
@@ -434,11 +421,7 @@ Adding a new management interface = writing one `@api_action` method. Triple reg
 
 ## 7. Cross-Workspace Services: AppServiceManager
 
-`AppServiceManager` holds **exactly three** cross-workspace coordinators, enforced via `__slots__` — adding any other field violates the contract. Per-workspace state belongs to `Workspace.plugins` / `Workspace.service_manager`.
-
-### TaskTracker — Cross-Agent Session Tracking
-
-`TaskTracker` tracks in-progress streaming requests across all workspaces. It supports graceful shutdown (waiting for active sessions to complete) and provides visibility into agents currently processing requests.
+`AppServiceManager` holds `tool_coordinator` and `approval_coordinator`. To inspect a chat, use the owning workspace's `sessions.get_status(chat_id)`. Reloading an agent transfers its session registry to the replacement workspace.
 
 ### ToolCoordinator — Tool Call Lifecycle
 

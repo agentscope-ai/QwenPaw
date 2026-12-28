@@ -3,6 +3,7 @@
 
 from copy import deepcopy
 import json
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, List, Optional, Any
@@ -22,9 +23,10 @@ async def is_agent_busy(
 ) -> bool:
     """Check if the agent is currently busy processing tasks."""
     try:
-        if hasattr(workspace, "task_tracker") and workspace.task_tracker:
-            active_tasks = await workspace.task_tracker.has_active_tasks()
-            return active_tasks
+        if hasattr(workspace, "sessions") and workspace.sessions:
+            return await workspace.sessions.has_active_tasks_excluding(
+                asyncio.current_task(),
+            )
         return False
     except Exception as e:
         logger.error(f"Error checking if agent is busy: {e}")

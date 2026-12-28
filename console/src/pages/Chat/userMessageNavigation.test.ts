@@ -4,6 +4,7 @@ import {
   activeUserAtScrollPosition,
   getNavigationUsers,
   mergeNavigationUsers,
+  navigationDirectory,
 } from "./userMessageNavigation";
 
 const entry = (messageId: string, clientMessageId?: string) => ({
@@ -118,4 +119,111 @@ describe("Chat user directory", () => {
       ]),
     ).toEqual(users);
   });
+});
+
+it("uses the bubble projection for an unindexed follow-up", () => {
+  const followUp = {
+    id: "client",
+    role: "user",
+    content: [{ type: "text", text: "correction" }],
+    metadata: {
+      input_kind: "steer",
+      client_message_id: "client",
+      timestamp: 1700000000,
+    },
+  };
+  const messages = [
+    {
+      id: "response",
+      role: "assistant",
+      cards: [
+        {
+          code: "AgentScopeRuntimeResponseCard",
+          data: { metadata: { turn_id: "turn" }, output: [followUp] },
+        },
+      ],
+    },
+  ] as IAgentScopeRuntimeWebUIMessage[];
+  const pending = getNavigationUsers(messages);
+  expect(pending[0].messageId).toBe("client");
+  followUp.id = "server";
+  const acceptedUsers = getNavigationUsers(messages);
+  expect(acceptedUsers[0]).toMatchObject({
+    messageId: "server",
+    createdAt: new Date(1700000000000).toISOString(),
+  });
+  const latest = navigationDirectory(
+    [entry("u-50"), entry("u-99")],
+    getNavigationUsers(messages),
+    acceptedUsers,
+  );
+  expect(latest.items.map((item) => item.messageId)).toEqual([
+    "u-50",
+    "u-99",
+    "server",
+  ]);
+  expect(latest.adjacent(latest.indexOf("server"), -1, true)).toEqual(
+    entry("u-99"),
+  );
+  expect(latest.adjacent(latest.indexOf("server"), 1, true)).toBeUndefined();
+  expect(latest.extraCount).toBe(1);
+  expect(mergeNavigationUsers(acceptedUsers, pending)).toEqual(acceptedUsers);
+});
+
+it("steps both ways through consecutive follow-ups in turn order without dates", () => {
+  const a = entry("a"),
+    b = entry("b");
+  const f = {
+    ...entry("first"),
+    anchor: "",
+    responseId: "response",
+    after: "a",
+  };
+  const g = {
+    ...entry("second"),
+    anchor: "",
+    responseId: "response",
+    after: "first",
+  };
+  const model = navigationDirectory([a, b], [a, f, g, b], [f, g]);
+  expect(model.extraCount).toBe(2);
+  const first = { ...f, restoreFrom: a };
+  const second = { ...g, restoreFrom: a };
+  for (const [left, right] of [
+    [a, first],
+    [first, second],
+    [second, b],
+  ]) {
+    expect(model.adjacent(model.indexOf(left.messageId), 1, true)).toEqual(
+      right,
+    );
+    expect(model.adjacent(model.indexOf(right.messageId), -1, true)).toEqual(
+      left,
+    );
+  }
+  expect(model.adjacent(0, -1, true)).toBe("loadOlder");
+  expect(model.adjacent(0, -1, false)).toBeUndefined();
+  expect(model.adjacent(3, 1, true)).toBeUndefined();
+});
+
+it("keeps undated history outside the loaded suffix in both directions", () => {
+  const model = navigationDirectory(
+    [entry("50"), entry("51")],
+    [entry("1")],
+    [],
+  );
+  expect(model.adjacent(model.indexOf("1"), 1, true)).toBe("loadOlder");
+  expect(model.adjacent(model.indexOf("50"), -1, true)).toBe("loadOlder");
+});
+
+it("preserves server order and compares follow-up times across UTC offsets", () => {
+  const a = { ...entry("a"), createdAt: "2026-12-16T09:00:00+08:00" };
+  const b = { ...entry("b"), createdAt: "2026-12-16T02:00:00Z" };
+  const f = {
+    ...entry("f"),
+    createdAt: "2026-12-16T01:30:00.500Z",
+    responseId: "response",
+  };
+  expect(navigationDirectory([a, b], [f], []).items).toEqual([a, f, b]);
+  expect(navigationDirectory([b, a], [], []).items).toEqual([b, a]);
 });

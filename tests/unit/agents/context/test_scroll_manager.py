@@ -15,12 +15,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import (
+    DataBlock,
     HintBlock,
     Msg,
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
     ToolResultBlock,
+    URLSource,
 )
 from agentscope.model import ChatModelBase, ChatResponse, FinishedReason
 
@@ -35,8 +37,10 @@ from qwenpaw.agents.context.scroll.manager import ScrollContextManager
 from qwenpaw.agents.context.scroll.recall_tool import (
     RECALL_PAGE_METADATA_KEY,
     RecallLoopGuard,
+    make_recall_history,
 )
 from qwenpaw.agents.context.types import ContextWindowUnfitError, LogEntry
+from qwenpaw.constant import SESSION_NOTICE_SOURCE
 from qwenpaw.agents.memory.base_memory_manager import BaseMemoryManager
 from qwenpaw.agents.tools.utils import truncate_text_output
 from qwenpaw.constant import (
@@ -44,6 +48,7 @@ from qwenpaw.constant import (
     LOOP_CONTINUATION_MESSAGE_TAG,
     QWENPAW_MESSAGE_TAG_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
+    STEERING_HISTORY,
 )
 from qwenpaw.utils.tool_call_extra import (
     TOOL_CALL_EXTRAS_METADATA_KEY,
@@ -327,6 +332,27 @@ def test_persist_new_records_seq_and_headline_leaf(store: HistoryStore):
     assert a.id in mgr._leaf_by_id
     assert mgr._leaf_by_id[a.id].headline == "milestone"
     assert a.id in mgr._seq_by_id
+
+
+def test_reply_segments_survive_split_and_checkpoint(store):
+    mgr = make_manager(store)
+    first = assistant("before")
+    last = assistant("after")
+    last.id = first.id
+    agent = FakeAgent([first, assistant("notification"), last])
+    mgr._persist_new(agent)
+    restored = make_manager(store)
+    restored.load_state(mgr.to_dict())
+    tail = [msg.model_copy(deep=True) for msg in agent.state.context]
+    restored._persist_new(FakeAgent(tail))
+    assert (
+        restored._restore_full_tail_messages(agent, tail)
+        == agent.state.context
+    )
+    rows = store._conn.execute(
+        "SELECT content FROM conversation_history ORDER BY seq",
+    )
+    assert [row[0] for row in rows] == ["before", "notification", "after"]
 
 
 def test_persist_new_refreshes_late_tool_call_metadata(store: HistoryStore):
@@ -995,7 +1021,15 @@ async def test_eviction_generates_plain_text_pointer_backed_summary(
 async def test_summary_prompt_uses_agent_config_language(
     store: HistoryStore,
 ):
-    old = [user("修复模型发现"), assistant("DashScope 已通过")]
+    notice = Msg(
+        role="assistant",
+        name="external",
+        content=[
+            HintBlock(source=SESSION_NOTICE_SOURCE, hint="CI passed"),
+            HintBlock(source="other", hint="private hint"),
+        ],
+    )
+    old = [user("修复模型发现"), notice, assistant("DashScope 已通过")]
     current = user("继续")
     chinese_summary = _VALID_CONTINUATION_SUMMARY.replace(
         "Fix provider discovery.",
@@ -1015,6 +1049,8 @@ async def test_summary_prompt_uses_agent_config_language(
     prompt = call["messages"][1].get_text_content()
     assert "生成第一份 continuation summary" in prompt
     assert "所有自然语言内容均使用中文" in prompt
+    assert "CI passed" in prompt
+    assert "private hint" not in prompt
 
 
 def test_summary_input_prioritizes_all_user_facts_over_tool_noise(
@@ -1037,6 +1073,86 @@ def test_summary_input_prioritizes_all_user_facts_over_tool_noise(
     for index in range(20):
         assert f"CRITICAL-MEMO-{index:02d}" in rendered
     assert len(rendered) <= 5000
+
+
+async def test_authored_steering_survives_scroll_summary_and_recall(store):
+    mgr = make_manager(store)
+    reply = assistant_with_tool("lookup", "tool price")
+    agent = FakeAgent([user("compare laptops"), reply])
+    mgr._persist_new(agent)
+    hint = HintBlock(
+        id="correction:0",
+        source="steering",
+        hint=[TextBlock(text="budget six thousand")],
+    )
+    url = "https://example.test/stock.csv"
+    file_hint = HintBlock(
+        id="correction:1",
+        source="steering",
+        hint=[
+            DataBlock(
+                name="stock.csv",
+                source=URLSource(url=url, media_type="text/csv"),
+            ),
+        ],
+    )
+    reply.content.extend(
+        [
+            HintBlock(hint="private hint", source="internal"),
+            hint,
+            file_hint,
+            TextBlock(text="updated reply"),
+        ],
+    )
+    original = {
+        "id": "correction-message",
+        "metadata": {"sender_id": "Alice"},
+    }
+    records = {
+        hint.id: original,
+        file_hint.id: {
+            "id": "file-message",
+            "content": [{"type": "file", "file_url": url}],
+            "metadata": {"sender_id": "Bob"},
+        },
+    }
+    reply.metadata[STEERING_HISTORY] = records
+    restored = make_manager(store)
+    restored.load_state(mgr.to_dict())
+    restored_context = [
+        Msg.model_validate(msg.model_dump(mode="json"))
+        for msg in agent.state.context
+    ]
+    restored._persist_new(FakeAgent([*restored_context, user("next task")]))
+
+    summary = restored._summary_archived_context([reply], max_chars=3000)
+    assert summary.index("tool price") < summary.index(
+        "role=user sender='Alice'",
+    )
+    assert (
+        summary.index("budget six thousand")
+        < summary.index("role=user sender='Bob'")
+        < summary.index("[file: stock.csv")
+        < summary.index("updated reply")
+    )
+    assert "private hint" not in summary
+    recall = make_recall_history(
+        history_db_path=str(store.path),
+        session_id="s1",
+        agent_id="ag1",
+    )
+    hit = await recall(op="search", query="stock")
+    result = hit.content[0].text
+    assert result.index("[user 'Alice'] budget six thousand") < result.index(
+        "[user 'Bob'] [file: stock.csv",
+    )
+    assert "tool price" in result
+    assert "private hint" not in result
+    assert store.count("s1") == 4
+    row = store._conn.execute(
+        "SELECT metadata FROM conversation_history WHERE kind = 'model_turn'",
+    ).fetchone()
+    assert json.loads(row["metadata"])[STEERING_HISTORY] == records
 
 
 def test_summary_input_keeps_tool_outcome_budget(store: HistoryStore):

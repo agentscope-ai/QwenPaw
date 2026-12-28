@@ -7,8 +7,6 @@ import base64
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
-from urllib.request import url2pathname
 
 from agentscope.message import (
     Base64Source,
@@ -17,8 +15,10 @@ from agentscope.message import (
 )
 from PIL import Image, UnidentifiedImageError
 
+from ...app.channels.utils import file_url_to_local_path
 from ...providers.capping_formatter import MAX_INLINE_MEDIA_BYTES
 from ...utils.io_utils import run_sync_io
+from ...utils.outbound_media import resolve_history_media
 
 _NATIVE_IMAGE_MEDIA_TYPES = frozenset(
     {
@@ -56,6 +56,7 @@ def validate_image_bytes(
     except (
         Image.DecompressionBombError,
         OSError,
+        SyntaxError,
         UnidentifiedImageError,
         ValueError,
     ) as exc:
@@ -65,25 +66,11 @@ def validate_image_bytes(
 
 
 def _local_path_from_url(url: str) -> Path | None:
-    """Resolve a local URL or path without treating remote URLs as local."""
-    parsed = urlparse(url)
-    if parsed.scheme == "file":
-        if (
-            len(parsed.netloc) == 2
-            and parsed.netloc[0].isalpha()
-            and parsed.netloc[1] == ":"
-        ):
-            raw_path = f"{parsed.netloc}{parsed.path}"
-        elif parsed.netloc and parsed.netloc.lower() != "localhost":
-            raw_path = f"//{parsed.netloc}{parsed.path}"
-        else:
-            raw_path = parsed.path
-        return Path(url2pathname(unquote(raw_path)))
-    if parsed.scheme == "":
-        return Path(unquote(url)).expanduser()
-    if len(parsed.scheme) == 1 and parsed.scheme.isalpha():
-        return Path(unquote(url))
-    return None
+    """Resolve a local URL or path once without treating remote URLs local."""
+    local = file_url_to_local_path(url)
+    if not local:
+        return None
+    return Path(resolve_history_media(str(Path(local).expanduser())))
 
 
 def freeze_image_bytes(
@@ -129,6 +116,7 @@ def freeze_image_bytes(
     except (
         Image.DecompressionBombError,
         OSError,
+        SyntaxError,
         UnidentifiedImageError,
         ValueError,
     ) as exc:
@@ -227,6 +215,7 @@ def _freeze_data_block(value: Any) -> tuple[Any, int]:
         result["source"] = frozen.source.model_dump(mode="json")
         return result, 1
     frozen.name = getattr(value, "name", None)
+    frozen.id = value.id
     return frozen, 1
 
 

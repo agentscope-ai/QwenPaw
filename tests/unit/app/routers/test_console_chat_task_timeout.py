@@ -5,10 +5,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -20,11 +17,19 @@ from qwenpaw.app.routers.console import (
     _background_task_cancel_error,
     _resolve_effective_stream_task_timeout,
 )
-from qwenpaw.app.task_tracker import REPLAY_END_SSE, TaskTracker
+from qwenpaw.app.sessions import REPLAY_END_SSE
 from qwenpaw.app import task_runtime, task_store
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
 from qwenpaw.tool_calls import CancelReason
 from qwenpaw.utils.timeout import parse_positive_timeout_seconds
+
+from .console_task_support import (
+    COMPLETED_SSE,
+    chat_task_body,
+    create_task_app,
+)
+
+pytestmark = pytest.mark.usefixtures("isolated_task_store")
 
 
 def test_resolve_timeout_omitted_uses_default() -> None:
@@ -93,77 +98,9 @@ def test_background_cancel_error_distinguishes_timeout() -> None:
     assert cancelled == {"message": "Task cancelled"}
 
 
-@pytest.fixture(autouse=True)
-def _isolated_task_store(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        task_store,
-        "_TASKS_PATH",
-        tmp_path / "background_tasks.json",
-    )
-    task_runtime.clear()
-    yield
-    task_runtime.clear()
-
-
-@pytest.fixture
-def console_workspace(workspace_mock, monkeypatch):
-    """Workspace with console channel + chat manager for /chat/task."""
-    console_channel = MagicMock(name="ConsoleChannel")
-    console_channel.resolve_session_id = MagicMock(
-        return_value="console:default",
-    )
-
-    async def _stream_one(_payload):
-        # Complete immediately so TestClient does not leave hung tasks.
-        for _ in ():
-            yield ""
-
-    console_channel.stream_one = _stream_one
-    workspace_mock.channel_manager.get_channel = AsyncMock(
-        return_value=console_channel,
-    )
-    workspace_mock.console_channel = console_channel
-
-    chat = MagicMock(name="ChatSpec")
-    chat.id = "chat-1"
-    chat.name = "New Chat"
-    chat.meta = {}
-    workspace_mock.chat_manager = MagicMock(name="ChatManager")
-    workspace_mock.chat_manager.can_start_run = AsyncMock(return_value=True)
-    workspace_mock.chat_manager.get_or_create_chat = AsyncMock(
-        return_value=chat,
-    )
-    workspace_mock.chat_manager.mark_chat_finished = AsyncMock()
-    workspace_mock.task_tracker = TaskTracker()
-    workspace_mock.agent_id = "default"
-    workspace_mock.workspace_dir = "/tmp/qwenpaw-test-workspace"
-
-    monkeypatch.setattr(
-        "qwenpaw.config.config.load_agent_config",
-        lambda _agent_id: MagicMock(project_dir=None),
-    )
-    monkeypatch.setattr(
-        "qwenpaw.services.project_directory.resolve_effective_project_dir",
-        lambda *args, **kwargs: ("/tmp/project", "test"),
-    )
-    monkeypatch.setattr(
-        "qwenpaw.services.project_directory.session_project_dir",
-        lambda _meta: None,
-    )
-    monkeypatch.setattr(
-        console_mod,
-        "_persist_pending_project_dirs",
-        AsyncMock(side_effect=lambda _ws, chat_obj, _payload: chat_obj),
-    )
-    return workspace_mock
-
-
 @pytest.fixture
 def app(manager_mock, console_workspace) -> FastAPI:
-    application = FastAPI()
-    application.state.multi_agent_manager = manager_mock
-    application.include_router(console_mod.router, prefix="/api")
-    return application
+    return create_task_app(manager_mock)
 
 
 @pytest.fixture
@@ -171,28 +108,11 @@ def client(app: FastAPI) -> TestClient:
     return TestClient(app)
 
 
-def _chat_task_body(**extra):
-    body = {
-        "channel": "console",
-        "user_id": "default",
-        "session_id": "console:default",
-        "input": [
-            {
-                "role": "user",
-                "type": "message",
-                "content": [{"type": "text", "text": "hello"}],
-            },
-        ],
-    }
-    body.update(extra)
-    return body
-
-
 def test_chat_task_omitted_timeout_returns_default(
     client,
     console_workspace,
 ):
-    response = client.post("/api/console/chat/task", json=_chat_task_body())
+    response = client.post("/api/console/chat/task", json=chat_task_body())
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["timeout"] == DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
@@ -205,7 +125,7 @@ def test_chat_task_explicit_timeout_echoed(
 ):
     response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(timeout=30),
+        json=chat_task_body(timeout=30),
     )
     assert response.status_code == 200, response.text
     assert response.json()["timeout"] == 30
@@ -219,7 +139,7 @@ def test_chat_task_large_int_timeout_echoed_exactly(
     huge = 2**53 + 1
     response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(timeout=huge),
+        json=chat_task_body(timeout=huge),
     )
     assert response.status_code == 200, response.text
     assert response.json()["timeout"] == huge
@@ -248,7 +168,7 @@ def test_chat_task_invalid_timeout_returns_400(
     """All illegal timeout values must be HTTP 400 (not FastAPI 422)."""
     response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(timeout=bad_timeout),
+        json=chat_task_body(timeout=bad_timeout),
     )
     assert response.status_code == 400, response.text
     assert "timeout" in response.json()["detail"]
@@ -261,65 +181,6 @@ def test_agent_request_does_not_declare_task_timeout() -> None:
     assert "timeout" not in AgentRequest.model_fields
     dumped = AgentRequest().model_dump()
     assert "timeout" not in dumped
-
-
-async def test_chat_task_timeout_on_production_path(
-    app,
-    console_workspace,
-    monkeypatch,
-):
-    """Exercise real post_console_chat_task guard + CancelledError wiring."""
-    hang = asyncio.Event()
-
-    async def _hanging_stream(_payload):
-        await hang.wait()
-        for _ in ():
-            yield ""
-
-    console_workspace.console_channel.stream_one = _hanging_stream
-
-    real_sleep = asyncio.sleep
-
-    async def _fast_sleep(delay, result=None):
-        # Collapse the production timeout sleep; keep other sleeps real.
-        if delay == 1:
-            await real_sleep(0.01)
-            return result
-        return await real_sleep(delay, result=result)
-
-    monkeypatch.setattr(console_mod.asyncio, "sleep", _fast_sleep)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(
-        transport=transport,
-        base_url="http://test",
-    ) as ac:
-        response = await ac.post(
-            "/api/console/chat/task",
-            json=_chat_task_body(timeout=1),
-        )
-        assert response.status_code == 200, response.text
-        task_id = response.json()["task_id"]
-        assert response.json()["timeout"] == 1
-
-        deadline = time.time() + 3.0
-        last = None
-        while time.time() < deadline:
-            status = await ac.get(f"/api/console/chat/task/{task_id}")
-            assert status.status_code == 200, status.text
-            last = status.json()
-            if last.get("status") == "finished":
-                break
-            await asyncio.sleep(0.02)
-
-    assert last is not None
-    assert last["status"] == "finished", last
-    assert last["state"] == task_store.STATE_TIMED_OUT
-    result = last.get("result") or {}
-    assert result.get("status") == "failed", result
-    error = result.get("error") or {}
-    assert error.get("code") == "timeout"
-    assert error.get("message") == "Task timed out after 1s"
 
 
 async def test_chat_task_manual_cancel_is_not_timeout(
@@ -345,7 +206,7 @@ async def test_chat_task_manual_cancel_is_not_timeout(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
@@ -393,8 +254,8 @@ async def test_chat_task_is_tracked_and_reconnectable(
         yield message_sse
         buffered.set()
         await release.wait()
-        terminal = {f"object": f"response", f"status": f"completed"}
-        yield f"data: {json.dumps(terminal)}\n\n"
+        yield COMPLETED_SSE
+        yield 'data: {"type":"private_reply","status":"failed"}\n\n'
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
@@ -405,19 +266,20 @@ async def test_chat_task_is_tracked_and_reconnectable(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
 
         await asyncio.wait_for(buffered.wait(), timeout=2.0)
-        tracker = console_workspace.task_tracker
+        tracker = console_workspace.sessions
         assert await tracker.get_status("chat-1") == "running"
 
-        reconnect_queue = await tracker.attach("chat-1")
-        assert reconnect_queue is not None
-        assert await reconnect_queue.get() == message_sse
-        assert await reconnect_queue.get() == REPLAY_END_SSE
+        prefix, queue = await tracker.attach_materialized("chat-1")
+        reader = queue.events(prefix)
+        assert await anext(reader) == message_sse
+        assert await anext(reader) == REPLAY_END_SSE
+        await reader.aclose()
 
         release.set()
         running = task_runtime.get(task_id)
@@ -426,8 +288,9 @@ async def test_chat_task_is_tracked_and_reconnectable(
 
     record = await task_store.get_task(task_id)
     assert record["state"] == task_store.STATE_COMPLETED
-    assert (record.get("result") or {}).get("status") == "completed"
-    assert await console_workspace.task_tracker.get_status("chat-1") == "idle"
+    assert record["result"]["status"] == "completed"
+    assert record["result"]["object"] == "response"
+    assert await console_workspace.sessions.get_status("chat-1") == "idle"
     console_workspace.chat_manager.mark_chat_finished.assert_awaited_once()
 
 
@@ -445,7 +308,7 @@ async def test_chat_task_rejects_duplicate_active_run(
         invocation_count += 1
         entered.set()
         await release.wait()
-        yield 'data: {"type":"message","output":[]}\n\n'
+        yield COMPLETED_SSE
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
@@ -456,7 +319,7 @@ async def test_chat_task_rejects_duplicate_active_run(
     ) as ac:
         first = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert first.status_code == 200, first.text
         first_task_id = first.json()["task_id"]
@@ -464,7 +327,7 @@ async def test_chat_task_rejects_duplicate_active_run(
 
         duplicate = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert duplicate.status_code == 409, duplicate.text
         assert duplicate.json()["detail"] == (
@@ -473,8 +336,8 @@ async def test_chat_task_rejects_duplicate_active_run(
         )
         assert invocation_count == 1
 
-        run = console_workspace.task_tracker._runs["chat-1"]
-        assert len(run.queues) == 1
+        run = console_workspace.sessions.active_run("chat-1")
+        assert not run.events.queues
 
         release.set()
         running = task_runtime.get(first_task_id)
@@ -485,7 +348,7 @@ async def test_chat_task_rejects_duplicate_active_run(
     assert (record.get("result") or {}).get("status") == "completed"
 
 
-async def test_chat_task_stop_through_tracker_reports_cancelled(
+async def test_chat_task_stop_through_registry_reports_cancelled(
     app,
     console_workspace,
 ):
@@ -512,13 +375,13 @@ async def test_chat_task_stop_through_tracker_reports_cancelled(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
 
         await asyncio.wait_for(entered.wait(), timeout=2.0)
-        assert await console_workspace.task_tracker.request_stop("chat-1")
+        assert await console_workspace.sessions.request_stop("chat-1")
         await asyncio.wait_for(cancelled.wait(), timeout=2.0)
 
         running = task_runtime.get(task_id)
@@ -532,158 +395,76 @@ async def test_chat_task_stop_through_tracker_reports_cancelled(
     assert error == {"message": "Task cancelled"}
 
 
-async def test_chat_task_manual_cancel_coordinates_tools_before_producer(
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_chat_task_cancels_owned_tools_before_producer(
     app,
     console_workspace,
-    monkeypatch,
+    timeout,
 ):
-    """Manual cancel must stop tools before stopping the tracked producer."""
     entered = asyncio.Event()
-    cancelled = asyncio.Event()
-    hang = asyncio.Event()
+    order = []
+    reason = CancelReason.TASK_TIMEOUT if timeout else CancelReason.USER
 
-    async def _hanging_stream(_payload):
+    async def stream(payload):
+        entered.set()
         try:
-            entered.set()
-            await hang.wait()
-            for _ in ():
-                yield ""
-        finally:
-            cancelled.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as exc:
+            order.append(("run", exc.args[0]))
+            raise
+        yield ""
 
-    console_workspace.console_channel.stream_one = _hanging_stream
-
-    order: list[tuple] = []
-    coordinator = MagicMock(name="ToolCoordinator")
-
-    async def _cancel_tools(session_id, *, agent_id, reason):
-        order.append(("tools", session_id, agent_id, reason))
+    async def cancel_tools(session_id, *, agent_id, reason, run_id):
+        order.append(("tools", session_id, agent_id, reason, run_id))
         return 1
 
-    coordinator.cancel_running_for_session = AsyncMock(
-        side_effect=_cancel_tools,
+    console_workspace.console_channel.stream_one = stream
+    services = SimpleNamespace(
+        tool_coordinator=SimpleNamespace(
+            cancel_running_for_session=cancel_tools,
+        ),
     )
-    app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
-    original_stop = console_workspace.task_tracker.request_stop
-
-    async def _stop_run(run_key, *, reason="user"):
-        order.append(("run", run_key, reason))
-        return await original_stop(run_key, reason=reason)
-
-    monkeypatch.setattr(
-        console_workspace.task_tracker,
-        "request_stop",
-        _stop_run,
-    )
-
-    transport = ASGITransport(app=app)
+    app.state.app_services = console_workspace.app_services = services
     async with AsyncClient(
-        transport=transport,
+        transport=ASGITransport(app=app),
         base_url="http://test",
-    ) as ac:
+    ) as ac, asyncio.timeout(4):
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=1 if timeout else 3600),
         )
-        assert response.status_code == 200, response.text
+        response.raise_for_status()
         task_id = response.json()["task_id"]
-        await asyncio.wait_for(entered.wait(), timeout=2.0)
-
-        cancel = await ac.post(
-            f"/api/console/chat/task/{task_id}/cancel",
-            params={
-                "caller_session_id": "console:default",
-                "cascade": "terminate",
-            },
+        await entered.wait()
+        run = console_workspace.sessions.active_run("chat-1")
+        assert response.json()["timeout"] == (1 if timeout else 3600)
+        task = task_runtime.get(task_id).asyncio_task
+        if not timeout:
+            cancel = await ac.post(
+                f"/api/console/chat/task/{task_id}/cancel",
+                params={
+                    "caller_session_id": "console:default",
+                    "cascade": "terminate",
+                },
+            )
+            assert cancel.json()["cancelled"] is True
+        await task
+        status = await ac.get(f"/api/console/chat/task/{task_id}")
+        status.raise_for_status()
+        assert status.json()["status"] == "finished"
+        if timeout:
+            result = status.json()["result"]
+            assert result["status"] == "failed"
+            assert result["error"]["code"] == "timeout"
+            assert result["error"]["message"] == "Task timed out after 1s"
+        assert status.json()["state"] == (
+            task_store.STATE_TIMED_OUT
+            if timeout
+            else task_store.STATE_CANCELLED
         )
-        assert cancel.status_code == 200, cancel.text
-        assert cancel.json()["cancelled"] is True
-        await asyncio.wait_for(cancelled.wait(), timeout=2.0)
-
     assert order == [
-        ("tools", "console:default", "default", CancelReason.USER),
-        ("run", "chat-1", "user"),
-    ]
-    record = await task_store.get_task(task_id)
-    assert record["state"] == task_store.STATE_CANCELLED
-
-
-async def test_chat_task_timeout_coordinates_tools_before_producer(
-    app,
-    console_workspace,
-    monkeypatch,
-):
-    """Timeout guard must use the coordinated stop path with task-timeout reason."""
-    hang = asyncio.Event()
-
-    async def _hanging_stream(_payload):
-        await hang.wait()
-        for _ in ():
-            yield ""
-
-    console_workspace.console_channel.stream_one = _hanging_stream
-
-    order: list[tuple] = []
-    coordinator = MagicMock(name="ToolCoordinator")
-
-    async def _cancel_tools(session_id, *, agent_id, reason):
-        order.append(("tools", session_id, agent_id, reason))
-        return 1
-
-    coordinator.cancel_running_for_session = AsyncMock(
-        side_effect=_cancel_tools,
-    )
-    app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
-    original_stop = console_workspace.task_tracker.request_stop
-
-    async def _stop_run(run_key, *, reason="user"):
-        order.append(("run", run_key, reason))
-        return await original_stop(run_key, reason=reason)
-
-    monkeypatch.setattr(
-        console_workspace.task_tracker,
-        "request_stop",
-        _stop_run,
-    )
-
-    real_sleep = asyncio.sleep
-
-    async def _fast_sleep(delay, result=None):
-        if delay == 1:
-            await real_sleep(0.01)
-            return result
-        return await real_sleep(delay, result=result)
-
-    monkeypatch.setattr(console_mod.asyncio, "sleep", _fast_sleep)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(
-        transport=transport,
-        base_url="http://test",
-    ) as ac:
-        response = await ac.post(
-            "/api/console/chat/task",
-            json=_chat_task_body(timeout=1),
-        )
-        assert response.status_code == 200, response.text
-        task_id = response.json()["task_id"]
-
-        deadline = time.time() + 3.0
-        last = None
-        while time.time() < deadline:
-            status = await ac.get(f"/api/console/chat/task/{task_id}")
-            assert status.status_code == 200, status.text
-            last = status.json()
-            if last.get("status") == "finished":
-                break
-            await asyncio.sleep(0.02)
-
-    assert last is not None
-    assert last["status"] == "finished", last
-    assert last["state"] == task_store.STATE_TIMED_OUT
-    assert order == [
-        ("tools", "console:default", "default", CancelReason.TASK_TIMEOUT),
-        ("run", "chat-1", "task_timeout"),
+        ("tools", "console:default", "default", reason, run.run_id),
+        ("run", reason.value),
     ]
 
 
@@ -743,10 +524,9 @@ async def test_chat_task_completion_persist_failure_degrades_to_failed(
     monkeypatch,
 ):
     """A failed terminal write must not leave the task stuck in running."""
-    message_sse = 'data: {"type":"message","output":[]}\n\n'
 
     async def _controlled_stream(_payload):
-        yield message_sse
+        yield COMPLETED_SSE
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
@@ -762,7 +542,7 @@ async def test_chat_task_completion_persist_failure_degrades_to_failed(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
@@ -778,22 +558,23 @@ async def test_chat_task_completion_persist_failure_degrades_to_failed(
     assert "disk full" in error.get("message", "")
 
 
-async def test_chat_task_store_create_failure_stops_attached_run(
+async def test_store_failure_releases_run_without_executing_task(
     app,
     console_workspace,
     monkeypatch,
 ):
-    """The producer must be stopped if the task record cannot be created."""
-    hang = asyncio.Event()
+    """No tool or model work can start without a durable task record."""
+    started = asyncio.Event()
 
-    async def _hanging_stream(_payload):
-        await hang.wait()
-        for _ in ():
-            yield ""
+    async def stream(_payload):
+        started.set()
+        yield ""
 
-    console_workspace.console_channel.stream_one = _hanging_stream
+    console_workspace.console_channel.stream_one = stream
 
     async def _boom(*_args, **_kwargs):
+        # Allow the admitted producer to run while the store write is pending.
+        await asyncio.sleep(0)
         raise RuntimeError("store unavailable")
 
     monkeypatch.setattr(task_store, "create_task", _boom)
@@ -806,27 +587,34 @@ async def test_chat_task_store_create_failure_stops_attached_run(
         with pytest.raises(RuntimeError, match="store unavailable"):
             await ac.post(
                 "/api/console/chat/task",
-                json=_chat_task_body(timeout=3600),
+                json=chat_task_body(timeout=3600),
             )
 
-    tracker = console_workspace.task_tracker
-    deadline = time.time() + 2.0
-    while time.time() < deadline:
-        if await tracker.get_status("chat-1") == "idle":
-            break
-        await asyncio.sleep(0.02)
-    assert await tracker.get_status("chat-1") == "idle"
+    assert not started.is_set()
+    assert console_workspace.sessions.active_run("chat-1") is None
 
 
+@pytest.mark.parametrize(
+    "failure",
+    ["exception", "wire", "empty", "incomplete"],
+)
 async def test_chat_task_preserves_tracked_producer_failure(
+    failure,
     app,
     console_workspace,
 ):
-    """Tracker's generic SSE error must not hide the polling failure."""
+    """Polling must distinguish a missing response from a producer error."""
 
     async def _failing_stream(_payload):
+        if failure == "empty":
+            return
         yield 'data: {"type":"heartbeat"}\n\n'
-        raise RuntimeError("subagent failed")
+        if failure == "incomplete":
+            yield 'data: {"object":"message","status":"completed"}\n\n'
+        elif failure == "wire":
+            yield 'data: {"object":"response","status":"failed","error":{"message":"subagent failed"}}\n\n'
+        else:
+            raise RuntimeError("subagent failed")
 
     console_workspace.console_channel.stream_one = _failing_stream
 
@@ -837,7 +625,7 @@ async def test_chat_task_preserves_tracked_producer_failure(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
@@ -849,4 +637,7 @@ async def test_chat_task_preserves_tracked_producer_failure(
     assert record["state"] == task_store.STATE_FAILED
     assert (record.get("result") or {}).get("status") == "failed"
     error = (record.get("result") or {}).get("error") or {}
-    assert error == {"message": "subagent failed"}
+    if failure in {"empty", "incomplete"}:
+        assert "without a response terminal" in error["message"]
+    else:
+        assert error == {"message": "subagent failed"}
