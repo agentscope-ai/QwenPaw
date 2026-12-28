@@ -1,5 +1,6 @@
 import { chatExtensions } from "../../../plugins/registry/chatExtensions";
 import { createRef } from "react";
+import { createPortal } from "react-dom";
 import {
   ConversationViewport,
   HistoryButton,
@@ -204,6 +205,23 @@ it("locates an instruction inside a grouped response by its own record key", () 
   act(() => {
     expect(ref.current?.locate(records[2].key)).toBe(true);
   });
+});
+
+it("keeps focus in portaled tool controls when clicking an action", () => {
+  const onBlur = vi.fn();
+  render(
+    <ConversationViewport>
+      {createPortal(
+        <button onBlur={onBlur}>Extend timeout</button>,
+        document.body,
+      )}
+    </ConversationViewport>,
+  );
+  const action = screen.getByRole("button", { name: "Extend timeout" });
+  action.focus();
+  fireEvent.click(action);
+  expect(action).toHaveFocus();
+  expect(onBlur).not.toHaveBeenCalled();
 });
 
 it("preserves the exact backward selection while a reply grows and never reselects rewritten text", async () => {

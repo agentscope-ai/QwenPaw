@@ -393,6 +393,8 @@ export const ConversationViewport = forwardRef<
             position.current?.preserveControl(target, true);
         }}
         onClickCapture={(event) => {
+          // React also captures clicks from popovers mounted outside the viewport.
+          if (!event.currentTarget.contains(event.target as Node)) return;
           if (
             event.target instanceof Element &&
             !event.currentTarget.contains(

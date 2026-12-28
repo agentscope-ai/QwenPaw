@@ -1441,6 +1441,31 @@ describe("Sidebar", () => {
       expect(screen.getByText("Workspace")).toBeTruthy();
     });
 
+    it.each([false, true])(
+      "keeps desktop collapsed=%s when opening and dismissing the mobile drawer",
+      async (collapsed) => {
+        const key = "qwenpaw_sidebar_collapsed";
+        if (collapsed) localStorage.setItem(key, "true");
+        const saved = localStorage.getItem(key);
+        mockMobileViewport(true);
+        renderSidebar();
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Expand sidebar" }),
+        );
+        expect(renderedSider()).toHaveStyle({ width: "240px" });
+        expect(localStorage.getItem(key)).toBe(saved);
+        fireEvent.click(
+          screen.getByRole("button", { name: "Close navigation" }),
+        );
+        expect(renderedSider()).toHaveStyle({ width: "56px" });
+        expect(localStorage.getItem(key)).toBe(saved);
+        resizeViewport(false);
+        expect(renderedSider()).toHaveStyle({
+          width: collapsed ? "72px" : "280px",
+        });
+      },
+    );
+
     it("keeps the mobile collapse transient so desktop is not pinned", async () => {
       mockMobileViewport(true);
       renderSidebar();

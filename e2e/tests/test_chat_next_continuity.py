@@ -533,6 +533,60 @@ def test_next_steer_directory(page, compact, locale, dark):
     assert not sent
 
 
+@pytest.mark.parametrize("new,width", [(True, 390), (False, 320)])
+def test_next_mobile_rail_during_resize(page, new, width):
+    _open(page, new=new)
+    page.set_viewport_size({"width": 930, "height": 550})
+    editor = page.locator(EDITOR).first
+    editor.fill("resize draft")
+    mic = page.locator('button[aria-keyshortcuts*="Shift+M"]').first
+    expect(mic).to_be_visible()
+    page.wait_for_function("""
+        () => document.querySelector('[data-sidebar-placement]')
+            .parentElement.clientWidth === 280
+    """)
+    expect(page.get_by_role("button", name="Send", exact=True)).to_be_visible()
+    # Arm before resizing so the first frame cannot escape the check.
+    page.evaluate("""
+        () => {
+            const frames = window.railFrames = [];
+            const rail = document.querySelector('[data-sidebar-placement]')
+                .parentElement;
+            const hit = el => {
+                const r = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(
+                    r.x + r.width / 2, r.y + r.height / 2
+                ));
+            };
+            function sample() {
+                const mic = document.querySelector(
+                    'button[aria-keyshortcuts*="Shift+M"]'
+                );
+                const send = document.querySelector(
+                    'button[aria-label="Send"]'
+                );
+                frames.push([
+                    rail.clientWidth,
+                    mic.getBoundingClientRect().right <=
+                        send.getBoundingClientRect().left,
+                    hit(mic), hit(send),
+                    document.documentElement.scrollWidth <= innerWidth,
+                ]);
+                if (frames.length < 12) requestAnimationFrame(sample);
+            }
+            matchMedia('(max-width: 768px)').addEventListener(
+                'change', () => requestAnimationFrame(sample), {once: true}
+            );
+        }
+    """)
+    page.set_viewport_size({"width": width, "height": 550})
+    page.wait_for_function("window.railFrames.length === 12")
+    frames = page.evaluate("window.railFrames")
+    assert frames == [[56, True, True, True, True]] * 12
+    expect(editor).to_be_focused()
+    expect(editor).to_have_text("resize draft")
+
+
 def test_next_recording_with_long_plugin_button(page):
     page.add_init_script("""
         navigator.mediaDevices.getUserMedia = async () => {

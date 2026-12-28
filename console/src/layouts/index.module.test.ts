@@ -32,6 +32,16 @@ const sessionListStylesSource = readFileSync(
 );
 
 describe("Sidebar overflow layout", () => {
+  it("reserves the mobile rail independently of the animated width", () => {
+    const dock = readFileSync(
+      join(process.cwd(), "src/layouts/dockableSidebar.module.less"),
+      "utf8",
+    );
+    expect(dock).toMatch(
+      /@media \(max-width: 768px\)\s*\{\s*\.anchor\s*\{\s*flex-basis: 56px;/,
+    );
+  });
+
   it("owns the application brand while preserving plugin header slots", () => {
     expect(sidebarSource).toContain("<AppBrand");
     expect(sidebarSource).toContain("className={styles.brandCollapseToggle}");

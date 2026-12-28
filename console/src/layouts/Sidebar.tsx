@@ -506,15 +506,14 @@ export default function Sidebar({
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
-  /**
-   * Explicit user toggle: the only path that persists the collapsed state.
-   * Viewport-driven collapsing stays transient so a narrow window does not
-   * permanently pin the desktop sidebar.
-   */
-  const handleSetCollapsed = useCallback((nextCollapsed: boolean) => {
-    setCollapsed(nextCollapsed);
-    setSidebarCollapsedPreference(nextCollapsed);
-  }, []);
+  // Opening or dismissing the mobile drawer must not change desktop layout.
+  const handleSetCollapsed = useCallback(
+    (nextCollapsed: boolean) => {
+      setCollapsed(nextCollapsed);
+      if (!isMobile) setSidebarCollapsedPreference(nextCollapsed);
+    },
+    [isMobile],
+  );
 
   /**
    * New chat: if we're already on the chat page, dispatch the event so
