@@ -162,8 +162,13 @@ class AsMsgHandler:
                 block = block.model_dump()
             block_type = block.get("type", "unknown")
 
-            if block_type == "text":
-                text = block.get("text", "")
+            if block_type == "text" or (
+                block_type == "hint" and isinstance(block.get("hint"), str)
+            ):
+                text = block.get(
+                    "hint" if block_type == "hint" else "text",
+                    "",
+                )
                 token_count = await self.count_str_token(text)
                 blocks.append(
                     AsBlockStat(

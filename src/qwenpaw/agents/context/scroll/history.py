@@ -1529,6 +1529,37 @@ class HistoryStore:
 
         return (moved, deduplicated)
 
+    def has_tool_inputs(
+        self,
+        seq: int,
+        session_id: str,
+        expected: dict[str, tuple[str, str]],
+    ) -> bool:
+        """Verify exact recoverability of every call omitted by a checkpoint."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT blocks FROM conversation_history "
+                "WHERE seq = ? AND session_id = ? AND kind = 'model_turn'",
+                (seq, session_id),
+            ).fetchone()
+        blocks = _from_json(row["blocks"]) if row else None
+        if not isinstance(blocks, list):
+            return False
+        found = set()
+        for block in blocks:
+            if not isinstance(block, dict) or block.get("type") != "tool_call":
+                continue
+            tid = block.get("id")
+            if tid not in expected:
+                continue
+            if tid in found or expected[tid] != (
+                block.get("name"),
+                block.get("input"),
+            ):
+                return False
+            found.add(tid)
+        return found == expected.keys()
+
     def existing_seqs(self, seqs: set[int]) -> set[int]:
         """Return the subset of globally addressed history rows that exist."""
         if not seqs:
