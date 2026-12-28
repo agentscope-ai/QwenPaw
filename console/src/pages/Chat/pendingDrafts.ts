@@ -124,13 +124,14 @@ export function usePendingDrafts(
         return request(
           {
             ...options,
-            onSuccess(response, xhr) {
-              settle({ status: "done", percent: 100, response });
-              onSuccess?.(response, xhr);
+            onSuccess(...args) {
+              settle({ status: "done", percent: 100, response: args[0] });
+              onSuccess?.(...args);
             },
-            onError(error, response) {
+            onError(...args) {
+              const [error, response] = args;
               settle({ status: "error", error, response });
-              onError?.(error, response);
+              onError?.(...args);
             },
           },
           info,
