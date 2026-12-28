@@ -37,7 +37,11 @@ export function SkillsToolbar({
   const { t } = useTranslation();
 
   return (
-    <div className={styles.toolbar}>
+    <div
+      className={
+        extra ? `${styles.toolbar} ${styles.toolbarWithExtra}` : styles.toolbar
+      }
+    >
       <div className={styles.searchContainer}>
         <Input
           className={styles.searchInput}
