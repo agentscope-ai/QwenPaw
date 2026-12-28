@@ -13,6 +13,13 @@ import type { LocalWhisperStatus } from "../../../api/modules/agent";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+export type VoiceField = "mode" | "type" | "provider" | "model";
+export type VoiceChanges = Partial<Record<VoiceField, string>>;
+
+export function supportsVoiceField(type: string, field: VoiceField) {
+  return type === "whisper_api" || field === "mode" || field === "type";
+}
+
 export interface TranscriptionProvider {
   id: string;
   name: string;
@@ -23,7 +30,7 @@ export type { LocalWhisperStatus } from "../../../api/modules/agent";
 
 // ─── Hook ───────────────────────────────────────────────────────────────────
 
-export function useVoiceTranscription() {
+export function useVoiceTranscription(draft: VoiceChanges = {}) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
   const { selectedAgent } = useAgentStore();
@@ -37,14 +44,19 @@ export function useVoiceTranscription() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [loadedAgent, setLoadedAgent] = useState<string | null>(null);
-  const [audioMode, setAudioMode] = useState("auto");
-  const [providerType, setProviderType] = useState("disabled");
+  const [loadedAudioMode, setAudioMode] = useState("auto");
+  const [loadedProviderType, setProviderType] = useState("disabled");
   const [providers, setProviders] = useState<TranscriptionProvider[]>([]);
-  const [selectedProviderId, setSelectedProviderId] = useState("");
-  const [transcriptionModel, setTranscriptionModel] = useState("whisper-1");
+  const [loadedSelectedProviderId, setSelectedProviderId] = useState("");
+  const [loadedTranscriptionModel, setTranscriptionModel] =
+    useState("whisper-1");
   const [localWhisperStatus, setLocalWhisperStatus] =
     useState<LocalWhisperStatus | null>(null);
 
+  const audioMode = draft.mode ?? loadedAudioMode;
+  const providerType = draft.type ?? loadedProviderType;
+  const selectedProviderId = draft.provider ?? loadedSelectedProviderId;
+  const transcriptionModel = draft.model ?? loadedTranscriptionModel;
   const loadSettings = useCallback(async (requestedAgent: string) => {
     const requestGeneration = ++requestGenerationRef.current;
     const isCurrentRequest = () =>
@@ -93,8 +105,9 @@ export function useVoiceTranscription() {
   useEffect(() => {
     void fetchSettings();
     return () => {
+      // Invalidate reads only. A queued save still belongs to the loaded
+      // agent until a new load or a change of identity invalidates it.
       requestGenerationRef.current += 1;
-      loadedAgentRef.current = null;
     };
   }, [fetchSettings]);
 
@@ -178,7 +191,7 @@ export function useVoiceTranscription() {
       const status = operation
         ? await api.getLocalWhisperStatus()
         : await api.installLocalWhisper();
-      notifyPluginChange();
+      notifyPluginChange({ pluginId: "local-whisper", reason: "changed" });
       if (generation === requestGenerationRef.current)
         setLocalWhisperStatus(status);
     } catch (err) {
@@ -198,7 +211,7 @@ export function useVoiceTranscription() {
     const generation = requestGenerationRef.current;
     try {
       await api.enableLocalWhisper();
-      notifyPluginChange();
+      notifyPluginChange({ pluginId: "local-whisper", reason: "enabled" });
       const status = await api.getLocalWhisperStatus();
       if (generation === requestGenerationRef.current)
         setLocalWhisperStatus(status);
@@ -208,7 +221,14 @@ export function useVoiceTranscription() {
   }, [message, t]);
 
   const handleSave = useCallback(
-    async (automatic = false) => {
+    async (
+      automatic = false,
+      changes: VoiceChanges = {},
+      omit: ReadonlySet<VoiceField> = new Set(),
+      settle?: (
+        outcomes: Map<VoiceField, PromiseSettledResult<string>>,
+      ) => void,
+    ) => {
       const currentAgent = useAgentStore.getState().selectedAgent;
       const ownerAgent = loadedAgentRef.current;
       if (
@@ -219,24 +239,49 @@ export function useVoiceTranscription() {
         await loadSettings(currentAgent);
         return;
       }
-      if (providerType === "whisper_api" && !selectedProviderId) return;
+      const type = changes.type ?? loadedProviderType;
+      const provider = changes.provider ?? loadedSelectedProviderId;
+      if (type === "whisper_api" && !provider) return;
 
       const isCurrentOwner = () =>
         loadedAgentRef.current === ownerAgent &&
         useAgentStore.getState().selectedAgent === ownerAgent;
       setSaving(true);
       try {
-        const promises: Promise<unknown>[] = [
-          api.updateAudioMode(audioMode),
-          api.updateTranscriptionProviderType(providerType),
-        ];
-        if (providerType === "whisper_api") {
-          promises.push(api.updateTranscriptionProvider(selectedProviderId));
-          promises.push(api.updateTranscriptionModel(transcriptionModel));
-        }
-        // A rejected field must not release the next edit while sibling
-        // writes from this snapshot are still in flight.
-        const results = await Promise.allSettled(promises);
+        const writes = new Map<VoiceField, Promise<string>>();
+        const mode = changes.mode ?? loadedAudioMode;
+        const model = changes.model ?? loadedTranscriptionModel;
+        if (!omit.has("mode"))
+          writes.set(
+            "mode",
+            api.updateAudioMode(mode).then((r) => r?.audio_mode ?? mode),
+          );
+        if (!omit.has("type"))
+          writes.set(
+            "type",
+            api
+              .updateTranscriptionProviderType(type)
+              .then((r) => r?.transcription_provider_type ?? type),
+          );
+        if (supportsVoiceField(type, "provider") && !omit.has("provider"))
+          writes.set(
+            "provider",
+            api
+              .updateTranscriptionProvider(provider)
+              .then((r) => r?.provider_id ?? provider),
+          );
+        if (supportsVoiceField(type, "model") && !omit.has("model"))
+          writes.set(
+            "model",
+            api
+              .updateTranscriptionModel(model)
+              .then((r) => r?.transcription_model ?? model),
+          );
+        // Do not release the next edit until every sibling write has settled.
+        const results = await Promise.allSettled(writes.values());
+        const fields = [...writes.keys()];
+        if (settle)
+          return settle(new Map(fields.map((key, i) => [key, results[i]])));
         for (const result of results) {
           if (result.status === "rejected") throw result.reason;
         }
@@ -253,13 +298,13 @@ export function useVoiceTranscription() {
       }
     },
     [
-      audioMode,
+      loadedAudioMode,
       loadedAgent,
       loadSettings,
       message,
-      providerType,
-      selectedProviderId,
-      transcriptionModel,
+      loadedProviderType,
+      loadedSelectedProviderId,
+      loadedTranscriptionModel,
       t,
     ],
   );

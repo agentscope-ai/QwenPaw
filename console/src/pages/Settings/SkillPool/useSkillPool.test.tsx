@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
+import rollbackJobs from "../../../../../tests/fixtures/pool-rollback.json";
 
 // ---------------------------------------------------------------------------
 // Hoisted mock refs (shared across vi.mock factories)
@@ -1551,6 +1552,152 @@ describe("useSkillPool — handleBroadcast", () => {
     hoisted.handleScanErrorMock.mockReturnValue(false);
     hoisted.checkScanWarningsMock.mockResolvedValue(undefined);
   });
+
+  // The job router test pins these receipts to the serialized API response.
+  it.each([rollbackJobs.io, rollbackJobs.cancel])(
+    "excludes the unresolved pair after a $state job and remount",
+    async (receipt) => {
+      const name = "round-" + receipt.job_id;
+      const options = {
+        skills: [{ name }],
+        workspaces: ["x", "y"].map((agent_id) => ({
+          agent_id,
+          skill_names: [],
+        })),
+      };
+      const { result, unmount } = await renderAndLoad(options);
+      apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+        job_id: receipt.job_id,
+        state: "running",
+      });
+      apiMocks.getSkillPoolDownload.mockResolvedValueOnce(receipt);
+      await act(async () => result.current.handleBroadcast([name], ["x", "y"]));
+      act(() => result.current.openBatchBroadcast());
+      expect(result.current.retryIds).toEqual(["y"]);
+      expect(messageMock.warning).toHaveBeenCalledWith(
+        expect.stringContaining(name + " → x"),
+      );
+      unmount();
+      const next = await renderAndLoad(options);
+      await act(async () =>
+        next.result.current.handleBroadcast([name], ["x", "y"]),
+      );
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(2);
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+        skill_name: name,
+        targets: [{ workspace_id: "y" }],
+      });
+    },
+  );
+
+  it("preserves scan findings alongside an incomplete rollback", async () => {
+    const { result } = await renderAndLoad();
+    const scan = {
+      type: "security_scan_failed",
+      skill_name: "blocked",
+      max_severity: "high",
+      findings: [{ title: "blocked", file_path: "SKILL.md" }],
+      restore_failures: [{ workspace_id: "x", step: "manifest" }],
+    };
+    apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+      job_id: "scan",
+      state: "failed",
+      result: scan,
+    });
+    await act(async () =>
+      result.current.handleBroadcast(["blocked"], ["x", "y"]),
+    );
+    expect(result.current.retryIds).toEqual(["y"]);
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      expect.stringContaining("blocked → x"),
+    );
+    expect(hoisted.showScanErrorModalMock).toHaveBeenCalledWith(
+      scan,
+      hoisted.stableT,
+    );
+  });
+
+  it("only retries restored targets after a failed rollback", async () => {
+    const name = "needs-reconciliation";
+    const options = {
+      skills: [{ name }, { name: "other" }],
+      workspaces: ["x", "y"].map((agent_id) => ({ agent_id, skill_names: [] })),
+    };
+    const { result, unmount } = await renderAndLoad(options);
+    act(() => result.current.togglePoolSelect(name));
+    act(() => result.current.openBatchBroadcast());
+    apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+      job_id: "rollback",
+      state: "running",
+    });
+    apiMocks.getSkillPoolDownload.mockResolvedValueOnce({
+      job_id: "rollback",
+      state: "failed",
+      error: "raw rollback detail",
+      result: {
+        restore_failures: [
+          { workspace_id: "x", step: "files" },
+          { workspace_id: "x", step: "manifest" },
+        ],
+      },
+    });
+    await act(async () => result.current.handleBroadcast([name], ["x", "y"]));
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1);
+    act(() => result.current.openBatchBroadcast());
+    expect(result.current.retryIds).toEqual(["y"]);
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      expect.stringContaining("skillPool.unconfirmedDelivery " + name + " → x"),
+    );
+    expect(messageMock.error).not.toHaveBeenCalledWith("raw rollback detail");
+    await act(async () =>
+      result.current.handleBroadcast(
+        result.current.broadcastInitialNames,
+        result.current.retryIds!,
+      ),
+    );
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+      skill_name: name,
+      targets: [{ workspace_id: "y" }],
+    });
+    unmount();
+    const next = await renderAndLoad(options);
+    await act(async () => next.result.current.handleBroadcast([name], ["x"]));
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      next.result.current.handleBroadcast(["other"], ["x"]),
+    );
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(3);
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+      skill_name: "other",
+      targets: [{ workspace_id: "x" }],
+    });
+  });
+
+  it.each(["files", "manifest"])(
+    "holds the submitted group when %s rollback has no matching target",
+    async (step) => {
+      const name = "unmapped-" + step;
+      const { result } = await renderAndLoad();
+      apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+        job_id: "unmapped",
+        state: "failed",
+        result: { restore_failures: [{ workspace_id: "other", step }] },
+      });
+      await act(async () => result.current.handleBroadcast([name], ["x", "y"]));
+      expect(result.current.retryIds).toEqual([]);
+      expect(messageMock.warning).toHaveBeenCalledWith(
+        expect.stringContaining(name + " → x, y"),
+      );
+      await act(async () =>
+        result.current.handleBroadcast([name], ["x", "y", "other"]),
+      );
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(2);
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+        skill_name: name,
+        targets: [{ workspace_id: "other" }],
+      });
+    },
+  );
 
   it("releases the whole rejected group when a workspace disappears before job creation", async () => {
     const name = "removed-target";

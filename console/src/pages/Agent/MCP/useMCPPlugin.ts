@@ -46,21 +46,53 @@ export function useMCPPlugin(mounted: boolean) {
     agent.current = selectedAgent;
     generation.current += 1;
   }
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  // A diagnostics refresh may outlast the editor debounce. Keep the
+  // admitted editor mounted, but hold its save for the latest result.
+  const check = useRef<"allowed" | "checking" | "blocked" | "retry">("blocked");
+  const waiters = useRef(new Set<(allowed: boolean) => void>());
+  const settleCheck = useCallback((allowed: boolean) => {
+    check.current = allowed ? "allowed" : "blocked";
+    for (const resolve of waiters.current) resolve(allowed);
+    waiters.current.clear();
+  }, []);
+  const refresh = useCallback(() => {
+    settleCheck(false);
+    // A concurrent diagnostics notification cannot mask a hard revocation.
+    setState(null);
+    recheckOwner.current = null;
+    setRevision((value) => value + 1);
+  }, [settleCheck]);
+  const recheckVersion = useCallback(() => {
+    check.current = "checking";
+    recheckOwner.current = generation.current;
+    setRevision((value) => value + 1);
+  }, []);
+
+  const pendingCheck = useCallback(() => {
+    if (check.current === "allowed") return;
+    if (check.current === "blocked") return Promise.resolve(false);
+    if (check.current === "retry") recheckVersion();
+    return new Promise<boolean>((resolve) => waiters.current.add(resolve));
+  }, [recheckVersion]);
 
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      settleCheck(false);
     };
-  }, []);
+  }, [settleCheck]);
 
+  const waitingForHost = initializing && !mounted;
   useEffect(() => {
     // The route wrapper needs host hooks installed by PluginProvider.
-    if (initializing && !mounted) return;
+    if (waitingForHost) return;
     const controller = new AbortController();
-    // A diagnostics-only recheck must not unmount admitted editors.
-    if (recheckOwner.current !== generation.current) setState(null);
+    // Soft rechecks preserve the admitted session until the new result.
+    if (recheckOwner.current !== generation.current) {
+      settleCheck(false);
+      setState(null);
+    }
     recheckOwner.current = null;
     setLoadError("");
     request<MCPPluginState>("/mcp-plugin", { signal: controller.signal })
@@ -72,11 +104,20 @@ export function useMCPPlugin(mounted: boolean) {
             await ensureFrontendPlugin("qwenpaw-mcp");
           }
         } finally {
-          if (!controller.signal.aborted) setState(value);
+          if (!controller.signal.aborted) {
+            setState(value);
+            settleCheck(
+              value.status === "active" &&
+                value.available !== false &&
+                value.workspace?.eligible !== false,
+            );
+          }
         }
       })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted) {
+          const rechecking = check.current === "checking";
+          settleCheck(false);
           setLoadError(String(failure));
           if (
             (failure &&
@@ -87,21 +128,25 @@ export function useMCPPlugin(mounted: boolean) {
               failure.message === "Not authenticated")
           )
             setState(null);
+          else if (rechecking) check.current = "retry";
         }
       });
     return () => controller.abort();
-  }, [selectedAgent, revision, mounted, initializing]);
+  }, [selectedAgent, revision, mounted, waitingForHost, settleCheck]);
 
   useEffect(() => setError(""), [selectedAgent]);
 
   useEffect(() => {
     window.addEventListener("qwenpaw:mcp-plugin-changed", refresh);
-    const unsubscribe = subscribeToPluginChanges(refresh);
+    const unsubscribe = subscribeToPluginChanges(({ pluginId }) => {
+      if (pluginId && pluginId !== "qwenpaw-mcp") recheckVersion();
+      else refresh();
+    });
     return () => {
       window.removeEventListener("qwenpaw:mcp-plugin-changed", refresh);
       unsubscribe();
     };
-  }, [refresh]);
+  }, [refresh, recheckVersion]);
 
   const mutate = async (action: () => Promise<void>) => {
     if (operation.current || !alive.current) return;
@@ -138,10 +183,6 @@ export function useMCPPlugin(mounted: boolean) {
       }
     });
 
-  const recheckVersion = () => {
-    recheckOwner.current = generation.current;
-    refresh();
-  };
   return {
     state,
     busy,
@@ -149,5 +190,6 @@ export function useMCPPlugin(mounted: boolean) {
     activate,
     refresh,
     recheckVersion,
+    pendingCheck,
   };
 }

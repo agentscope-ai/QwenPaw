@@ -84,7 +84,7 @@ async def test_start_hands_the_blocking_body_through_unchanged(monkeypatch):
     """The job must run the shared body, not a job-specific copy of it."""
     seen: dict[str, Any] = {}
 
-    def fake_download(body, *, targets=None, cancel_checker=None):
+    def fake_download(body, *, targets, cancel_checker, restore_failures):
         seen["skill_name"] = body.skill_name
         seen["targets"] = targets
         seen["cancel_checker"] = cancel_checker
@@ -121,7 +121,7 @@ async def test_start_pins_targets_so_the_worker_does_not_resolve_twice(
 ):
     calls: list[Any] = []
 
-    def fake_download(body, *, targets=None, cancel_checker=None):
+    def fake_download(body, *, targets, cancel_checker, restore_failures):
         calls.append(targets)
         return {"downloaded": []}
 
@@ -155,7 +155,7 @@ async def test_start_rejects_an_empty_target_list(monkeypatch):
 async def test_a_cancellation_at_a_file_boundary_is_recorded_as_cancelled(
     monkeypatch,
 ):
-    def fake_download(body, *, targets=None, cancel_checker=None):
+    def fake_download(body, *, targets, cancel_checker, restore_failures):
         assert cancel_checker is not None
         # Stand in for a copy that notices the cancel between two files.
         raise SkillImportCancelled("Skill import cancelled by user")
@@ -186,7 +186,7 @@ async def test_a_cancellation_that_arrives_too_late_loses_to_completion(
     state: dict[str, Any] = {}
     reach_the_end = threading.Event()
 
-    def fake_download(body, *, targets=None, cancel_checker=None):
+    def fake_download(body, *, targets, cancel_checker, restore_failures):
         # Hold here until the test has the cancel event, then set it as a
         # cancel that landed after the last boundary would.
         reach_the_end.wait(timeout=10)
@@ -225,7 +225,7 @@ async def test_the_cancel_route_reports_cancelling_and_arms_the_worker(
     observed: dict[str, Any] = {}
     release = threading.Event()
 
-    def fake_download(body, *, targets=None, cancel_checker=None):
+    def fake_download(body, *, targets, cancel_checker, restore_failures):
         observed["checker"] = cancel_checker
         release.wait(timeout=10)
         if cancel_checker():
@@ -265,7 +265,9 @@ async def test_the_cancel_route_is_honest_about_a_finished_job(monkeypatch):
     monkeypatch.setattr(
         skills_module,
         "_download_pool_skill",
-        lambda body, *, targets=None, cancel_checker=None: {"downloaded": []},
+        lambda body, *, targets, cancel_checker, restore_failures: {
+            "downloaded": [],
+        },
     )
 
     started = await skills_module.start_pool_download(_body())
@@ -317,6 +319,84 @@ def _scan_result() -> SimpleNamespace:
     )
 
 
+@pytest.mark.parametrize("cause", ["io", "cancel", "scan"])
+@pytest.mark.parametrize("step", ["files", "manifest", None])
+async def test_rollback_receipt_for_distribution(
+    tmp_path,
+    monkeypatch,
+    cause,
+    step,
+):
+    """Share actual terminal receipts with the Console retry tests."""
+    targets = [
+        _ResolvedDownloadTarget(key, tmp_path / key) for key in ("x", "y")
+    ]
+    skill = tmp_path / "x" / "skills" / "demo"
+
+    def install(service, plan, **kwargs):
+        if plan["workspace_id"] == "x":
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("demo", encoding="utf-8")
+            if cause == "io":
+                raise OSError("manifest write failed")
+            return {"workspace_id": "x", "name": "demo"}
+        if cause == "cancel":
+            raise SkillImportCancelled()
+        raise SkillScanError(_scan_result())
+
+    if step:
+        if step == "files":
+            owner, operation, path = skills_module.shutil, "rmtree", skill
+        else:
+            owner, operation = skills_module, "mutate_json"
+            path = skills_module.get_workspace_skill_manifest_path(
+                tmp_path / "x",
+            )
+        original = getattr(owner, operation)
+
+        def fail_restore(target, *args, **kwargs):
+            if target == path:
+                raise OSError("synthetic restore failure")
+            return original(target, *args, **kwargs)
+
+        monkeypatch.setattr(owner, operation, fail_restore)
+
+    monkeypatch.setattr(
+        skills_module,
+        "_resolve_download_targets",
+        lambda body: targets,
+    )
+    monkeypatch.setattr(
+        skills_module,
+        "_preflight_download",
+        lambda body, targets: None,
+    )
+    monkeypatch.setattr(skills_module, "_download_one_or_raise", install)
+    started = await skills_module.start_pool_download(_body())
+    await _wait_for_terminal(started.job_id)
+    handle = await skills_module.get_pool_download_job(started.job_id)
+    assert skill.exists() == (step == "files")
+    expected = "cancelled" if cause == "cancel" else "failed"
+    assert handle.state.value == expected
+    if cause == "scan":
+        assert handle.result["type"] == "security_scan_failed"
+        assert handle.result["findings"][0]["rule_id"] == "rule-1"
+    if step is None:
+        assert "restore_failures" not in (handle.result or {})
+        return
+    assert handle.result["restore_failures"] == [
+        {"workspace_id": "x", "step": step},
+    ]
+    if step == "files" and cause != "scan":
+        fixtures = Path(__file__).resolve().parents[3] / "fixtures"
+        rows = json.loads(
+            (fixtures / "pool-rollback.json").read_text(encoding="utf-8"),
+        )
+        receipt = handle.model_dump(mode="json")
+        receipt["job_id"] = cause
+        assert receipt == rows[cause]
+
+
 async def test_a_rejected_scan_fails_the_job(monkeypatch):
     """A blocked install must fail the job, never report it as completed.
 
@@ -326,7 +406,7 @@ async def test_a_rejected_scan_fails_the_job(monkeypatch):
     installed.
     """
 
-    def fake_download(body, *, targets=None, cancel_checker=None):
+    def fake_download(body, *, targets, cancel_checker, restore_failures):
         raise SkillScanError(_scan_result())
 
     monkeypatch.setattr(

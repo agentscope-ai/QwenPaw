@@ -922,6 +922,79 @@ describe("the waiting poll", () => {
     expect(badgeOf(container).textContent).toContain("mcp.oauth.waiting");
   });
 
+  it.each(["startOAuth", "getOAuthStatus", "revokeOAuth"] as const)(
+    "retains the original client error handler across unmount (%s)",
+    async (method) => {
+      const report = vi.fn();
+      const changed = vi.fn();
+      const capture = vi.fn(() => report);
+      let reject!: (reason: unknown) => void;
+      h.api[method].mockReturnValueOnce(
+        new Promise<never>((_, fail) => {
+          reject = fail;
+        }),
+      );
+      const { container, unmount } = render(
+        <MCPOAuthSection
+          url="u"
+          clientKey="k1"
+          oauthEnabled
+          currentOAuthStatus={method === "revokeOAuth" ? status() : null}
+          captureAccessError={capture}
+          onAuthChanged={changed}
+        />,
+      );
+      if (method === "revokeOAuth") await confirmRevoke(container);
+      else if (method === "startOAuth")
+        fireEvent.click(authorizeButton(container));
+      else {
+        await startAndWait(container);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2000);
+        });
+      }
+      expect(h.api[method]).toHaveBeenCalledTimes(1);
+      expect(capture).toHaveBeenCalledWith("k1");
+      unmount();
+      capture.mockClear();
+      const missing = Object.assign(
+        new Error(JSON.stringify({ detail: "MCP client 'k1' not found" })),
+        { status: 404 },
+      );
+      await act(async () => reject(missing));
+      expect(capture).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledExactlyOnceWith(missing);
+      expect(changed).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["MCP client 'k1' not found", "OAuth session expired or not found"])(
+    "distinguishes a missing client from a missing session (%s)",
+    async (detail) => {
+      const error = Object.assign(new Error(JSON.stringify({ detail })), {
+        status: 404,
+      });
+      h.api.getOAuthStatus.mockRejectedValueOnce(error);
+      const report = vi.fn();
+      const { container } = render(
+        <MCPOAuthSection
+          url="u"
+          clientKey="k1"
+          oauthEnabled
+          captureAccessError={(key) => (error) => report(error, key)}
+        />,
+      );
+      await startAndWait(container);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(report).toHaveBeenCalledWith(
+        error,
+        detail.startsWith("MCP") ? "k1" : undefined,
+      );
+    },
+  );
+
   it("swallows a rejected poll instead of falling into the error arm", async () => {
     h.api.getOAuthStatus.mockRejectedValue(new Error("backend down"));
     const { container } = render(

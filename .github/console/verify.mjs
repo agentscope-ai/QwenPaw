@@ -25,7 +25,7 @@ const run = (...args) => {
 };
 run(
   "--test",
-  "scripts/design-system/rules.test.mjs",
+  "scripts/design-system/rules.node.mjs",
   "../.github/console/copy-check.test.mjs",
   "../.github/console/baseline.test.mjs",
 );

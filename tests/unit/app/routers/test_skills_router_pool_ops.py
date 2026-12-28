@@ -1678,7 +1678,12 @@ class TestDownloadPoolSkillLocks(_DownloadBodyBuilder):
         locked: list[str] = []
         executed: list[list[str]] = []
 
-        def _fake_locked(body: Any, targets: Any) -> dict[str, Any]:
+        def _fake_locked(
+            body: Any,
+            targets: Any,
+            *,
+            restore_failures=None,
+        ) -> dict[str, Any]:
             executed.append([item.workspace_id for item in targets])
             return {"downloaded": []}
 
@@ -3216,7 +3221,7 @@ def test_pool_download_serializes_overlapping_requests(monkeypatch):
     release_first = threading.Event()
     order: list[str] = []
 
-    def fake_locked(body, targets):
+    def fake_locked(body, targets, *, restore_failures=None):
         tag = body.skill_name
         events.append(f"{tag}:enter")
         order.append(tag)

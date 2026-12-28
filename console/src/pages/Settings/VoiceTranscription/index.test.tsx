@@ -239,6 +239,349 @@ describe("VoiceTranscriptionPage initial load", () => {
     );
   }
 
+  it.each([
+    "rejected",
+    "late read",
+    "refresh",
+    "change mode while pending",
+    "partial",
+    "second failed",
+    "local",
+    "new input",
+    "revert",
+    "confirmed",
+  ])(
+    "settles each voice field without replaying a failed model (%s)",
+    async (scenario) => {
+      const hold = deferred<void>(),
+        read = deferred<void>();
+      let stored = "initial";
+      api.getTranscriptionModel.mockImplementation(async () => ({
+        transcription_model: stored,
+      }));
+      api.updateTranscriptionModel.mockImplementation(async (value: string) => {
+        if (scenario === "second failed" && value === "second")
+          throw new Error("lost");
+        if (
+          !["partial", "second failed", "confirmed"].includes(scenario) &&
+          value === "first"
+        )
+          throw Object.assign(new Error("denied"), { status: 403 });
+        stored = value;
+      });
+      if (scenario === "partial")
+        api.updateTranscriptionProviderType.mockRejectedValueOnce(
+          Object.assign(new Error("denied"), { status: 403 }),
+        );
+      api.updateAudioMode.mockReturnValueOnce(hold.promise);
+      const page = renderApi();
+      const input = await screen.findByRole("textbox");
+      vi.useFakeTimers();
+      try {
+        const tick = () =>
+          act(async () => {
+            vi.advanceTimersByTime(1100);
+          });
+        fireEvent.change(input, { target: { value: "first" } });
+        await tick();
+        if (scenario !== "local") {
+          fireEvent.change(input, { target: { value: "second" } });
+          page.unmount();
+          if (scenario === "late read")
+            api.getTranscriptionModel.mockImplementationOnce(async () => {
+              await read.promise;
+              return { transcription_model: "initial" };
+            });
+          await act(async () => {
+            renderApi();
+          });
+        }
+        if (scenario === "new input")
+          fireEvent.change(screen.getByRole("textbox"), {
+            target: { value: "third" },
+          });
+        if (scenario === "change mode while pending") {
+          fireEvent.click(
+            screen.getByRole("radio", {
+              name: "voiceTranscription.modeNative",
+            }),
+          );
+          await tick();
+        }
+        await act(async () => hold.resolve());
+        await act(async () => read.resolve());
+        await tick();
+        if (scenario === "change mode while pending") {
+          expect(api.updateAudioMode).toHaveBeenCalledTimes(1);
+          expect(screen.getByRole("alert")).toBeVisible();
+          fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+          await tick();
+          expect(api.updateAudioMode).toHaveBeenLastCalledWith("native");
+          expect(api.updateTranscriptionModel.mock.calls).toEqual([["first"]]);
+          return;
+        }
+        const current = screen.getByRole("textbox");
+        expect(current).toHaveValue(
+          scenario === "local"
+            ? "first"
+            : scenario === "new input"
+            ? "third"
+            : stored,
+        );
+        if (scenario !== "confirmed")
+          expect(screen.getByRole("alert")).toBeVisible();
+        if (scenario === "refresh") {
+          stored = "verified";
+          fireEvent.click(
+            screen.getByRole("button", { name: "common.refresh" }),
+          );
+          await tick();
+          expect(screen.getByRole("textbox")).toHaveValue("verified");
+          expect(screen.queryByRole("alert")).toBeNull();
+          expect(api.updateTranscriptionModel.mock.calls).toEqual([["first"]]);
+        } else if (scenario === "new input") {
+          expect(stored).toBe("initial");
+          fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+          await tick();
+          expect(stored).toBe("third");
+        } else if (scenario === "revert") {
+          fireEvent.change(current, { target: { value: "other" } });
+          fireEvent.change(current, { target: { value: "initial" } });
+          await tick();
+          expect(stored).toBe("initial");
+        } else {
+          const writes = api.updateTranscriptionModel.mock.calls.length;
+          fireEvent.click(
+            screen.getByRole("radio", {
+              name: "voiceTranscription.modeNative",
+            }),
+          );
+          await tick();
+          expect(api.updateAudioMode).toHaveBeenLastCalledWith("native");
+          if (scenario !== "confirmed")
+            expect(api.updateTranscriptionModel).toHaveBeenCalledTimes(writes);
+          expect(stored).toBe(
+            scenario === "confirmed"
+              ? "second"
+              : ["partial", "second failed"].includes(scenario)
+              ? "first"
+              : "initial",
+          );
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it("keeps a newer edit across overlapping views and a late normalized receipt", async () => {
+    const slow = deferred<{ transcription_model: string }>();
+    api.updateTranscriptionModel.mockReturnValueOnce(slow.promise);
+    const first = renderApi();
+    const model = await screen.findByRole("textbox");
+    vi.useFakeTimers();
+    try {
+      const tick = () =>
+        act(async () => {
+          vi.advanceTimersByTime(1100);
+        });
+      fireEvent.change(model, { target: { value: " first " } });
+      await tick();
+      let next!: ReturnType<typeof renderApi>;
+      await act(async () => {
+        next = renderApi();
+      });
+      const latest = within(next.container).getByRole("textbox");
+      fireEvent.change(latest, { target: { value: "second" } });
+      await tick();
+      expect(api.updateTranscriptionModel).toHaveBeenCalledOnce();
+      first.unmount();
+      await act(async () => slow.resolve({ transcription_model: "first" }));
+      await tick();
+      expect(latest).toHaveValue("second");
+      expect(api.updateTranscriptionModel.mock.calls).toEqual([
+        [" first "],
+        ["second"],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "disabled",
+    "local",
+    "denial",
+    "pending",
+    "newer",
+    "twice",
+    "provider",
+  ])("only acknowledges an applicable Whisper retry (%s)", async (mode) => {
+    let model = "initial",
+      provider = "p1";
+    api.getTranscriptionProviders.mockResolvedValueOnce({
+      providers: [
+        { id: "p1", name: "Demo", available: true },
+        { id: "p2", name: "Other", available: true },
+      ],
+      configured_provider_id: provider,
+    });
+    api.getTranscriptionModel.mockResolvedValue({ transcription_model: model });
+    const target =
+      mode === "provider"
+        ? api.updateTranscriptionProvider
+        : api.updateTranscriptionModel;
+    const reject = Object.assign(new Error("failed"), {
+      status: mode === "denial" ? 403 : 500,
+    });
+    if (mode !== "pending") target.mockRejectedValueOnce(reject);
+    if (mode === "twice") target.mockRejectedValueOnce(reject);
+    target.mockImplementation(async (value: string) => {
+      if (mode === "provider") provider = value;
+      else model = value;
+    });
+    const page = renderApi();
+    const input = await screen.findByRole("textbox");
+    vi.useFakeTimers();
+    try {
+      const tick = () =>
+        act(async () => {
+          vi.advanceTimersByTime(1250);
+        });
+      const select = (suffix: string) =>
+        fireEvent.click(
+          screen.getByRole("radio", {
+            name: "voiceTranscription.providerType" + suffix,
+          }),
+        );
+      if (mode === "provider") {
+        fireEvent.mouseDown(screen.getByRole("combobox"));
+        await act(async () => {
+          vi.advanceTimersByTime(100);
+        });
+        fireEvent.click(screen.getAllByText("Other").slice(-1)[0]);
+      } else fireEvent.change(input, { target: { value: "draft" } });
+      if (mode !== "pending") await tick();
+      const count = mode === "pending" ? 0 : 1;
+      expect(target).toHaveBeenCalledTimes(count);
+      select(mode === "local" ? "LocalWhisper" : "Disabled");
+      await tick();
+      expect(screen.queryByText("voiceTranscription.saved")).toBeNull();
+      expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
+      expect(
+        screen.getByText("voiceTranscription.retryWhisperApi"),
+      ).toBeVisible();
+      select("WhisperApi");
+      await tick();
+      expect(target).toHaveBeenCalledTimes(count);
+      if (mode === "newer")
+        fireEvent.change(screen.getByRole("textbox"), {
+          target: { value: "newer" },
+        });
+      else
+        fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+      await tick();
+      if (mode === "twice") {
+        expect(screen.queryByText("voiceTranscription.saved")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+        await tick();
+      }
+      expect(target).toHaveBeenCalledTimes(count + (mode === "twice" ? 2 : 1));
+      expect(screen.getByText("voiceTranscription.saved")).toBeVisible();
+      expect(mode === "provider" ? provider : model).toBe(
+        mode === "provider" ? "p2" : mode === "newer" ? "newer" : "draft",
+      );
+      page.unmount();
+      api.getTranscriptionModel.mockResolvedValue({
+        transcription_model: model,
+      });
+      await act(async () => {
+        renderApi(1, provider);
+      });
+      expect(screen.getByRole("textbox")).toHaveValue(model);
+      expect(target).toHaveBeenCalledTimes(count + (mode === "twice" ? 2 : 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it.each(["mode", "type", "mixed", "interleaved"])(
+    "retries only the failed voice input version (%s)",
+    async (scenario) => {
+      const held = deferred<void>();
+      const target =
+        scenario === "mode"
+          ? api.updateAudioMode
+          : scenario === "interleaved"
+          ? api.updateTranscriptionModel
+          : api.updateTranscriptionProviderType;
+      const reject = new Error("rejected");
+      if (scenario === "mixed")
+        api.updateTranscriptionModel.mockRejectedValueOnce(reject);
+      const page = renderApi();
+      const model = await screen.findByRole("textbox");
+      vi.useFakeTimers();
+      try {
+        const tick = () =>
+          act(async () => {
+            vi.advanceTimersByTime(1250);
+          });
+        const select = (suffix: string) =>
+          fireEvent.click(
+            screen.getByRole("radio", { name: "voiceTranscription." + suffix }),
+          );
+        const retry = () =>
+          fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+        if (scenario === "mixed") {
+          fireEvent.change(model, { target: { value: "keep" } });
+          await tick();
+        }
+        target.mockRejectedValueOnce(reject);
+        if (scenario === "interleaved") {
+          target.mockImplementationOnce(async () => {
+            await held.promise;
+            throw reject;
+          });
+          fireEvent.change(model, { target: { value: "once" } });
+        } else
+          select(scenario === "mode" ? "modeNative" : "providerTypeDisabled");
+        await tick();
+        expect(screen.queryByText("voiceTranscription.saved")).toBeNull();
+        retry();
+        await tick();
+        if (scenario === "interleaved") {
+          select("modeNative");
+          await tick();
+          await act(async () => held.resolve());
+          await tick();
+          expect(api.updateAudioMode).toHaveBeenLastCalledWith("native");
+          expect(target.mock.calls).toEqual([["once"], ["once"]]);
+          expect(screen.getByRole("alert")).toBeVisible();
+        } else {
+          expect(target.mock.calls.slice(-2)).toEqual(
+            Array(2).fill([scenario === "mode" ? "native" : "disabled"]),
+          );
+          if (scenario === "mixed") {
+            expect(
+              screen.getByText("voiceTranscription.retryWhisperApi"),
+            ).toBeVisible();
+            expect(screen.queryByText("voiceTranscription.saved")).toBeNull();
+            expect(api.updateTranscriptionModel.mock.calls).toEqual([["keep"]]);
+            select("providerTypeWhisperApi");
+            await tick();
+            retry();
+            await tick();
+            expect(api.updateTranscriptionModel.mock.calls).toEqual([
+              ["keep"],
+              ["keep"],
+            ]);
+          }
+          expect(screen.getByText("voiceTranscription.saved")).toBeVisible();
+        }
+        page.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
   it.each([0, 1])(
     "distinguishes missing and unselected providers (%s)",
     async (count) => {
@@ -297,6 +640,142 @@ describe("VoiceTranscriptionPage initial load", () => {
         ["demo-test"],
         ["demo-test"],
       ]);
+    },
+  );
+
+  it.each(["slow", "partial", "late failure", "agent", "auth", "denied"])(
+    "drains the latest voice edit on departure only for its original grant (%s)",
+    async (mode) => {
+      const slow = deferred<void>();
+      const lateFailure = deferred<void>();
+      api.updateAudioMode.mockReturnValueOnce(slow.promise);
+      if (mode === "late failure")
+        api.updateTranscriptionProviderType.mockReturnValueOnce(
+          lateFailure.promise.then(() => {
+            throw new Error("late");
+          }),
+        );
+      else if (mode !== "slow")
+        api.updateTranscriptionProviderType.mockRejectedValueOnce(
+          Object.assign(new Error("rejected"), {
+            status: mode === "denied" ? 403 : 500,
+          }),
+        );
+      const page = renderApi();
+      const model = await screen.findByRole("textbox");
+      vi.useFakeTimers();
+      try {
+        const tick = () =>
+          act(async () => {
+            vi.advanceTimersByTime(1100);
+          });
+        fireEvent.change(model, { target: { value: "first" } });
+        await tick();
+        fireEvent.change(model, { target: { value: "second" } });
+        await tick();
+        expect(api.updateTranscriptionModel.mock.calls).toEqual([["first"]]);
+        page.unmount();
+        if (mode === "agent") app.selectedAgent = "agent-b";
+        if (mode === "auth")
+          window.dispatchEvent(new Event("qwenpaw:auth-changed"));
+        await act(async () => slow.resolve());
+        if (mode === "late failure") {
+          expect(api.updateTranscriptionModel).toHaveBeenCalledOnce();
+          await act(async () => lateFailure.resolve());
+        }
+        await tick();
+        expect(api.updateTranscriptionModel.mock.calls).toEqual(
+          ["partial", "slow", "late failure"].includes(mode)
+            ? [["first"], ["second"]]
+            : [["first"]],
+        );
+        expect(api.getAudioMode).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["model", "mode", "partial", "denied", "leave twice", "auth"])(
+    "serializes edits across voice page instances (%s)",
+    async (scenario) => {
+      const slow = deferred<void>();
+      api.updateAudioMode.mockReturnValueOnce(slow.promise);
+      if (scenario === "partial" || scenario === "denied")
+        api.updateTranscriptionProviderType.mockRejectedValueOnce(
+          Object.assign(new Error("rejected"), {
+            status: scenario === "denied" ? 403 : 500,
+          }),
+        );
+      const first = renderApi();
+      const model = await screen.findByRole("textbox");
+      vi.useFakeTimers();
+      try {
+        const tick = () =>
+          act(async () => {
+            vi.advanceTimersByTime(1100);
+          });
+        fireEvent.change(model, { target: { value: "first" } });
+        await tick();
+        fireEvent.change(model, { target: { value: "second" } });
+        first.unmount();
+        let next!: ReturnType<typeof renderApi>;
+        await act(async () => {
+          next = renderApi();
+        });
+        expect(screen.getByRole("textbox")).toHaveValue("second");
+        if (scenario === "mode")
+          fireEvent.click(
+            screen.getByRole("radio", {
+              name: "voiceTranscription.modeNative",
+            }),
+          );
+        else
+          fireEvent.change(screen.getByRole("textbox"), {
+            target: { value: "third" },
+          });
+        await tick();
+        if (scenario === "leave twice") {
+          next.unmount();
+          await act(async () => {
+            renderApi();
+          });
+          fireEvent.change(screen.getByRole("textbox"), {
+            target: { value: "fourth" },
+          });
+          await tick();
+        }
+        if (scenario === "auth")
+          window.dispatchEvent(new Event("qwenpaw:auth-changed"));
+        expect(api.updateTranscriptionModel.mock.calls).toEqual([["first"]]);
+        await act(async () => slow.resolve());
+        await tick();
+        if (scenario === "auth") {
+          expect(api.updateTranscriptionModel).toHaveBeenCalledOnce();
+          return;
+        }
+        if (scenario === "denied") {
+          expect(api.updateTranscriptionModel).toHaveBeenCalledOnce();
+          expect(screen.getByRole("alert")).toHaveTextContent(
+            "voiceTranscription.unsaved",
+          );
+          fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+          await tick();
+        }
+        expect(api.updateTranscriptionModel.mock.calls).toEqual([
+          ["first"],
+          [
+            scenario === "mode"
+              ? "second"
+              : scenario === "leave twice"
+              ? "fourth"
+              : "third",
+          ],
+        ]);
+        expect(screen.getByText("voiceTranscription.saved")).toBeVisible();
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 

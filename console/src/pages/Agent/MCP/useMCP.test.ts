@@ -130,7 +130,8 @@ describe("useMCP", () => {
     apiMocks.listMCPClients.mockResolvedValue([row]);
     const { result, rerender } = renderHook(() => useMCP());
     await waitFor(() => expect(result.current.ready).toBe(true));
-    const { handleAccessReadError, toggleEnabled } = result.current;
+    const { toggleEnabled } = result.current;
+    const handleAccessReadError = result.current.captureAccessError();
     act(() => handleAccessReadError({ status: 500 }));
     expect(result.current.canStillEdit()).toBe(true);
     act(() => handleAccessReadError({ status: 403 }));
@@ -144,7 +145,7 @@ describe("useMCP", () => {
     });
     act(() => handleAccessReadError({ status: 403 }));
     expect(result.current.canStillEdit()).toBe(true);
-    const stale = result.current.handleAccessReadError;
+    const stale = result.current.captureAccessError();
     agentState.selectedAgent = "agent-b";
     rerender();
     await waitFor(() => expect(result.current.ready).toBe(true));
@@ -466,7 +467,7 @@ describe("useMCP", () => {
     },
   );
 
-  it.each(["agent", "revoked", "unmounted"])(
+  it.each(["agent", "revoked", "unmounted", "replaced", "late missing"])(
     "rechecks ownership before retrying a lost JSON intent (%s)",
     async (change) => {
       const row = makeClient({ key: "scoped-" + change });
@@ -477,6 +478,7 @@ describe("useMCP", () => {
       await act(async () => {
         await old.result.current.updateClient(row.key, { enabled: true });
       });
+      const lost = old.result.current.captureAccessError(row.key);
       old.unmount();
       const { result, rerender, unmount } = renderHook(() => useMCP());
       await waitFor(() => expect(result.current.ready).toBe(true));
@@ -491,7 +493,20 @@ describe("useMCP", () => {
         rerender();
         await waitFor(() => expect(result.current.ready).toBe(true));
         expect(result.current.unconfirmed.size).toBe(0);
+      } else if (change === "late missing") {
+        expect(apiMocks.getMCPClient).toHaveBeenCalledWith(row.key);
+        act(() => lost({ status: 404 }));
+        expect(result.current.retryTarget(row.key)).toBeUndefined();
       } else if (change === "unmounted") unmount();
+      else if (change === "replaced") {
+        apiMocks.listMCPClients
+          .mockResolvedValueOnce([])
+          .mockResolvedValue([{ ...row, name: "New client" }]);
+        await act(async () => result.current.refreshClients());
+        expect(result.current.clients).toEqual([]);
+        await act(async () => result.current.refreshClients());
+        expect(result.current.retryTarget(row.key)).toBeUndefined();
+      }
       await act(async () => {
         if (change === "revoked") read.reject(new ApiError(403, "Forbidden"));
         else read.resolve(row);
@@ -1214,7 +1229,7 @@ describe("useMCP", () => {
         await waitFor(() => expect(result.current.ready).toBe(true));
         expect(result.current.pendingKeys.has(row.key)).toBe(true);
         if (scenario === "revoked")
-          act(() => result.current.handleAccessReadError({ status: 403 }));
+          act(() => result.current.captureAccessError()({ status: 403 }));
       }
       const count = apiMocks.listMCPClients.mock.calls.length;
       apiMocks.listMCPClients.mockResolvedValueOnce([
@@ -1253,7 +1268,7 @@ describe("useMCP", () => {
     old.unmount();
     const { result } = renderHook(() => useMCP());
     await waitFor(() => expect(result.current.ready).toBe(true));
-    act(() => result.current.handleAccessReadError({ status: 403 }));
+    act(() => result.current.captureAccessError()({ status: 403 }));
     await act(async () => {
       patch.resolve({ ...row, enabled: true });
       await pending;
@@ -1828,6 +1843,172 @@ describe("useMCP", () => {
     },
   );
 
+  it.each(["detail", "reconnect", "toggle", "edit", "policy", "delete"])(
+    "retires only the missing row and fences stale callbacks after a %s 404",
+    async (step) => {
+      const client = makeClient({ key: "missing-" + step, enabled: true });
+      const other = makeClient({ key: "survivor" });
+      const missing = { status: 404 };
+      apiMocks.listMCPClients.mockResolvedValue([client, other]);
+      const { result } = renderHook(() => useMCP());
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      const old = result.current;
+      const stale = deferred<MCPClientInfo[]>();
+      apiMocks.listMCPClients.mockReturnValueOnce(stale.promise);
+      let refresh!: Promise<void>;
+      act(() => {
+        refresh = old.refreshClients();
+      });
+      await act(async () => {
+        switch (step) {
+          case "detail":
+            apiMocks.getMCPClient.mockRejectedValueOnce(missing);
+            await old.refreshConnection(client);
+            break;
+          case "reconnect":
+            apiMocks.reconnectMCPClient.mockRejectedValueOnce(missing);
+            await old.reconnectClient(client.key);
+            break;
+          case "toggle":
+            apiMocks.toggleMCPClient.mockRejectedValueOnce(missing);
+            await old.toggleEnabled(client);
+            break;
+          case "edit":
+            apiMocks.updateMCPClient.mockRejectedValueOnce(missing);
+            await old.updateClient(client.key, { name: "Change" });
+            break;
+          case "policy":
+            apiMocks.updateMCPPolicy.mockRejectedValueOnce(missing);
+            await old.updatePolicy(client.key, savedPolicy);
+            break;
+          case "delete":
+            apiMocks.deleteMCPClient.mockRejectedValueOnce(missing);
+            await old.deleteClient(client);
+        }
+      });
+      await act(async () => {
+        stale.resolve([client, other]);
+        await refresh;
+      });
+      expect(result.current.clients).toEqual([other]);
+      expect(result.current.unconfirmed.has(client.key)).toBe(false);
+      apiMocks.listMCPClients.mockResolvedValue([
+        { ...client, name: "Replacement" },
+        other,
+      ]);
+      await act(async () => result.current.refreshClients());
+      apiMocks.updateMCPPolicy.mockReset().mockResolvedValue(savedPolicy);
+      await act(async () => {
+        expect(await old.updatePolicy(client.key, savedPolicy)).toBe(false);
+        expect(await old.updatePolicy(other.key, savedPolicy)).toBe(true);
+        expect(await result.current.updatePolicy(client.key, savedPolicy)).toBe(
+          true,
+        );
+      });
+      expect(apiMocks.updateMCPPolicy.mock.calls.map(([key]) => key)).toEqual([
+        other.key,
+        client.key,
+      ]);
+    },
+  );
+
+  it("ignores an unrelated 404 and a late client error cannot retire a replacement", async () => {
+    const row = makeClient({ key: "late-404", enabled: true });
+    const replacement = { ...row, name: "New" };
+    apiMocks.listMCPClients.mockResolvedValue([row]);
+    const { result } = renderHook(() => useMCP());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const old = result.current;
+    act(() => old.captureAccessError()({ status: 404 }));
+    expect(result.current.clients).toEqual([row]);
+    const detail = deferred<MCPClientInfo>();
+    apiMocks.getMCPClient.mockReturnValueOnce(detail.promise);
+    const reportOld = old.captureAccessError(row.key);
+    const read = old.refreshConnection(row);
+    apiMocks.listMCPClients
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([replacement]);
+    await act(() => old.refreshClients());
+    await act(() => result.current.refreshClients());
+    await act(async () => {
+      detail.reject(new ApiError(404, "missing"));
+      await read;
+      reportOld({ status: 404 });
+    });
+    expect(result.current.clients).toEqual([replacement]);
+    act(() => result.current.captureAccessError(row.key)({ status: 404 }));
+    expect(result.current.clients).toEqual([]);
+  });
+
+  it.each(["verify", "write", "repair"])(
+    "clears interrupted switch recovery on a %s 404",
+    async (step) => {
+      const row = makeClient({ key: "interrupted-" + step, enabled: false });
+      apiMocks.listMCPClients.mockResolvedValue([row]);
+      apiMocks.toggleMCPClient.mockRejectedValueOnce(new TypeError("offline"));
+      const { result } = renderHook(() => useMCP());
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(() => result.current.toggleEnabled(row));
+      expect(result.current.retryTarget(row.key)).toBe(true);
+      const missing = new ApiError(404, "missing");
+      apiMocks.getMCPClient.mockResolvedValue(row);
+      if (step === "verify")
+        apiMocks.getMCPClient.mockRejectedValueOnce(missing);
+      else
+        apiMocks.updateMCPClient.mockRejectedValueOnce(
+          step === "repair" ? new ApiError(400, "conflict") : missing,
+        );
+      const old = result.current;
+      await act(() => old.retrySwitch(row.key, true));
+      if (step === "repair") {
+        expect(result.current.canRepairName(row.key)).toBe(true);
+        apiMocks.updateMCPClient.mockRejectedValueOnce(missing);
+        await act(() => result.current.repairName(row.key, true, "New name"));
+      }
+      expect(result.current.clients).toEqual([]);
+      expect(result.current.retryTarget(row.key)).toBeUndefined();
+      apiMocks.listMCPClients.mockResolvedValue([
+        { ...row, name: "New instance" },
+      ]);
+      await act(() => result.current.refreshClients());
+      await act(() => old.retrySwitch(row.key, true));
+      await act(() => old.repairName(row.key, true, "Obsolete"));
+      expect(apiMocks.updateMCPClient).toHaveBeenCalledTimes(
+        step === "repair" ? 2 : step === "write" ? 1 : 0,
+      );
+      expect(result.current.clients[0].name).toBe("New instance");
+    },
+  );
+
+  it("rejects delayed policy saves only after the client has disappeared", async () => {
+    const row = makeClient({ key: "deferred-policy" });
+    apiMocks.listMCPClients.mockResolvedValue([row]);
+    apiMocks.updateMCPPolicy.mockResolvedValue(savedPolicy);
+    const { result } = renderHook(() => useMCP());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const save = result.current.updatePolicy;
+    await act(async () => result.current.refreshClients());
+    await act(async () => {
+      expect(await save(row.key, savedPolicy)).toBe(true);
+    });
+    apiMocks.listMCPClients
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([{ ...row, name: "Replacement" }]);
+    await act(async () => result.current.refreshClients());
+    expect(result.current.clients).toEqual([]);
+    await act(async () => result.current.refreshClients());
+    expect(result.current.clients[0].name).toBe("Replacement");
+    await act(async () => {
+      expect(await save(row.key, savedPolicy)).toBe(false);
+    });
+    expect(apiMocks.updateMCPPolicy).toHaveBeenCalledOnce();
+    await act(async () => {
+      expect(await result.current.updatePolicy(row.key, savedPolicy)).toBe(
+        true,
+      );
+    });
+    expect(apiMocks.updateMCPPolicy).toHaveBeenCalledTimes(2);
+  });
   it("keeps a confirmed policy when an older list arrives", async () => {
     const row = makeClient({
       access_summary: { default_effect: "ask", overrides_count: 0 },

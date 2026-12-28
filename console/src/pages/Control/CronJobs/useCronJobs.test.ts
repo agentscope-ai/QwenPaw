@@ -45,6 +45,16 @@ vi.mock("../../../api", () => ({
 }));
 
 import { useCronJobs } from "./useCronJobs";
+import { readAttempt, runScope, writeAttempt } from "./runGuard";
+
+// Removing the stored attempt alone leaves the in-memory guard intact.
+// Notify the mounted hook of this key's removal before it unsubscribes.
+function clearTestAttempt(key: string) {
+  act(() => {
+    writeAttempt(key);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+  });
+}
 
 const mockCronJobs: CronJobSpecOutput[] = [
   {
@@ -517,7 +527,6 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
 
   it("blocks an unknown identity and restores the existing attempt before a retry", async () => {
     const { authApi } = await import("../../../api/modules/auth");
-    const { runScope, writeAttempt } = await import("./runGuard");
     const key = (await runScope("agent-1")) + "job-1";
     const time = Date.now();
     writeAttempt(key, time);
@@ -541,14 +550,13 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
       });
       expect(mockApi.triggerCronJob).not.toHaveBeenCalled();
     } finally {
-      hook.unmount();
-      writeAttempt(key);
       getStatus.mockRestore();
+      clearTestAttempt(key);
+      hook.unmount();
     }
   });
 
   it("checks a different tab's attempt at submit time even before the storage event", async () => {
-    const { runScope, writeAttempt, readAttempt } = await import("./runGuard");
     const key = (await runScope("agent-1")) + "job-1";
     const { result } = renderHook(() => useCronJobs());
     await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
@@ -1257,17 +1265,23 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
     });
 
     it("executeNow 网络异常时提示结果未知", async () => {
-      mockApi.triggerCronJob.mockRejectedValue(new Error("no runner"));
+      const key = (await runScope(agent.selectedAgent)) + "job-1";
+      mockApi.triggerCronJob.mockRejectedValueOnce(new Error("no runner"));
       const { result } = renderHook(() => useCronJobs());
-      await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
+      try {
+        await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
 
-      let ok = true;
-      await act(async () => {
-        ok = await result.current.executeNow("job-1");
-      });
+        let ok = true;
+        await act(async () => {
+          ok = await result.current.executeNow("job-1");
+        });
 
-      expect(ok).toBe(false);
-      expect(mockMessage.error).toHaveBeenCalledWith("cronJobs.list.unknown");
+        expect(ok).toBe(false);
+        expect(mockApi.triggerCronJob).toHaveBeenCalledTimes(1);
+        expect(mockMessage.error).toHaveBeenCalledWith("cronJobs.list.unknown");
+      } finally {
+        clearTestAttempt(key);
+      }
     });
   });
 });

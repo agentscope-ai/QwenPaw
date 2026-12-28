@@ -93,22 +93,20 @@ export function BroadcastModal({
     }
   }, [open, initialSkillNames, setSearchTags, retryIds, workspaces]);
   useEffect(() => setSkipped(new Set()), [review]);
-  const excluded = new Set([...excludedPairs, ...skipped]);
-  const locked = broadcastPlan(
+  // A retry can also exclude an unconfirmed pair. Keep its warning visible
+  // and count it only once, even after another attempt fails.
+  const selected = broadcastPlan(
     selectedSkillNames,
     selectedWorkspaceIds,
-    excluded,
-  ).filter((pair) => (submittedLocks ?? unconfirmedDeliveries).has(pair.key));
-  locked.forEach((pair) => excluded.add(pair.key));
-  const plan = broadcastPlan(
-    selectedSkillNames,
-    selectedWorkspaceIds,
-    excluded,
+    new Set(),
   );
-  const unchanged =
-    selectedWorkspaceIds.length * selectedSkillNames.length -
-    plan.length -
-    locked.length;
+  const locks = submittedLocks ?? unconfirmedDeliveries;
+  const locked = selected.filter(({ key }) => locks.has(key));
+  const plan = selected.filter(
+    ({ key }) =>
+      !locks.has(key) && !excludedPairs.has(key) && !skipped.has(key),
+  );
+  const unchanged = selected.length - plan.length - locked.length;
   const workspaceNames = new Map(
     workspaces.map((w) => [
       w.agent_id,

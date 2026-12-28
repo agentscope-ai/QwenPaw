@@ -4,7 +4,6 @@ import { Alert, Button, Spin } from "antd";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { useAgentStore } from "@/stores/agentStore";
-import { useVoiceTranscription } from "./useVoiceTranscription";
 import { useVoiceSave } from "./useVoiceSave";
 import {
   AudioModeCard,
@@ -21,9 +20,8 @@ export default function VoiceTranscriptionPage() {
 
 function VoiceSettings({ owner }: { owner: string }) {
   const { t } = useTranslation();
-  const s = useVoiceTranscription();
-  const blocked = s.isWhisperApi && !s.selectedProviderId;
-  const save = useVoiceSave(owner, s.handleSave, blocked);
+  const save = useVoiceSave(owner);
+  const { settings: s, blocked } = save;
   const restoring = useRef(false);
   const retryLoad = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -58,11 +56,28 @@ function VoiceSettings({ owner }: { owner: string }) {
   const issue = (save.phase === "error" || retrying) && (
     <div className={styles.issue} ref={save.issue}>
       <span role="alert">
-        {t(retrying ? "common.saving" : "voiceTranscription.unsaved")}
+        {t(
+          retrying
+            ? "common.saving"
+            : save.reload
+            ? "common.autoSaveFailed"
+            : save.inactive
+            ? "voiceTranscription.retryWhisperApi"
+            : "voiceTranscription.unsaved",
+        )}
       </span>
-      <Button aria-disabled={retrying} onClick={save.retry}>
-        {t("common.retry")}
-      </Button>
+      {save.canRetry && (
+        <Button
+          aria-disabled={retrying || save.refreshingBlocked}
+          onClick={() => {
+            if (save.reload && !save.refreshingBlocked)
+              restoring.current = true;
+            void save.retry();
+          }}
+        >
+          {t(save.reload ? "common.refresh" : "common.retry")}
+        </Button>
+      )}
     </div>
   );
   const help =
@@ -127,7 +142,7 @@ function VoiceSettings({ owner }: { owner: string }) {
             <section className={styles.group} data-voice-field="mode">
               <AudioModeCard
                 audioMode={s.audioMode}
-                onAudioModeChange={save.change("mode", s.setAudioMode)}
+                onAudioModeChange={save.change("mode")}
                 localWhisperStatus={s.localWhisperStatus}
               />
               {blocked && !s.showProviderSection && (
@@ -148,10 +163,7 @@ function VoiceSettings({ owner }: { owner: string }) {
                 <div data-voice-field="type">
                   <ProviderTypeCard
                     providerType={s.providerType}
-                    onProviderTypeChange={save.change(
-                      "type",
-                      s.setProviderType,
-                    )}
+                    onProviderTypeChange={save.change("type")}
                     isLocalWhisper={s.isLocalWhisper}
                     onInstall={() => void s.installLocalWhisper()}
                     onEnable={() => void s.enableLocalWhisper()}
@@ -171,17 +183,11 @@ function VoiceSettings({ owner }: { owner: string }) {
                       <ProviderSelectCard
                         availableProviders={s.availableProviders}
                         selectedProviderId={s.selectedProviderId}
-                        onProviderChange={save.change(
-                          "provider",
-                          s.setSelectedProviderId,
-                        )}
+                        onProviderChange={save.change("provider")}
                       />
                       <TranscriptionModelCard
                         transcriptionModel={s.transcriptionModel}
-                        onTranscriptionModelChange={save.change(
-                          "model",
-                          s.setTranscriptionModel,
-                        )}
+                        onTranscriptionModelChange={save.change("model")}
                       />
                     </div>
                   </>

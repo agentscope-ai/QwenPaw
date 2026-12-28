@@ -43,7 +43,7 @@ interface MCPAccessModalProps {
   onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
   onClose: () => void;
   afterClose?: () => void;
-  onReadError?: (error: unknown) => void;
+  captureAccessError?: (key?: string) => (error: unknown) => void;
   onSave: (policy: MCPAccessPolicy) => Promise<boolean>;
 }
 
@@ -54,7 +54,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
   onReconnect,
   onClose,
   afterClose,
-  onReadError,
+  captureAccessError,
   onSave,
 }) => {
   const { t } = useTranslation();
@@ -85,6 +85,9 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
   const [loadingTools, setLoadingTools] = useState(false);
   const [initialPolicySignature, setInitialPolicySignature] = useState("");
 
+  // A list refresh can replace the callback without changing this editor.
+  const beginRead = useMemoizedFn((key?: string) => captureAccessError?.(key));
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -92,6 +95,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
       setLoading(true);
       setPrincipalOptions([]);
       setChannelSourceValues([...MCP_CHANNEL_SOURCE_VALUES]);
+      const reportPolicy = beginRead(client.key);
       try {
         const [savedPolicy, availableChannelValues] = await Promise.all([
           api.getMCPPolicy(client.key),
@@ -107,19 +111,20 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
         }
 
         if (cancelled) return;
+        const reportPrincipals = beginRead();
         try {
           const principals = await api.listMCPAccessPrincipals();
           if (!cancelled) {
             setPrincipalOptions(principals);
           }
         } catch (error) {
-          onReadError?.(error);
+          reportPrincipals?.(error);
           if (!cancelled) {
             setPrincipalOptions([]);
           }
         }
       } catch (error) {
-        onReadError?.(error);
+        reportPolicy?.(error);
         if (!cancelled) {
           setPolicy(null);
           setInitialPolicySignature("");
@@ -134,7 +139,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, client.key, onReadError]);
+  }, [open, client.key, beginRead]);
 
   const status = client.connection_status;
   const connecting = status === "connecting";
@@ -168,6 +173,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     if (!client.enabled || connecting || failed) return;
     setLoadingTools(true);
     let cancelled = false;
+    const reportTools = beginRead(client.key);
     api.listMCPTools(client.key).then(
       (items) => {
         if (cancelled) return;
@@ -176,7 +182,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
         syncAfterStartup();
       },
       (error: unknown) => {
-        onReadError?.(error);
+        reportTools?.(error);
         if (cancelled) return;
         setLoadingTools(false);
         syncAfterStartup();
@@ -200,7 +206,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     failed,
     syncAfterStartup,
     retryGeneration,
-    onReadError,
+    beginRead,
     t,
   ]);
 

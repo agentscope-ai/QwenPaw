@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, lstatSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 import { inspect, added, reviewSummary } from "./rules.mjs";
 
@@ -10,6 +18,28 @@ const files = (...args) =>
   git(...args)
     .split("\0")
     .filter(Boolean);
+// Check and read the same handle, even if a source file changes during the scan.
+function readSource(file) {
+  const entry = lstatSync(file);
+  if (!entry.isFile()) return null;
+  const fd = openSync(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const opened = fstatSync(fd);
+    if (
+      !opened.isFile() ||
+      opened.dev !== entry.dev ||
+      opened.ino !== entry.ino
+    )
+      throw Error("Source changed during inspection");
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const base = git(
   "rev-parse",
   "--verify",
@@ -44,16 +74,17 @@ let matchedFallbacks = 0;
 for (const file of [...paths].sort()) {
   if (
     !/\.(?:[jt]sx?|css|less)$/.test(file) ||
-    /\.(test|spec)\.|\/__tests__\//.test(file) ||
-    !lstatSync(file).isFile()
+    /\.(test|spec)\.|\/__tests__\//.test(file)
   )
     continue;
-  checked++;
   try {
+    const source = readSource(file);
+    if (source === null) continue;
+    checked++;
     const before = prior.has(file)
       ? await inspect(file, git("show", base + ":./" + file))
       : [];
-    const after = await inspect(file, readFileSync(file, "utf8"));
+    const after = await inspect(file, source);
     const delta = added(before, after);
     inherited += after.length - delta.length;
     for (const item of delta) {

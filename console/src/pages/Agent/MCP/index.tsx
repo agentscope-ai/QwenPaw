@@ -20,6 +20,7 @@ import { Tabs, Alert } from "antd";
 import InlineHelp from "@/components/InlineHelp";
 import { LockKeyhole, Plus, Globe, Terminal } from "lucide-react";
 import type { MCPClientInfo } from "../../../api/types";
+import { MCPConnectionDialog } from "./components/MCPConnectionDialog";
 import { MCPClientCard } from "./components";
 import { useMCP } from "./useMCP";
 import { useMCPPlugin } from "./useMCPPlugin";
@@ -345,8 +346,8 @@ function MCPPage({
   pluginControls?: { agentId: string; error: string; retry: () => void };
 }) {
   const { t } = useTranslation();
-  const workspace = useMCP();
   const plugin = useMCPPlugin(managementMounted);
+  const workspace = useMCP(plugin.pendingCheck);
   const activeButUnavailable =
     plugin.state?.status === "active" && plugin.state.available === false;
   const readOnly =
@@ -387,7 +388,7 @@ function MCPPage({
     refreshConnection,
     reconnectClient,
     canStillEdit,
-    handleAccessReadError,
+    captureAccessError,
     updatePolicy,
     refreshClients,
   } = workspace;
@@ -397,6 +398,20 @@ function MCPPage({
       Boolean(plugin.error),
       recoveryCodes.includes("plugin_runtime_failed"),
     );
+  // A filter or a poll may remove the trigger while a save is pending.
+  // Only the full authorized collection determines editor membership.
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const editingClient =
+    ready &&
+    !readOnly &&
+    editingKey !== null &&
+    !pendingKeys?.has(editingKey) &&
+    !unconfirmed.has(editingKey)
+      ? clients.find(({ key }) => key === editingKey)
+      : undefined;
+  useLayoutEffect(() => {
+    if (!editingClient) setEditingKey(null);
+  }, [editingClient]);
   const searchBox = useRef<HTMLInputElement>(null);
   const recovery = useRef<HTMLSpanElement>(null);
   const [view, setView] = useState<CollectionView>(() => {
@@ -859,6 +874,52 @@ function MCPPage({
               !recoveryCodes.includes("plugin_runtime_failed") &&
               managerLink}
           </div>
+          {ready &&
+            !readOnly &&
+            clients.map((client) => {
+              const target = workspace.declinedTarget?.(client.key);
+              if (
+                target === undefined ||
+                target === client.enabled ||
+                unconfirmed.has(client.key)
+              )
+                return null;
+              const busy = loading || pendingKeys?.has(client.key);
+              return (
+                <Alert
+                  key={client.key}
+                  type="warning"
+                  showIcon
+                  message={t("mcp.switchNotApplied", {
+                    name: client.name,
+                    current: t(
+                      client.enabled ? "common.enabled" : "common.disabled",
+                    ),
+                    target: t(target ? "common.enable" : "common.disable"),
+                  })}
+                  description={
+                    <div className={styles.switchRecovery}>
+                      <Button
+                        size="small"
+                        disabled={busy}
+                        onClick={() =>
+                          void workspace.retrySwitch(client.key, target)
+                        }
+                      >
+                        {t(target ? "common.enable" : "common.disable")}
+                      </Button>
+                      <Button
+                        size="small"
+                        disabled={busy}
+                        onClick={() => workspace.dismissSwitch(client.key)}
+                      >
+                        {t("mcp.keepSwitch")}
+                      </Button>
+                    </div>
+                  }
+                />
+              );
+            })}
           {(error || (ready && unconfirmed.size > 0)) && (
             <Alert
               type={ready ? "warning" : "error"}
@@ -1013,12 +1074,11 @@ function MCPPage({
                           unconfirmed={unconfirmed.has(client.key)}
                           onToggle={handleToggleEnabled}
                           onDelete={handleDelete}
-                          onUpdate={updateClient}
-                          onEditorExit={workspace.releaseEditor}
+                          onConfigure={setEditingKey}
                           onRefreshConnection={refreshConnection}
                           onReconnect={reconnectClient}
                           canStillEdit={canStillEdit}
-                          onAccessReadError={handleAccessReadError}
+                          captureAccessError={captureAccessError}
                           onUpdatePolicy={updatePolicy}
                           onRefresh={refreshClients}
                         />
@@ -1088,6 +1148,22 @@ function MCPPage({
           </section>
         )}
       </div>
+      {editingClient && (
+        <MCPConnectionDialog
+          key={JSON.stringify([agentId, editingClient.key])}
+          client={editingClient}
+          onUpdate={updateClient}
+          editorFlush={workspace.editorFlush}
+          recovery={workspace.unfinishedEdit?.(editingClient.key)}
+          onEditorExit={workspace.releaseEditor}
+          canStillEdit={canStillEdit}
+          afterClose={() => {
+            setEditingKey(null);
+            if (document.activeElement === document.body)
+              searchBox.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
       <Modal
         centered
         title={t("mcp.create")}

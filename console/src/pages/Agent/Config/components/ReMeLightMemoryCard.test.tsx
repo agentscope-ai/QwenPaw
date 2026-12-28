@@ -594,6 +594,7 @@ describe("memory writing model selector", () => {
       name: "agentConfig.memoryModelLabel",
     });
 
+    const save = screen.getByRole("button", { name: "Save memory settings" });
     fireEvent.click(selector);
     // Opening the popover starts React.lazy. Flush its import and React's
     // Suspense update before querying buttons in the full settings form.
@@ -601,15 +602,15 @@ describe("memory writing model selector", () => {
       await vi.dynamicImportSettled();
     });
     fireEvent.click(
-      await screen.findByRole("button", { name: "Pick test memory model" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", {
+        name: "Pick test memory model",
+      }),
     );
     expect(screen.getByTestId("memory-model-value")).toHaveTextContent(
       '{"provider_id":"ollama","model":"qwen2.5:7b"}',
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save memory settings" }),
-    );
+    fireEvent.click(save);
     await waitFor(() =>
       expect(onSave).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -621,14 +622,12 @@ describe("memory writing model selector", () => {
     );
     fireEvent.click(selector);
     fireEvent.click(
-      await screen.findByRole("button", {
+      await within(await screen.findByRole("dialog")).findByRole("button", {
         name: "agentConfig.memoryModelUseMain",
       }),
     );
     expect(screen.getByTestId("memory-model-value")).toHaveTextContent("null");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save memory settings" }),
-    );
+    fireEvent.click(save);
     await waitFor(() =>
       expect(onSave).toHaveBeenLastCalledWith(
         expect.objectContaining({

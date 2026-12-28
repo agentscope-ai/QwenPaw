@@ -60,6 +60,21 @@ export type PoolMode = "broadcast" | "create" | "edit";
 
 type DownloadOutcome = Pick<PoolDownloadJob, "state" | "error" | "result">;
 
+// A failed job may still have changed some targets. Keep only those pairs
+// reserved. If a rollback report cannot be mapped, protect the submitted group.
+function unrestoredTargets(job: DownloadOutcome, ids: readonly string[]) {
+  const failures = job.result?.restore_failures;
+  if (job.state === "completed" || failures == null) return [];
+  if (!Array.isArray(failures)) return ids;
+  const affected = new Set<string>();
+  for (const failure of failures) {
+    const id = failure?.workspace_id;
+    if (typeof id !== "string" || !ids.includes(id)) return ids;
+    affected.add(id);
+  }
+  return ids.filter((id) => affected.has(id));
+}
+
 type BuiltinSkillLanguage = "en" | "zh";
 interface BuiltinImportSelection {
   skill_name: string;
@@ -632,11 +647,16 @@ export function useSkillPool() {
   // The single cleanup for a batch that stopped before finishing: a job
   // that failed or was cancelled, or a cancel that landed between groups
   // when there was no handle left to stop.
-  const handleDownloadStopped = async (job: DownloadOutcome) => {
+  const handleDownloadStopped = async (
+    job: DownloadOutcome,
+    unconfirmed?: string,
+  ) => {
     closeModal();
     invalidateSkillCache({ pool: true, workspaces: true });
     await loadData(true);
-    if (job.state === "cancelled") {
+    if (unconfirmed) {
+      message.warning(`${t("skillPool.unconfirmedDelivery")} ${unconfirmed}`);
+    } else if (job.state === "cancelled") {
       message.warning(t("skills.importCancelled"));
       return;
     }
@@ -646,7 +666,8 @@ export function useSkillPool() {
       showScanErrorModal(job.result as unknown as SecurityScanErrorResponse, t);
       return;
     }
-    message.error(job.error || t("skillPool.broadcastFailed"));
+    if (!unconfirmed)
+      message.error(job.error || t("skillPool.broadcastFailed"));
   };
 
   const handleBroadcast = async (
@@ -826,13 +847,23 @@ export function useSkillPool() {
             })),
             ...(group.overwrite ? { overwrite: true } : {}),
           });
-          keys.forEach((key) => unconfirmedDeliveries.delete(key));
+          const unrestored = unrestoredTargets(job, group.workspaceIds);
+          const held = new Set(unrestored.map((id) => pairKey(skillName, id)));
+          for (const key of keys) {
+            if (!held.has(key)) unconfirmedDeliveries.delete(key);
+          }
           if (job.state !== "completed") {
             // Skills installed before the stop stay installed: only work
             // that had not started yet is skipped, so a cancelled batch
             // never undoes completed work.
+            pending = pending.filter((pair) => !held.has(pair.key));
             rememberRemaining();
-            await handleDownloadStopped(job);
+            await handleDownloadStopped(
+              job,
+              unrestored.length
+                ? `${skillName} → ${unrestored.join(", ")}`
+                : undefined,
+            );
             return;
           }
           keys.forEach((key) => excluded.add(key));

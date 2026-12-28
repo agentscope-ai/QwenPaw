@@ -14,7 +14,7 @@
     "check:types": "tsc -p tsconfig.node.json --noEmit --incremental false && tsc -p tsconfig.app.json --noEmit --incremental false",
     "check:design": "node scripts/design-system/check.mjs",
     "check:layout": "node scripts/design-system/layout.cjs",
-    "test:design": "node --test scripts/design-system/rules.test.mjs",
+    "test:design": "node --test scripts/design-system/rules.node.mjs",
     "lint": "eslint .",
     "verify:monaco-css": "node scripts/verify-monaco-css.mjs",
     "precompress": "node scripts/precompress-assets.mjs",

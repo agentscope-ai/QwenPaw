@@ -2,15 +2,6 @@ import { isOAuthExpired } from "../oauthStatus";
 import { RefreshCw, Globe, Terminal, Settings2 } from "lucide-react";
 import styles from "../index.module.less";
 import { transportLabel } from "../transportLabel";
-import { MCPConnectionEditor } from "./MCPConnectionEditor";
-import {
-  readConnection,
-  connectionError,
-  observeEnabled,
-  type EnabledDraft,
-} from "./connectionValue";
-import type { MCPDraftUpdate } from "../useMCP";
-import { useAutoSave } from "@/hooks/useAutoSave";
 import { ServiceCard } from "@/components/interaction/ServiceCard";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import { Dropdown } from "antd";
@@ -27,15 +18,9 @@ interface MCPClientCardProps {
   client: MCPClientInfo;
   onToggle: (client: MCPClientInfo) => Promise<void> | void;
   onDelete: (client: MCPClientInfo, e: React.MouseEvent) => void;
-  onUpdate: (
-    key: string,
-    updates: MCPDraftUpdate,
-    verifyForDraft?: () => boolean,
-    savedEnabled?: EnabledDraft,
-  ) => Promise<boolean>;
-  onEditorExit?: (key: string, editor: EnabledDraft) => void;
+  onConfigure: (key: string) => void;
   canStillEdit?: () => boolean;
-  onAccessReadError?: (error: unknown) => void;
+  captureAccessError?: (key?: string) => (error: unknown) => void;
   onUpdatePolicy: (key: string, policy: MCPAccessPolicy) => Promise<boolean>;
   onRefreshConnection?: (client: MCPClientInfo) => Promise<void>;
   onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
@@ -49,11 +34,10 @@ export const MCPClientCard = React.memo(function MCPClientCard({
   client,
   onToggle,
   onDelete,
-  onUpdate,
-  onEditorExit,
+  onConfigure,
   onUpdatePolicy,
   canStillEdit,
-  onAccessReadError,
+  captureAccessError,
   onRefreshConnection,
   onReconnect,
   onRefresh,
@@ -81,10 +65,8 @@ export const MCPClientCard = React.memo(function MCPClientCard({
     const ok = await write();
     if (ok || !canStillEdit || canStillEdit()) return ok;
   };
-  const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [accessModalOpen, setAccessModalOpen] = useState(false);
-  const [editedJson, setEditedJson] = useState("");
   const [oauthModalOpen, setOauthModalOpen] = useState(false);
   const [oauthClientId, setOauthClientId] = useState("");
   const [oauthScope, setOauthScope] = useState(
@@ -107,53 +89,8 @@ export const MCPClientCard = React.memo(function MCPClientCard({
     onDelete(client, null as unknown as React.MouseEvent);
   };
 
-  // Undefined means an explicit PUT may have landed without a receipt.
-  const enabledDraft = React.useRef<EnabledDraft>({ current: client.enabled });
-  const editRevision = React.useRef(0);
-  const editorVisible = jsonModalOpen && !locked;
-  const exit = React.useRef(onEditorExit);
-  React.useLayoutEffect(() => {
-    exit.current = onEditorExit;
-  }, [onEditorExit]);
-  React.useLayoutEffect(() => {
-    if (!editorVisible) return;
-    const session = enabledDraft.current;
-    return () => exit.current?.(client.key, session);
-  }, [client.key, editorVisible]);
   const handleCardClick = () => {
-    if (locked) return;
-    enabledDraft.current = { current: client.enabled };
-    const config = { ...client };
-    delete config.connection_status;
-    delete config.connection_error;
-    const jsonStr = JSON.stringify(config, null, 2);
-    setEditedJson(jsonStr);
-    setJsonModalOpen(true);
-  };
-
-  const { schedule: scheduleJson, requestClose } = useAutoSave(async () => {
-    if (locked) return false;
-    const parsed = readConnection(editedJson);
-    if (!parsed || connectionError(parsed)) return false;
-    const updates = { ...parsed };
-    delete updates.key;
-    delete updates.connection_status;
-    delete updates.connection_error;
-    // A rename must never replay the switch captured when editing began.
-    // Only an intentional JSON change owns this field.
-    const savedEnabled = enabledDraft.current;
-    const revision = editRevision.current;
-    const verifyForDraft =
-      savedEnabled.current === undefined
-        ? () => !savedEnabled.detached && revision === editRevision.current
-        : undefined;
-    return save(() =>
-      onUpdate(client.key, updates, verifyForDraft, savedEnabled),
-    );
-  });
-
-  const closeEditor = () => {
-    void requestClose(() => setJsonModalOpen(false));
+    if (!locked) onConfigure(client.key);
   };
 
   return (
@@ -307,42 +244,8 @@ export const MCPClientCard = React.memo(function MCPClientCard({
             <p>{t("mcp.deleteConfirm")}</p>
           </Modal>
 
-          <Modal
-            styles={{
-              body: {
-                maxHeight: "min(68dvh, 640px)",
-                overflowY: "auto",
-                padding: "2px",
-              },
-            }}
-            title={`${client.name} · ${t("common.configure")}`}
-            open={jsonModalOpen}
-            onCancel={closeEditor}
-            footer={
-              <div style={{ textAlign: "right" }}>
-                <Button onClick={closeEditor} style={{ marginRight: 8 }}>
-                  {t("common.close")}
-                </Button>
-              </div>
-            }
-            width={700}
-          >
-            <MCPConnectionEditor
-              value={editedJson}
-              onChange={(next) => {
-                // Observe valid intermediate edits even within one debounce.
-                const draft = readConnection(next);
-                if (draft && !connectionError(draft))
-                  observeEnabled(enabledDraft.current, draft.enabled);
-                editRevision.current += 1;
-                setEditedJson(next);
-                scheduleJson();
-              }}
-            />
-          </Modal>
-
           <MCPAccessModal
-            onReadError={onAccessReadError}
+            captureAccessError={captureAccessError}
             onRefreshConnection={onRefreshConnection}
             onReconnect={onReconnect}
             client={client}
@@ -408,6 +311,7 @@ export const MCPClientCard = React.memo(function MCPClientCard({
               onScopeChange={setOauthScope}
               onAuthEndpointChange={setOauthAuthEndpoint}
               onTokenEndpointChange={setOauthTokenEndpoint}
+              captureAccessError={captureAccessError}
               onAuthChanged={() => {
                 onRefresh?.();
               }}

@@ -17,10 +17,14 @@ import type {
   PoolSkillSpec,
   WorkspaceSkillSummary,
 } from "../../../../api/types";
+import { pairKey, unconfirmedDeliveries } from "../broadcastPlan";
 import { BroadcastModal } from "./BroadcastModal";
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: { count: number }) =>
+      key === "skills.unchangedCount" ? `${key} (${options?.count})` : key,
+  }),
 }));
 
 vi.mock("@number-flow/react", () => ({ default: () => null }));
@@ -119,4 +123,49 @@ describe("BroadcastModal cancel handling", () => {
     expect(onCancelDownload).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
   });
+});
+
+it("keeps unresolved pairs separate from successful pairs on each retry", () => {
+  const pending = pairKey("demo-skill", "ws-a");
+  const completed = pairKey("demo-skill", "ws-b");
+  const props = {
+    skills: [...SKILLS, { name: "second", source: "builtin" }],
+    workspaces: [...WORKSPACES, { agent_id: "ws-b", skill_names: [] }],
+    initialSkillNames: ["demo-skill", "second"],
+    retryIds: ["ws-a", "ws-b"],
+    onConfirm: vi.fn(),
+    onCancel: vi.fn(),
+  };
+  const modal = (open: boolean, excluded: string[]) => (
+    <BroadcastModal {...props} open={open} excludedPairs={new Set(excluded)} />
+  );
+  unconfirmedDeliveries.add(pending);
+  try {
+    const { rerender } = render(modal(true, []));
+    const check = (count: number) => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "demo-skill → Workspace A (ws-a)",
+      );
+      expect(
+        screen.getByRole("button", {
+          name: `confirmation.loadSkillsToAgents (${count})`,
+        }),
+      ).toBeEnabled();
+    };
+    check(3);
+
+    // After another failure the retry exclusions also contain the lock.
+    rerender(modal(false, []));
+    rerender(modal(true, [pending]));
+    check(3);
+    expect(screen.queryByText(/skills.unchangedCount/)).not.toBeInTheDocument();
+
+    // A successful delivery to B must count once, without hiding A.
+    rerender(modal(false, [pending]));
+    rerender(modal(true, [pending, completed]));
+    check(2);
+    expect(screen.getByText("skills.unchangedCount (1)")).toBeVisible();
+  } finally {
+    unconfirmedDeliveries.delete(pending);
+  }
 });

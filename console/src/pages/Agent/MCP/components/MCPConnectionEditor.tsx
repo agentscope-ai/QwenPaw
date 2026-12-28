@@ -9,9 +9,11 @@ import { readConnection, connectionError } from "./connectionValue";
 /** Edit connection essentials directly, retaining arbitrary advanced properties. */
 export function MCPConnectionEditor({
   value,
+  needsBinding,
   onChange,
 }: {
   value: string;
+  needsBinding?: boolean;
   onChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
@@ -69,8 +71,12 @@ export function MCPConnectionEditor({
           {t(advanced ? "common.configure" : "common.advancedSettings")}
         </Button>
       </div>
-      {(advanced || !config) && (
-        <p className={styles.hint}>{t("mcp.maskedFieldHint")}</p>
+      {needsBinding ? (
+        <Alert type="warning" showIcon message={t("mcp.maskedFieldHint")} />
+      ) : (
+        (advanced || !config) && (
+          <p className={styles.hint}>{t("mcp.maskedFieldHint")}</p>
+        )
       )}
       {advanced || !config ? (
         <Input.TextArea

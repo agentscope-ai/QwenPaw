@@ -49,6 +49,17 @@ function LoopForm({
   );
 }
 
+// Limit the accessible-name lookup to the active template's actions.
+// Inactive tab panels can still contain whole forms, including all gate controls.
+function clickTemplateAction(name: "Duplicate" | "Delete") {
+  const panel = within(screen.getByRole("tabpanel"));
+  const button = panel.getByText(name).closest("button");
+  expect(button).toHaveRole("button");
+  expect(button).toBeVisible();
+  expect(button).toHaveAccessibleName(name);
+  fireEvent.click(button!);
+}
+
 describe("AgentLoopCard custom mode rendering", () => {
   it.each(["built-in", "custom"])(
     "updates %s repetition thresholds and notifies autosave",
@@ -102,11 +113,13 @@ describe("AgentLoopCard custom mode rendering", () => {
         input.closest("[class*='stepper']")! as HTMLElement,
       );
       expect(input).toHaveValue("3");
-      fireEvent.click(stepper.getByRole("button", { name: "common.increase" }));
-      fireEvent.click(stepper.getByRole("button", { name: "common.increase" }));
+      const increase = stepper.getByRole("button", { name: "common.increase" });
+      const decrease = stepper.getByRole("button", { name: "common.decrease" });
+      fireEvent.click(increase);
+      fireEvent.click(increase);
       expect(input).toHaveValue("5");
       expect(form?.getFieldValue([...base, "stages", 0, "after"])).toBe(5);
-      fireEvent.click(stepper.getByRole("button", { name: "common.decrease" }));
+      fireEvent.click(decrease);
       expect(input).toHaveValue("4");
       fireEvent.change(input, { target: { value: "12" } });
       fireEvent.blur(input);
@@ -143,10 +156,10 @@ describe("AgentLoopCard custom mode rendering", () => {
       true,
     );
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
+    clickTemplateAction("Duplicate");
     expect(onEdit).toHaveBeenCalledOnce();
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    clickTemplateAction("Delete");
     expect(onEdit).toHaveBeenCalledOnce();
   }, 15_000);
 
@@ -177,10 +190,10 @@ describe("AgentLoopCard custom mode rendering", () => {
       true,
     );
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
+    clickTemplateAction("Duplicate");
     expect(onEdit).toHaveBeenCalledOnce();
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    clickTemplateAction("Delete");
     expect(onEdit).toHaveBeenCalledOnce();
   }, 15_000);
 

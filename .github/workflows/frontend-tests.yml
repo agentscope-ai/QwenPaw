@@ -129,7 +129,7 @@ jobs:
   design-trial:
     name: Console design trial (advisory)
     needs: [spam-gate, changes]
-    if: &design_gate |
+    if: |
       always() && !cancelled() &&
       needs.changes.result == 'success' &&
       (needs.changes.outputs.code == 'true' || needs.changes.outputs.design == 'true') &&
@@ -139,7 +139,8 @@ jobs:
     permissions:
       contents: read
     continue-on-error: true
-    runs-on: ubuntu-latest
+    # Playwright 1.56.1 cannot install Chromium on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       baseline: ${{ steps.baseline.outcome }}
@@ -156,13 +157,12 @@ jobs:
       design: ${{ steps.previous.outputs.design }}
       copy: ${{ steps.previous.outputs.copy }}
     env:
-      TRIAL_HEAD: &trial_head ${{ github.event.pull_request.head.sha || github.sha }}
+      TRIAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       TRIAL_TARGET: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
-      - &design_checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          ref: *trial_head
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -219,11 +219,11 @@ jobs:
         run: node .github/console/verify.mjs
       - name: Check Console types
         id: types
-        if: &runtime_checks ${{ !cancelled() && steps.deps.outcome == 'success' && steps.baseline.outputs.scope != 'docs' }}
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.baseline.outputs.scope != 'docs' }}
         run: npm run check:types --prefix console
       - name: Prepare isolated Chromium and local Vite
         id: browser
-        if: *runtime_checks
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.baseline.outputs.scope != 'docs' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -255,15 +255,15 @@ jobs:
           exit 1
       - name: Check 22 route pairs and controls
         id: matrix
-        if: &run_probe ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: node "$DS_PROBE" --matrix-only
       - name: Check theme borders and actual hit targets
         id: cards
-        if: *run_probe
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: node "$DS_PROBE" --cards-only
       - name: Run existing layout and B1 checks
         id: existing
-        if: *run_probe
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: node "$DS_PROBE"
       - name: Publish advisory outcomes including missing stages
         if: always()
@@ -294,18 +294,28 @@ jobs:
   design-verdict:
     name: Console design decision (advisory)
     needs: [design-trial, changes, spam-gate]
-    if: *design_gate
+    if: |
+      always() && !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.code == 'true' || needs.changes.outputs.design == 'true') &&
+      (github.event_name == 'push' ||
+       (needs.spam-gate.result == 'success' && needs.spam-gate.outputs.blocked != 'true' &&
+        github.event.pull_request.draft == false))
     permissions:
       contents: read
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      TRIAL_HEAD: *trial_head
+      TRIAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       TRIAL_TARGET: ${{ github.event.pull_request.base.sha || github.event.before }}
       TRIAL_RESULTS: ${{ toJSON(needs.design-trial.outputs) }}
     steps:
-      - *design_checkout
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Decide using only the target policy
         id: policy
         shell: bash
@@ -316,7 +326,12 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             base=$(git merge-base "$TRIAL_TARGET" "$TRIAL_HEAD")
           fi
-          git show "$TRIAL_TARGET:.github/console/baseline.mjs" > "$RUNNER_TEMP/decision.mjs"
+          policy=.github/console/baseline.mjs
+          if ! git cat-file -e "$TRIAL_TARGET:$policy" 2>/dev/null; then
+            echo "::warning::P0 HOLD — target policy unavailable. Maintainer review required."
+            exit 1
+          fi
+          git show "$TRIAL_TARGET:$policy" > "$RUNNER_TEMP/decision.mjs"
           node "$RUNNER_TEMP/decision.mjs" "$GITHUB_EVENT_NAME" "$TRIAL_TARGET" "$TRIAL_HEAD" "$base" --verdict
       - name: Mark missing or incompatible target policy
         if: ${{ always() && !steps.policy.outputs.decision }}
