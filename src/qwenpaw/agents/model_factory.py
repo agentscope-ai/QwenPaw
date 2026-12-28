@@ -3376,6 +3376,16 @@ def _install_model_formatter(
         "qwenpaw_supports_image",
         model_info is not None and model_info.supports_image is True,
     )
+    # An explicit supports_audio=False must strip audio proactively
+    # (issue #9536): without this stamp nothing consulted the flag, so
+    # a stored audio block was replayed as input_audio every turn and
+    # wedged the session on providers that reject it. Undeclared
+    # (None) keeps the reactive strip-and-retry fallback.
+    object.__setattr__(
+        formatter,
+        "qwenpaw_supports_audio",
+        model_info is None or model_info.supports_audio is not False,
+    )
     model.formatter = formatter
     return formatter
 
