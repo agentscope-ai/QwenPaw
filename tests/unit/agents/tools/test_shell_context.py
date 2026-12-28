@@ -21,6 +21,7 @@ from qwenpaw.agents.tools.shell import (
     execute_shell_command,
 )
 from qwenpaw.agents.tools.shell_context import get_shell_context_env
+from qwenpaw.app import agent_context
 from qwenpaw.app.agent_context import (
     set_current_agent_id,
     set_current_channel,
@@ -50,18 +51,18 @@ def _set_context(
     set_current_channel(channel)
 
 
-def _clear_context() -> None:
-    set_current_agent_id("")
-    set_current_session_id("")
-    set_current_user_id(None)
-    set_current_channel(None)
-
-
 @pytest.fixture(autouse=True)
 def _isolate_shell_context():
-    _clear_context()
+    isolated = (
+        (agent_context._current_agent_id, None),
+        (agent_context._current_session_id, None),
+        (agent_context._current_user_id, None),
+        (agent_context._current_channel, None),
+    )
+    tokens = [(var, var.set(value)) for var, value in isolated]
     yield
-    _clear_context()
+    for var, token in tokens:
+        var.reset(token)
 
 
 def test_shell_context_env_maps_current_context():
