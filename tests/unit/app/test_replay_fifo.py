@@ -14,7 +14,8 @@ from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.app.replay_persistence import ReplayEvent, replay_receipt
 from qwenpaw.app.replay_snapshot import ReplayPrefix, materialize_replay
 from qwenpaw.app.replay_store import ReplayStore
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
 
@@ -77,6 +78,9 @@ async def test_fifo_restores_evicted_messages_in_creation_order(tmp_path):
         # Completion order differs from creation order, as with tools.
         for position, index in enumerate(reversed(range(12))):
             item = message(index)
+            if position == 0:
+                # This completed message will be read back from disk.
+                item.content[0].text += "\n⟦ checkpoint ⟧"
             item.sequence_number = 100 + position
             await record(recorder, replay, item)
         prefix = replay.capture()
@@ -178,7 +182,7 @@ async def test_failed_persistence_never_authorizes_fifo_completion(
 @pytest.mark.asyncio
 async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
     store, recorder, _ = setup(tmp_path)
-    tracker = TaskTracker()
+    sessions = SessionRegistry()
     ready = asyncio.Event()
     release = asyncio.Event()
 
@@ -196,9 +200,12 @@ async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
         yield f"data: {item.model_dump_json()}\n\n"
 
     try:
-        await tracker.attach_or_start("chat", None, stream)
+        sessions.start_if_idle(
+            "chat",
+            RunRequest(None, stream, owner=object()),
+        )
         await asyncio.wait_for(ready.wait(), 5)
-        prefix, queue = await tracker.attach_materialized("chat")
+        prefix, queue = await sessions.attach_materialized("chat")
         release.set()
         event = await asyncio.wait_for(queue.get(), 5)
         assert json.loads(event[6:])["id"] == "message-8"
@@ -210,20 +217,14 @@ async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
         ]
     finally:
         release.set()
-        await tracker.wait_all_done(timeout=5)
+        await sessions.wait_all_done(timeout=5)
         store.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("materialized", [False, True])
-async def test_router_restores_fifo_for_both_client_versions(
-    tmp_path,
-    materialized,
-):
-    from qwenpaw.app.routers.console import _attach_reconnect
-
+async def test_reconnect_restores_completed_fifo(tmp_path):
     store, recorder, _ = setup(tmp_path)
-    tracker = TaskTracker()
+    sessions = SessionRegistry()
 
     async def stream(_):
         await recorder.start()
@@ -234,18 +235,16 @@ async def test_router_restores_fifo_for_both_client_versions(
             yield f"data: {item.model_dump_json()}\n\n"
 
     try:
-        await tracker.attach_or_start("chat", None, stream)
-        await tracker.wait_all_done(timeout=5)
-        prefix, queue = await _attach_reconnect(
-            tracker,
+        sessions.start_if_idle(
             "chat",
-            materialized,
+            RunRequest(None, stream, owner=object()),
         )
-        events = [item async for item in prefix]
+        await sessions.wait_all_done(timeout=5)
+        prefix, queue = await sessions.attach_materialized("chat")
+        events = [item async for item in queue.events(prefix)]
         output = json.loads(materialize_replay(events)[0][6:])["output"]
         assert len(output) == 9
         assert json.loads(events[-1][6:]) == {"type": "replay_end"}
-        assert await queue.get() is None
     finally:
         store.close()
 
@@ -280,11 +279,14 @@ async def test_terminal_partial_messages_survive_fifo(tmp_path, status):
         for index in range(9):
             item = message(index)
             item.status = status
+            if index == 0:
+                item.content[0].text += "\n⟦ interrupted checkpoint"
             await record(recorder, replay, item)
         prefix = replay.capture()
         events = [event async for event in prefix]
         output = json.loads(materialize_replay(events)[0][6:])["output"]
         assert len(output) == 9
+        assert output[0]["content"][0]["text"] == "answer-0"
         assert all(item["status"] == status for item in output)
     finally:
         store.close()
@@ -296,7 +298,7 @@ async def test_bound_turn_metadata_still_enables_fifo(tmp_path):
     store, recorder, _ = setup(tmp_path)
     replay = ReplayStore(max_bytes=64 * 1024)
     envelope = Envelope(session_id=str(uuid4()))
-    envelope.bind_turn(str(uuid4()), str(uuid4()), f"scope:{uuid4()}")
+    envelope.bind_turn(f"turn:{uuid4()}", str(uuid4()))
     try:
         await recorder.start()
         async for event in envelope.emit_response_created():

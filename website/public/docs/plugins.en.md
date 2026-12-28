@@ -336,6 +336,24 @@ Handlers receive public `AppContext/HttpRequest` values. Use context methods for
 chat, tasks, approvals, and scoped workspace delegation. Call `app.enable_standard_capabilities()`
 before registration when the app needs the standard frontend capabilities.
 
+### Supply context for a later model call
+
+Python SDK 1.3.0 adds `AppContext.inject()` to the `apps` capability. For example, a CI subscription can deliver a build result in a live app scope. Pass the `SessionSummary.id` of the app chat the user selected from `ctx.sessions()`.
+
+```python
+async def report_build(ctx: AppContext, chat_id: str, build_id: str):
+    receipt = await ctx.inject(chat_id, "CI passed", event_id=f"ci:{build_id}")
+    if receipt["disposition"] == "rejected":
+        return {"rejected": receipt["reason"]}
+    return receipt
+```
+
+- Delivery starts no task, interrupts no tool and creates no chat bubble. Native QwenPaw checks access again before the next eligible model step and appends data within its budget. Later requests, snapshots and summaries can include the data. Send only material suitable for retention in that chat.
+- Only existing chats owned by this app, user and channel in the active workspace qualify. Main-chat read access grants no write permission. Enter an authorized `for_workspace()` scope first to target another workspace. Access violations raise `SDKAccessError`.
+- Use a stable `event_id` of 1–128 characters and nonempty text. Text over 4096 characters raises `SDKError`. The complete event including source and address must fit in 4096 UTF-8 bytes. Rejections include `input_too_large`, `inbox_full` for the chat, `capacity` for the process and `unsupported_backend` for external backends.
+- Retry the same event and content in the same chat to refresh the receipt. Changed content returns `idempotency_conflict`. Status `pending` means waiting. Status `applied` means appended to live context. Model delivery and snapshot success are separate. Check `reason` for `failed` or `cancelled`. Releasing the plugin cancels unconsumed data. Applied data follows session retention rules.
+- Pending data and deduplication are process-local. Settled event keys share a bounded cache with other inputs. Retrying after eviction or restart may deliver the event again.
+
 ### Enter a fresh App call scope in background work
 
 Declare `apps`, `resources` and `storage` in the manifest for this example. The HTTP

@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""PawApp chat and tasks use the Agent's configured model."""
+"""PawApp chat and task execution through the registered runtime."""
 
 import asyncio
 
 from qwenpaw.plugins.apps import PawApp
 from qwenpaw.plugins.messages import ContentBlock
 from qwenpaw.plugins.providers import ModelChunk, ModelInfo, ProviderSpec
+from qwenpaw.plugins.tools import ToolSpec
 
 
 async def test_pawapp_routes_use_the_configured_agent_model(sdk_component):
@@ -65,3 +66,77 @@ async def test_pawapp_routes_use_the_configured_agent_model(sdk_component):
                 await asyncio.sleep(0.02)
         assert task["status"] == "completed", task
         assert task["result"] == "chosen:first"
+
+
+async def test_pawapp_task_cancel_reaches_the_owned_tool(sdk_component):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    def declare(ctx):
+        async def generate(_call, _request):
+            yield ModelChunk(
+                (
+                    ContentBlock(
+                        "tool_call",
+                        id="wait-1",
+                        name="wait_for_work",
+                        arguments="{}",
+                    ),
+                ),
+                is_last=True,
+            )
+
+        async def wait_for_work(call, _arguments):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                if call.run_id and call.cancelled:
+                    cancelled.set()
+
+        ctx.register_provider(
+            ProviderSpec(
+                "task-model",
+                "Task model",
+                generate,
+                models=(ModelInfo("model", "Model"),),
+                require_api_key=False,
+            ),
+        )
+        ctx.register_tool(
+            ToolSpec(
+                "wait_for_work",
+                "Wait for work",
+                {"type": "object"},
+                wait_for_work,
+                enabled=True,
+            ),
+        )
+        app = PawApp(app_id="task-stop")
+        app.enable_standard_capabilities()
+        ctx.register_app(app)
+
+    async with sdk_component(
+        declare,
+        capabilities=("providers", "apps", "tools"),
+    ) as (host, _):
+        await host.configure_chat_model("task-model", "model")
+        base = "/api/task-stop/tasks"
+        async with asyncio.timeout(5):
+            response = await host.request(
+                "POST",
+                base,
+                json={"message": "Start a tool"},
+            )
+            assert response.status == 200, response.text
+            task_url = f"{base}/{response.json()['run_id']}"
+            await started.wait()
+            response = await host.request("POST", f"{task_url}/cancel")
+            assert response.status == 200, response.text
+            assert response.json() == {
+                "requested": True,
+                "stopped": True,
+                "timed_out": False,
+            }
+            assert cancelled.is_set()
+            status = await host.request("GET", task_url)
+            assert status.json()["status"] == "cancelled"

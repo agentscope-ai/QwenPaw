@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   STORAGE_PREFIX,
   getStorageKey,
@@ -47,7 +47,6 @@ function resetStore() {
   useMessageQueueStore.setState({
     queues: {},
     runStates: {},
-    currentSendingId: null,
     lastMigratedTo: null,
   });
 }
@@ -71,8 +70,75 @@ async function postFromPeer(payload: unknown) {
 
 /** Dispatch a synthetic cross-tab storage event on window. */
 function dispatchStorage(key: string | null, newValue: string | null) {
+  if (key) {
+    if (newValue === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, newValue);
+  }
   window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
 }
+
+it("keeps both tabs' inputs when writes precede peer notifications", async () => {
+  const sessionId = "sess-concurrent";
+  const key = getStorageKey(sessionId);
+  const firstTab = useMessageQueueStore.getState();
+  vi.resetModules();
+  const { useMessageQueueStore: peerStore } = await import(
+    "./messageQueueStore"
+  );
+  const secondTab = peerStore.getState();
+  const texts = (items: QueueItem[]) => items.map(({ text }) => text);
+
+  try {
+    const first = firstTab.enqueue(sessionId, { text: "First input" })!;
+    const olderWrite = localStorage.getItem(key);
+    const second = secondTab.enqueue(sessionId, { text: "Second input" })!;
+
+    expect(first.id).not.toBe(second.id);
+    expect(texts(secondTab.getQueue(sessionId))).toEqual([
+      "First input",
+      "Second input",
+    ]);
+    window.dispatchEvent(
+      new StorageEvent("storage", { key, newValue: olderWrite }),
+    );
+    await postFromPeer({
+      type: "enqueue",
+      sessionId,
+      items: [first],
+      persisted: true,
+    });
+    expect(texts(firstTab.getQueue(sessionId))).toEqual([
+      "First input",
+      "Second input",
+    ]);
+    expect(texts(secondTab.getQueue(sessionId))).toEqual([
+      "First input",
+      "Second input",
+    ]);
+
+    firstTab.remove(sessionId, first.id);
+    secondTab.setItemStatus(sessionId, second.id, "draft");
+    secondTab.editDraft(sessionId, second.id, () => ({
+      text: "Edited in second tab",
+    }));
+    expect(texts(secondTab.getQueue(sessionId))).toEqual([
+      "Edited in second tab",
+    ]);
+
+    firstTab.clear(sessionId);
+    await postFromPeer({
+      type: "enqueue",
+      sessionId,
+      items: [first],
+      persisted: true,
+    });
+    expect(secondTab.getQueue(sessionId)).toEqual([]);
+    expect(localStorage.getItem(key)).toBeNull();
+  } finally {
+    resetStore();
+    clearStorage();
+  }
+});
 
 describe("messageQueueStore cross-tab BroadcastChannel listener", () => {
   beforeEach(() => {
@@ -263,53 +329,44 @@ describe("messageQueueStore cross-tab storage listener", () => {
     clearStorage();
   });
 
-  it("clears the in-memory queue when another tab removes the key", () => {
-    useMessageQueueStore.setState({
-      queues: { "sess-removed": [makeItem("gone")] },
+  it("keeps storage and broadcast peers in sync through resume, retry and removal", async () => {
+    const store = useMessageQueueStore.getState();
+    const key = getStorageKey("storage");
+    const peerKey = getStorageKey("broadcast");
+    const items = [makeItem("waiting")];
+    for (const runState of ["paused", "idle", "error", "running", "paused"]) {
+      const value = JSON.stringify({ items, runState });
+      dispatchStorage(key, value);
+      localStorage.setItem(peerKey, value);
+      await postFromPeer({
+        type: "runState",
+        sessionId: "broadcast",
+        persisted: true,
+        items,
+        runState,
+      });
+      for (const session of ["storage", "broadcast"]) {
+        expect(store.getRunState(session)).toBe(runState);
+        expect(store.getQueue(session)).toEqual(items);
+        expect(localStorage.getItem(getStorageKey(session))).toBe(value);
+      }
+    }
+    const stale = localStorage.getItem(key);
+    dispatchStorage(key, null);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: stale }));
+    localStorage.removeItem(peerKey);
+    await postFromPeer({
+      type: "runState",
+      sessionId: "broadcast",
+      persisted: true,
+      items,
+      runState: "paused",
     });
-
-    dispatchStorage(getStorageKey("sess-removed"), null);
-
-    expect(useMessageQueueStore.getState().getQueue("sess-removed")).toEqual(
-      [],
-    );
-  });
-
-  it("applies persisted items and a paused run state from another tab", () => {
-    const items = [makeItem("persisted-1")];
-
-    dispatchStorage(
-      getStorageKey("sess-persisted"),
-      JSON.stringify({ items, runState: "paused" }),
-    );
-
-    const store = useMessageQueueStore.getState();
-    expect(store.getQueue("sess-persisted")).toEqual(items);
-    expect(store.getRunState("sess-persisted")).toBe("paused");
-  });
-
-  it("applies an error run state from another tab", () => {
-    dispatchStorage(
-      getStorageKey("sess-err"),
-      JSON.stringify({ items: [makeItem("e1")], runState: "error" }),
-    );
-
-    expect(useMessageQueueStore.getState().getRunState("sess-err")).toBe(
-      "error",
-    );
-  });
-
-  it("keeps the run state untouched when the persisted one is not paused or error", () => {
-    dispatchStorage(
-      getStorageKey("sess-running"),
-      JSON.stringify({ items: [makeItem("r1")], runState: "running" }),
-    );
-
-    const store = useMessageQueueStore.getState();
-    expect(store.getQueue("sess-running").map((item) => item.id)).toEqual([
-      "r1",
-    ]);
-    expect(store.getRunState("sess-running")).toBe("idle");
+    for (const session of ["storage", "broadcast"]) {
+      expect(store.getRunState(session)).toBe("idle");
+      expect(store.getQueue(session)).toEqual([]);
+      expect(session in useMessageQueueStore.getState().queues).toBe(false);
+    }
   });
 
   it("accepts the legacy bare-array persistence shape", () => {
@@ -422,28 +479,29 @@ describe("messageQueueStore legacy storage read paths", () => {
     expect(store.getRunState("sess-array")).toBe("idle");
   });
 
-  it("leaves bizParams untouched on the deprecated bare-array payload", () => {
-    // Identity restoration is documented as reading main's SDK 1.2 queue
-    // shape, which is the object payload. A bare array predates that shape, so
-    // its items are taken as-is and no field is promoted out of bizParams.
+  it("restores legacy identity on reload and storage events without rewriting bizParams", () => {
     const item = makeItem("array-identity", {
       bizParams: { session_id: "backend-1", user_id: "u-1", channel: "web" },
     });
-    localStorage.setItem(
-      getStorageKey("sess-array-id"),
-      JSON.stringify([item]),
-    );
-
-    useMessageQueueStore.getState().loadFromStorage("sess-array-id");
-
-    expect(
-      useMessageQueueStore.getState().getQueue("sess-array-id")[0],
-    ).toEqual(item);
+    const value = JSON.stringify([item]);
+    const store = useMessageQueueStore.getState();
+    localStorage.setItem(getStorageKey("reload"), value);
+    store.loadFromStorage("reload");
+    dispatchStorage(getStorageKey("peer"), value);
+    for (const session of ["reload", "peer"]) {
+      expect(store.getQueue(session)).toEqual([
+        {
+          ...item,
+          backendSessionId: "backend-1",
+          userId: "u-1",
+          channel: "web",
+        },
+      ]);
+      expect(localStorage.getItem(getStorageKey(session))).toBe(value);
+    }
   });
 
-  it("promotes the captured identity out of bizParams on the object payload", () => {
-    // Contrast case for the one above: the object payload is the SDK 1.2 shape
-    // that identity restoration targets, so the snapshot fields are promoted.
+  it("prefers explicit identity over fields captured in bizParams", () => {
     const item = makeItem("object-identity", {
       backendSessionId: "already-set",
       bizParams: { session_id: "backend-2", user_id: "u-2", channel: "api" },
@@ -476,41 +534,6 @@ describe("messageQueueStore pure helper edge cases", () => {
     clearStorage();
   });
 
-  it("keeps the first session when two queued items share a timestamp", async () => {
-    const { getLatestQueuedSessionIdForAgent } = await import(
-      "./messageQueueStore"
-    );
-    const tied = 1_700_000_000_000;
-
-    const latest = getLatestQueuedSessionIdForAgent(
-      {
-        "sess-a": [makeItem("a1", { agentId: "agent-x", createdAt: tied })],
-        "sess-b": [makeItem("b1", { agentId: "agent-x", createdAt: tied })],
-      },
-      "agent-x",
-    );
-
-    // Ties must not replace the incumbent: the comparison is "<=", so the
-    // earliest session seen keeps winning deterministically.
-    expect(latest).toBe("sess-a");
-  });
-
-  it("prefers the strictly newer item across sessions", async () => {
-    const { getLatestQueuedSessionIdForAgent } = await import(
-      "./messageQueueStore"
-    );
-
-    const latest = getLatestQueuedSessionIdForAgent(
-      {
-        "sess-old": [makeItem("o1", { agentId: "agent-y", createdAt: 10 })],
-        "sess-new": [makeItem("n1", { agentId: "agent-y", createdAt: 20 })],
-      },
-      "agent-y",
-    );
-
-    expect(latest).toBe("sess-new");
-  });
-
   it("leaves the store untouched when migrating with an agent id that owns nothing", () => {
     const store = useMessageQueueStore.getState();
     store.enqueue("sess-mig-from", { text: "kept", agentId: "agent-owner" });
@@ -527,6 +550,23 @@ describe("messageQueueStore pure helper edge cases", () => {
     ]);
     expect(after.getQueue("sess-mig-to")).toEqual([]);
     expect(store).toBeTruthy();
+  });
+
+  it("keeps an edited draft when history confirms its earlier failed attempt", () => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue("chat", { text: "old", agentId: "agent" })!;
+    store.setItemStatus("chat", item.id, "failed");
+    store.setItemStatus("chat", item.id, "draft");
+    store.editDraft("chat", item.id, () => ({ text: "new" }));
+    store.reconcileHistory("chat", "agent", [
+      {
+        role: "user",
+        metadata: { qwenpaw_client_message_id: item.clientMessageId! },
+      },
+    ]);
+    expect(store.getQueue("chat")).toMatchObject([
+      { text: "new", status: "draft" },
+    ]);
   });
 
   it("clears a stale error run state once reconciliation drops the failed item", () => {

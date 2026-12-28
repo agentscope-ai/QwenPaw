@@ -8,9 +8,24 @@ import re
 import weakref
 from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from collections.abc import Mapping
 
+from ..app.sessions.runtime import (
+    RunRequest,
+    foreground_tool_cancellation,
+    response_outcome,
+)
+from ..runtime.session_input import (
+    MAX_NOTICE_BYTES,
+    ExternalNotice,
+    InputSource,
+    SessionInput,
+)
+from ..runtime.turn_context import current_run_streams
+from ..schemas import Event
+from ..tool_calls import CancelReason
+from ..utils.io_utils import run_async_to_completion
 from .apps import (
     AppContext,
     CancelResult,
@@ -27,6 +42,20 @@ from .apps import (
 from .errors import SDKError, SDKAccessError, StaleContextError
 from .storage import PluginStorage, MediaStore
 from ._events import _message, approval_snapshot, chat_event
+
+
+@dataclass
+class _TaskRecord:
+    """Public status and the exact submission this plugin may cancel."""
+
+    snapshot: TaskSnapshot
+    work: RunRequest | None = None
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def publish(self, snapshot):
+        self.snapshot = snapshot
+        self.changed.set()
+        self.changed = asyncio.Event()
 
 
 def plain(value):
@@ -166,15 +195,16 @@ def _summary(value):
 # Keep related adapter declarations and lifecycle ordering together.
 # pylint: disable-next=too-many-public-methods
 class Services:  # pylint: disable=protected-access
-    def __init__(self, plugin, legacy, admitted, *, selected_chat=""):
-        self.plugin, self.legacy, self.admitted = plugin, legacy, admitted
+    def __init__(self, dispatcher, legacy, *, selected_chat=""):
+        self.dispatcher = dispatcher
+        self.plugin, self.legacy = dispatcher.plugin, legacy
         self.selected_chat = selected_chat
         self._scope = None
         self._cancelled = lambda: False
 
     def guard(self, *, delegation=False):
         self.plugin._guard()
-        if not self.admitted():
+        if not self.dispatcher.admitted():
             raise StaleContextError("App has been released")
         if (
             not delegation
@@ -227,9 +257,8 @@ class Services:  # pylint: disable=protected-access
         ):
             raise SDKAccessError("Workspace is not configured and enabled")
         services = Services(
-            self.plugin,
+            self.dispatcher,
             replace(self.legacy, agent_id=workspace_id),
-            self.admitted,
         )
         await services.workspace()
         async with self.plugin._invocation(
@@ -307,6 +336,12 @@ class Services:  # pylint: disable=protected-access
             raise SDKError("Workspace is unavailable")
         return workspace
 
+    def _owns_session(self, chat, namespace):
+        return self.legacy._owns_chat_spec(chat) and (
+            chat.session_id == namespace
+            or chat.session_id.startswith(namespace + ":")
+        )
+
     async def sessions(self):
         self.guard()
         await self.legacy.ensure_chat_session(self.session_id(None))
@@ -324,11 +359,7 @@ class Services:  # pylint: disable=protected-access
                 key=lambda item: (item.pinned, item.updated_at),
                 reverse=True,
             )
-            if self.legacy._owns_chat_spec(chat)
-            and (
-                chat.session_id == namespace
-                or chat.session_id.startswith(namespace + ":")
-            )
+            if self._owns_session(chat, namespace)
         )
 
     async def create_session(self, name):
@@ -340,6 +371,66 @@ class Services:  # pylint: disable=protected-access
                 self.session_id(f"dialogue:{uuid4()}"),
                 name=name,
             ),
+        )
+
+    async def inject(self, chat_id, content, event_id):
+        self.guard()
+        if (
+            not isinstance(event_id, str)
+            or len(event_id) > 128
+            or not event_id.strip()
+        ):
+            raise SDKError("An event ID of 1–128 characters is required")
+        if isinstance(content, str) and len(content) > MAX_NOTICE_BYTES:
+            raise SDKError("input_too_large")
+        if not isinstance(content, str) or not content.strip():
+            raise SDKError("Expected non-empty reference text")
+        workspace = await self.workspace()
+        chat = await workspace.chat_manager.get_chat(chat_id)
+        self.guard()
+        if chat is None or not self._owns_session(chat, self.session_id(None)):
+            raise SDKAccessError("Session belongs to another app identity")
+        dispatcher = self.dispatcher
+        owns = self.legacy._owns_chat_spec
+
+        def authorized(current):
+            # The app registration outlives the HTTP call that delivered data.
+            dispatcher.plugin._guard()
+            return (
+                dispatcher.admitted()
+                and current.session_id == source.conversation
+                and owns(current)
+                and not current.archived
+            )
+
+        source = InputSource(
+            channel="plugin",
+            account=self.plugin.plugin_id,
+            generation=str(self.plugin.generation),
+            actor=self.legacy.app_id,
+            sender=self.plugin.plugin_id,
+            session_user=chat.user_id,
+            conversation=chat.session_id,
+            event_ids=(event_id,),
+        )
+        envelope = SessionInput.for_notice(
+            chat.id,
+            source,
+            ExternalNotice(topic="context", data=content),
+        )
+        dispatcher.notice_registries[
+            workspace.sessions
+        ] = source.channel_principal
+        receipt = await workspace.deliver(envelope, context_grant=authorized)
+        return receipt.model_dump(
+            include={
+                "session_id",
+                "input_id",
+                "run_id",
+                "status",
+                "reason",
+                "disposition",
+            },
         )
 
     async def rename_session(self, chat_id, name):
@@ -407,20 +498,15 @@ class Services:  # pylint: disable=protected-access
             )
         return workspace, chat
 
-    async def _produce_chat(self, request):
+    def _agent_request(self, request, sid):
         from ..schemas import AgentRequest
-        from ..config.context import current_workspace_dir, current_session_id
 
-        workspace = await self.workspace()
-        sid = self.session_id(request.session_id)
-        if await self.legacy.ensure_chat_session(sid) is None:
-            raise SDKError("Chat session service is unavailable")
         text = request.text
         if request.skill:
             if not re.fullmatch(r"[A-Za-z0-9_-]+", request.skill):
                 raise SDKError("Skill must be a registered skill name")
             text = f"/{request.skill} {text}"
-        envelope = AgentRequest(
+        return AgentRequest(
             input=[
                 {"role": "user", "content": [{"type": "text", "text": text}]},
             ],
@@ -431,6 +517,14 @@ class Services:  # pylint: disable=protected-access
             request_id=request.request_id,
             request_context={"app_id": self.legacy.app_id},
         )
+
+    async def _produce_chat(self, envelope):
+        from ..config.context import current_workspace_dir, current_session_id
+
+        workspace = await self.workspace()
+        sid = envelope.session_id
+        if await self.legacy.ensure_chat_session(sid) is None:
+            raise SDKError("Chat session service is unavailable")
         async with self.plugin._invocation(
             workspace_id=self.legacy.agent_id,
             session_id=sid,
@@ -454,10 +548,35 @@ class Services:  # pylint: disable=protected-access
             request = ChatRequest(request)
         if not isinstance(request, ChatRequest):
             raise SDKError("chat_stream requires ChatRequest or text")
-        return self.plugin._managed_stream(
-            lambda: self._produce_chat(request),
+        return self._chat_stream(
+            self._agent_request(request, self.session_id(request.session_id)),
+        )
+
+    def _check_stream_wait(self, sid, consumer=None):
+        reader = consumer or asyncio.current_task(), self._task_key(sid)
+        if reader in self.plugin._app_readers:
+            raise SDKError(
+                "Finish or close the active chat stream before waiting "
+                "for another reply in this session.",
+            )
+        return reader
+
+    async def _chat_stream(self, envelope):
+        # A suspended SDK stream waits for this consumer to read the next
+        # event. A synchronous request on the same chat would wait on itself.
+        self._check_stream_wait(envelope.session_id)
+        stream = self.plugin._managed_stream(
+            lambda: self._produce_chat(envelope),
             f"app:{self.legacy.app_id}:chat",
         )
+        async with aclosing(stream):
+            async for event in stream:
+                reader = self._check_stream_wait(envelope.session_id)
+                self.plugin._app_readers.add(reader)
+                try:
+                    yield event
+                finally:
+                    self.plugin._app_readers.remove(reader)
 
     # Keep related adapter declarations and lifecycle ordering together.
     # pylint: disable-next=too-many-statements
@@ -466,6 +585,7 @@ class Services:  # pylint: disable=protected-access
             request = ChatRequest(request)
         workspace = await self.workspace()
         sid = self.session_id(request.session_id)
+        query = self._agent_request(request, sid)
         session = _summary(await self.legacy.ensure_chat_session(sid))
         run_id = session.id
         records = self.plugin._app_tasks
@@ -477,27 +597,25 @@ class Services:  # pylint: disable=protected-access
             self.legacy.app_id,
             "running",
         )
-        # The accepted run is owned by TaskTracker and the plugin generation,
+        # The accepted run is owned by SessionRegistry and the plugin generation,
         # independently of the HTTP call that requested it.
-        worker = Services(self.plugin, self.legacy, self.admitted)
+        worker = Services(self.dispatcher, self.legacy)
         ready = asyncio.Event()
-        from ..runtime.turn_context import current_run_streams
         from .sdk import _RunStreams
 
-        owned = _RunStreams()
+        activity = self.plugin._instance.activity
+        owned = _RunStreams(activity)
 
         # Keep related adapter declarations and lifecycle ordering together.
         # pylint: disable-next=too-many-branches,too-many-statements
-        async def run(_payload):
-            from ..app.task_tracker import response_outcome
-
+        async def run():
             # Do not execute author/model code until status persistence and
             # custody registration have both completed.
-            await ready.wait()
-            stream = worker.chat_stream(replace(request, session_id=sid))
+            stream = worker._chat_stream(query)
             outcome, error = None, ""
             summary, truncated = "", False
             try:
+                await ready.wait()
                 async for event in stream:
                     outcome = (
                         response_outcome(
@@ -522,8 +640,6 @@ class Services:  # pylint: disable=protected-access
                 outcome, error = "failed", str(exc)
                 raise
             finally:
-                from ..utils.io_utils import run_async_to_completion
-
                 owned.closing = True
                 try:
                     await stream.aclose()
@@ -531,39 +647,14 @@ class Services:  # pylint: disable=protected-access
                     outcome = "cancelled"
                 except Exception as exc:
                     outcome, error = "failed", str(exc)
-                # Runtime wrappers may finish before an uncooperative provider
-                # acknowledges cancellation. Keep the native run and its owner
-                # alive until every descendant producer has actually finished.
-                while pending := {
-                    task for task in owned.tasks if not task.done()
-                }:
-                    for task in pending:
-                        task.cancel()
-                    try:
-                        await asyncio.wait(pending)
-                    except asyncio.CancelledError:
-                        outcome = "cancelled"
-                # A finished producer may have left a failed thread/connection
-                # close behind. Reuse those exact scopes, never other runs'
-                # work.
-                while owned.streams or owned.scopes:
-                    for close_scope in owned.closers():
-                        # Repeated stops must not interrupt resource release.
-                        closing = asyncio.create_task(close_scope())
-                        self.plugin._instance.activity.retain_cleanup(closing)
-                        try:
-                            await run_async_to_completion(closing)
-                        except asyncio.CancelledError:
-                            outcome = "cancelled"
-                        except Exception as exc:
-                            error = f"Run cleanup has not finished: {exc}"
-                            records[key] = replace(status, error=error)
-                    if owned.streams or owned.scopes:
-                        # Retain this run until an explicit stop retries
-                        # cleanup; do not spin on a permanently bad close.
-                        retry = self.plugin._instance.activity.retry_cleanup
-                        if await retry():
-                            outcome = "cancelled"
+
+                def record_error(exc):
+                    nonlocal error
+                    error = f"Run cleanup has not finished: {exc}"
+                    record.publish(replace(status, error=error))
+
+                if await owned.close(record_error):
+                    outcome = "cancelled"
                 if outcome is None:
                     outcome, error = (
                         "failed",
@@ -576,92 +667,103 @@ class Services:  # pylint: disable=protected-access
                     result=summary,
                     result_truncated=truncated,
                 )
-                # Finish persistence and memory bookkeeping even if stop or
-                # reload cancels this producer again while its disk I/O waits.
-                saving = asyncio.create_task(
-                    self._finish_task(run_id, terminal),
-                )
-                self.plugin._instance.activity.retain_cleanup(saving)
-                terminal = await run_async_to_completion(saving)
-            # This SDK API subscribes to snapshots; history owns complete chat
-            # output. Do not fill the native tracker's replay buffer with
-            # tokens.
-            return (
-                "data: "
-                + json.dumps(plain(terminal), ensure_ascii=False)
-                + "\n\n"
+                terminal = await persist(terminal)
+            return terminal.status
+
+        async def persist(terminal):
+            # Only terminal storage may enter a retiring plugin generation.
+            saving = asyncio.create_task(
+                self._finish_task(run_id, work, terminal),
             )
+            activity.retain_cleanup(saving)
+            return await run_async_to_completion(saving)
 
-        async def produce(payload):
-            with self.plugin._admission():
-                token = current_run_streams.set(owned)
-                try:
-                    event = await run(payload)
-                finally:
-                    owned.closing = True
-                    current_run_streams.reset(token)
-            yield event
+        async def produce(_payload):
+            try:
+                if activity.blocked:
+                    outcome = "cancelled"
+                    await persist(replace(status, status=outcome))
+                else:
+                    with self.plugin._admission():
+                        token = current_run_streams.set(owned)
+                        try:
+                            outcome = await run()
+                        finally:
+                            owned.closing = True
+                            current_run_streams.reset(token)
+            finally:
+                finished()
+            yield Event(object="response", status=outcome)
 
-        from .custody import stop_task
+        from .custody import TASK_STOP_SECONDS
 
-        created, task = False, None
+        async def discard(outcome, receipt):
+            try:
+                if receipt.status == "failed":
+                    outcome = "failed"
+                await persist(
+                    replace(
+                        status,
+                        status=outcome,
+                        error=receipt.reason or "",
+                    ),
+                )
+            finally:
+                finished()
+
+        envelope = SessionInput.from_request(run_id, query)
+        envelope.intent = "follow_up"
+        work = RunRequest(
+            query,
+            produce,
+            owner=workspace,
+            envelope=envelope,
+            notices_only=workspace.config.backend == "qwenpaw",
+            discard=discard,
+            replayable=False,
+            cancel_tools=foreground_tool_cancellation(
+                self.legacy._app_services,
+                workspace,
+                sid,
+            ),
+        )
 
         async def cleanup():
-            nonlocal task
-            if created:
-                if task is None:
-                    tasks = await workspace.task_tracker.snapshot_active_tasks(
-                        owner=self.plugin._instance,
-                    )
-                    task = tasks.get(run_id)
-                if task is not None:
-                    await stop_task(task, f"app task:{run_id}")
+            await asyncio.wait_for(
+                workspace.sessions.cancel_work(work, CancelReason.SHUTDOWN),
+                TASK_STOP_SECONDS,
+            )
 
-        handle = self.plugin.resources._defer(cleanup, f"app task:{run_id}")
-
-        def finished(_task=None):
+        def finished():
             handle.closed = True
             if handle in self.plugin.resources._handles:
                 self.plugin.resources._handles.remove(handle)
 
+        record = _TaskRecord(status, work)
+        handle = self.plugin.resources._defer(cleanup, f"app task:{run_id}")
         try:
             async with self._task_lock(run_id):
-                if (
-                    await workspace.task_tracker.get_status(run_id)
-                    != "running"
-                ):
-                    await self.plugin.storage.awrite_json(
-                        self._task_file(run_id),
-                        plain(status),
-                    )
-                queue, created = await workspace.task_tracker.attach_or_start(
-                    run_id,
-                    None,
-                    produce,
-                    owner=self.plugin._instance,
-                )
-                if created:
-                    records[key] = status
-                    tasks = await workspace.task_tracker.snapshot_active_tasks(
-                        owner=self.plugin._instance,
-                    )
-                    task = tasks.get(run_id)
-                    if task is not None:
-                        task.add_done_callback(finished)
-                    else:
-                        finished()
-                else:
+                current = records.get(key)
+                if current and current.work is not None:
                     finished()
-                await workspace.task_tracker.detach_subscriber(run_id, queue)
+                    return current.snapshot
+                receipt, _ = await workspace.sessions.admit(
+                    work,
+                    resolve_chat=workspace.chat_manager.get_chat,
+                )
+                if receipt.disposition == "rejected":
+                    raise SDKError(f"Task admission failed: {receipt.reason}")
+                await self.plugin.storage.awrite_json(
+                    self._task_file(run_id),
+                    plain(status),
+                )
+                records[key] = record
                 ready.set()
         except BaseException:
-            # Failed stops retain the registered handle and block replacement.
             await handle.close()
             finished()
-            if created:
-                records.pop(key, None)
             raise
-        return records.get(key, status)
+        return status
 
     def _task_lock(self, run_id):
         # Each HTTP request has its own Services; locks belong to the plugin
@@ -669,10 +771,13 @@ class Services:  # pylint: disable=protected-access
         name = self._task_file(run_id)
         return self.plugin._app_task_locks.setdefault(name, asyncio.Lock())
 
-    async def _finish_task(self, run_id, terminal):
+    async def _finish_task(self, run_id, work, terminal):
         key = self._task_key(run_id)
         records = self.plugin._app_tasks
         async with self._task_lock(run_id):
+            current = records.get(key)
+            if current is None or current.work is not work:
+                return terminal
             try:
                 await self.plugin.storage.awrite_json(
                     self._task_file(run_id),
@@ -684,7 +789,7 @@ class Services:  # pylint: disable=protected-access
                     status="failed",
                     error=f"Task status could not be saved: {exc}",
                 )
-                records[key] = terminal
+                current.work = None
                 # Preserve the failure in memory if the diagnostic also
                 # cannot be persisted, so callers can still inspect it.
                 try:
@@ -698,6 +803,7 @@ class Services:  # pylint: disable=protected-access
                     records.pop(key, None)
             else:
                 records.pop(key, None)
+            current.publish(terminal)
         return terminal
 
     def _task_key(self, run_id):
@@ -714,20 +820,21 @@ class Services:  # pylint: disable=protected-access
         return "sdk-task-status/" + hashlib.sha256(owner).hexdigest() + ".json"
 
     async def task(self, run_id):
-        workspace, chat = await self._owned_chat(run_id)
+        return (await self._task_record(run_id)).snapshot
+
+    async def _task_record(self, run_id):
+        _, chat = await self._owned_chat(run_id)
         async with self._task_lock(run_id):
             key = self._task_key(run_id)
-            running = (
-                await workspace.task_tracker.get_status(run_id) == "running"
+            current = self.plugin._app_tasks.get(key)
+            if current is not None:
+                return current
+            value = await self.plugin.storage.aread_json(
+                self._task_file(run_id),
             )
-            saved = self.plugin._app_tasks.get(key)
-            if saved is None:
-                value = await self.plugin.storage.aread_json(
-                    self._task_file(run_id),
-                )
-                saved = TaskSnapshot(**value) if value else None
-            if saved is not None:
-                if saved.status == "running" and not running:
+            if value:
+                saved = TaskSnapshot(**value)
+                if saved.status == "running":
                     saved = replace(
                         saved,
                         status="interrupted",
@@ -737,64 +844,60 @@ class Services:  # pylint: disable=protected-access
                         self._task_file(run_id),
                         plain(saved),
                     )
-                    self.plugin._app_tasks.pop(key, None)
-                return saved
-            return TaskSnapshot(
-                run_id,
-                chat.session_id,
-                self.legacy.agent_id,
-                self.legacy.app_id,
-                ("running" if running else "idle"),
-            )
+            else:
+                saved = TaskSnapshot(
+                    run_id,
+                    chat.session_id,
+                    self.legacy.agent_id,
+                    self.legacy.app_id,
+                    "idle",
+                )
+            return _TaskRecord(saved)
 
-    def task_stream(self, run_id):
+    async def task_stream(self, run_id):
+        consumer = asyncio.current_task()
+
         async def snapshots():
             async with self.plugin._invocation(
                 workspace_id=self.legacy.agent_id,
                 session_id=self.session_id(None),
             ):
-                previous = None
+                record = await self._task_record(run_id)
+                # The address can acquire another task while this reader
+                # is suspended. Stay subscribed to the original submission.
                 while True:
-                    current = await self.task(run_id)
-                    if current != previous:
-                        yield current
-                        previous = current
-                    if current.status != "running":
+                    snapshot, changed = record.snapshot, record.changed
+                    yield snapshot
+                    if snapshot.status != "running":
                         return
-                    await asyncio.sleep(0.1)
+                    if not changed.is_set() and record.work is not None:
+                        self._check_stream_wait(snapshot.session_id, consumer)
+                        record.work.owner.sessions.check_wait_target(run_id)
+                    await changed.wait()
 
-        return self.plugin._managed_stream(snapshots, "app task subscription")
+        stream = self.plugin._managed_stream(
+            snapshots,
+            "app task subscription",
+        )
+        async with aclosing(stream):
+            async for snapshot in stream:
+                yield snapshot
 
     async def cancel_task(self, run_id, timeout):
-        workspace, chat = await self._owned_chat(run_id)
-
-        async def stop():
-            from ..tool_calls import CancelReason
-
-            coordinator = getattr(
-                self.legacy._app_services,
-                "tool_coordinator",
-                None,
-            )
-            if coordinator is not None:
-                await coordinator.cancel_running_for_session(
-                    chat.session_id,
-                    agent_id=self.legacy.agent_id,
-                    reason=CancelReason.USER,
-                )
-            return await workspace.task_tracker.request_stop(
-                run_id,
-                reason="user",
-            )
-
-        task = self.plugin.resources.task(stop(), f"cancel app task:{run_id}")
+        # The same chat may already have a new task when authorization returns.
+        record = self.plugin._app_tasks.get(self._task_key(run_id))
+        work = record.work if record else None
+        workspace, _ = await self._owned_chat(run_id)
+        if work is None:
+            return CancelResult(False, True)
+        task = self.plugin.resources.task(
+            workspace.sessions.cancel_work(work, CancelReason.USER),
+            f"cancel app task:{run_id}",
+        )
         done, _ = await asyncio.wait({task}, timeout=timeout)
         if not done:
             return CancelResult(True, False, True)
-        return CancelResult(
-            bool(task.result()),
-            await workspace.task_tracker.get_status(run_id) != "running",
-        )
+        return CancelResult(task.result(), True)
 
     def _owns_approval(self, pending):
         return (
@@ -852,10 +955,7 @@ class Services:  # pylint: disable=protected-access
 
     async def request_approval(self, name, session_id, summary, timeout):
         from ..app.approvals import get_approval_service
-        from ..app.approvals.service import (
-            ApprovalIdentityPolicy,
-            ApprovalActor,
-        )
+        from ..app.approvals.service import ApprovalIdentityPolicy
         from ..app.approvals.models import ApprovalRequestSummary
         from ..security.tool_guard.approval import ApprovalDecision
 
@@ -878,23 +978,8 @@ class Services:  # pylint: disable=protected-access
             timeout_seconds=timeout,
             identity_policy=ApprovalIdentityPolicy.EXACT_REQUESTER,
         )
-        try:
-            return (
-                await service.wait_for_approval(pending, timeout)
-                == ApprovalDecision.APPROVED
-            )
-        except asyncio.CancelledError:
-            await service.cancel_request(
-                pending.request_id,
-                actor=ApprovalActor(
-                    sid,
-                    sid,
-                    self.legacy.user_id,
-                    self.legacy.channel,
-                    self.legacy.agent_id,
-                ),
-            )
-            raise
+        decision = await service.wait_for_owned_approval(pending)
+        return decision == ApprovalDecision.APPROVED
 
     async def notify(self, message, title, level):
         self.guard()
@@ -914,11 +999,17 @@ class AppDispatcher:  # pylint: disable=protected-access
         self.generation = plugin.generation
         self.app_id = app.app_id
         self.admitted = admitted
+        self.notice_registries = weakref.WeakKeyDictionary()
         self.routes = {
             (method, path): handler
             for path, methods, handler, _body_mode, _limit in app._routes
             for method in methods
         }
+
+    async def revoke_notices(self):
+        for sessions, principal in self.notice_registries.items():
+            sessions.discard_owned_notices(None, principal)
+        self.notice_registries.clear()
 
     @asynccontextmanager
     async def scope(self, legacy, *, selected_chat=""):
@@ -932,9 +1023,8 @@ class AppDispatcher:  # pylint: disable=protected-access
             session_id="",
         ) as base:
             services = Services(
-                self.plugin,
+                self,
                 legacy,
-                self.admitted,
                 selected_chat=selected_chat,
             )
             yield services.context(base)
@@ -978,10 +1068,16 @@ def register(plugin, app):
         raise SDKError("One PawApp may be registered per plugin")
     plugin._app_registered = True
     plugin._app_tasks = {}
+    plugin._app_readers = set()
     plugin._app_task_locks = weakref.WeakValueDictionary()
     admitted = True
     current = ContextVar(f"sdk_app:{plugin.plugin_id}:{app.app_id}")
     dispatcher = AppDispatcher(plugin, app, lambda: admitted)
+    plugin._instance.record_runtime(
+        f"app:{app.app_id}:notices",
+        dispatcher.revoke_notices,
+        kind="custody",
+    )
 
     @asynccontextmanager
     async def scope(connection):
@@ -1245,6 +1341,7 @@ def register(plugin, app):
     async def release():
         nonlocal admitted
         admitted = False
+        await dispatcher.revoke_notices()
         if registry._app_dispatchers.get(app.app_id) is dispatcher:
             registry._app_dispatchers.pop(app.app_id, None)
         await handle.close()

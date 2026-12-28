@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { discardChatQueue } from "../../Chat/backgroundQueueRegistry";
 import api from "../../../api";
 import { chatApi } from "../../../api/modules/chat";
 import type { ChatUpdateRequest } from "../../../api/types";
@@ -142,6 +143,7 @@ export function useSessions() {
       if (rejectStaleMutation(ownerAgentId)) return false;
       try {
         await api.deleteSession(sessionId, ownerAgentId);
+        discardChatQueue(sessionId);
         if (!canMutate(ownerAgentId)) return false;
         commitState({
           ...stateRef.current,
@@ -166,6 +168,7 @@ export function useSessions() {
       if (rejectStaleMutation(ownerAgentId)) return false;
       try {
         await api.batchDeleteSessions(sessionIds, ownerAgentId);
+        sessionIds.forEach(discardChatQueue);
         if (!canMutate(ownerAgentId)) return false;
         commitState({
           ...stateRef.current,

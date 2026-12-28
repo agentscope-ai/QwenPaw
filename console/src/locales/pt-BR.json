@@ -3837,6 +3837,8 @@
     "description": "Sou um assistente prestativo que pode ajudá-lo com suas dúvidas.",
     "prompt1": "Vamos começar uma nova jornada!",
     "prompt2": "Você pode me dizer quais habilidades você tem?",
+    "privateReplyFailed": "Falha ao enviar à conversa privada.",
+    "privateReplyUnknown": "Envio não confirmado. Confira a conversa privada.",
     "inputPlaceholder": "\"↑↓\" para navegação de mensagens · \"/\" para comandos rápidos",
     "composer": {
       "attach": "Anexar arquivos",
@@ -3946,7 +3948,8 @@
       "edit": "Editar",
       "retry": "Tentar novamente",
       "skip": "Pular",
-      "interruptAndSend": "Interromper e enviar",
+      "sendNow": "Enviar agora",
+      "interruptAndSend": "Enviar agora e interromper a resposta em andamento",
       "delete": "Excluir",
       "file": "Arquivo",
       "noChatWarning": "Envie uma mensagem primeiro para criar uma conversa antes de usar a fila",

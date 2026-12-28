@@ -691,6 +691,14 @@ def _resolve_update_spec(
         run["tool_safety"] = tool_safety
 
     # --- text / request ---
+    if task_type == "agent" and payload.get("request") is None:
+        if not (text and text.strip()):
+            raise click.UsageError(
+                "--text is required to convert a text job to an agent job",
+            )
+        # Text jobs serialize request as null, which setdefault preserves.
+        payload["request"] = {}
+
     if text is not None:
         if payload.get("task_type") == "agent":
             req = payload.setdefault("request", {})

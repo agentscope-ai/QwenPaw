@@ -17,7 +17,7 @@ import pytest
 
 from qwenpaw.agents.memory.reme_config import get_reme_app_config
 from qwenpaw.agents.memory.reme_light_memory_manager import (
-    _load_validated_reme_app,
+    _create_reme_app,
 )
 from qwenpaw.config.config import AgentProfileConfig
 
@@ -29,7 +29,6 @@ async def test_embedded_reme_starts_indexes_and_closes_without_shared_workers(
     tmp_path,
 ) -> None:
     """Load real plugins and resolve all jobs without calling a provider."""
-    reme_app = _load_validated_reme_app()
     cfg = get_reme_app_config(
         working_dir=str(tmp_path),
         agent_config=AgentProfileConfig(id="test", name="Test"),
@@ -46,7 +45,7 @@ async def test_embedded_reme_starts_indexes_and_closes_without_shared_workers(
     existing_threads = set(threading.enumerate())
     limiter = anyio.to_thread.current_default_thread_limiter()
     borrowed = limiter.borrowed_tokens
-    app = reme_app(**cfg)
+    app = _create_reme_app(cfg)
     try:
         await app.start()
         assert app.is_started

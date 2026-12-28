@@ -112,8 +112,8 @@ async def test_console_file_survives_agent_ingestion_and_disk_history(
         session=SafeJSONSession(save_dir=str(tmp_path / "sessions")),
         workspace=SimpleNamespace(
             agent_id="test-agent",
-            task_tracker=SimpleNamespace(
-                get_status=AsyncMock(return_value="idle"),
+            sessions=SimpleNamespace(
+                active_run=lambda _: None,
             ),
         ),
     )

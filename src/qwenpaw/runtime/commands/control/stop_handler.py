@@ -18,7 +18,7 @@ class StopCommandHandler(BaseControlCommandHandler):
 
     Features:
     - Immediate response (priority level 0)
-    - Stops task via TaskTracker.request_stop (native cancellation)
+    - Stops task via SessionRegistry.request_stop (native cancellation)
     - Default: stops current session
     - Optional: specify target session_id
 
@@ -72,7 +72,7 @@ class StopCommandHandler(BaseControlCommandHandler):
                 f"`{target_session_id[:40]}`."
             )
 
-        stopped = await workspace.task_tracker.request_stop(chat_id)
+        stopped = await workspace.sessions.request_stop(chat_id)
 
         cleared = await workspace.channel_manager.clear_queue(
             channel_id,
