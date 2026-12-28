@@ -340,6 +340,34 @@ class TestLinuxSandboxRuleCompilation:
         ]
         assert len(lines_with_ssh) == 0
 
+    def test_deny_path_under_system_path_excluded(self):
+        """Issue #9537: deny /etc/hostname must not grant /etc wholesale."""
+        from qwenpaw.sandbox.linux_sandbox import _generate_sandbox_script
+
+        for allow_read_all in (True, False):
+            config = SandboxConfig(
+                mode=SandboxMode.LANDLOCK,
+                workspace_dir="/home/user/project",
+                mounts=[
+                    MountSpec(path="/home/user/project", writable=True),
+                ],
+                allow_read_all=allow_read_all,
+                deny_paths=["/etc/hostname"],
+            )
+            script = _generate_sandbox_script(
+                config,
+                "ls",
+                "/home/user/project",
+                1,
+            )
+            # The denied file is never granted...
+            assert "add_path('/etc/hostname'" not in script
+            # ...and neither is its parent, which would re-grant it
+            # (Landlock cannot revoke a child of a granted parent).
+            assert "add_path('/etc'," not in script
+            # Siblings are still granted individually.
+            assert "add_path('/etc/" in script
+
     def test_executable_false(self):
         from qwenpaw.sandbox.linux_sandbox import (
             _FS_EXEC_ACCESS,
