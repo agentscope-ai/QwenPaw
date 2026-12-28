@@ -58,6 +58,7 @@ export function createExecutionRuntime(
   };
   const listeners = new Set<() => void>();
   let connection: AbortController | undefined;
+  let attachedRunId: string | undefined;
   // A resume may follow a different run while the last submitted message
   // is still retained for display. Only the tracked run owns its receipt.
   let trackedReceipt: string | undefined;
@@ -235,6 +236,8 @@ export function createExecutionRuntime(
       if (controller.signal.aborted) return false;
       const response = body
         ? await transport.send(target, body, controller.signal)
+        : attachedRunId && snapshot.tracking === "unresolved"
+        ? await transport.resume(target, controller.signal, attachedRunId)
         : await transport.resume(target, controller.signal);
       settleOpen();
       lease.release();
@@ -258,6 +261,7 @@ export function createExecutionRuntime(
         throw new ExecutionIssue("request", response.status);
       }
       accepted = true;
+      attachedRunId = response.headers.get("X-QwenPaw-Run-Id") ?? undefined;
       if (body && snapshot.submission)
         publish({
           submission: { ...snapshot.submission, outcome: "accepted" },
@@ -378,7 +382,9 @@ export function createExecutionRuntime(
           (opening && confirmedByHistory())
         )
           return false;
-        const result = await transport.stop(target);
+        const result = attachedRunId
+          ? await transport.stop(target, attachedRunId)
+          : await transport.stop(target);
         // A stop acknowledgment is not evidence that a particular turn settled.
         const stopped = result?.stopped === true;
         publish({

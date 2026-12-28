@@ -15,32 +15,26 @@ from qwenpaw.app.app_services._builtin_tool_commands import (
     build_tool_command_specs,
 )
 from qwenpaw.app.routers.tool_calls import router as tool_calls_router
-from qwenpaw.tool_calls import (
-    ToolCoordinator,
-    reset_call_context,
-    set_call_context,
-)
+from qwenpaw.tool_calls import ToolCoordinator
 from qwenpaw.tool_calls._context import ToolCallContext
 from qwenpaw.tool_calls._entry import ToolCallEntry, ToolCallStatus
 from qwenpaw.tool_calls._stream import ToolStream
 
 
 @pytest.fixture
-def coordinator() -> ToolCoordinator:
-    service = ToolCoordinator()
-    entry = _running_entry()
-    service._entries[entry.instance_id] = entry
-    return service
+def coordinator():
+    return ToolCoordinator(default_timeout_secs=60)
 
 
 @pytest.fixture
-def client(coordinator: ToolCoordinator) -> TestClient:
+def client(coordinator):
     application = FastAPI()
     application.state.app_services = SimpleNamespace(
         tool_coordinator=coordinator,
     )
-    application.include_router(tool_calls_router, prefix="/api")
-    return TestClient(application)
+    application.include_router(tool_calls_router)
+    with TestClient(application) as http:
+        yield http
 
 
 def _running_entry(
@@ -65,160 +59,117 @@ def _running_entry(
     )
 
 
-def test_get_call_rejects_session_mismatch(
-    client: TestClient,
-    coordinator: ToolCoordinator,
-) -> None:
-    resp = client.get("/api/tool-calls/session-b/tc-1")
-    assert resp.status_code == 404
-    assert resp.json()["detail"] == "Tool call not found"
-
-
-def test_cancel_rejects_session_mismatch(
-    client: TestClient,
-    coordinator: ToolCoordinator,
-) -> None:
-    resp = client.post("/api/tool-calls/wrong-session/tc-1/cancel")
-    assert resp.status_code == 404
-    assert not coordinator.get("tc-1").ctx.cancel_event.is_set()
-
-
-def test_get_call_allows_matching_session(
-    client: TestClient,
-    coordinator: ToolCoordinator,
-) -> None:
-    resp = client.get("/api/tool-calls/session-a/tc-1")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["tool_call_id"] == "tc-1"
-    assert body["session_id"] == "session-a"
-
-
-def test_instance_replacement_and_legacy_conflict(client, coordinator):
-    old = coordinator.get("tc-1")
-    new = _running_entry()
-    new.ctx.chat_id = "B"
-    coordinator._entries[new.instance_id] = new
-    path = "/api/tool-calls/session-a/tc-1"
-    assert client.get(path).status_code == 409
-    assert client.post(f"{path}/cancel").status_code == 409
-    assert coordinator.get("tc-1") is None
-    params = {"instance_id": new.instance_id, "chat_id": "B"}
-    headers = {"X-Agent-Id": "wrong"}
-    assert client.get(path, params=params, headers=headers).status_code == 404
-    params["chat_id"] = "wrong"
-    assert client.get(path, params=params).status_code == 404
-    params["chat_id"] = "B"
-    assert client.get(path, params=params).json()["instance_id"] == (
-        new.instance_id
+def test_unqualified_call_is_scoped_to_its_session(client, coordinator):
+    entry = _running_entry()
+    coordinator._entries[entry.key] = entry
+    path = "/tool-calls/session-a/tc-1"
+    body = client.get(path).json()
+    assert (body["session_id"], body["tool_call_id"], body["run_id"]) == (
+        "session-a",
+        "tc-1",
+        None,
     )
-    assert client.post(f"{path}/cancel", params=params).status_code == 202
-    assert new.ctx.cancel_event.is_set()
-    assert not old.ctx.cancel_event.is_set()
-    del coordinator._entries[new.instance_id]
-    assert client.post(f"{path}/cancel", params=params).status_code == 404
-    assert not old.ctx.cancel_event.is_set()
+    other_chat = "/tool-calls/other/tc-1"
+    missing = client.get(other_chat)
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "Tool call not found"
+    assert client.post(f"{other_chat}/cancel").status_code == 404
+    assert not entry.ctx.cancel_event.is_set()
 
 
-def test_list_and_detail_scope_shared_session(client, coordinator):
-    target = coordinator.get("tc-1")
-    target.ctx.chat_id = "A"
-    for agent, chat in [("agent-1", "B"), ("agent-2", "A")]:
-        peer = _running_entry()
-        peer.ctx.agent_id = agent
-        peer.ctx.chat_id = chat
-        coordinator._entries[peer.instance_id] = peer
-    path = "/api/tool-calls/session-a"
-    scope = {"headers": {"X-Agent-Id": "agent-1"}, "params": {"chat_id": "A"}}
-    result = client.get(path, **scope).json()
-    assert result["total"] == 1
-    assert result["items"][0]["instance_id"] == target.instance_id
-    detail = client.get(f"{path}/tc-1", **scope)
-    assert detail.json()["instance_id"] == target.instance_id
-    assert client.get(path).json()["total"] == 3
-    assert client.get(f"{path}/tc-1").status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_completed_call_elapsed_uses_completion_clock(
-    client,
-    coordinator,
-    monkeypatch,
-):
-    entry = coordinator.get("tc-1")
-    entry.ctx.started_at = 20.0
-    loop = asyncio.get_running_loop()
-    with monkeypatch.context() as patch:
-        patch.setattr(loop, "time", lambda: 24.25)
-        await coordinator._finalize_completed(entry)
-
-    path = "/api/tool-calls/session-a/tc-1"
-    params = {"instance_id": entry.instance_id}
-    response = client.get(path, params=params)
-    assert response.status_code == 200
-    assert response.json()["status"] == "completed"
-    assert response.json()["elapsed"] == 4.25
-    assert client.get(path, params=params).json()["elapsed"] == 4.25
-
-
-@pytest.mark.asyncio
-async def test_cached_output_never_targets_replacement(client, coordinator):
-    old = coordinator.get("tc-1")
-    await old.stream.close()
-    await coordinator._finalize_completed(old)
-    new = _running_entry()
-    coordinator._entries[new.instance_id] = new
-    path = "/api/tool-calls/session-a/tc-1"
-    params = {"instance_id": old.instance_id}
-    assert client.get(f"{path}/output").status_code == 409
-    assert client.get(f"{path}/output", params=params).json()["is_closed"]
-    assert client.get(f"{path}/stream", params=params).status_code == 200
-    assert client.post(f"{path}/cancel", params=params).status_code == 409
-    assert not new.ctx.cancel_event.is_set()
-    assert not await coordinator.cancel("tc-1")
-    assert not await coordinator.request_offload("tc-1")
-    assert not await coordinator.extend_kill_deadline("tc-1", seconds=5)
-    params = {"instance_id": new.instance_id}
-    response = client.post(
-        f"{path}/extend-deadline",
-        params=params,
-        json={"seconds": 5},
+def test_tool_controls_follow_the_selected_agent(client, coordinator):
+    path = "/tool-calls/session-a/tc-1"
+    for agent, run in (("agent-1", "first"), ("agent-2", "second")):
+        entry = _running_entry()
+        entry.ctx.agent_id = agent
+        entry.ctx.run_id = run
+        coordinator._entries[entry.key] = entry
+    headers = {"X-Agent-Id": "agent-1"}
+    scoped = client.get("/tool-calls/session-a", headers=headers).json()
+    assert [entry["run_id"] for entry in scoped["items"]] == ["first"]
+    assert client.get(path, headers=headers).json()["run_id"] == "first"
+    assert (
+        client.post(
+            f"{path}/cancel?run_id=second",
+            headers=headers,
+        ).status_code
+        == 404
     )
-    assert response.status_code == 202
-    assert new.ctx.offload_deadline is not None
-    assert old.ctx.offload_deadline is None
-    new.ctx.kill_deadline = asyncio.get_running_loop().time() + 300
-    assert client.post(f"{path}/offload", params=params).status_code == 202
-    assert new.ctx.offload_reason is not None
-    assert old.ctx.offload_reason is None
+    assert not entry.ctx.cancel_event.is_set()
+    assert client.post(f"{path}/cancel", headers=headers).status_code == 202
+    assert not entry.ctx.cancel_event.is_set()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["tool-cancel", "tool-bg", "TaskStop"])
-async def test_internal_controls_bind_owner(coordinator, command):
-    peer = coordinator.get("tc-1")
-    target = _running_entry()
-    target.ctx.chat_id = "my-chat"
-    target.ctx.kill_deadline = asyncio.get_running_loop().time() + 300
-    coordinator._entries[target.instance_id] = target
-    if command == "TaskStop":
-        token = set_call_context(target.ctx)
-        try:
-            await coordinator.as_cancel_tool()("tc-1")
-        finally:
-            reset_call_context(token)
-    else:
-        ctx = SimpleNamespace(
-            session_id=target.ctx.session_id,
-            agent_id=target.ctx.agent_id,
-            request=SimpleNamespace(tool_chat_id="my-chat"),
+def test_run_selects_one_of_two_calls_with_the_same_id(client, coordinator):
+    from agentscope.message import TextBlock
+    from agentscope.tool import ToolResponse
+
+    class Output:
+        is_closed = True
+
+        def __init__(self, text):
+            self.text = text
+
+        async def subscribe(self):
+            yield self.text
+
+    path = "/tool-calls/session-a/tc-1"
+
+    def add_call(run):
+        entry = _running_entry()
+        entry.ctx.run_id = run
+        entry.final_response = ToolResponse(content=[TextBlock(text=run)])
+        entry.stream = Output(run)
+        coordinator._entries[entry.key] = entry
+        return entry
+
+    first = add_call("first")
+    second = add_call("second")
+    calls = client.get("/tool-calls/session-a").json()["items"]
+    assert {call["run_id"] for call in calls} == {"first", "second"}
+    assert client.get(path).status_code == 404
+    assert client.post(f"{path}/cancel").status_code == 404
+    query = {"run_id": "second"}
+    assert (
+        client.post("/tool-calls/other/tc-1/cancel", params=query).status_code
+        == 404
+    )
+    assert not second.ctx.cancel_event.is_set()
+    assert client.get(path, params=query).json()["run_id"] == "second"
+    assert (
+        client.get(f"{path}/output", params=query).json()["content"][0]["text"]
+        == "second"
+    )
+    assert (
+        '"data": "second"' in client.get(f"{path}/stream", params=query).text
+    )
+    for target in ("kill", "offload"):
+        response = client.post(
+            f"{path}/extend-deadline",
+            params=query,
+            json={"target": target, "seconds": 60},
         )
-        specs = build_tool_command_specs(coordinator)
-        spec = next(item for item in specs if item.name == command)
-        await spec.handler(ctx, "tc-1")
-    if command == "tool-bg":
-        assert target.ctx.offload_reason is not None
-    else:
-        assert target.ctx.cancel_event.is_set()
-    assert not peer.ctx.cancel_event.is_set()
-    assert peer.ctx.offload_reason is None
+        assert response.status_code == 202
+        assert getattr(second.ctx, f"{target}_deadline") is not None
+        assert getattr(first.ctx, f"{target}_deadline") is None
+    assert client.post(f"{path}/offload", params=query).status_code == 202
+    assert second.ctx.offload_reason and first.ctx.offload_reason is None
+    assert client.post(f"{path}/cancel", params=query).status_code == 202
+    assert (
+        second.ctx.cancel_event.is_set()
+        and not first.ctx.cancel_event.is_set()
+    )
+
+    for entry in (first, second):
+        coordinator._entries.pop(entry.key)
+        entry.status = ToolCallStatus.COMPLETED
+        coordinator._store_completed(entry)
+        assert client.get(f"{path}/output").status_code == 404
+        assert (
+            client.get(
+                f"{path}/output",
+                params={"run_id": entry.ctx.run_id},
+            ).json()["content"][0]["text"]
+            == entry.ctx.run_id
+        )
+    assert client.post(f"{path}/cancel", params=query).status_code == 409

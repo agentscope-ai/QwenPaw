@@ -157,6 +157,15 @@ export function createConversationSteer(
         probe?.turn_id,
       );
       if (disposed || controller.signal.aborted || visit !== version) return;
+      if (probe && transport.receipt) {
+        const receipt = await transport.receipt(
+          target,
+          probe,
+          controller.signal,
+        );
+        if (disposed || controller.signal.aborted || visit !== version) return;
+        if (receipt) response.receipts = [...response.receipts, receipt];
+      }
       // A page query returns the whole turn. Enrich only entries still
       // tracked here, including local submissions made after that page loaded.
       const tracked = pageProbe && new Set(snapshot.receipts.map(receiptKey));

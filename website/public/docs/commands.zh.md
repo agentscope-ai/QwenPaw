@@ -693,14 +693,14 @@ skill。
 
 管理和切换 AI 模型的命令，无需通过 Agent 理解意图，直接执行。
 
-| 命令                             | 说明                   | 对话 |
-| -------------------------------- | ---------------------- | ---- |
-| `/model`                         | 显示当前使用的模型     | ✅   |
-| `/model -h` 或 `/model help`     | 显示帮助信息           | ✅   |
-| `/model list`                    | 列出所有可用模型       | ✅   |
-| `/model <provider>:<model>`      | 修改 Agent 默认模型    | ✅   |
-| `/model reset`                   | 重置为全局默认模型     | ✅   |
-| `/model info <provider>:<model>` | 显示指定模型的详细信息 | ✅   |
+| 命令                             | 说明                             | 对话 |
+| -------------------------------- | -------------------------------- | ---- |
+| `/model`                         | 显示当前使用的模型               | ✅   |
+| `/model -h` 或 `/model help`     | 显示帮助信息                     | ✅   |
+| `/model list`                    | 列出所有可用模型                 | ✅   |
+| `/model <provider>:<model>`      | 切换当前会话的模型               | ✅   |
+| `/model reset`                   | 恢复当前会话的默认模型和思考设置 | ✅   |
+| `/model info <provider>:<model>` | 显示指定模型的详细信息           | ✅   |
 
 ---
 
@@ -744,14 +744,14 @@ Use `/model list` to see all available models.
 ```
 **Model Management Commands**
 
-Manage and switch AI models for the current agent.
+Manage the model for this conversation.
 
 **Available Commands:**
 
 `/model` - Show current active model
 `/model list` - List all available models
-`/model <provider>:<model>` - Switch to specified model
-`/model reset` - Reset to global default model
+`/model <provider>:<model>` - Switch this conversation's model
+`/model reset` - Restore the default model and thinking
 `/model info <provider>:<model>` - Show model information
 `/model help` or `/model -h` - Show this help message
 
@@ -759,8 +759,8 @@ Manage and switch AI models for the current agent.
 
 `/model` - Show current model
 `/model list` - List all models
-`/model openai:gpt-4o` - Switch to GPT-4o
-`/model reset` - Reset to global default
+`/model openai:gpt-4o` - Use GPT-4o in this conversation
+`/model reset` - Inherit the default model again
 `/model info openai:gpt-4o` - Show GPT-4o information
 
 **Capability Indicators:**
@@ -775,7 +775,7 @@ Manage and switch AI models for the current agent.
 
 显示所有已配置的 Provider 及其可用模型。当前激活的模型会标记为 **[ACTIVE]**。
 
-`/model` 和 **[ACTIVE]** 标记会显示当前会话覆盖后生效的模型。通过 `/model` 切换或重置模型修改的是 Agent 默认值，已有的会话模型覆盖仍然生效；在会话模型选择器中清除覆盖后，才会继承 Agent 默认值。
+`/model` 和 **[ACTIVE]** 标记会显示当前会话生效的模型。通过 `/model <provider>:<model>` 切换或 `/model reset` 重置模型仅作用于当前会话，不会修改 Agent 默认值或全局默认值。
 
 **用法：**
 
@@ -816,9 +816,9 @@ Example: `/model openai:gpt-4o`
 
 ---
 
-### `/model <provider>:<model>` - 切换模型
+### `/model <provider>:<model>` - 切换当前会话模型
 
-修改当前 Agent 的默认模型。已有会话模型覆盖的会话会保留原有选择；如果当前会话存在覆盖，命令会明确提示。
+切换并持久化当前会话使用的模型，不会影响其他会话或 Agent 默认模型。
 
 **用法：**
 
@@ -842,16 +842,16 @@ Example: `/model openai:gpt-4o`
 Provider: `anthropic`
 Model: `claude-3-5-sonnet-20241022`
 
-The new agent default will be used for subsequent messages that inherit it.
+Saved as the model for this conversation.
 ```
 
-> 💡 **提示**：模型切换只影响当前 Agent，其他 Agent 继续使用各自配置的模型。
+> 💡 **提示**：模型切换只影响当前会话。如需修改 Agent 默认模型，请在控制台的 **运行配置 → 主模型** 中编辑。
 
 ---
 
-### `/model reset` - 重置为全局默认模型
+### `/model reset` - 恢复默认模型
 
-将当前 Agent 的默认模型重置为在 Web UI 中配置的全局默认模型，已有的会话模型覆盖仍然生效。
+清除当前会话的模型和思考覆盖设置，使其重新继承 Agent 默认模型（若未配置 Agent 默认模型，则继承全局默认模型）。
 
 **用法：**
 
@@ -864,12 +864,12 @@ The new agent default will be used for subsequent messages that inherit it.
 ```
 **Model Reset**
 
-Agent now uses global default model:
-Provider: `openai`
-Model: `gpt-4o`
+This conversation now inherits the default model and thinking.
+
+Current model (global default): `openai:gpt-4o`
 ```
 
-> 💡 **提示**：使用此命令可以撤销 Agent 级别的模型覆盖设置。
+> 💡 **提示**：使用此命令可以撤销当前会话的模型与思考覆盖设置，与控制台中的恢复默认操作一致。
 
 ---
 
@@ -935,7 +935,30 @@ Use `/model openai:gpt-4o` to switch to this model.
 
 ### `/stop` - 停止任务
 
-立即终止当前会话中正在执行的任务。优先级最高，即使有任务正在执行也能并发处理。
+在原生 IM 中，忙时发来的普通消息按顺序等待。每条新入队的消息都有编号和常用命令提示。私聊会显示简短预览，群聊或会话类型不明时只显示编号和操作提示。用 `/queue` 查看完整队列。每个会话最多等待 20 条，消息较大时可能提前达到容量上限。超限时会提示未接收。编号只对应已受理的待办，重启后待办不会恢复。
+
+每个聊天独立编号。新工作区从 `#1` 开始，`#999` 之后是 `#A1` 到 `#A99`，再从 `#B1` 继续。`#Z99` 之后是 `#AA1`。字母不区分大小写。队列中已有的编号保持不变，清空队列或重启都不会重置编号。
+
+例如，`#999` 和 `#A1` 可以同时等待。发送 `/cancel #999` 取消前一条，发送 `/sendnow #A1` 提前处理后一条。请使用回执或 `/queue` 里显示的完整编号。
+
+在 Console 中，忙时按 Enter 或点击发送，会尝试补充当前任务。当前任务无法接收时，消息会排队。按 Ctrl + Enter（Mac 用 ⌘ + Enter）可直接排为独立任务。
+
+Console 输入框也支持直接输入下列命令。网页和 IM 共用当前聊天的编号。网页首次执行 `/queue` 时，会给尚无编号的网页待办分配号码，包括只保存在当前浏览器的待办。两端各自列出和操作自己的队列。
+
+私聊入队提示示例
+
+```text
+#12 【晚饭吃什么？】已进入消息队列。
+
+/queue 查看队列 | /sendnow #12 立即处理 | /cancel #12 取消该条 | /stop 停止当前任务 | /stop all 停止当前任务并清空队列
+```
+
+- `/queue` 查看自己在当前对话中可以操作的待办。`/queue 做摘要` 单独排一项任务。
+- `/steer 只看科技股` 向当前任务补充要求。收到确认后，当前任务会在下一次可接收时读取补充。如果任务结束时仍未读取，系统会另行提示。
+- `/sendnow #12` 提前处理已排队的第 12 号消息。`/sendnow 晚饭吃什么` 直接提交新问题。成功时直接处理，不另发确认。两次操作若针对同一轮，先选的问题会保留，后选的要求可以一起回答。`/sendnow 2026` 会发送正文「2026」。
+- `/cancel #12` 删除一项待办。`/cancel all` 清空自己可以操作的待办。两者都保留正在执行的任务。
+- `/stop` 停止当前任务。网页上的「停止生成」效果相同，网页待办暂停，可手动恢复，IM 待办继续。通过 IM 发送 `/stop` 时，两端待办都继续。
+- `/stop all` 额外清空发出命令这一端的待办。例如在网页停止当前的 IM 任务时，网页待办会被清空，下一条 IM 消息仍会执行。指定其他会话的 `/stop session=...` 仅适用于 IM。
 
 **用法：**
 

@@ -53,6 +53,7 @@ const Probe = ({
   isStreaming?: boolean;
 }) => (
   <div>
+    <span data-testid="run">{content.runId}</span>
     <span data-testid="status">{content.status}</span>
     <span data-testid="streaming">{String(Boolean(isStreaming))}</span>
     <span data-testid="interrupted">
@@ -70,6 +71,7 @@ const WrappedProbe = adaptCardForV1(Probe);
 const callContent = {
   data: {
     call_id: "call-1",
+    run_id: "run-b",
     name: "execute_shell_command",
     arguments: JSON.stringify({ command: "ping 127.0.0.1 -n 31" }),
   },
@@ -140,6 +142,7 @@ describe("v1Adapter tool status", () => {
 
     expect(screen.getByTestId("status")).toHaveTextContent("calling");
     expect(screen.getByTestId("execStarted")).toHaveTextContent("true");
+    expect(screen.getByTestId("run")).toHaveTextContent("run-b");
   });
 
   it("closes a pending call once its turn ended", () => {

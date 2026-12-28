@@ -113,6 +113,7 @@ class ContextVarsSetupHook(LifecycleHook):
                 key: request_context.get(key)
                 for key in (
                     "root_session_id",
+                    "root_run_id",
                     "user_id",
                     "channel",
                     "channel_meta",
@@ -121,6 +122,7 @@ class ContextVarsSetupHook(LifecycleHook):
         else:
             approval_route = {
                 "root_session_id": ctx.root_session_id or ctx.session_id or "",
+                "root_run_id": getattr(ctx.request, "_run_id", None),
                 "user_id": getattr(ctx.request, "user_id", None) or "",
                 "channel": getattr(ctx.request, "channel", None) or "",
                 "channel_meta": getattr(ctx.request, "channel_meta", None),

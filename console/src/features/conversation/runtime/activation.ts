@@ -1,4 +1,6 @@
 import { ExecutionIssue } from "./executionIssue";
+import { chatApi } from "../../../api/modules/chat";
+import { createClientMessageId } from "../../../utils/clientMessageId";
 import type { ConversationRow } from "../domain/conversationRows";
 import { conversationActivity } from "../../conversation-host/activityGate";
 import type { SubmissionPreparation } from "./execution";
@@ -307,6 +309,46 @@ export function createConversationActivation(
       } catch (cause) {
         error = cause;
         return { outcome: "rejected", steered };
+      } finally {
+        lease.release();
+        admitting = false;
+        publish();
+      }
+    },
+    async enqueueInput(
+      text: string,
+      attachmentIds: readonly string[],
+      approvalLevel?: string,
+    ): Promise<{ outcome: SubmissionOutcome }> {
+      if (!session || session.channel !== "console" || inputBlocked())
+        return { outcome: "rejected" };
+      const owner = session;
+      const lease = conversationActivity.begin(owner, "prepare");
+      if (!lease) return { outcome: "rejected" };
+      admitting = true;
+      publish();
+      try {
+        const content = [
+          ...(text.trim() ? [{ type: "text", text }] : []),
+          ...attachments.capture(attachmentIds),
+        ];
+        const receipt = await chatApi.submitChatInput(
+          owner.chatId,
+          createClientMessageId(),
+          content,
+          owner.agentId,
+          { intent: "follow_up", approvalLevel },
+        );
+        if (
+          receipt.disposition !== "followup_queued" &&
+          receipt.disposition !== "started"
+        )
+          throw new Error(receipt.reason || "Queue submission was rejected");
+        if (!disposed) {
+          attachments.settle(attachmentIds, "accepted");
+          if (receipt.disposition === "started") void runtime?.resume();
+        }
+        return { outcome: "accepted" };
       } finally {
         lease.release();
         admitting = false;

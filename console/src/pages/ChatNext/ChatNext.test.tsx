@@ -3348,6 +3348,48 @@ it("discovers a backend run during admission and resumes its display after an ac
   }
 });
 
+it("queues a follow-up on the host without steering or starting another stream", async () => {
+  const { factory, transport, steer } = setup();
+  const submit = vi.spyOn(chatApi, "submitChatInput").mockResolvedValue({
+    disposition: "followup_queued",
+    status: "pending",
+  });
+  const queue = vi.spyOn(chatApi, "getChatQueue").mockResolvedValue([
+    {
+      input_id: "queued-input",
+      status: "pending",
+      text: "Process the next report",
+      attachments: [],
+      received_at: "2026-12-28T10:00:00Z",
+    },
+  ]);
+  const view = await renderWithComposer(
+    <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+  );
+  try {
+    const input = view.container.querySelector("textarea")!;
+    fireEvent.change(input, { target: { value: "Process the next report" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: /加入队列|add to queue/i }),
+    );
+    await screen.findByText("Process the next report", { selector: "li *" });
+    expect(input).toHaveValue("");
+    expect(submit).toHaveBeenCalledExactlyOnceWith(
+      "chat",
+      expect.any(String),
+      [{ type: "text", text: "Process the next report" }],
+      "A",
+      expect.objectContaining({ intent: "follow_up" }),
+    );
+    expect(steer.submit).not.toHaveBeenCalled();
+    expect(transport.send).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    submit.mockRestore();
+    queue.mockRestore();
+  }
+});
+
 it("hides context management while typing in an empty conversation", async () => {
   const { factory } = setup([]);
   const view = await renderWithComposer(

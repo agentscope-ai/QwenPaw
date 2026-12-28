@@ -1,6 +1,3 @@
-import { createElement, type ReactNode } from "react";
-import { toolCallsApi } from "../api/modules/toolCalls";
-import { ToolCallControlContext } from "../components/Chat/ToolCards/shared/ToolCallControlContext";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -150,7 +147,11 @@ describe("useToolCallControl", () => {
       await Promise.resolve();
     });
 
-    expect(getInfo).toHaveBeenCalledWith("backend-ready", "tc-retry");
+    expect(getInfo).toHaveBeenCalledWith(
+      "backend-ready",
+      "tc-retry",
+      undefined,
+    );
     expect(result.current.offloadRemaining).toBe(12);
     expect(result.current.killRemaining).toBe(40);
   });
@@ -218,161 +219,41 @@ describe("useToolCallControl", () => {
     expect(result.current.bannerVisible).toBe(true);
   });
 
-  it("registers alreadyCompleted only when offload_reason is set", async () => {
-    getInfo.mockResolvedValue({
-      status: "completed",
-      offload_remaining: null,
-      kill_remaining: null,
-      offload_reason: "timeout",
-    });
-
-    const { rerender } = renderHook(
-      ({ calling }: { calling: boolean }) =>
-        useToolCallControl("backend-sid", "tc-bg-fast", calling, "shell"),
-      { initialProps: { calling: true } },
-    );
-
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    await act(async () => {
-      rerender({ calling: false });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(registerBackgroundTask).toHaveBeenCalledWith(
-      expect.objectContaining({
-        toolCallId: "tc-bg-fast",
-        alreadyCompleted: true,
-      }),
-    );
-  });
-  it("uses injected API and background owner instead of legacy lookup and stores", async () => {
-    resolvePreferred = () => {
-      throw new Error("legacy identity must not be read");
-    };
-    const ownedInfo = vi.fn().mockResolvedValue({
-      status: "offloaded",
-      offload_remaining: null,
-      kill_remaining: null,
-    });
-    const ownedPolicy = vi
-      .fn()
-      .mockResolvedValue({ default_action: "offload" });
-    const register = vi.fn();
-    const hasTask = vi.fn(() => false);
-    const owner = {
-      runtimeSessionId: "explicit-runtime",
-      api: {
-        ...toolCallsApi,
-        getInfo: ownedInfo,
-        getOffloadPolicy: ownedPolicy,
-      },
-      hasBackgroundTask: hasTask,
-      registerBackgroundTask: register,
-    };
-    const { unmount } = renderHook(
-      () => useToolCallControl("stale-session", "tool", true, "shell"),
-      {
-        wrapper: ({ children }: { children: ReactNode }) =>
-          createElement(
-            ToolCallControlContext.Provider,
-            { value: owner },
-            children,
-          ),
-      },
-    );
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(ownedInfo).toHaveBeenCalledWith("explicit-runtime", "tool");
-    expect(ownedPolicy).toHaveBeenCalled();
-    expect(hasTask).toHaveBeenCalledWith("tool");
-    expect(register).toHaveBeenCalledExactlyOnceWith({
-      sessionId: "explicit-runtime",
-      toolCallId: "tool",
-      toolName: "shell",
-    });
-    expect(getInfo).not.toHaveBeenCalled();
-    expect(getOffloadPolicy).not.toHaveBeenCalled();
-    expect(registerBackgroundTask).not.toHaveBeenCalled();
-    unmount();
-  });
-
-  it("stops polling without a legacy lookup when the host disables controls", async () => {
-    let finish!: () => void;
-    const pending = new Promise((resolve) => {
-      finish = () => resolve({ status: "offloaded" });
-    });
-    const register = vi.fn();
-    const info = vi.fn().mockReturnValue(pending);
-    const owner = {
-      runtimeSessionId: "owned",
-      api: { ...toolCallsApi, getInfo: info },
-      hasBackgroundTask: () => false,
-      registerBackgroundTask: register,
-    };
-    let disabled = false;
-    const view = renderHook(() => useToolCallControl("legacy", "tool", true), {
-      wrapper: ({ children }: { children: ReactNode }) =>
-        createElement(
-          ToolCallControlContext.Provider,
-          { value: disabled ? null : owner },
-          children,
-        ),
-    });
-    expect(info).toHaveBeenCalledWith("owned", "tool");
-    const calls = info.mock.calls.length;
-    disabled = true;
-    view.rerender();
-    await act(async () => {
-      finish();
-      await vi.advanceTimersByTimeAsync(30000);
-    });
-    expect(view.result.current.managed).toBe(false);
-    expect(info).toHaveBeenCalledTimes(calls);
-    expect(getInfo).not.toHaveBeenCalled();
-    expect(register).not.toHaveBeenCalled();
-    expect(registerBackgroundTask).not.toHaveBeenCalled();
-    view.unmount();
-  });
-
-  it.each(["unmount", "session change"])(
-    "discards a leave-calling confirmation that arrives after %s",
-    async (change) => {
+  it.each([false, true])(
+    "registers a fast offload only for a mounted card (unmounted %s)",
+    async (unmounted) => {
       getInfo.mockResolvedValue({
-        status: "running",
+        status: "completed",
         offload_remaining: null,
         kill_remaining: null,
+        offload_reason: "timeout",
       });
+
       const { rerender, unmount } = renderHook(
-        ({ calling, sessionId }) =>
-          useToolCallControl(sessionId, "late-tool", calling, "shell"),
-        { initialProps: { calling: true, sessionId: "backend-sid" } },
+        ({ calling }: { calling: boolean }) =>
+          useToolCallControl("backend-sid", "tc-bg-fast", calling, "shell"),
+        { initialProps: { calling: true } },
       );
+
       await act(async () => {
         await Promise.resolve();
         await Promise.resolve();
       });
-      let finish!: (value: unknown) => void;
-      getInfo.mockReturnValueOnce(
-        new Promise((resolve) => {
-          finish = resolve;
+
+      rerender({ calling: false });
+      if (unmounted) unmount();
+      await act(async () => {});
+      if (unmounted) {
+        expect(registerBackgroundTask).not.toHaveBeenCalled();
+        return;
+      }
+
+      expect(registerBackgroundTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolCallId: "tc-bg-fast",
+          alreadyCompleted: true,
         }),
       );
-      rerender({ calling: false, sessionId: "backend-sid" });
-      if (change === "unmount") unmount();
-      else rerender({ calling: false, sessionId: "other-session" });
-      await act(async () => {
-        finish({ status: "completed", offload_reason: "auto" });
-        await Promise.resolve();
-      });
-      expect(registerBackgroundTask).not.toHaveBeenCalled();
-      unmount();
     },
   );
 });

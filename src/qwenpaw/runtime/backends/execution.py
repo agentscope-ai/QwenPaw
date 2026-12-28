@@ -296,10 +296,7 @@ class BackendExecution:
     ):
         from ...app.approvals import get_approval_service
         from ...app.approvals.models import ApprovalRequestSummary
-        from ...app.approvals.service import (
-            ApprovalActor,
-            ApprovalIdentityPolicy,
-        )
+        from ...app.approvals.service import ApprovalIdentityPolicy
         from ...security.tool_guard.approval import ApprovalDecision
 
         service = get_approval_service()
@@ -320,22 +317,7 @@ class BackendExecution:
             timeout_seconds=timeout,
             identity_policy=ApprovalIdentityPolicy.EXACT_REQUESTER,
         )
-        try:
-            decision = await service.wait_for_approval(pending, timeout)
-        except asyncio.CancelledError:
-            await run_async_to_completion(
-                service.cancel_request(
-                    pending.request_id,
-                    actor=ApprovalActor(
-                        session_id,
-                        session_id,
-                        user_id,
-                        channel,
-                        self._agent_id,
-                    ),
-                ),
-            )
-            raise
+        decision = await service.wait_for_owned_approval(pending)
         if pending.status == "cancelled":
             return "cancelled"
         return {

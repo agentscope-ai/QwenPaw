@@ -17,6 +17,7 @@ import pytest
 
 from qwenpaw.agents.memory.proactive import proactive_trigger as pt
 from qwenpaw.agents.memory.proactive.proactive_types import ProactiveConfig
+from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.runtime.provider_turn import ProviderTurn
 from qwenpaw.runtime.turn_context import current_provider_turn
 
@@ -48,10 +49,14 @@ class TestEnableDisable:
 
     async def test_session_monitor_outlives_enabling_turn(self):
         workspace = SimpleNamespace()
+        from contextvars import ContextVar
+
+        submitting_user = ContextVar("submitting_user", default=None)
+        submitting_user.set("console-user")
         turn = ProviderTurn()
 
         async def monitor(_session_id):
-            return current_provider_turn.get()
+            return current_provider_turn.get(), submitting_user.get()
 
         with patch.object(pt, "_run_trigger_loop", monitor), turn.bind():
             result = pt.enable_proactive_for_session(
@@ -60,7 +65,7 @@ class TestEnableDisable:
                 workspace=workspace,
             )
         await turn.close()
-        assert await pt.proactive_tasks["s1"] is None
+        assert await pt.proactive_tasks["s1"] == (None, None)
         assert "15 minute" in result
         config = pt.proactive_configs["s1"]
         assert config.enabled is True
@@ -108,6 +113,54 @@ class TestEnableDisable:
 # ---------------------------------------------------------------------------
 # _should_trigger_proactive
 # ---------------------------------------------------------------------------
+
+
+async def test_workspace_handoff_keeps_timer_and_owns_each_investigation(
+    monkeypatch,
+    tmp_path,
+):
+    sessions = SessionRegistry()
+    old = SimpleNamespace(sessions=sessions, workspace_dir=tmp_path)
+    new = SimpleNamespace(sessions=sessions, workspace_dir=tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    observed = []
+
+    async def analyze(workspace):
+        assert not await pt.is_agent_busy(workspace)
+        observed.append(workspace)
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(pt, "generate_proactive_response", analyze)
+    pt.enable_proactive_for_session("agent", workspace=old)
+    config = pt.proactive_configs["agent"]
+    timer = pt.proactive_tasks["agent"]
+    async with asyncio.timeout(3):
+        try:
+            checking = asyncio.create_task(
+                pt._handle_proactive_trigger("agent", config, None, old),
+            )
+            await entered.wait()
+            assert list(await sessions.snapshot_active_tasks(owner=old)) == [
+                "proactive:agent",
+            ]
+            pt.rebind_proactive_workspace(new)
+            await pt.stop_workspace_monitors(old)
+            assert pt.proactive_tasks["agent"] is timer
+            assert await sessions.request_stop("proactive:agent")
+            await checking
+            assert observed == [old]
+            release.set()
+            await pt._handle_proactive_trigger("agent", config, None, old)
+            await pt._handle_proactive_trigger("agent", config, None, new)
+            assert len(observed) == 2 and observed[-1] is new
+        finally:
+            release.set()
+            await pt.stop_workspace_monitors(new)
+            await pt.stop_workspace_monitors(old)
+    assert timer.done()
+    assert not await sessions.has_active_tasks()
 
 
 class TestShouldTriggerProactive:

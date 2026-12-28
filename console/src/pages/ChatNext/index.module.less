@@ -99,6 +99,28 @@
   flex: 1;
   min-height: 0;
 }
+.messageQueue {
+  min-width: 0;
+  color: var(--app-text-secondary);
+
+  > div {
+    max-height: 176px;
+    overflow: auto;
+    padding: 4px 8px;
+    border: 1px solid var(--app-border-subtle);
+    border-radius: 8px;
+  }
+
+  ol {
+    margin: 0;
+    padding-inline-start: 24px;
+  }
+
+  li > span {
+    overflow-wrap: anywhere;
+    margin-inline-end: 8px;
+  }
+}
 .attachFile {
   position: relative;
   display: inline-flex;

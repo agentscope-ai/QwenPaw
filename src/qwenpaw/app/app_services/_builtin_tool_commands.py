@@ -50,7 +50,10 @@ async def _handle_tools(
     from agentscope.message import Msg
     from agentscope.message._block import TextBlock
 
-    active = _owned_entries(coordinator, ctx)
+    active = coordinator.list_entries(
+        session_id=ctx.root_session_id or ctx.session_id,
+        agent_id=ctx.root_agent_id or ctx.agent_id,
+    )
     if not active:
         text = "No active tool calls."
     else:
@@ -66,8 +69,9 @@ async def _handle_tools(
                 elapsed = f" {elapsed_s:.1f}s"
             except Exception:
                 pass
+            run = f" (run `{e.ctx.run_id}`)" if e.ctx.run_id else ""
             lines.append(
-                f"- `{e.ctx.tool_call_id[:8]}` "
+                f"- `{e.ctx.tool_call_id}`{run} "
                 f"**{e.ctx.tool_name}** [{e.status.value}]{elapsed}",
             )
         text = "\n".join(lines)
@@ -87,20 +91,26 @@ async def _handle_tool_bg(
     from agentscope.message import Msg
     from agentscope.message._block import TextBlock
 
-    call_id = args.strip()
-    if not call_id:
+    ids = args.split()
+    if not 1 <= len(ids) <= 2:
         return Msg(
             name="assistant",
             role="assistant",
             content=[
-                TextBlock(type="text", text="Usage: `/tool-bg <call_id>`"),
+                TextBlock(
+                    type="text",
+                    text="Usage: `/tool-bg <call_id> [run_id]`",
+                ),
             ],
         )
     from ...tool_calls import OffloadReason
 
-    matches = _owned_entries(coordinator, ctx, call_id)
-    ok = len(matches) == 1 and await coordinator.request_offload(
-        matches[0],
+    call_id, *run = ids
+    ok = await coordinator.request_offload(
+        call_id,
+        session_id=ctx.root_session_id or ctx.session_id,
+        agent_id=ctx.root_agent_id or ctx.agent_id,
+        run_id=run[0] if run else None,
         reason=OffloadReason.USER,
     )
     text = (
@@ -124,23 +134,26 @@ async def _handle_tool_cancel(
     from agentscope.message import Msg
     from agentscope.message._block import TextBlock
 
-    call_id = args.strip()
-    if not call_id:
+    ids = args.split()
+    if not 1 <= len(ids) <= 2:
         return Msg(
             name="assistant",
             role="assistant",
             content=[
                 TextBlock(
                     type="text",
-                    text="Usage: `/tool-cancel <call_id>`",
+                    text="Usage: `/tool-cancel <call_id> [run_id]`",
                 ),
             ],
         )
     from ...tool_calls import CancelReason
 
-    matches = _owned_entries(coordinator, ctx, call_id)
-    ok = len(matches) == 1 and await coordinator.cancel(
-        matches[0],
+    call_id, *run = ids
+    ok = await coordinator.cancel(
+        call_id,
+        session_id=ctx.root_session_id or ctx.session_id,
+        agent_id=ctx.root_agent_id or ctx.agent_id,
+        run_id=run[0] if run else None,
         reason=CancelReason.USER,
     )
     text = (

@@ -10,6 +10,7 @@ from typing import Any, Iterator
 
 from ...runtime.console_turn_state import TURN_STATE
 from ...schemas import Message, RunStatus, TextContent
+from ..visible_output import visible_message
 from .transcript_models import TranscriptCursor, PageSelection
 
 _PAGE_ENVELOPE_RESERVE_BYTES = 1024
@@ -102,7 +103,10 @@ class TranscriptPageBuilder:
                 remaining_blocks,
                 remaining_bytes,
             )
-            full_message = self._message_from_row(row, content)
+            # Apply the display projection before computing text offsets.
+            full_message = visible_message(
+                self._message_from_row(row, content),
+            )
             partial = start > 0 or end < total
             if partial:
                 metadata = dict(full_message.metadata or {})
@@ -521,6 +525,11 @@ class TranscriptPageBuilder:
             state["finished_at"] = row["turn_finished_at"]
         if turn_status == "cancelled":
             state["status"] = "canceled"
+            if (
+                row["error_json"]
+                and json.loads(row["error_json"]).get("code") == "send_now"
+            ):
+                state["cancel_reason"] = "send_now"
         if turn_status == "failed" and row["error_json"]:
             state["error"] = json.loads(row["error_json"])
         state_metadata.setdefault(TURN_STATE, state)

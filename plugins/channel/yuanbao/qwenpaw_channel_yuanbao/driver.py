@@ -93,6 +93,15 @@ class YuanbaoDriver(SharedResponseDriver):
         )
         with self.target_resolution():
             route = platform.resolve_target(session, meta)
+            if (
+                meta.get("is_group") is False
+                and meta.get("conversation_id")
+                and (
+                    route["chat_type"] != "c2c"
+                    or route["sender_id"] != meta["conversation_id"]
+                )
+            ):
+                raise YuanbaoDeliveryError("OUTBOUND_TARGET_UNKNOWN")
         handle = f"yuanbao:reply:{uuid.uuid4().hex}"
         await self._persist_route(handle, route)
         return {"response_handle": handle}

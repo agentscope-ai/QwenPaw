@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronDown,
   CircleAlert,
+  ListPlus,
   SlidersHorizontal,
   Square,
   Upload,
@@ -100,6 +101,7 @@ export interface ConversationComposerProps {
   onStop?(): Promise<void>;
   stopping?: boolean;
   allowBusySubmit?: boolean;
+  onQueue?: ConversationComposerProps["onSubmit"];
   toolbar?: ReactNode;
   placeholder?: string;
   /** Resolves on acceptance, not after the complete backend execution. */
@@ -161,6 +163,7 @@ export const ConversationComposer = forwardRef<
     onStop,
     stopping,
     allowBusySubmit,
+    onQueue,
     toolbar,
     placeholder,
     onSubmit,
@@ -843,7 +846,7 @@ export const ConversationComposer = forwardRef<
     }
   };
 
-  const submit = async () => {
+  const submit = async (dispatch = onSubmit) => {
     if (
       composing.current ||
       sending.current ||
@@ -871,7 +874,7 @@ export const ConversationComposer = forwardRef<
     setPending(true);
     setError("");
     try {
-      const result = await onSubmit(submission);
+      const result = await dispatch(submission);
       if (
         mounted.current &&
         result.outcome !== "rejected" &&
@@ -1387,6 +1390,19 @@ export const ConversationComposer = forwardRef<
                 const start = input?.selectionStart ?? valueRef.current.length;
                 const end = input?.selectionEnd ?? start;
                 editor.current?.insertText(text, start, end);
+              }}
+            />
+          )}
+          {onQueue && (
+            <Button
+              type="text"
+              title={t("chat.queue.add")}
+              aria-label={t("chat.queue.add")}
+              disabled={sendDisabled || stopping}
+              icon={<ListPlus size={16} aria-hidden="true" />}
+              onClick={() => {
+                editor.current?.focus();
+                void submit(onQueue);
               }}
             />
           )}

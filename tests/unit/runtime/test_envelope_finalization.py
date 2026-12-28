@@ -53,7 +53,7 @@ async def test_cancel_materializes_open_reasoning_before_response() -> None:
 
 @pytest.mark.asyncio
 async def test_error_materializes_open_tool_call_and_output() -> None:
-    envelope = Envelope(session_id="session-1")
+    envelope = Envelope(session_id="session-1", run_id="run-a")
     events = [
         _event(
             EventType.TOOL_CALL_START,
@@ -90,6 +90,7 @@ async def test_error_materializes_open_tool_call_and_output() -> None:
     ]
     assert all(message.status == RunStatus.Failed for message in messages)
     assert messages[0].content[0].data["arguments"] == ('{"command":"pytest')
+    assert all(m.content[0].data["run_id"] == "run-a" for m in messages)
     assert messages[1].content[0].data["output"] == "1 passed"
     assert finalized[-1].status == RunStatus.Failed
 
@@ -112,7 +113,13 @@ async def test_steer_boundary_preserves_old_text_and_starts_new_message():
         role="user",
         content=[TextContent(text="change")],
     ).completed()
-    envelope.append_steer(steer)
+    envelope.publish_input_boundary("hint", boundary)
+    envelope.publish_steer("hint", steer)
+    assert await _collect(
+        envelope.translate_event(
+            _event(EventType.HINT_BLOCK, block_id="hint"),
+        ),
+    ) == [old, steer]
     for event in (
         _event(EventType.TEXT_BLOCK_DELTA, block_id="b2", delta="after"),
         _event(EventType.TEXT_BLOCK_END, block_id="b2"),
@@ -124,7 +131,13 @@ async def test_steer_boundary_preserves_old_text_and_starts_new_message():
         "change",
         "after",
     ]
+    assert terminal.final_answer is terminal.output[2]
+    # A serialized transcript cannot authorize external delivery on replay.
+    replay = type(terminal).model_validate_json(terminal.model_dump_json())
+    assert replay.final_answer is None
     assert terminal.output[0].id == old.id
     assert terminal.output[2].id != old.id
     assert terminal.output[0].metadata["after_user_message_id"] == "u1"
     assert terminal.output[2].metadata["after_user_message_id"] == "s1"
+    assert old.metadata["segment_end"] == "steering"
+    assert "segment_end" not in terminal.output[2].metadata

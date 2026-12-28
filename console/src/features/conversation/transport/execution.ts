@@ -15,8 +15,15 @@ export interface ExecutionTransport {
     payload: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<Response>;
-  resume(session: ConversationSession, signal: AbortSignal): Promise<Response>;
-  stop(session: ConversationSession): Promise<{
+  resume(
+    session: ConversationSession,
+    signal: AbortSignal,
+    runId?: string,
+  ): Promise<Response>;
+  stop(
+    session: ConversationSession,
+    runId?: string,
+  ): Promise<{
     stopped: boolean;
     tool_scope_incomplete?: boolean;
   }>;
@@ -34,6 +41,7 @@ function openStream(
   payload: Record<string, unknown>,
   signal: AbortSignal,
   reconnect: boolean,
+  runId?: string,
 ) {
   let body: string;
   try {
@@ -42,35 +50,38 @@ function openStream(
       session_id: session.runtimeSessionId,
       user_id: session.userId,
       channel: session.channel,
+      expected_chat_id: session.chatId,
       stream: true,
       reconnect,
     });
   } catch {
     throw new PayloadEncodingError("Cannot encode chat payload");
   }
-  return fetch(
-    getApiUrl(
-      reconnect ? "/console/chat?materialized_replay=1" : "/console/chat",
-    ),
-    {
-      method: "POST",
-      headers: {
-        ...buildAuthHeaders(),
-        "Content-Type": "application/json",
-        "X-Agent-Id": session.agentId,
-      },
-      signal,
-      body,
+  const query = new URLSearchParams();
+  if (reconnect) query.set("materialized_replay", "1");
+  if (reconnect && runId) query.set("expected_run_id", runId);
+  return fetch(getApiUrl(`/console/chat${query.size ? `?${query}` : ""}`), {
+    method: "POST",
+    headers: {
+      ...buildAuthHeaders(),
+      "Content-Type": "application/json",
+      "X-Agent-Id": session.agentId,
     },
-  );
+    signal,
+    body,
+  });
 }
 
 /** Session routing remains the existing backend tuple, never a chatId alias. */
 export const executionTransport: ExecutionTransport = {
   send: (session, payload, signal) =>
     openStream(session, payload, signal, false),
-  resume: (session, signal) => openStream(session, {}, signal, true),
-  stop: (session) => chatApi.stopChat(session.chatId, session.agentId),
+  resume: (session, signal, runId) =>
+    openStream(session, {}, signal, true, runId),
+  stop: (session, runId) =>
+    runId
+      ? chatApi.stopChat(session.chatId, session.agentId, runId)
+      : chatApi.stopChat(session.chatId, session.agentId),
   status: (session, signal) =>
     chatApi.getChatStatus(session.chatId, { agentId: session.agentId, signal }),
 };

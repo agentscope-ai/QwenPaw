@@ -8,9 +8,8 @@ reads each request:
 * :class:`HookRegistry`         — 8-phase hook orchestration
 * ``modes``                     — list of :class:`AgentMode` instances
 
-Every field is **per-workspace** — no cross-workspace sharing. The
-matching cross-workspace container is ``AppServiceManager`` and is strictly
-limited to its three coordinators (see ``app/app_services/``).
+Each workspace owns its registries. Shared tool and approval coordinators
+belong to ``AppServiceManager``.
 """
 
 from __future__ import annotations

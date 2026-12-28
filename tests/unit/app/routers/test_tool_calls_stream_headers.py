@@ -22,9 +22,7 @@ def test_tool_call_stream_disables_proxy_buffering() -> None:
         ctx=SimpleNamespace(session_id="s1"),
         stream=_Stream(),
     )
-    coordinator = SimpleNamespace(
-        matching_entries=lambda _id, **scope: [entry],
-    )
+    coordinator = SimpleNamespace(get=lambda _tool_call_id, **_kwargs: entry)
     app = FastAPI()
     app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
     app.include_router(router)

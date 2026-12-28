@@ -3,7 +3,7 @@ import { Quote } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { setTextareaValue } from "./utils";
+import { formatBlockquote, setTextareaValue } from "./utils";
 
 const excluded =
   'button, [role="button"], input, textarea, [contenteditable], header, iframe';
@@ -112,11 +112,7 @@ export function QuoteSelection({
 
   const quote = () => {
     if (!current) return;
-    const blockquote = current.text
-      .replace(/\r\n?/g, "\n")
-      .split("\n")
-      .map((line) => `> ${line}`)
-      .join("\n");
+    const blockquote = formatBlockquote(current.text);
     const textarea = onQuote
       ? undefined
       : containerRef.current?.querySelector<HTMLTextAreaElement>(

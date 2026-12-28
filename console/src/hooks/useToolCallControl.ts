@@ -6,7 +6,6 @@ import {
 } from "../api/modules/toolCalls";
 import { resolveBackendSessionId } from "../utils/resolveBackendSessionId";
 import { registerBackgroundTask as legacyRegisterBackgroundTask } from "./useBackgroundTaskWatcher";
-import { useBackgroundTasksStore } from "../stores/backgroundTasksStore";
 
 export const AUTO_OFFLOAD_REMINDER_SECS = 30;
 /** Minimum foreground runtime before auto-opening the control panel. */
@@ -43,7 +42,8 @@ export function useToolCallControl(
   callId: string | undefined,
   calling: boolean,
   toolName?: string,
-  presentation: "legacy" | "row" = "legacy",
+  runId?: string,
+  presentation: "row" | "popover" = "popover",
 ) {
   const row = presentation === "row";
   const [coordinatorRunning, setCoordinatorRunning] = useState(false);
@@ -104,21 +104,11 @@ export function useToolCallControl(
   const prevCallingRef = useRef(false);
 
   const tryRegisterBackground = useCallback(
-    (reason: string) => {
-      if (autoOffloadRegisteredRef.current || !toolCallId) return false;
-      if (
-        owner
-          ? owner.hasBackgroundTask(toolCallId)
-          : useBackgroundTasksStore
-              .getState()
-              .tasks.some((t) => t.toolCallId === toolCallId)
-      ) {
-        autoOffloadRegisteredRef.current = true;
-        return true;
-      }
+    (originRunId?: string | null) => {
+      if (autoOffloadRegisteredRef.current || !toolCallId) return;
       autoOffloadRegisteredRef.current = true;
-      void reason;
       registerBackgroundTask({
+        runId: originRunId ?? runId,
         sessionId: resolveSessionId(sessionId),
         toolCallId,
         toolName: toolNameRef.current || toolCallId,
@@ -128,9 +118,8 @@ export function useToolCallControl(
         isBackground: true,
         bannerVisible: false,
       }));
-      return true;
     },
-    [owner, registerBackgroundTask, resolveSessionId, sessionId, toolCallId],
+    [sessionId, toolCallId, runId],
   );
 
   const startLocalCountdown = useCallback(() => {
@@ -273,7 +262,7 @@ export function useToolCallControl(
       const sid = resolveSessionId(sessionId);
       let notFound = false;
       const infoPromise = sid
-        ? getInfo(sid, toolCallId).catch((err: unknown) => {
+        ? toolCallsApi.getInfo(sid, toolCallId, runId).catch((err: unknown) => {
             notFound = isNotFound(err);
             return null;
           })
@@ -305,7 +294,7 @@ export function useToolCallControl(
       if (row) setCoordinatorRunning(info.status === "running");
       setState((s) => (s.managed ? s : { ...s, managed: true }));
       if (info.status === "offloaded") {
-        tryRegisterBackground("initial-getInfo-offloaded");
+        tryRegisterBackground(info.run_id);
       }
       applyServerValues(
         info.offload_remaining ?? null,
@@ -337,6 +326,7 @@ export function useToolCallControl(
     isCalling,
     sessionId,
     toolCallId,
+    runId,
     applyServerValues,
     tryRegisterBackground,
     row,
@@ -360,11 +350,11 @@ export function useToolCallControl(
       if (!sid) return;
       const revision = deadlineRevision.current;
       try {
-        const info = await getInfo(sid, toolCallId);
+        const info = await toolCallsApi.getInfo(sid, toolCallId, runId);
         if (cancelled) return;
         if (row) setCoordinatorRunning(info.status === "running");
         if (info.status === "offloaded") {
-          tryRegisterBackground("poll-offloaded");
+          tryRegisterBackground(info.run_id);
           return;
         }
         if (
@@ -400,6 +390,7 @@ export function useToolCallControl(
     isCalling,
     sessionId,
     toolCallId,
+    runId,
     tryRegisterBackground,
     applyServerValues,
     row,
@@ -432,13 +423,13 @@ export function useToolCallControl(
     const sid = resolveSessionId(sessionId);
     if (sid) {
       void toolCallsApi
-        .getInfo(sid, toolCallId)
+        .getInfo(sid, toolCallId, runId)
         .then((info) => {
           if (cancelled) return;
           // Only background-queue registrations belong here. Foreground
           // success/cancel must not appear in the bg task panel.
           if (info.status === "offloaded") {
-            tryRegisterBackground("leave-calling-getInfo");
+            tryRegisterBackground(info.run_id);
           } else if (
             info.status === "completed" &&
             info.offload_reason != null
@@ -448,6 +439,7 @@ export function useToolCallControl(
             if (autoOffloadRegisteredRef.current) return;
             autoOffloadRegisteredRef.current = true;
             registerBackgroundTask({
+              runId: info.run_id ?? runId,
               sessionId: sid,
               toolCallId,
               toolName: toolNameRef.current || toolCallId,
@@ -471,15 +463,7 @@ export function useToolCallControl(
     return () => {
       cancelled = true;
     };
-  }, [
-    isCalling,
-    sessionId,
-    toolCallId,
-    tryRegisterBackground,
-    toolCallsApi,
-    resolveSessionId,
-    registerBackgroundTask,
-  ]);
+  }, [isCalling, sessionId, toolCallId, runId, tryRegisterBackground]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -495,22 +479,6 @@ export function useToolCallControl(
   const closeBanner = useCallback(() => {
     setState((s) => ({ ...s, bannerVisible: false }));
   }, []);
-
-  const updateRemaining = useCallback(
-    (
-      offload: number | null,
-      kill: number | null,
-      opts?: {
-        elapsed?: number;
-        maxInternalTimeoutSecs?: number | null;
-      },
-    ) => {
-      // A poll issued before this response can contain the old deadlines.
-      if (row) deadlineRevision.current += 1;
-      applyServerValues(offload, kill, opts);
-    },
-    [applyServerValues, row],
-  );
 
   const setBackground = useCallback((elapsed: number) => {
     setState((s) => ({
@@ -540,7 +508,7 @@ export function useToolCallControl(
     coordinatorRunning,
     toggleBanner,
     closeBanner,
-    updateRemaining,
+    updateRemaining: applyServerValues,
     setBackground,
   };
 }

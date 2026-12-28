@@ -1,5 +1,3 @@
-import { toolCallsApi } from "../../../../api/modules/toolCalls";
-import { ToolCallControlContext } from "./ToolCallControlContext";
 // @vitest-environment jsdom
 import {
   act,
@@ -75,6 +73,7 @@ function bannerProps(
   return {
     sessionId: "s1",
     toolCallId: "tc1",
+    runId: "run-a",
     toolName: "shell",
     offloadRemaining: 30,
     killRemaining: 60,
@@ -234,13 +233,14 @@ describe("OffloadBanner auto-dismiss", () => {
     await act(async () => {
       vi.advanceTimersByTime(1500);
     });
-    expect(h.getInfo).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.getInfo).toHaveBeenCalledWith("s1", "tc1", "run-a");
     await act(async () => {
       await Promise.resolve();
     });
     expect(h.registerBackgroundTask).toHaveBeenCalledWith({
       sessionId: "s1",
       toolCallId: "tc1",
+      runId: "run-a",
       toolName: "shell",
     });
     expect(h.message.info).toHaveBeenCalledWith(
@@ -395,10 +395,11 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Move to background now"));
     });
-    expect(h.offload).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.offload).toHaveBeenCalledWith("s1", "tc1", "run-a");
     expect(h.registerBackgroundTask).toHaveBeenCalledWith({
       sessionId: "s1",
       toolCallId: "tc1",
+      runId: "run-a",
       toolName: "shell",
     });
     expect(h.message.success).toHaveBeenCalledWith("Tool moved to background");
@@ -412,7 +413,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Don't auto-offload"));
     });
-    expect(h.preventOffload).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.preventOffload).toHaveBeenCalledWith("s1", "tc1", "run-a");
     expect(props.onUpdateRemaining).toHaveBeenCalledWith(40, 90);
     expect(h.message.info).toHaveBeenCalledWith("Continuing to wait…");
   });
@@ -422,7 +423,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Delay offload"));
     });
-    expect(h.extendOffload).toHaveBeenCalledWith("s1", "tc1", 30);
+    expect(h.extendOffload).toHaveBeenCalledWith("s1", "tc1", 30, "run-a");
     expect(props.onUpdateRemaining).toHaveBeenCalledWith(40, 90);
     expect(h.message.info).toHaveBeenCalledWith(
       "Offload delayed; will remind you in +30s",
@@ -434,7 +435,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Extend timeout"));
     });
-    expect(h.extendKill).toHaveBeenCalledWith("s1", "tc1", 30);
+    expect(h.extendKill).toHaveBeenCalledWith("s1", "tc1", 30, "run-a");
     expect(props.onUpdateRemaining).toHaveBeenCalledWith(40, 90);
     expect(h.message.info).toHaveBeenCalledWith("Timeout extended by 30s");
   });
@@ -444,7 +445,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("tool.control.cancel"));
     });
-    expect(h.cancel).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.cancel).toHaveBeenCalledWith("s1", "tc1", "run-a");
     expect(h.message.info).toHaveBeenCalledWith("Tool call cancelled");
   });
 
@@ -604,53 +605,19 @@ describe("OffloadBanner timer cleanup", () => {
   });
 });
 
-it("does not mount a command banner in a read-only snapshot", async () => {
-  const view = render(
-    <ToolCallControlContext.Provider value={null}>
-      <OffloadBanner {...bannerProps()} />
-    </ToolCallControlContext.Provider>,
+it("ignores an offload response after leaving the call", async () => {
+  let complete!: () => void;
+  h.offload.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      complete = resolve;
+    }),
   );
-  expect(view.container).toBeEmptyDOMElement();
-  await act(() => vi.advanceTimersByTimeAsync(31000));
-  expect(h.getInfo).not.toHaveBeenCalled();
-  expect(h.registerBackgroundTask).not.toHaveBeenCalled();
-});
-
-it("routes the banner action and registration through its injected owner", async () => {
-  const offload = vi.fn().mockResolvedValue(undefined);
-  const register = vi.fn();
-  render(
-    <ToolCallControlContext.Provider
-      value={{
-        runtimeSessionId: "explicit-runtime",
-        api: { ...toolCallsApi, offload },
-        hasBackgroundTask: () => false,
-        registerBackgroundTask: register,
-      }}
-    >
-      <OffloadBanner
-        sessionId="old-session"
-        toolCallId="owned-tool"
-        toolName="shell"
-        offloadRemaining={30}
-        killRemaining={60}
-        totalSeconds={60}
-        defaultPolicy="offload"
-        onClose={vi.fn()}
-        onUpdateRemaining={vi.fn()}
-      />
-    </ToolCallControlContext.Provider>,
-  );
-  await act(async () => fireEvent.click(byLabel("Move to background now")));
-  expect(offload).toHaveBeenCalledExactlyOnceWith(
-    "explicit-runtime",
-    "owned-tool",
-  );
-  expect(register).toHaveBeenCalledExactlyOnceWith({
-    sessionId: "explicit-runtime",
-    toolCallId: "owned-tool",
-    toolName: "shell",
+  const { unmount } = setup();
+  fireEvent.click(byLabel("Move to background now"));
+  expect(h.offload).toHaveBeenCalledOnce();
+  unmount();
+  await act(async () => {
+    complete();
   });
-  expect(h.offload).not.toHaveBeenCalled();
   expect(h.registerBackgroundTask).not.toHaveBeenCalled();
 });

@@ -1,4 +1,4 @@
-import { request } from "../../../api/request";
+import { chatApi, type InputReceipt } from "../../../api/modules/chat";
 import type {
   SteerContent,
   SteerReceipt,
@@ -29,22 +29,64 @@ export interface SteerTransport {
     input: SteerSubmission,
     signal: AbortSignal,
   ): Promise<SteerReceipt>;
+  receipt?(
+    scope: ConversationRef,
+    input: SteerReceipt,
+    signal: AbortSignal,
+  ): Promise<SteerReceipt | undefined>;
 }
-/** Main-chat execution API: the existing status endpoint can reconcile abandoned receipts. */
+
+function toSteerReceipt(
+  input: SteerSubmission,
+  receipt: InputReceipt,
+): SteerReceipt {
+  const failed =
+    receipt.disposition === "rejected" ||
+    ["failed", "cancelled", "unconsumed"].includes(receipt.status) ||
+    (receipt.run_id != null && receipt.run_id !== input.turn_id);
+  const applied = ["applied", "completed"].includes(receipt.status);
+  return {
+    ...input,
+    user_message_id: "",
+    append_seq: receipt.sequence ?? Number.MAX_SAFE_INTEGER,
+    revision: failed || applied ? 2 : 1,
+    status: failed ? "failed" : applied ? "applied" : "accepted",
+    reason: receipt.reason,
+  };
+}
+
 export const steerTransport: SteerTransport = {
-  status: (scope, signal, turnId) =>
-    request(
-      `/chats/${encodeURIComponent(scope.chatId)}/steer${
-        turnId ? `?${new URLSearchParams({ turn_id: turnId })}` : ""
-      }`,
-      { headers: { "X-Agent-Id": scope.agentId }, signal, timeout: 10000 },
-    ),
-  submit: (scope, input, signal) =>
-    request(`/chats/${encodeURIComponent(scope.chatId)}/steer`, {
-      method: "POST",
-      headers: { "X-Agent-Id": scope.agentId },
+  async status(scope, signal) {
+    const status = await chatApi.getChatStatus(scope.chatId, {
+      agentId: scope.agentId,
       signal,
-      timeout: 10000,
-      body: JSON.stringify(input),
-    }),
+    });
+    const runId = status.status === "running" ? status.run_id ?? null : null;
+    return {
+      scope: JSON.stringify([scope.agentId, scope.chatId]),
+      turn_id: runId,
+      can_steer: Boolean(runId),
+      needs_sync: false,
+      receipts: [],
+    };
+  },
+  async submit(scope, input, signal) {
+    const receipt = await chatApi.submitChatInput(
+      scope.chatId,
+      input.client_message_id,
+      input.content,
+      scope.agentId,
+      { intent: "steer", duringRunId: input.turn_id, signal },
+    );
+    return toSteerReceipt(input, receipt);
+  },
+  async receipt(scope, input, signal) {
+    const [receipt] = await chatApi.getInputReceipts(
+      scope.chatId,
+      [input.client_message_id],
+      scope.agentId,
+      signal,
+    );
+    return receipt ? toSteerReceipt(input, receipt) : undefined;
+  },
 };
