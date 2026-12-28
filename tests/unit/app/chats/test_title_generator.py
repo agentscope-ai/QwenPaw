@@ -441,3 +441,109 @@ async def test_deleted_chat_does_not_generate_a_title(monkeypatch):
         "First message",
     )
     factory.assert_not_awaited()
+
+
+async def test_title_uses_configured_title_model(monkeypatch):
+    from qwenpaw.config.config import (
+        AgentProfileConfig,
+        AutoTitleConfig,
+        ModelSlotConfig,
+    )
+
+    default = ModelSlotConfig(provider_id="default", model="M1")
+    title_model = ModelSlotConfig(provider_id="cheap", model="T1")
+    config = AgentProfileConfig(
+        id="agent",
+        name="Agent",
+        active_model=default,
+        thinking_level="high",
+    )
+    config.running.auto_title_config = AutoTitleConfig(
+        enabled=True,
+        timeout_seconds=5,
+        model=title_model,
+    )
+    chat_manager = _ChatManager()
+    workspace = SimpleNamespace(agent_id="agent", chat_manager=chat_manager)
+    factory = AsyncMock(return_value=(object(), None))
+    monkeypatch.setattr(
+        "qwenpaw.config.config.load_agent_config",
+        lambda _: config,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.model_factory.create_model_and_formatter_async",
+        factory,
+    )
+    monkeypatch.setattr(
+        title_generator,
+        "consume_model_response",
+        AsyncMock(return_value="Cheap title"),
+    )
+
+    await title_generator.generate_and_update_title(
+        workspace,
+        "chat",
+        "First message",
+        "First message",
+    )
+
+    assert factory.await_args.kwargs["model_slot_override"] == title_model
+    assert chat_manager.updated_title == "Cheap title"
+
+
+async def test_invalid_title_model_falls_back_to_conversation_model(
+    monkeypatch,
+):
+    from qwenpaw.config.config import (
+        AgentProfileConfig,
+        AutoTitleConfig,
+        ModelSlotConfig,
+    )
+    from qwenpaw.exceptions import ProviderError
+
+    default = ModelSlotConfig(provider_id="default", model="M1")
+    title_model = ModelSlotConfig(provider_id="missing", model="T1")
+    config = AgentProfileConfig(
+        id="agent",
+        name="Agent",
+        active_model=default,
+        thinking_level="high",
+    )
+    config.running.auto_title_config = AutoTitleConfig(
+        enabled=True,
+        timeout_seconds=5,
+        model=title_model,
+    )
+    chat_manager = _ChatManager()
+    workspace = SimpleNamespace(agent_id="agent", chat_manager=chat_manager)
+    calls = []
+
+    async def fake_create_model_and_formatter_async(**kwargs):
+        calls.append(kwargs.get("model_slot_override"))
+        if kwargs.get("model_slot_override") == title_model:
+            raise ProviderError(message="Provider 'missing' not found.")
+        return object(), None
+
+    monkeypatch.setattr(
+        "qwenpaw.config.config.load_agent_config",
+        lambda _: config,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.model_factory.create_model_and_formatter_async",
+        fake_create_model_and_formatter_async,
+    )
+    monkeypatch.setattr(
+        title_generator,
+        "consume_model_response",
+        AsyncMock(return_value="Fallback title"),
+    )
+
+    await title_generator.generate_and_update_title(
+        workspace,
+        "chat",
+        "First message",
+        "First message",
+    )
+
+    assert calls == [title_model, None]
+    assert chat_manager.updated_title == "Fallback title"

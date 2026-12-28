@@ -24,7 +24,10 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from qwenpaw.exceptions import AppBaseException
-from qwenpaw.providers.model_selection import request_model_override
+from qwenpaw.providers.model_selection import (
+    request_model_override,
+    resolve_model_slot_override,
+)
 from qwenpaw.services.session_thinking import (
     apply_chat_model_settings,
     get_session_chat,
@@ -128,6 +131,9 @@ async def generate_and_update_title(
                 )
                 return
             timeout = title_cfg.timeout_seconds
+            title_model_override = resolve_model_slot_override(
+                getattr(title_cfg, "model", None),
+            )
 
             try:
                 chat = await workspace.chat_manager.get_chat(chat_id)
@@ -143,11 +149,6 @@ async def generate_and_update_title(
                     settings_chat.meta if settings_chat else None,
                     model_override=model_override,
                 )
-                model, _ = await create_model_and_formatter_async(
-                    agent_id=workspace.agent_id,
-                    agent_config=agent_config,
-                    model_slot_override=model_override,
-                )
             except (ValueError, AppBaseException) as exc:
                 # Same exception shape as ``skills_stream.get_model``: missing
                 # or misconfigured providers raise these and are non-fatal.
@@ -156,6 +157,33 @@ async def generate_and_update_title(
                     exc,
                 )
                 return
+
+            model_slots = [model_override]
+            if title_model_override is not None:
+                model_slots.insert(0, title_model_override)
+            model = None
+            for index, model_slot in enumerate(model_slots):
+                try:
+                    model, _ = await create_model_and_formatter_async(
+                        agent_id=workspace.agent_id,
+                        agent_config=agent_config,
+                        model_slot_override=model_slot,
+                    )
+                    break
+                except (ValueError, AppBaseException) as exc:
+                    if index == len(model_slots) - 1:
+                        # Missing or misconfigured providers are non-fatal.
+                        logger.debug(
+                            "Title generation skipped: no model available "
+                            "(%s)",
+                            exc,
+                        )
+                        return
+                    logger.debug(
+                        "Title model unavailable (%s); falling back to the "
+                        "conversation model",
+                        exc,
+                    )
 
             from agentscope.message import Msg, TextBlock
 
