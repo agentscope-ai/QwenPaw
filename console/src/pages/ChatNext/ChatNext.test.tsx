@@ -329,10 +329,15 @@ describe("independent next chat page", () => {
       <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
     );
     const expand = async () => {
-      const details = view.container.querySelector("details")!;
+      const details = view.container.querySelector<HTMLDetailsElement>(
+        "details[data-turn-process]",
+      )!;
       expect(details).not.toBeNull();
       details.open = true;
       fireEvent(details, new Event("toggle"));
+      const tool = details.querySelector("details")!;
+      tool.open = true;
+      fireEvent(tool, new Event("toggle"));
       await act(async () => {});
     };
     try {
@@ -1028,6 +1033,18 @@ describe("independent next chat page", () => {
         };
         resize(width);
         const more = compactTools(view.container);
+        const menu = document.getElementById(
+          more.getAttribute("aria-controls")!,
+        );
+        const terminal = within(header).getByLabelText(
+          i18n.t("terminal.title"),
+        );
+        expect(menu).toContainElement(terminal);
+        expect(terminal).toBeDisabled();
+        expect(terminal).toHaveAttribute(
+          "title",
+          i18n.t("terminal.unavailable"),
+        );
         const workspace = () =>
           within(header).getByRole("button", {
             name: i18n.t("files.workspace"),
@@ -1363,11 +1380,16 @@ describe("independent next chat page", () => {
       const switchVersion = screen.getByRole("button", {
         name: i18n.t("chat.switchLegacy"),
       });
+      expect(more.closest("header")).toContainElement(switchVersion);
+      expect(
+        document.getElementById(more.getAttribute("aria-controls")!),
+      ).not.toContainElement(switchVersion);
       fireEvent.click(more);
-      fireEvent.keyDown(switchVersion, { key: "Escape" });
+      fireEvent.keyDown(more, { key: "Escape" });
       expect(more).toHaveFocus();
       expect(more).toHaveAttribute("aria-expanded", "false");
       fireEvent.click(more);
+      fireEvent.pointerDown(switchVersion);
       fireEvent.click(switchVersion);
       expect(more).toHaveAttribute("aria-expanded", "false");
       await screen.findByText(
@@ -2882,18 +2904,24 @@ describe("independent next chat page", () => {
         target: { value: "question" },
       });
       fireEvent.click(screen.getByRole("button", { name: /send|发送/i }));
-      const stop = await screen.findByRole("button", {
-        name: i18n.t("chat.stop"),
-      });
-      expect(stop.closest("header")).toBeNull();
+      const stopAction = { name: i18n.t("chat.stop") };
       const input = view.container.querySelector("textarea")!;
       const send = () =>
         screen.queryByRole("button", { name: i18n.t("chat.send") });
-      await waitFor(() => expect(send()).toBeNull());
+      await waitFor(() => {
+        expect(input).toHaveValue("");
+        expect(send()).toBeNull();
+      });
+      const initialStop = screen.getByRole("button", stopAction);
+      expect(initialStop.closest("header")).toBeNull();
+      const slot = initialStop.parentElement;
       fireEvent.change(input, { target: { value: "follow up" } });
-      expect(send()?.parentElement).toBe(stop.parentElement);
+      expect(send()?.parentElement).toBe(slot);
+      expect(screen.queryByRole("button", stopAction)).toBeNull();
       fireEvent.change(input, { target: { value: " " } });
       expect(send()).toBeNull();
+      const stop = screen.getByRole("button", stopAction);
+      expect(stop.parentElement).toBe(slot);
       fireEvent.click(stop);
       const details = await screen.findByText(
         i18n.t("chat.composer.stopDetails"),

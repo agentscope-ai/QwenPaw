@@ -30,6 +30,7 @@ export interface ChatNextProps {
   approvalFocusKey?: string;
   target: ConversationTarget;
   title?: string;
+  titleControls?: ReactNode;
   triggers?: readonly ComposerTrigger[];
   toolbar?: ReactNode;
   onOpenReference?: ConversationComposerProps["onOpenReference"];

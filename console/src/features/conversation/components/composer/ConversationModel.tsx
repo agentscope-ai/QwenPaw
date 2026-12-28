@@ -1,9 +1,17 @@
 import { requestErrorMessage } from "../../transport/requestError";
 import { useModelLauncherFocus } from "./useModelLauncherFocus";
 import { SettingsFeedback } from "./SettingsFeedback";
-import { Button } from "antd";
-import { ArrowLeft, ChevronDown, Cpu, RotateCcw, Repeat2 } from "lucide-react";
-import { OsModal } from "../../../../os/OsOverlay";
+import { Button, Popover } from "antd";
+import {
+  ArrowLeft,
+  ChevronDown,
+  Cpu,
+  RotateCcw,
+  Repeat2,
+  X,
+} from "lucide-react";
+import { OsDrawer } from "../../../../os/OsOverlay";
+import { useOverlayContainer } from "../../../../os/osWindowContainer";
 import pickerStyles from "../../../../pages/Chat/ModelSelector/index.module.less";
 import styles from "./ConversationModel.module.less";
 import { ConversationComposerControl } from "../plugins/ConversationComposerControl";
@@ -164,7 +172,47 @@ function ModelControl({
     view?.control.kind !== "unsupported" && view?.control.kind !== "unknown";
   const change = t("chat.chooseModel", "更换模型");
   const chooseButton = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
+  const overlay = useOverlayContainer();
+  const [layout, setLayout] = useState({ sheet: false, height: 480 });
+  useLayoutEffect(() => {
+    const trigger = anchor.current;
+    if (!open || !trigger) return;
+    const controls = trigger.closest("[data-conversation-controls]");
+    const measure = () => {
+      const viewport = window.visualViewport;
+      const windowRect = overlay?.getBoundingClientRect();
+      const rect = trigger.getBoundingClientRect();
+      const width = Math.min(
+        viewport?.width ?? window.innerWidth,
+        controls?.getBoundingClientRect().width || Infinity,
+        windowRect?.width || Infinity,
+      );
+      const top = Math.max(viewport?.offsetTop ?? 0, windowRect?.top ?? 0);
+      const available = rect.height ? rect.top - top - 16 : window.innerHeight;
+      const height = Math.max(0, Math.floor(available));
+      setLayout({
+        sheet: width < 560 || height < 220,
+        height: Math.min(height, 480),
+      });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.visualViewport?.addEventListener("resize", measure);
+    const observer = new ResizeObserver(measure);
+    if (controls) observer.observe(controls);
+    if (overlay) observer.observe(overlay);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.visualViewport?.removeEventListener("resize", measure);
+      observer.disconnect();
+    };
+  }, [open, overlay]);
+  const bindPanel = useCallback((body: HTMLDivElement | null) => {
+    panel.current = body;
+    body?.focus({ preventScroll: true });
+  }, []);
   useLayoutEffect(() => {
     const body = panel.current;
     if (
@@ -237,32 +285,168 @@ function ModelControl({
     setOpen(true);
     void controller.refresh();
   };
+  const launcher = (
+    <ConversationComposerControl
+      target="model"
+      bindLauncher={bindLauncher}
+      label={label}
+      disabled={busy}
+      pending={state.saving || pending || Boolean(oauth)}
+      onActivate={toggle}
+    >
+      <button
+        type="button"
+        disabled={busy}
+        onClick={toggle}
+        className={styles.launcher}
+        data-composer-control="model"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={[title, label].filter(Boolean).join("\n")}
+      >
+        <Cpu size={16} aria-hidden="true" className={styles.modelIcon} />
+        <span>{label}</span>
+        <ChevronDown aria-hidden="true" size={14} />
+      </button>
+    </ConversationComposerControl>
+  );
+  const afterOpenChange = (visible: boolean) => {
+    if (!visible && !open) restoreFocus();
+  };
+  const panelTitle =
+    picker && view?.model ? (
+      <div className={styles.title}>
+        <Button
+          type="text"
+          aria-label={t("common.back")}
+          icon={<ArrowLeft size={17} />}
+          onClick={() => {
+            setError("");
+            setChoosing(false);
+            requestAnimationFrame(() => chooseButton.current?.focus());
+          }}
+        />
+        {change}
+      </div>
+    ) : (
+      title
+    );
+  const body = (
+    <div
+      ref={bindPanel}
+      tabIndex={-1}
+      className={styles.body}
+      onPasteCapture={(event) => event.stopPropagation()}
+    >
+      {retry}
+      {state.loading && !view && (
+        <span role="status">{t("common.loading", "加载中")}</span>
+      )}
+      {view && !picker && (
+        <ThinkingControl
+          control={view.control}
+          value={view.value}
+          effective={view.effective}
+          disabled={busy || state.loading || Boolean(state.error)}
+          onChange={(value) => {
+            void controller.saveThinking(value);
+          }}
+          onChooseModel={() => setChoosing(true)}
+          modelLabel={
+            <bdi
+              className={styles.currentModel}
+              data-standalone={!hasThinkingOptions}
+              title={label}
+            >
+              {label}
+            </bdi>
+          }
+        />
+      )}
+      {picker ? (
+        <div className={`${pickerStyles.pickerViewport} ${styles.picker}`}>
+          <ModelSelector
+            embedded
+            providerCatalog={catalog}
+            onPick={choose}
+            selectedSlot={{
+              provider_id: view?.provider_id ?? "",
+              model: view?.model ?? "",
+            }}
+          />
+        </div>
+      ) : (
+        view && (
+          <div className={styles.actions}>
+            <Button
+              ref={chooseButton}
+              disabled={busy}
+              icon={<Repeat2 size={15} />}
+              onClick={() => setChoosing(true)}
+            >
+              {change}
+            </Button>
+            {(view.model_source === "session" ||
+              view.value.level !== "inherit") && (
+              <Button
+                type="text"
+                disabled={busy || state.loading || Boolean(state.error)}
+                icon={<RotateCcw size={15} />}
+                onClick={() => void controller.reset()}
+              >
+                {t("chat.resetModel", "恢复默认模型与思考设置")}
+              </Button>
+            )}
+          </div>
+        )
+      )}
+    </div>
+  );
   return (
     <>
-      <ConversationComposerControl
-        target="model"
-        bindLauncher={bindLauncher}
-        label={label}
-        disabled={busy}
-        pending={state.saving || pending || Boolean(oauth)}
-        onActivate={toggle}
+      <Popover
+        open={open && !layout.sheet}
+        onOpenChange={(visible) => {
+          if (!visible && !layout.sheet) close();
+        }}
+        afterOpenChange={afterOpenChange}
+        trigger="click"
+        placement="topRight"
+        arrow={false}
+        destroyOnHidden
+        fresh
+        getPopupContainer={overlay ? () => overlay : undefined}
+        classNames={{ root: styles.popover }}
+        content={layout.sheet ? null : (
+          <section
+            className={styles.panel}
+            style={{ maxHeight: layout.height }}
+            role="dialog"
+            aria-label={title}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.defaultPrevented) return;
+              event.stopPropagation();
+              close();
+            }}
+          >
+            <header className={styles.panelHeader}>
+              {panelTitle}
+              <Button
+                type="text"
+                aria-label={t("common.close", "Close")}
+                icon={<X size={16} />}
+                onClick={close}
+              />
+            </header>
+            {body}
+          </section>
+        )}
       >
-        <button
-          type="button"
-          disabled={busy}
-          onClick={toggle}
-          className={styles.launcher}
-          data-composer-control="model"
-          aria-label={label}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          title={[title, label].filter(Boolean).join("\n")}
-        >
-          <Cpu size={16} aria-hidden="true" className={styles.modelIcon} />
-          <span>{label}</span>
-          <ChevronDown aria-hidden="true" size={14} />
-        </button>
-      </ConversationComposerControl>
+        <span className={styles.anchor} ref={anchor} data-model-anchor>
+          {launcher}
+        </span>
+      </Popover>
       {!open && retry && (
         <SettingsFeedback
           label={t("chat.modelUnconfirmed")}
@@ -272,104 +456,19 @@ function ModelControl({
           onRetry={reload}
         />
       )}
-      <OsModal
-        afterClose={restoreFocus}
-        open={open}
-        centered
-        destroyOnHidden
-        width={440}
-        footer={null}
-        title={
-          picker && view?.model ? (
-            <div className={styles.title}>
-              <Button
-                type="text"
-                aria-label={t("common.back")}
-                icon={<ArrowLeft size={17} />}
-                onClick={() => {
-                  setError("");
-                  setChoosing(false);
-                  requestAnimationFrame(() => chooseButton.current?.focus());
-                }}
-              />
-              {change}
-            </div>
-          ) : (
-            title
-          )
-        }
-        onCancel={close}
-      >
-        <div
-          ref={panel}
-          tabIndex={-1}
-          className={styles.body}
-          onPasteCapture={(event) => event.stopPropagation()}
+      {layout.sheet && (
+        <OsDrawer
+          placement="bottom"
+          open={open}
+          title={panelTitle}
+          height="min(540px, 85%)"
+          destroyOnHidden
+          onClose={close}
+          afterOpenChange={afterOpenChange}
         >
-          {retry}
-          {state.loading && !view && (
-            <span role="status">{t("common.loading", "加载中")}</span>
-          )}
-          {view && !picker && (
-            <ThinkingControl
-              control={view.control}
-              value={view.value}
-              effective={view.effective}
-              disabled={busy || state.loading || Boolean(state.error)}
-              onChange={(value) => {
-                void controller.saveThinking(value);
-              }}
-              onChooseModel={() => setChoosing(true)}
-              modelLabel={
-                <bdi
-                  className={styles.currentModel}
-                  data-standalone={!hasThinkingOptions}
-                  title={label}
-                >
-                  {label}
-                </bdi>
-              }
-            />
-          )}
-          {picker ? (
-            <div className={`${pickerStyles.pickerViewport} ${styles.picker}`}>
-              <ModelSelector
-                embedded
-                providerCatalog={catalog}
-                onPick={choose}
-                selectedSlot={{
-                  provider_id: view?.provider_id ?? "",
-                  model: view?.model ?? "",
-                }}
-              />
-            </div>
-          ) : (
-            view && (
-              <div className={styles.actions}>
-                <Button
-                  ref={chooseButton}
-                  disabled={busy}
-                  icon={<Repeat2 size={15} />}
-                  onClick={() => setChoosing(true)}
-                >
-                  {change}
-                </Button>
-                {(view.model_source === "session" ||
-                  view.value.level !== "inherit") && (
-                  <Button
-                    type="text"
-                    disabled={busy || state.loading || Boolean(state.error)}
-                    icon={<RotateCcw size={15} />}
-                    onClick={() => void controller.reset()}
-                  >
-                    {t("chat.resetModel", "恢复默认模型与思考设置")}
-                  </Button>
-                )}
-              </div>
-            )
-          )}
-        </div>
-      </OsModal>
+          {body}
+        </OsDrawer>
+      )}
       {oauth && (
         <OAuthConfirmModal
           open

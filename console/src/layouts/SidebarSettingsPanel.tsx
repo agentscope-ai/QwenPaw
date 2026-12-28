@@ -39,8 +39,9 @@ import { applyLanguagePreference } from "../utils/languagePreference";
 import { LANGUAGE_LIST } from "../constants/languageList";
 import { useTheme, type ThemeMode } from "../contexts/ThemeContext";
 import {
-  getChatWideModePreference,
-  setChatWideModePreference,
+  type ContentWidth,
+  useChatWidth,
+  setChatWidth,
 } from "../utils/chatLayoutPreference";
 import {
   getAssistantMessageDisplayPreference,
@@ -63,8 +64,6 @@ import {
 import styles from "./sidebarSettingsPanel.module.less";
 import LocalAvatarPicker from "./LocalAvatarPicker";
 import { PlatformAccount } from "../features/platform-access/PlatformAccess";
-
-type ContentWidth = "standard" | "wide";
 
 const QWENPAW_WEBSITE_URL = "https://qwenpaw.agentscope.io/";
 
@@ -211,7 +210,7 @@ export default function SidebarSettingsPanel({
       ?.focus({ preventScroll: true });
   }, []);
   const { themeMode, setThemeMode } = useTheme();
-  const [wideMode, setWideMode] = useState(getChatWideModePreference);
+  const width = useChatWidth();
   const [showThinking, setShowThinking] = useState(getShowThinkingPreference);
   const [toolDisplayMode, setToolDisplayMode] = useState(
     getToolDisplayPreference,
@@ -245,10 +244,8 @@ export default function SidebarSettingsPanel({
   };
 
   const changeContentWidth = (width: ContentWidth) => {
-    const enabled = width === "wide";
     finishAction(() => {
-      setChatWideModePreference(enabled);
-      setWideMode(enabled);
+      setChatWidth(width);
     });
   };
 
@@ -321,8 +318,12 @@ export default function SidebarSettingsPanel({
           value: "wide",
           label: t("settingsCenter.contentWidthWide", "Wide"),
         },
+        {
+          value: "full",
+          label: t("settingsCenter.contentWidthFull", "Full width"),
+        },
       ]}
-      value={wideMode ? "wide" : "standard"}
+      value={width}
       onChange={changeContentWidth}
     />
   );

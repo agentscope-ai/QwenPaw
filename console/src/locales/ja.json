@@ -3501,7 +3501,8 @@
     "themeReset": "テーマをリセットしました",
     "themeSaveFailed": "テーマを保存できませんでした",
     "contentWidth": "メッセージ幅",
-    "contentWidthHint": "標準幅を使用するか、会話を利用可能な幅まで広げます。",
+    "contentWidthHint": "標準、ワイド、全幅から選択します。",
+    "contentWidthFull": "全幅",
     "contentWidthStandard": "標準",
     "contentWidthWide": "ワイド",
     "chatDisplay": "メッセージ表示",
@@ -3634,6 +3635,8 @@
     "contextCommandRejected": "コンテキストコマンドを送信できませんでした。チャットが待機中であることを確認して再試行してください。",
     "conversationNotFound": "このチャットは存在しないか、削除されています",
     "backgroundTasks": {
+      "locateTool": "会話内で表示",
+      "toolOutsideWindow": "このツールは現在読み込まれている会話履歴にありません。",
       "scopeNotice": "このチャットのメッセージに関連するタスクのみ表示します。古い履歴のタスクは未検出の場合があります。",
       "unassigned": "ほかに所属が不明なタスクが {{count}} 件あります。ここでは操作できません。",
       "checkStatus": "状態を確認",
@@ -3752,6 +3755,8 @@
     "executionSummary": { "completed": "実行完了", "cancelled": "キャンセル済み", "unknown": "状態不明" },
     "executionProcess": "実行過程",
     "executionElapsed": "所要時間",
+    "expandUserMessage": "メッセージを展開",
+    "collapseUserMessage": "メッセージを折りたたむ",
     "executionReasoning": "思考過程",
     "executionTool": "ツール",
     "executionTiming": {

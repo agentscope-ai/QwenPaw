@@ -23,10 +23,7 @@ import TerminalDock from "../../features/terminal/TerminalDock";
 import { migrateTerminalGroup } from "../../features/terminal/terminalIdentity";
 import { useTerminalEnabled } from "../../features/terminal/useTerminalEnabled";
 import { useTheme } from "../../contexts/ThemeContext";
-import {
-  CHAT_WIDE_MODE_CHANGE_EVENT,
-  getChatWideModePreference,
-} from "../../utils/chatLayoutPreference";
+import { useChatWidth } from "../../utils/chatLayoutPreference";
 import type { WelcomeRenderProps } from "../../plugins/registry/types";
 import { useSteerSync } from "../../features/conversation/hooks/useSteerSync";
 import type { ApprovalActivity } from "../../features/conversation/components/ConversationApprovals";
@@ -168,6 +165,7 @@ export default function ActiveConversation({
   activation,
   agentId,
   title,
+  titleControls,
   triggers,
   toolbar,
   onOpenReference,
@@ -182,20 +180,17 @@ export default function ActiveConversation({
 }) {
   const { t } = useTranslation();
   const { isDark } = useTheme();
-  const [wideMode, setWideMode] = useState(getChatWideModePreference);
-  useEffect(() => {
-    const sync = () => setWideMode(getChatWideModePreference());
-    window.addEventListener(CHAT_WIDE_MODE_CHANGE_EVENT, sync);
-    return () => window.removeEventListener(CHAT_WIDE_MODE_CHANGE_EVENT, sync);
-  }, []);
+  const width = useChatWidth();
   const versionSlot = useContext(ConversationVersionSlot);
   const toolsId = useId();
   const toolsRoot = useRef<HTMLDivElement>(null);
   const toolsTrigger = useRef<HTMLButtonElement>(null);
-  const bindVersionSlot = useCallback(
-    (node: HTMLDivElement | null) => versionSlot?.(node, toolsTrigger.current),
-    [versionSlot],
-  );
+  const versionMount = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!versionSlot) return;
+    versionSlot(versionMount.current, toolsTrigger.current);
+    return () => versionSlot(null);
+  }, [versionSlot]);
   const [toolsOpen, setToolsOpen] = useState(false);
   const header = useRef<HTMLElement>(null);
   const [directorySlot, setDirectorySlot] = useState<HTMLDivElement | null>(
@@ -214,8 +209,6 @@ export default function ActiveConversation({
   }, []);
   useLayoutEffect(() => {
     if (!toolsOpen) return;
-    // The version switch is portaled from the host. Listen on the DOM parent
-    // so it shares the same dismissal and keyboard behavior as local buttons.
     const root = toolsRoot.current;
     const close = () => {
       setToolsOpen(false);
@@ -845,6 +838,56 @@ export default function ActiveConversation({
     },
     [activation, onForked],
   );
+  const previewPath = useCallback(
+    async (
+      path: string,
+      trigger: HTMLElement,
+      onReadResult?: (result: FilePreviewReadResult) => void,
+      signal?: AbortSignal,
+    ) => {
+      referenceLookup.current?.abort();
+      const controller = new AbortController();
+      referenceLookup.current = controller;
+      const cancel = () => controller.abort();
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        const { resolveReferencePreview } = await import(
+          "../../features/conversation/transport/workspaceMention"
+        );
+        const file = await resolveReferencePreview(
+          path,
+          {
+            agentId,
+            chatId: state.session?.chatId,
+            projectDirOverride: state.session
+              ? undefined
+              : getPendingProjectDirectory(agentId, state.settingsId) ??
+                undefined,
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted && trigger.isConnected)
+          setPreview({ file, trigger, onReadResult });
+      } catch {
+        if (!controller.signal.aborted) onReadResult?.("failed");
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+        if (referenceLookup.current === controller)
+          referenceLookup.current = undefined;
+      }
+    },
+    [agentId, state.session, state.settingsId],
+  );
+  const previewToolFile = useCallback(
+    (path: string, trigger: HTMLElement) => {
+      setFileError("");
+      void previewPath(path.replace(/^(?:\.\/)+/, ""), trigger, (result) => {
+        if (result === "failed")
+          setFileError(t("conversationViewer.previewError"));
+      });
+    },
+    [previewPath, t],
+  );
   const openMessageFile = useCallback<NonNullable<TimelineProps["onOpenFile"]>>(
     (scope, file, trigger) => {
       if (scope.agentId === agentId && scope.chatId === state.session?.chatId) {
@@ -865,46 +908,22 @@ export default function ActiveConversation({
   };
   const showWelcome = canShowWelcome();
   const submitDisabled = settingsBusy || state.inputBlocked;
-  const shortcuts = (
-    <>
-      <Button
-        type="text"
-        className={styles.headerTool}
-        aria-label={t("terminal.title", "终端")}
-        icon={<SquareTerminal size={16} aria-hidden="true" />}
-        autoInsertSpace={false}
-        htmlType="button"
-        disabled={!terminal.enabled}
-        aria-expanded={terminal.enabled && terminalOpen}
-        title={
-          terminal.enabled
-            ? t("terminal.title", "终端")
-            : t(
-                terminal.reason === "dependency_missing"
-                  ? "terminal.dependencyMissing"
-                  : terminal.reason
-                  ? "terminal.unavailable"
-                  : "terminal.authRequired",
-              )
-        }
-        onClick={() => setTerminalOpen(!terminalOpen)}
-      />
-      <Button
-        ref={workspaceButton}
-        type="text"
-        className={styles.headerTool}
-        aria-label={t("files.workspace", "文件工作区")}
-        icon={<FolderOpen size={16} aria-hidden="true" />}
-        title={t("files.workspace", "文件工作区")}
-        autoInsertSpace={false}
-        htmlType="button"
-        aria-expanded={Boolean(workspaceSource)}
-        onClick={() => {
-          if (workspaceSource) closeWorkspace();
-          else setWorkspaceSource(inlineTools ? "inline" : "menu");
-        }}
-      />
-    </>
+  const workspaceShortcut = (
+    <Button
+      ref={workspaceButton}
+      type="text"
+      className={styles.headerTool}
+      aria-label={t("files.workspace", "文件工作区")}
+      icon={<FolderOpen size={16} aria-hidden="true" />}
+      title={t("files.workspace", "文件工作区")}
+      autoInsertSpace={false}
+      htmlType="button"
+      aria-expanded={Boolean(workspaceSource)}
+      onClick={() => {
+        if (workspaceSource) closeWorkspace();
+        else setWorkspaceSource(inlineTools ? "inline" : "menu");
+      }}
+    />
   );
   const more = (
     <div className={styles.toolsRoot} ref={toolsRoot}>
@@ -927,7 +946,29 @@ export default function ActiveConversation({
         role="group"
         aria-label={t("chat.conversationTools")}
       >
-        {!inlineTools && shortcuts}
+        <Button
+          type="text"
+          className={styles.headerTool}
+          aria-label={t("terminal.title", "终端")}
+          icon={<SquareTerminal size={16} aria-hidden="true" />}
+          autoInsertSpace={false}
+          htmlType="button"
+          disabled={!terminal.enabled}
+          aria-expanded={terminal.enabled && terminalOpen}
+          title={
+            terminal.enabled
+              ? t("terminal.title", "终端")
+              : t(
+                  terminal.reason === "dependency_missing"
+                    ? "terminal.dependencyMissing"
+                    : terminal.reason
+                    ? "terminal.unavailable"
+                    : "terminal.authRequired",
+                )
+          }
+          onClick={() => setTerminalOpen(!terminalOpen)}
+        />
+        {!inlineTools && workspaceShortcut}
         {!inlineTools && (
           <div className={styles.taskSlot} ref={setDirectorySlot} />
         )}
@@ -943,9 +984,6 @@ export default function ActiveConversation({
             htmlType="button"
             onClick={() => void activation.refresh()}
           />
-        )}
-        {versionSlot && (
-          <div ref={bindVersionSlot} className={styles.versionSlot} />
         )}
       </div>
     </div>
@@ -993,7 +1031,11 @@ export default function ActiveConversation({
             return true;
           }}
         />
-        <div className={styles.page} data-wide={wideMode}>
+        <div
+          className={styles.page}
+          data-wide={width !== "standard"}
+          data-width={width}
+        >
           {preview && (
             <ConversationFileDrawer
               {...preview}
@@ -1003,6 +1045,7 @@ export default function ActiveConversation({
           <header ref={header}>
             <div className={styles.identity}>
               <ConversationPluginHeader
+                controls={titleControls}
                 title={title ?? t("chat.newChat", "新对话")}
               />
             </div>
@@ -1015,10 +1058,18 @@ export default function ActiveConversation({
                     owner={state.backgroundTasks}
                     menuSlot={taskSlot}
                     moreTrigger={toolsTrigger}
+                    onLocateTool={(instanceId) =>
+                      timeline.current?.locateTool(instanceId) ?? false
+                    }
                   />
                 </Suspense>
               )}
-            {inlineTools && <div className={styles.shortcuts}>{shortcuts}</div>}
+            {inlineTools && (
+              <div className={styles.shortcuts}>{workspaceShortcut}</div>
+            )}
+            {versionSlot && (
+              <div ref={versionMount} className={styles.versionSlot} />
+            )}
             {more}
           </header>
           {snapshot?.rateLimit &&
@@ -1237,6 +1288,7 @@ export default function ActiveConversation({
                 forkCapabilities={snapshot?.history.forkCapabilities}
                 timingByMessage={snapshot?.timingByMessage}
                 timingByTurn={snapshot?.timingByTurn}
+                statusByTurn={snapshot?.statusByTurn}
                 endedRecordKeys={snapshot?.endedRecordKeys}
                 completedAtByRecord={snapshot?.completedAtByRecord}
                 historyHasNewer={snapshot?.history.hasNewer}
@@ -1245,6 +1297,7 @@ export default function ActiveConversation({
                 onFork={onForked ? forkMessage : undefined}
                 records={snapshot?.records ?? []}
                 onOpenFile={openMessageFile}
+                onPreviewToolFile={previewToolFile}
               />
             </ToolCallControlContext.Provider>
             {snapshot?.history.newerNeedsRelocate && (
@@ -1347,6 +1400,7 @@ export default function ActiveConversation({
                   : undefined
               }
               stopping={run?.stopping}
+              allowBusySubmit={agent?.backend === "qwenpaw"}
               attachments={state.attachments}
               attachmentNotice={
                 attachmentsBlocked ||
@@ -1514,40 +1568,8 @@ export default function ActiveConversation({
               }
               onOpenReference={
                 onOpenReference ??
-                (async (reference, trigger, onReadResult, signal) => {
-                  referenceLookup.current?.abort();
-                  const controller = new AbortController();
-                  referenceLookup.current = controller;
-                  const cancel = () => controller.abort();
-                  signal?.addEventListener("abort", cancel, { once: true });
-                  try {
-                    const { resolveReferencePreview } = await import(
-                      "../../features/conversation/transport/workspaceMention"
-                    );
-                    const file = await resolveReferencePreview(
-                      reference.path,
-                      {
-                        agentId,
-                        chatId: state.session?.chatId,
-                        projectDirOverride: state.session
-                          ? undefined
-                          : getPendingProjectDirectory(
-                              agentId,
-                              state.settingsId,
-                            ) ?? undefined,
-                      },
-                      controller.signal,
-                    );
-                    if (!controller.signal.aborted && trigger.isConnected)
-                      setPreview({ file, trigger, onReadResult });
-                  } catch {
-                    if (!controller.signal.aborted) onReadResult?.("failed");
-                  } finally {
-                    signal?.removeEventListener("abort", cancel);
-                    if (referenceLookup.current === controller)
-                      referenceLookup.current = undefined;
-                  }
-                })
+                ((reference, trigger, onReadResult, signal) =>
+                  previewPath(reference.path, trigger, onReadResult, signal))
               }
               disabled={unresolved || state.creation?.outcome === "unknown"}
               onSubmit={async ({ text, attachmentIds }) => {

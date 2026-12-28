@@ -44,6 +44,34 @@ button.launcher {
     }
   }
 }
+.anchor {
+  display: inline-flex;
+  min-width: 0;
+  &:empty {
+    display: none;
+  }
+}
+.popover {
+  pointer-events: auto;
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: min(376px, calc(100vw - 48px));
+  min-height: 0;
+}
+.panelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-end: 8px;
+  color: var(--app-text);
+  font-weight: 600;
+  > button {
+    flex: none;
+  }
+}
 .title {
   display: flex;
   align-items: center;

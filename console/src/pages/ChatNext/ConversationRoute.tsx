@@ -17,6 +17,8 @@ import { Button, Space } from "antd";
 import { MessageSquareWarning } from "lucide-react";
 import styles from "./ConversationRoute.module.less";
 import { ApiError } from "../../api/request";
+import { SessionTitle } from "../Chat/components/ChatHeaderTitle/SessionTitle";
+import { chatApi } from "../../api/modules/chat";
 import type { ChatSpec } from "../../api/types/chat";
 import { useAgentStore } from "../../stores/agentStore";
 import {
@@ -168,13 +170,12 @@ export default function ConversationRoute({
     !localStorage.getItem(draftKey)
       ? text
       : undefined;
-  const listedTitle = useSessionListStore((state) =>
+  const sessions = useSessionListStore((state) => state.sessions);
+  const listedTitle =
     owner === selectedAgent && chatId
-      ? state.sessions.find(
-          (session) => (session.realId ?? session.id) === chatId,
-        )?.name
-      : undefined,
-  );
+      ? sessions.find((session) => (session.realId ?? session.id) === chatId)
+          ?.name
+      : undefined;
   const visit = useRef({ key: location.key, agentId: selectedAgent });
   useLayoutEffect(() => {
     visit.current = { key: location.key, agentId: selectedAgent };
@@ -413,6 +414,41 @@ export default function ConversationRoute({
                   approvalFocusKey={location.key}
                   target={target}
                   title={listedTitle ?? route.chat?.name}
+                  titleControls={
+                    <SessionTitle
+                      key={JSON.stringify([owner, chatId])}
+                      heading
+                      sessions={sessions}
+                      currentSessionId={chatId}
+                      backendId={chatId}
+                      fallback={route.chat?.name || t("chat.newChat")}
+                      onSelect={(session) => {
+                        const id = session.realId ?? session.id;
+                        if (id !== chatId && isCurrent())
+                          navigate(buildChatPath(encodeURIComponent(id)));
+                      }}
+                      onRename={async (id, name) => {
+                        if (id !== chatId || !isCurrent()) return;
+                        await chatApi.updateChat(id, { name });
+                        if (
+                          !isCurrent() ||
+                          useAgentStore.getState().selectedAgent !== owner
+                        )
+                          return;
+                        const list = useSessionListStore.getState();
+                        list.syncSessions(
+                          list.sessions.map((item) =>
+                            (item.realId ?? item.id) === id
+                              ? { ...item, name }
+                              : item,
+                          ),
+                        );
+                        window.dispatchEvent(
+                          new Event(SESSION_LIST_REFRESH_EVENT),
+                        );
+                      }}
+                    />
+                  }
                   onCreated={created}
                   onForked={forked}
                 />

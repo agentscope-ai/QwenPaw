@@ -36,8 +36,11 @@ import {
 } from "react";
 import {
   type TurnOutcome,
+  type ExecutionStatus,
   projectTurnOutcomes,
+  projectTurnStatuses,
   projectEndedRecordKeys,
+  normalizeTurnStatus,
 } from "../domain/turnOutcomes";
 import { useTranslation } from "react-i18next";
 import { watchPendingCopy } from "../../../utils/pendingCopy";
@@ -57,11 +60,13 @@ type CopyErrorKey =
 
 function MessageActions({
   row,
+  allowBuiltinActions,
   onFork,
   checkFork,
   loadCopyText,
   timestamp,
 }: {
+  allowBuiltinActions: boolean;
   timestamp?: string;
   row: ConversationRow;
   loadCopyText?: (row: ConversationRow, signal: AbortSignal) => Promise<string>;
@@ -284,100 +289,106 @@ function MessageActions({
     setConfirming(undefined);
     if (error?.source === "fork" && !error.uncertainFork) setError(undefined);
   };
+  const copyAction = allowBuiltinActions && (
+    <ConversationActionSlot row={row} target={{ builtin: "copy" }}>
+      {canCopyConversationRow(row) && (
+        <Button
+          key={row.turnId}
+          ref={bindCopyButton}
+          className={styles.messageAction}
+          type="text"
+          icon={
+            copied ? (
+              <Check className={styles.copied} size={15} aria-hidden="true" />
+            ) : (
+              <Copy size={15} aria-hidden="true" />
+            )
+          }
+          title={copied ? t("common.copied") : t("common.copy", "复制")}
+          aria-label={t("common.copy", "复制")}
+          autoInsertSpace={false}
+          size="small"
+          htmlType="button"
+          aria-disabled={pending || undefined}
+          onClick={() =>
+            void act("copy", async (signal) => {
+              let text: string;
+              if (row.partial) {
+                if (!loadCopyText) return "chat.copyIncomplete";
+                const release = watchPendingCopy(() => revokeRead("copy"));
+                signal.addEventListener("abort", release, { once: true });
+                try {
+                  text = await loadCopyText(row, signal);
+                } catch {
+                  if (signal.aborted) return;
+                  return "chat.copyHistoryFailed";
+                } finally {
+                  signal.removeEventListener("abort", release);
+                  release();
+                }
+              } else {
+                text = conversationCopyText(row);
+              }
+              if (!mounted.current || signal.aborted) return;
+              if (!text.trim()) return "chat.copyEmpty";
+              await copyText(text, {
+                signal,
+                onSuperseded: () => revokeRead("copy"),
+              });
+              if (!mounted.current || signal.aborted) return;
+              // For partial history the clipboard contains more than the visible row.
+              setSnapshot({
+                partial: row.partial,
+                text: row.partial ? conversationCopyText(row) : text,
+              });
+              copyTimer.current = setTimeout(
+                () => setSnapshot(undefined),
+                1800,
+              );
+            })
+          }
+        />
+      )}
+    </ConversationActionSlot>
+  );
   const buttons = (
     <>
-      <ConversationActionSlot row={row} target={{ builtin: "copy" }}>
-        {canCopyConversationRow(row) && (
-          <Button
-            key={row.turnId}
-            ref={bindCopyButton}
-            className={styles.messageAction}
-            type="text"
-            icon={
-              copied ? (
-                <Check className={styles.copied} size={15} aria-hidden="true" />
-              ) : (
-                <Copy size={15} aria-hidden="true" />
-              )
-            }
-            title={copied ? t("common.copied") : t("common.copy", "复制")}
-            aria-label={t("common.copy", "复制")}
-            autoInsertSpace={false}
-            size="small"
-            htmlType="button"
-            aria-disabled={pending || undefined}
-            onClick={() =>
-              void act("copy", async (signal) => {
-                let text: string;
-                if (row.partial) {
-                  if (!loadCopyText) return "chat.copyIncomplete";
-                  const release = watchPendingCopy(() => revokeRead("copy"));
-                  signal.addEventListener("abort", release, { once: true });
-                  try {
-                    text = await loadCopyText(row, signal);
-                  } catch {
-                    if (signal.aborted) return;
-                    return "chat.copyHistoryFailed";
-                  } finally {
-                    signal.removeEventListener("abort", release);
-                    release();
-                  }
-                } else {
-                  text = conversationCopyText(row);
-                }
-                if (!mounted.current || signal.aborted) return;
-                if (!text.trim()) return "chat.copyEmpty";
-                await copyText(text, {
-                  signal,
-                  onSuperseded: () => revokeRead("copy"),
-                });
-                if (!mounted.current || signal.aborted) return;
-                // For partial history the clipboard contains more than the visible row.
-                setSnapshot({
-                  partial: row.partial,
-                  text: row.partial ? conversationCopyText(row) : text,
-                });
-                copyTimer.current = setTimeout(
-                  () => setSnapshot(undefined),
-                  1800,
-                );
-              })
-            }
-          />
-        )}
-      </ConversationActionSlot>
+      {copyAction}
       <ConversationPluginActions row={row} />
-      {onFork && row.kind === "response" && row.turnId && (
-        // Paging can retain this row's anchor while changing its turn.
-        // Rebind only the fork trigger so its old preflight is revoked.
-        <ConversationActionSlot
-          key={row.turnId}
-          row={row}
-          target={{ builtin: "fork" }}
-        >
-          <Button
-            className={styles.messageAction}
-            type="text"
-            icon={<GitFork size={15} aria-hidden="true" />}
-            title={t("chat.fork", "分叉")}
-            aria-label={t("chat.fork", "分叉")}
-            ref={bindForkButton}
-            autoInsertSpace={false}
-            size="small"
-            htmlType="button"
-            aria-disabled={pending || undefined}
-            onClick={() =>
-              void act("checkFork", async (signal) => {
-                await checkFork?.(row, signal);
-                if (mounted.current && !signal.aborted) {
-                  setExpanded(false);
-                  setConfirming(row);
-                }
-              })
-            }
-          />
-        </ConversationActionSlot>
-      )}
+      {allowBuiltinActions &&
+        onFork &&
+        row.kind === "response" &&
+        row.turnId && (
+          // Paging can retain this row's anchor while changing its turn.
+          // Rebind only the fork trigger so its old preflight is revoked.
+          <ConversationActionSlot
+            key={row.turnId}
+            row={row}
+            target={{ builtin: "fork" }}
+          >
+            <Button
+              className={styles.messageAction}
+              type="text"
+              icon={<GitFork size={15} aria-hidden="true" />}
+              title={t("chat.fork", "分叉")}
+              aria-label={t("chat.fork", "分叉")}
+              ref={bindForkButton}
+              autoInsertSpace={false}
+              size="small"
+              htmlType="button"
+              aria-disabled={pending || undefined}
+              onClick={() =>
+                void act("checkFork", async (signal) => {
+                  await checkFork?.(row, signal);
+                  if (mounted.current && !signal.aborted) {
+                    setExpanded(false);
+                    setConfirming(row);
+                  }
+                })
+              }
+            />
+          </ConversationActionSlot>
+        )}
     </>
   );
   return (
@@ -518,6 +529,7 @@ function MessageActions({
 
 /** Interactive actions belong to main chat, outside the read-only viewer. */
 export function ConversationTimeline({
+  onPreviewToolFile,
   onOpenFile,
   records,
   onFork,
@@ -527,6 +539,7 @@ export function ConversationTimeline({
   loadCopyText,
   timingByMessage,
   timingByTurn,
+  statusByTurn,
   endedRecordKeys,
   historyHasNewer = false,
   completedAtByRecord,
@@ -536,11 +549,13 @@ export function ConversationTimeline({
   endedRecordKeys?: ReadonlySet<string>;
   timingByMessage?: ExecutionViewerProps["timingByMessage"];
   timingByTurn?: ExecutionViewerProps["timingByTurn"];
+  statusByTurn?: Readonly<Record<string, ExecutionStatus>>;
   records: readonly HistoryRecord[];
   forkCapabilities?: Readonly<Record<string, boolean>>;
   onSubmit?: WelcomeRenderProps["onSubmit"];
   loadCopyText?: (row: ConversationRow, signal: AbortSignal) => Promise<string>;
   onOpenFile?: ExecutionViewerProps["onOpenFile"];
+  onPreviewToolFile?: ExecutionViewerProps["onPreviewToolFile"];
   onFork?: (row: ConversationRow) => Promise<void>;
   checkFork?: (row: ConversationRow, signal: AbortSignal) => Promise<void>;
 }) {
@@ -550,38 +565,52 @@ export function ConversationTimeline({
     () => projectEndedRecordKeys(records),
     [records],
   );
+  const historicalStatuses = useMemo(
+    () => projectTurnStatuses(records),
+    [records],
+  );
   return (
     <div className={styles.timeline}>
-      {rows.map((row, index) => (
-        <TimelineRow
-          key={row.key}
-          row={row}
-          isLast={index === rows.length - 1}
-          timestamp={conversationMessageTime(row, completedAtByRecord)}
-          onSubmit={onSubmit}
-          onOpenFile={onOpenFile}
-          onFork={
-            row.turnId && forkCapabilities?.[row.turnId] === false
-              ? undefined
-              : onFork
-          }
-          checkFork={checkFork}
-          loadCopyText={loadCopyText}
-          historyHasNewer={historyHasNewer}
-          turnTiming={
-            row.turnId
-              ? timingByTurn?.[
-                  executionTurnTimingKey(row.records[0].scope, row.turnId)
-                ]
-              : undefined
-          }
-          steps={row.records.map(({ key }) => ({
-            ended: historicalEnded.has(key) || !!endedRecordKeys?.has(key),
-            outcome: turnOutcomes.get(key),
-            timing: timingByMessage?.[key],
-          }))}
-        />
-      ))}
+      {rows.map((row, index) => {
+        const turnKey =
+          row.turnId &&
+          executionTurnTimingKey(row.records[0].scope, row.turnId);
+        const historicalStatus = turnKey
+          ? historicalStatuses.get(turnKey)
+          : undefined;
+        const liveStatus =
+          turnKey && !historyHasNewer ? statusByTurn?.[turnKey] : undefined;
+        const turnStatus =
+          liveStatus === "unknown" && historicalStatus !== "running"
+            ? historicalStatus ?? liveStatus
+            : liveStatus ?? historicalStatus;
+        return (
+          <TimelineRow
+            key={row.key}
+            row={row}
+            isLast={index === rows.length - 1}
+            timestamp={conversationMessageTime(row, completedAtByRecord)}
+            onSubmit={onSubmit}
+            onPreviewToolFile={onPreviewToolFile}
+            onOpenFile={onOpenFile}
+            onFork={
+              row.turnId && forkCapabilities?.[row.turnId] === false
+                ? undefined
+                : onFork
+            }
+            checkFork={checkFork}
+            loadCopyText={loadCopyText}
+            historyHasNewer={historyHasNewer}
+            turnTiming={turnKey ? timingByTurn?.[turnKey] : undefined}
+            turnStatus={turnStatus}
+            steps={row.records.map(({ key }) => ({
+              ended: historicalEnded.has(key) || !!endedRecordKeys?.has(key),
+              outcome: turnOutcomes.get(key),
+              timing: timingByMessage?.[key],
+            }))}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -594,11 +623,13 @@ type RowProps = Omit<
   | "endedRecordKeys"
   | "timingByMessage"
   | "timingByTurn"
+  | "statusByTurn"
 > & {
   row: ConversationRow;
   isLast: boolean;
   timestamp?: string;
   turnTiming?: ExecutionTiming;
+  turnStatus?: ExecutionStatus;
   steps: readonly {
     ended: boolean;
     outcome?: TurnOutcome;
@@ -615,6 +646,7 @@ function sameRow(a: RowProps, b: RowProps) {
     a.historyHasNewer !== b.historyHasNewer ||
     a.onSubmit !== b.onSubmit ||
     a.onOpenFile !== b.onOpenFile ||
+    a.onPreviewToolFile !== b.onPreviewToolFile ||
     a.onFork !== b.onFork ||
     a.checkFork !== b.checkFork ||
     a.loadCopyText !== b.loadCopyText ||
@@ -623,6 +655,7 @@ function sameRow(a: RowProps, b: RowProps) {
     a.row.partial !== b.row.partial ||
     a.row.turnId !== b.row.turnId ||
     a.turnTiming !== b.turnTiming ||
+    a.turnStatus !== b.turnStatus ||
     a.row.records.length !== b.row.records.length
   )
     return false;
@@ -657,16 +690,26 @@ const TimelineRow = memo(function TimelineRow({
   isLast,
   timestamp,
   onSubmit,
+  onPreviewToolFile,
   onOpenFile,
   onFork,
   checkFork,
   loadCopyText,
   historyHasNewer,
   steps,
+  turnStatus,
   turnTiming = historicalTiming(row),
 }: RowProps) {
   const toolBackground = useContext(ToolCallControlContext)?.background;
   const record = row.records[0];
+  const replyPending =
+    turnStatus === undefined
+      ? row.records.some(
+          ({ message }, index) =>
+            !steps[index].ended &&
+            normalizeTurnStatus(message.status) === "running",
+        )
+      : turnStatus === "running" || turnStatus === "unknown";
   const timingByTurn =
     row.turnId && turnTiming
       ? { [executionTurnTimingKey(record.scope, row.turnId)]: turnTiming }
@@ -698,6 +741,7 @@ const TimelineRow = memo(function TimelineRow({
         actions={
           <MessageActions
             row={row}
+            allowBuiltinActions={row.kind === "request" || !replyPending}
             timestamp={timestamp}
             loadCopyText={loadCopyText}
             onFork={onFork}
@@ -706,7 +750,13 @@ const TimelineRow = memo(function TimelineRow({
         }
       >
         <ExecutionViewer
+          onPreviewToolFile={onPreviewToolFile}
           records={row.records}
+          mainChatTurn={
+            row.kind === "response"
+              ? { id: row.turnId, status: turnStatus }
+              : undefined
+          }
           toolBackground={toolBackground}
           renderContent={
             row.kind === "request"
@@ -720,10 +770,11 @@ const TimelineRow = memo(function TimelineRow({
                 )
               : undefined
           }
-          renderToolControls={(entry, showTitle) => (
+          renderToolControls={(entry, showTitle, processOpen) => (
             <ConversationToolControls
               entry={entry}
               showTitle={showTitle}
+              processOpen={processOpen}
               turnEnded={entry.records.some((record) => ended.has(record.key))}
             />
           )}

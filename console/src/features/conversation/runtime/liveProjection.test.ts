@@ -577,7 +577,11 @@ describe("tool observation timing", () => {
       expect(current.timingByMessage).toEqual({
         [key]:
           status === "completed"
-            ? { durationMs: 500, source: "local-observation" }
+            ? {
+                durationMs: 500,
+                observedFromMs: 100,
+                source: "local-observation",
+              }
             : {
                 durationMs: 0,
                 observingSinceMs: 100,
@@ -660,6 +664,7 @@ describe("tool observation timing", () => {
       .records.find((record) => record.message.id === "result")!;
     expect(projection.getSnapshot().timingByMessage[record.key]).toEqual({
       durationMs: 1550,
+      observedFromMs: 100,
       source: "local-observation",
     });
     time = 8000;
@@ -763,6 +768,9 @@ it.each(["completed", "failed", "canceled", "cancelled"])(
       },
     });
     const key = JSON.stringify([scope.agentId, scope.chatId, "turn"]);
+    expect(projection.getSnapshot()).toMatchObject({
+      statusByTurn: { [key]: "running" },
+    });
     expect(projection.getSnapshot().timingByTurn[key]).toEqual({
       durationMs: 0,
       observingSinceMs: 100,
@@ -802,6 +810,9 @@ it.each(["completed", "failed", "canceled", "cancelled"])(
     });
     connection.finish();
     expect(projection.getSnapshot().timingByTurn[key].durationMs).toBe(5000);
+    expect(projection.getSnapshot()).toMatchObject({
+      statusByTurn: { [key]: status === "canceled" ? "cancelled" : status },
+    });
   },
 );
 it.each([
@@ -873,6 +884,9 @@ it("drops interrupted turn observations and does not restart their clocks during
   expect(Object.keys(projection.getSnapshot().timingByTurn)).toHaveLength(1);
   connection.finish();
   expect(projection.getSnapshot().timingByTurn).toEqual({});
+  expect(Object.values(projection.getSnapshot().statusByTurn)).toEqual([
+    "unknown",
+  ]);
   const replay = projection.begin(true);
   replay.accept(header);
   replay.accept(output);

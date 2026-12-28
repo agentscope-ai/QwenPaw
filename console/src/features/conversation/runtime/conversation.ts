@@ -245,6 +245,7 @@ export function createConversationRuntime(
       completedAtByRecord: live.getSnapshot().completedAtByRecord,
       timingByMessage: live.getSnapshot().timingByMessage,
       timingByTurn: live.getSnapshot().timingByTurn,
+      statusByTurn: live.getSnapshot().statusByTurn,
     };
   };
   let snapshot = derive();

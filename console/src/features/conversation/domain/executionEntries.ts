@@ -166,6 +166,83 @@ export function toolOffloadInstance(result?: ExecutionRecord): string | undefine
   return typeof instance === "string" && instance ? instance : undefined;
 }
 
+/** Decode the native tool's serialized text blocks without stringifying objects. */
+export function resultText(output: unknown): string {
+  let value = output;
+  if (typeof output === "string" && output.trimStart().startsWith("[")) {
+    try {
+      value = JSON.parse(output);
+    } catch {
+      return output;
+    }
+  }
+  if (Array.isArray(value))
+    return value
+      .filter(
+        (block) => block?.type === "text" && typeof block.text === "string",
+      )
+      .map((block) => block.text)
+      .join("\n");
+  return typeof value === "string" ? value : "";
+}
+
+function isShellTool(name: unknown) {
+  return (
+    typeof name === "string" &&
+    [
+      "execute_shell_command",
+      "run_shell_command",
+      "shell",
+      "bash",
+      "terminal",
+      "run_command",
+    ].includes(name)
+  );
+}
+
+/** Native history may retain the default "running" state on delivered results. */
+function nativeOutcome(data: Record<string, unknown>, name: unknown) {
+  if (isShellTool(name)) {
+    if (data.state === "success" || data.is_error === false) return "completed";
+    const text = resultText(data.output);
+    if (
+      /^Command failed with exit code -?[1-9]\d*\.(?:\r?\n\[(?:stdout|stderr)\]|$)/.test(
+        text,
+      )
+    )
+      return "failed";
+    return;
+  }
+  if (data.state !== "running") return;
+  switch (name) {
+    case "run_tool_batch":
+    case "browser_use": {
+      const { ok } = toolParameters(resultText(data.output));
+      if (typeof ok === "boolean") return ok ? "completed" : "failed";
+      return;
+    }
+    case "write_file":
+    case "append_file":
+      if (/^(?:Wrote|Appended) \d+ bytes to /.test(resultText(data.output)))
+        return "completed";
+      return;
+    case "get_current_time":
+      if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/.test(resultText(data.output)))
+        return "completed";
+      return;
+    case "read_file": {
+      const text = resultText(data.output);
+      if (
+        /^Error: The (?:file|path) .+ (?:does not exist|is not a file)\.$/.test(
+          text,
+        )
+      )
+        return "failed";
+      if (text && !text.startsWith("Error:")) return "completed";
+    }
+  }
+}
+
 export function toolExecutionStatus(
   tool: NonNullable<ExecutionEntry["tool"]>,
 ): "running" | "completed" | "failed" | "interrupted" | "unknown" {
@@ -174,8 +251,7 @@ export function toolExecutionStatus(
     return "interrupted";
   if (state === "error" || state === "denied" || state === "failed")
     return "failed";
-  // Harness streams complete the envelope even for a failed tool. Only
-  // inspect protocol fields, never the tool's arbitrary output payload.
+  // Harness streams complete the envelope even for a failed tool.
   const data = tool.resultData;
   if (data?.is_error === true) return "failed";
   if (typeof data?.provider_type === "string") {
@@ -195,14 +271,34 @@ export function toolExecutionStatus(
   if (status === "cancelled" || status === "canceled") return "interrupted";
   // Delivering arguments or a partial result does not prove success.
   if (!tool.result) return "unknown";
+  const metadata = tool.result.message.metadata as
+    | { metadata?: { third_party_backend?: unknown } }
+    | undefined;
+  const thirdParty =
+    typeof metadata?.metadata?.third_party_backend === "string";
+  if (
+    status === "completed" &&
+    data &&
+    !("runId" in tool.result.scope) &&
+    !toolOffloadInstance(tool.result)
+  ) {
+    const name = data.name ?? tool.callData?.name;
+    const code = data.exit_code ?? data.exitCode;
+    if (
+      Number.isSafeInteger(code) &&
+      (data.provider_type === "commandExecution" || isShellTool(name))
+    )
+      return code === 0 ? "completed" : "failed";
+    if (!thirdParty && !data.provider_type) {
+      const outcome = nativeOutcome(data, name);
+      if (outcome) return outcome;
+    }
+  }
   if (status === "completed" && state !== "running") {
     // Third-party history keeps the delivery status but can discard the
     // provider outcome on both session append and history hydration.
-    const metadata = tool.result.message.metadata as
-      | { metadata?: { third_party_backend?: unknown } }
-      | undefined;
     if (
-      typeof metadata?.metadata?.third_party_backend === "string" &&
+      thirdParty &&
       state !== "success" &&
       data?.is_error !== false &&
       data?.status !== "completed"

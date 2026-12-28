@@ -1,4 +1,4 @@
-import { useContext, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Clock3,
@@ -33,8 +33,10 @@ export default function ConversationToolRowControls({
   running,
   task,
   showTitle,
+  processOpen,
 }: {
   id: string;
+  processOpen?: boolean;
   name: string;
   running: boolean;
   task?: BackgroundTaskState;
@@ -56,6 +58,9 @@ export default function ConversationToolRowControls({
   const submitted = useRef(false);
   const [pending, setPending] = useState<Action | null>(null);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (processOpen === false) setOpen(false);
+  }, [processOpen]);
   const [kept, setKept] = useState(false);
   const [offloadError, setOffloadError] = useState<string>();
   if (
@@ -120,7 +125,7 @@ export default function ConversationToolRowControls({
   };
   const more = t("common.more", "More");
   const title = t("tool.control.row.title");
-  const panelOpen = open && !terminating && !task;
+  const panelOpen = open && processOpen !== false && !terminating && !task;
   const locating = task?.available === true;
   const offloading = pending === "offload" && !task;
   const disabled = task ? !locating : locked;
@@ -160,7 +165,7 @@ export default function ConversationToolRowControls({
             }
             aria-live="polite"
           >
-            {quickLabel}
+            {(processOpen === undefined || !task) && quickLabel}
             {taskTitle && showTitle && ` · ${taskTitle}`}
           </span>
           {locating && <ArrowUpRight size={13} aria-hidden="true" />}

@@ -63,6 +63,34 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+it("uses one action slot for stopping or sending a submittable busy draft", () => {
+  const props = {
+    onSubmit: vi.fn(),
+    onStop: vi.fn(),
+    onOpenReference: vi.fn(),
+  };
+  const view = render(<ConversationComposer {...props} />);
+  const stop = () =>
+    screen.queryByRole("button", { name: i18n.t("chat.stop") });
+  const send = () =>
+    screen.queryByRole("button", { name: i18n.t("chat.send") });
+  expect(stop()).toBeEnabled();
+  expect(send()).toBeNull();
+  const input = view.container.querySelector("textarea")!;
+  fireEvent.change(input, { target: { value: "follow up" } });
+  expect(stop()).toBeEnabled();
+  expect(send()).toBeNull();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(props.onSubmit).not.toHaveBeenCalled();
+  view.rerender(<ConversationComposer {...props} allowBusySubmit />);
+  expect(stop()).toBeNull();
+  expect(send()).toBeEnabled();
+  view.rerender(<ConversationComposer {...props} allowBusySubmit stopping />);
+  expect(stop()).toBeDisabled();
+  expect(send()).toBeNull();
+  expect(input).toHaveValue("follow up");
+});
+
 it("releases editor focus only on history navigation to another path", () => {
   const props = {
     onSubmit: vi.fn(),
@@ -125,6 +153,41 @@ it("reveals only a focused caret on resize without scrolling the page or changin
   expect(box.scrollTop).toBe(22);
   view.unmount();
 });
+
+it.each([
+  ["default", "builtin", "circle-dot"],
+  ["mission", "builtin", "rocket"],
+  ["goal", "builtin", "target"],
+  ["advisor", "plugin", "bot"],
+  ["custom-mode", "custom", "sparkles"],
+  ["plugin-mode", "plugin", "boxes"],
+  ["missing", null, "circle-dot"],
+] as const)(
+  "shows the %s mode icon on the Loop trigger",
+  (id, source, icon) => {
+    render(
+      <ConversationLoop
+        disabled={false}
+        snapshot={{
+          selectedId: id,
+          state: "idle",
+          modes: source
+            ? [{ id, name: id, source, description: "", slash_command: id }]
+            : [],
+          loading: false,
+          switching: false,
+        }}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onExitAdvisor={vi.fn()}
+      />,
+    );
+    const trigger = screen.getByRole("button", {
+      name: i18n.t("loop.selectorAria"),
+    });
+    expect(trigger.querySelector(`svg.lucide-${icon}`)).toBeInTheDocument();
+  },
+);
 
 it("routes a menu choice out of a waiting Advisor without selecting twice", async () => {
   const exit = vi.fn();

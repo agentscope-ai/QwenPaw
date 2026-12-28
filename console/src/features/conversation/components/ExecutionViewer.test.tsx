@@ -51,6 +51,14 @@ const copyOwner = expect.objectContaining({
 });
 const scope = { agentId: "agent", chatId: "chat" };
 
+function openDisclosure(details: HTMLDetailsElement) {
+  if (!details.open) {
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+  }
+  return details;
+}
+
 it.each(["main", "readonly"])(
   "keeps interleaved prose outside independent reasoning disclosures in %s",
   async (surface) => {
@@ -87,6 +95,20 @@ it.each(["main", "readonly"])(
         <ExecutionViewer records={records} />
       ),
     );
+    if (surface === "main") {
+      const process = openDisclosure(view.container.querySelector("details")!);
+      expect(
+        view.container.querySelectorAll("details:not(details details)"),
+      ).toHaveLength(1);
+      expect(process).toContainElement(
+        await screen.findByText("Intermediate reply"),
+      );
+      const [first, second] = process.querySelectorAll("details");
+      expect(first.open).toBe(false);
+      expect(second.open).toBe(false);
+      expect(screen.getByText("Final reply").closest("details")).toBeNull();
+      return;
+    }
     const [first, second] = view.container.querySelectorAll("details");
     const prose = screen.getByText("Intermediate reply");
     expect(prose).toBeVisible();
@@ -1040,9 +1062,17 @@ describe("read-only execution viewer", () => {
         ),
       );
       expect(screen.getByText("Done")).toBeVisible();
-      expect(screen.getByText("Progress")).toBeVisible();
-      expect(screen.getByRole("link", { name: "summary.pdf" })).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "summary.pdf" }).closest("details"),
+      ).toBeNull();
       expect(screen.getByText("Report")).toBeVisible();
+      if (surface === "main") {
+        expect(screen.queryByText("Progress")).toBeNull();
+        const process = openDisclosure(
+          view.container.querySelector("details")!,
+        );
+        expect(process).toContainElement(await screen.findByText("Progress"));
+      } else expect(screen.getByText("Progress")).toBeVisible();
       view.unmount();
     },
   );
@@ -1570,6 +1600,105 @@ describe("read-only execution viewer", () => {
   });
 });
 
+it.each([
+  ["Command failed with exit code 2.\n[stderr]\nusage", {}, "failed"],
+  ["example: Command failed with exit code 2.", {}, "unknown"],
+  ["Command failed with exit code 2.", { exit_code: 0 }, "completed"],
+  ["ok", { exit_code: 7 }, "failed"],
+  ["ok", { state: "cancelled" }, "interrupted"],
+  ["ok", {}, "unknown"],
+] as const)("reads legacy command evidence %s %j", (text, fields, expected) => {
+  const result = toolRecord("r", "plugin_call_output", "cmd");
+  Object.assign(result.content[0].data, {
+    name: "execute_shell_command",
+    state: "running",
+    output: JSON.stringify([{ type: "text", text }]),
+    ...fields,
+  });
+  const records = readHistoryRecords(scope, [result], "page");
+  expect(toolExecutionStatus(projectExecutionEntries(records)[0].tool!)).toBe(
+    expected,
+  );
+});
+
+it("keeps paired tool evidence across out-of-order delivery and history reload", () => {
+  const call = toolRecord("a", "plugin_call", "cmd");
+  const result = toolRecord("b", "plugin_call_output", "cmd");
+  Object.assign(call.content[0].data, { name: "execute_shell_command" });
+  Object.assign(result.content[0].data, {
+    name: "execute_shell_command",
+    state: "running",
+    output: [{ type: "text", text: "Command failed with exit code 2." }],
+  });
+  for (const source of ["live", "page"] as const) {
+    const records = readHistoryRecords(
+      scope,
+      source === "live" ? [result, call] : [call, result],
+      source,
+    );
+    const entries = projectExecutionEntries(records);
+    expect(entries).toHaveLength(1);
+    expect(toolExecutionStatus(entries[0].tool!)).toBe("failed");
+  }
+  const partial = readHistoryRecords(
+    scope,
+    [{ ...result, status: "in_progress" }],
+    "live",
+  );
+  expect(toolExecutionStatus(projectExecutionEntries(partial)[0].tool!)).toBe(
+    "running",
+  );
+});
+
+it("shows distinct safe tool summaries inside the interactive turn", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
+  const inputs = [
+    ["execute_shell_command", { command: "uname -a" }],
+    ["execute_shell_command", { command: "curl --token topsecret" }],
+    ["grep_search", { pattern: "needle" }],
+    ["write_file", { file_path: "demo.txt", content: "one\ntwo" }],
+  ] as const;
+  const records = readHistoryRecords(
+    scope,
+    inputs.flatMap(([name, args], i) =>
+      ["plugin_call", "plugin_call_output"].map((type, j) => ({
+        ...toolRecord(String(i) + j, type, String(i)),
+        content: [
+          {
+            type: "data",
+            data: {
+              name,
+              call_id: String(i),
+              ...(j ? { output: "ok" } : { arguments: JSON.stringify(args) }),
+            },
+          },
+        ],
+        metadata: {
+          qwenpaw_transcript_position: { turn_id: "t", ordinal: i * 2 + j },
+        },
+      })),
+    ),
+    "page",
+  );
+  const preview = vi.fn();
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <ConversationTimeline records={records} onPreviewToolFile={preview} />
+    </I18nextProvider>,
+  );
+  const outer = view.container.querySelector("details")!;
+  openDisclosure(outer);
+  expect(await screen.findByText(/uname -a/)).toBeVisible();
+  expect(outer).not.toHaveTextContent("topsecret");
+  expect(outer).toHaveTextContent("needle");
+  expect(outer).toHaveTextContent("2行");
+  fireEvent.click(screen.getByRole("button", { name: /demo.txt.*预览/ }));
+  expect(preview).toHaveBeenCalledWith("demo.txt", expect.any(HTMLElement));
+  expect(outer.open).toBe(true);
+  expect(outer.querySelector("details[open]")).toBeNull();
+});
+
 function toolRecord(
   id: string,
   type: string,
@@ -1665,6 +1794,26 @@ it.each(["main", "readonly"])(
     const prose = screen.getByText("Progress is readable");
     expect(prose).toBeVisible();
     expect(prose.closest("details")).toBeNull();
+    if (surface === "main") {
+      const process = view.container.querySelector("details")!;
+      expect(
+        view.container.querySelectorAll("details:not(details details)"),
+      ).toHaveLength(1);
+      expect(process.querySelector("summary")).not.toHaveTextContent("4.2 s");
+      openDisclosure(process);
+      expect(
+        [...process.querySelectorAll(":scope details > summary")].map(
+          (step) => step.textContent,
+        ),
+      ).toEqual(steps);
+      expect(
+        within(process).getByText("running").closest("summary"),
+      ).toHaveAttribute("data-status", "running");
+      expect(
+        within(process).getByText("failed").closest("summary"),
+      ).toHaveAttribute("data-status", "failed");
+      return;
+    }
     for (const state of ["running", "failed"]) {
       const summary = screen.getByText(state).closest("summary");
       expect(summary).toHaveAttribute("data-status", state);
@@ -2878,9 +3027,8 @@ it.each(["main", "readonly"])(
     const view = render(
       <Viewer records={records.slice(1)} timingByMessage={timing} />,
     );
-    const group = view.container.querySelector("details")!;
-    group.open = true;
-    fireEvent(group, new Event("toggle"));
+    const group = openDisclosure(view.container.querySelector("details")!);
+    if (surface === "main") openDisclosure(group.querySelector("details")!);
     await screen.findByText("result");
     const tool = group.querySelector("details")!;
     const summary = tool.querySelector("summary")!;
@@ -2893,10 +3041,12 @@ it.each(["main", "readonly"])(
     expect(view.container.querySelector("details")).toBe(group);
     expect(group.querySelector("details")).toBe(tool);
     expect(summary).toHaveFocus();
-    expect(summary).toHaveTextContent("2.1 s");
+    if (surface === "readonly") expect(summary).toHaveTextContent("2.1 s");
+    else expect(summary).not.toHaveTextContent("2.1 s");
     expect(tool.open).toBe(false);
-    tool.open = true;
-    fireEvent(tool, new Event("toggle"));
+    openDisclosure(tool);
+    if (surface === "main")
+      expect(within(tool).getByText("2.1 s")).toBeVisible();
     await screen.findByText("query");
     expect(screen.getByText("result")).toBeVisible();
   },
@@ -2930,9 +3080,8 @@ it.each(["main", "readonly"])(
     );
     const Viewer = surface === "main" ? ConversationTimeline : ExecutionViewer;
     const view = render(<Viewer records={records} />);
-    const group = view.container.querySelector("details")!;
-    group.open = true;
-    fireEvent(group, new Event("toggle"));
+    const group = openDisclosure(view.container.querySelector("details")!);
+    if (surface === "main") openDisclosure(group.querySelector("details")!);
     await screen.findByText("query");
     const enriched = records.map((record, index) =>
       index
@@ -2954,8 +3103,10 @@ it.each(["main", "readonly"])(
     view.rerender(<Viewer records={enriched} />);
     expect(view.container.querySelector("details")).toBe(group);
     expect(group.open).toBe(true);
-    expect(group).not.toContainElement(screen.getByText("Earlier update"));
-    expect(screen.getByText("Earlier update")).toBeVisible();
+    const progress = screen.getByText("Earlier update");
+    if (surface === "main") expect(group).toContainElement(progress);
+    else expect(group).not.toContainElement(progress);
+    expect(progress).toBeVisible();
     expect(group).not.toContainElement(screen.getByText("Final answer"));
     expect(screen.getByText("query")).toBeVisible();
   },
@@ -3373,12 +3524,20 @@ it.each(["main", "readonly"])(
         <Viewer records={records} />
       </I18nextProvider>,
     );
-    const [reasoning, outer] = view.container.querySelectorAll("details");
-    expect(reasoning.querySelector("summary")).toHaveTextContent(
-      /^执行完成$/,
-    );
+    const [reasoning, outer] =
+      view.container.querySelectorAll<HTMLDetailsElement>(
+        "details:not(details details)",
+      );
+    if (surface === "readonly") {
+      expect(reasoning.querySelector("summary")).toHaveTextContent(
+        /^执行完成$/,
+      );
+      expect(outer.querySelector("summary")).toHaveTextContent("执行 检查目录");
+    } else {
+      expect(reasoning.querySelector("details > summary")).toBeDefined();
+      expect(outer.querySelector("summary")).not.toHaveTextContent("检查目录");
+    }
     expect(outer.open).toBe(false);
-    expect(outer.querySelector("summary")).toHaveTextContent("执行 检查目录");
     outer.open = true;
     fireEvent(outer, new Event("toggle"));
     await waitFor(() => expect(outer.querySelector("details")).not.toBeNull());
@@ -3387,7 +3546,13 @@ it.each(["main", "readonly"])(
     fireEvent(step, new Event("toggle"));
     expect(step.parentElement?.closest("details")).toBe(outer);
     expect(step.querySelector("details")).toBeNull();
-    expect(step.querySelector("summary")).toHaveTextContent("执行结果待确认");
+    if (surface === "main")
+      expect(step.querySelector("summary")).toHaveAttribute(
+        "data-status",
+        "unknown",
+      );
+    else
+      expect(step.querySelector("summary")).toHaveTextContent("执行结果待确认");
     const running = readHistoryRecords(
       scope,
       [
@@ -3415,7 +3580,12 @@ it.each(["main", "readonly"])(
     );
     expect(outer.open).toBe(true);
     expect(outer).toContainElement(step);
-    expect(step.querySelector("summary")).toHaveTextContent("执行中");
+    if (surface === "main")
+      expect(step.querySelector("summary")).toHaveAttribute(
+        "data-status",
+        "running",
+      );
+    else expect(step.querySelector("summary")).toHaveTextContent("执行中");
     expect(outer).not.toHaveTextContent("private argument");
     expect(outer.querySelector("svg.lucide-check")).toBeNull();
   },
@@ -3477,10 +3647,11 @@ it.each(["main", "readonly"])(
       </I18nextProvider>,
     );
     const process = view.container.querySelector("details")!;
-    expect(process.querySelector("summary")).toHaveTextContent(/^执行完成$/);
+    expect(process.querySelector("summary")).toHaveTextContent(
+      surface === "main" ? /^状态未知$/ : /^执行完成$/,
+    );
     expect(process).not.toHaveTextContent("用时");
-    process.open = true;
-    fireEvent(process, new Event("toggle"));
+    openDisclosure(process);
     const fileLabel = await screen.findByText("阅读 notes.md");
     expect(fileLabel).toBeVisible();
     expect(fileLabel).toHaveAttribute("title", "阅读 notes.md (read_file)");
@@ -3492,10 +3663,16 @@ it.each(["main", "readonly"])(
     expect(screen.getByText("已执行命令")).toBeVisible();
     expect(screen.getByText("阅读 文件")).toBeVisible();
     expect(screen.getByText("custom_tool")).toBeVisible();
-    expect(screen.getByText("2.5 s").closest("summary")).toHaveTextContent(
-      "阅读 notes.md",
-    );
     expect(process).not.toHaveTextContent(/private|hidden argument/);
+    if (surface === "main") {
+      const tool = fileLabel.closest("details")!;
+      expect(tool.querySelector("summary")).not.toHaveTextContent("2.5 s");
+      openDisclosure(tool);
+      expect(within(tool).getByText("2.5 s")).toBeVisible();
+    } else
+      expect(screen.getByText("2.5 s").closest("summary")).toHaveTextContent(
+        "阅读 notes.md",
+      );
     view.unmount();
   },
 );
@@ -3542,7 +3719,13 @@ it.each([
         </I18nextProvider>,
       );
       expect(view.container.querySelector("summary")?.textContent).toMatch(
-        new RegExp(`^${lng === "zh" ? "执行完成" : "Completed"}${prefix === observing ? "$" : ` · ${prefix === elapsed ? "" : prefix + " "}[0-9]`}`),
+        new RegExp(
+          `^${lng === "zh" ? "执行完成" : "Completed"}${
+            prefix === observing
+              ? "$"
+              : ` · ${prefix === elapsed ? "" : prefix + " "}[0-9]`
+          }`,
+        ),
       );
       view.unmount();
     }
@@ -3554,6 +3737,7 @@ it.each(["main", "readonly"])(
   (surface) => {
     const position = (ordinal: number) => ({
       qwenpaw_transcript_position: { turn_id: "one", turn_seq: 1, ordinal },
+      qwenpaw_turn_state: { status: "completed" },
     });
     const records = readHistoryRecords(
       scope,
@@ -3593,11 +3777,27 @@ it.each(["main", "readonly"])(
         }}
       />,
     );
-    const summaries = view.container.querySelectorAll("details > summary");
-    expect(summaries).toHaveLength(2);
+    const summaries = view.container.querySelectorAll(
+      "details:not(details details) > summary",
+    );
+    expect(summaries).toHaveLength(surface === "main" ? 1 : 2);
     expect(summaries[0]).toHaveTextContent("5.2 s");
-    expect(summaries[1]).not.toHaveTextContent("5.2 s");
-    expect(summaries[1]).toHaveTextContent(/^执行完成$/);
+    if (surface === "readonly") {
+      expect(summaries[1]).not.toHaveTextContent("5.2 s");
+      expect(summaries[1]).toHaveTextContent(/^执行完成$/);
+      expect(
+        summaries[1].querySelector("svg.lucide-circle-check"),
+      ).toBeInTheDocument();
+    } else {
+      const summary = summaries[0];
+      expect(summary).toHaveTextContent("执行完成 · 5.2 s");
+      expect(summary.querySelectorAll("svg")).toHaveLength(1);
+      expect(summary.querySelector("svg.lucide-chevron-right")).toBeVisible();
+      const process = summary.closest("details")!;
+      openDisclosure(process);
+      expect(summary.querySelectorAll("svg")).toHaveLength(1);
+      expect(process.querySelector("details summary svg")).toBeVisible();
+    }
     expect(view.container.querySelector("img")).toBeVisible();
     expect(screen.getByText("Final answer")).toBeVisible();
   },
@@ -3822,20 +4022,21 @@ it.each([
       </I18nextProvider>,
     );
     try {
-      expect(screen.getAllByText("本轮已取消")).toHaveLength(2);
+      const main = View === ConversationTimeline;
+      expect(screen.getAllByText("本轮已取消")).toHaveLength(main ? 1 : 2);
       expect(screen.getAllByText("本轮执行失败")).toHaveLength(1);
       const process = view.container.querySelector("details")!;
       expect(process.querySelector("summary")).not.toHaveTextContent(
         "执行失败",
       );
-      process.open = true;
-      fireEvent(process, new Event("toggle"));
-      await waitFor(() =>
-        expect(within(process).getByText("已完成")).toBeVisible(),
-      );
-      const completedStep = within(process)
-        .getByText("已完成")
-        .closest("summary")!;
+      if (main)
+        expect(process.querySelector("summary")).toHaveTextContent("已取消");
+      openDisclosure(process);
+      const marker = main
+        ? await within(process).findByRole("img", { name: "已完成" })
+        : await within(process).findByText("已完成");
+      expect(marker).toBeVisible();
+      const completedStep = marker.closest("summary")!;
       expect(completedStep).toHaveAccessibleName(/已完成/);
       expect(completedStep.querySelector("svg.lucide-check")).toBeNull();
       expect(screen.getByText("Partial answer")).toBeVisible();
@@ -4297,16 +4498,28 @@ it.each([ConversationTimeline, ExecutionViewer])(
       </I18nextProvider>
     );
     const view = render(page("in_progress"));
-    const [failure, retry, reasoning] =
-      view.container.querySelectorAll("details");
+    const main = View === ConversationTimeline;
+    const container = main
+      ? openDisclosure(view.container.querySelector("details")!)
+      : view.container;
+    const [failure, retry, reasoning] = container.querySelectorAll("details");
     const summary = retry.querySelector("summary")!;
-    expect(failure.querySelector("summary")).toHaveTextContent(
-      zh.chat.toolStatus.failed,
-    );
-    expect(summary).toHaveTextContent(zh.chat.toolStatus.running);
-    expect(reasoning.querySelector("summary")).toHaveTextContent(
-      zh.chat.toolStatus.running,
-    );
+    const expectMarker = (
+      trace: HTMLDetailsElement,
+      state: string,
+      label: string,
+    ) => {
+      const step = trace.querySelector("summary")!;
+      if (main)
+        expect(within(step).getByRole("img", { name: label })).toHaveAttribute(
+          "data-state",
+          state,
+        );
+      else expect(step).toHaveTextContent(label);
+    };
+    expectMarker(failure, "failed", zh.chat.toolStatus.failed);
+    expectMarker(retry, "running", zh.chat.toolStatus.running);
+    expectMarker(reasoning, "running", zh.chat.toolStatus.running);
     expect(screen.getByRole("alert")).toHaveTextContent("First attempt failed");
     expect(screen.getByText("Intermediate text")).toBeVisible();
     expect(screen.getByText("Final answer")).toBeVisible();
@@ -4318,17 +4531,18 @@ it.each([ConversationTimeline, ExecutionViewer])(
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     summary.focus();
     view.rerender(page("unknown"));
-    expect(failure.querySelector("summary")).toHaveTextContent(
-      zh.chat.toolStatus.failed,
+    expectMarker(failure, "failed", zh.chat.toolStatus.failed);
+    expectMarker(
+      retry,
+      "unknown",
+      main ? zh.chat.toolStatus.unknown : zh.chat.executionSummary.unknown,
     );
-    expect(summary).toHaveTextContent(zh.chat.executionSummary.unknown);
     view.rerender(page("completed"));
     expect(retry.open).toBe(true);
     expect(summary).toHaveFocus();
-    expect(summary).not.toHaveTextContent(zh.chat.toolStatus.running);
-    expect(failure.querySelector("summary")).toHaveTextContent(
-      zh.chat.toolStatus.failed,
-    );
+    if (main) expectMarker(retry, "completed", zh.chat.toolStatus.completed);
+    else expect(summary).not.toHaveTextContent(zh.chat.toolStatus.running);
+    expectMarker(failure, "failed", zh.chat.toolStatus.failed);
     expect(screen.getByText("Final answer")).toBeVisible();
   },
 );
@@ -4510,17 +4724,15 @@ it.each([
     const view = render(<ConversationTimeline records={records} />);
     try {
       const process = view.container.querySelector("details")!;
-      expect(process.querySelector("summary")).toHaveAttribute(
-        "data-status",
-        expected,
+      expect(process.querySelector("summary [data-state]")).toHaveAttribute(
+        "data-state",
+        "unknown",
       );
       expect(screen.getByText("Final answer")).toBeVisible();
-      process.open = true;
-      fireEvent(process, new Event("toggle"));
-      await waitFor(() =>
-        expect(
-          process.querySelector("details")?.querySelector("summary"),
-        ).toHaveAttribute("data-status", expected),
+      openDisclosure(process);
+      expect(process.querySelector(":scope details > summary")).toHaveAttribute(
+        "data-status",
+        expected === "interrupted" ? "cancelled" : expected,
       );
       const result = readHistoryRecords(
         scope,
@@ -4590,20 +4802,35 @@ it.each(["main", "readonly"])(
       ),
     );
     try {
-      expect(view.container.querySelectorAll("details")).toHaveLength(6);
-      const outer = view.container
-        .querySelector('summary[data-status="failed"]')!
-        .closest("details")!;
+      const outer =
+        surface === "main"
+          ? (view.container.querySelector(
+              "details[data-turn-process]",
+            ) as HTMLDetailsElement)
+          : view.container
+              .querySelector('summary[data-status="failed"]')!
+              .closest("details")!;
+      expect(
+        view.container.querySelectorAll("details:not(details details)"),
+      ).toHaveLength(surface === "main" ? 1 : 6);
       expect(outer.querySelector("summary")).toBeVisible();
-      expect(screen.getByText("Intermediate status")).toBeVisible();
-      expect(screen.getByText("Still working")).toBeVisible();
-      expect(screen.getByText("Final answer")).toBeVisible();
-      outer.open = true;
-      fireEvent(outer, new Event("toggle"));
-      await waitFor(() =>
-        expect(outer.querySelectorAll("details")).toHaveLength(1),
+      expect(screen.getByText("Final answer").closest("details")).toBeNull();
+      openDisclosure(outer);
+      const prose = [
+        screen.getByText("Intermediate status"),
+        screen.getByText("Still working"),
+      ];
+      for (const note of prose) {
+        expect(note).toBeVisible();
+        if (surface === "main") expect(outer).toContainElement(note);
+        else expect(note.closest("details")).toBeNull();
+      }
+      expect(outer.querySelectorAll("details")).toHaveLength(
+        surface === "main" ? 6 : 1,
       );
-      const failed = outer.querySelector("details")!;
+      const failed = outer
+        .querySelector(':scope details > summary[data-status="failed"]')!
+        .closest("details")!;
       expect(failed.querySelector("summary")).toHaveAttribute(
         "data-status",
         "failed",
@@ -4956,6 +5183,7 @@ it.each(["main", "readonly"])(
         metadata: {
           ...(message.id === "extra" ? { input_kind: "steer" } : {}),
           qwenpaw_transcript_position: { turn_id: "one", turn_seq: 1, ordinal },
+          qwenpaw_turn_state: { status: "completed" },
         },
       })),
       "one",
@@ -4978,7 +5206,9 @@ it.each(["main", "readonly"])(
     expect(extra.closest("details")).toBeNull();
     expect(screen.getByText("Final total")).toBeVisible();
     expect(screen.queryByText("working")).toBeNull();
-    expect(view.container.querySelectorAll("details")).toHaveLength(2);
+    expect(
+      view.container.querySelectorAll("details:not(details details)"),
+    ).toHaveLength(surface === "main" ? 1 : 2);
     expect(screen.getAllByText(/8分 54秒/)).toHaveLength(1);
     view.unmount();
   },

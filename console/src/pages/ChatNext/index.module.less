@@ -9,8 +9,20 @@
 .page {
   box-sizing: border-box;
   width: 100%;
-  max-width: 1000px;
-  margin-inline: auto;
+  --reading-width: 952px;
+  --rail-space: 0px;
+  &[data-width="wide"] {
+    --reading-width: 1232px;
+  }
+  &[data-width="full"] {
+    --reading-width: 100%;
+  }
+  &:has(> .messages > nav[data-compact="false"]) {
+    --rail-space: 42px;
+  }
+  > :not(header) {
+    margin-inline: ~"max(var(--rail-space), (100% - var(--reading-width)) / 2)";
+  }
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -18,10 +30,6 @@
   height: 100%;
   padding: 6px 24px 16px;
   min-width: 0;
-  &[data-wide="true"] {
-    max-width: none;
-    padding-inline: clamp(20px, 2%, 32px);
-  }
   > header {
     container: chat-header / inline-size;
     display: flex;
@@ -76,13 +84,18 @@
   .page,
   .page[data-wide="true"] {
     padding: 2px 10px 12px;
+    &:has(> .messages > nav[data-compact="false"]) {
+      --rail-space: 54px;
+    }
   }
 }
 .messages {
   &:has(> nav[data-compact="false"]) {
-    --directory-width: 44px;
-    padding-inline-end: var(--directory-width);
+    > nav {
+      inset-inline-end: -58px;
+    }
   }
+  --scroll-outset: 8px;
   flex: 1;
   min-height: 0;
 }
@@ -195,7 +208,8 @@
   gap: 8px;
   margin-inline-start: 8px;
 }
-.page > header .shortcuts .headerTool {
+.page > header .shortcuts .headerTool,
+.page > header .versionSlot > button {
   width: auto;
   min-width: 32px;
   height: 32px;
@@ -206,7 +220,8 @@
   font-size: var(--app-font-secondary);
 }
 @container chat-header (width >= 900px) {
-  .shortcuts .headerTool::after {
+  .shortcuts .headerTool::after,
+  .versionSlot > button::after {
     content: attr(aria-label);
   }
 }
@@ -236,9 +251,6 @@
     border: 1px solid var(--app-border-subtle);
     background: var(--app-surface-raised);
     box-shadow: var(--app-shadow-md);
-    .versionSlot:empty {
-      display: none;
-    }
     .taskSlot button[aria-label] {
       display: flex;
       align-items: center;
@@ -277,6 +289,7 @@
   .toolsTrigger,
   > section > button,
   .shortcuts > button,
+  .versionSlot > button,
   .headerTools button[aria-label] {
     > span:has(> svg) {
       display: inline-flex;
@@ -302,14 +315,19 @@
 }
 @container chat-header (width < 560px) {
   .page > header .toolsTrigger,
-  .page > header > section > button {
+  .page > header > section > button,
+  .page > header .versionSlot > button {
     min-width: 44px;
     min-height: 44px;
   }
 }
 .versionSlot {
   display: flex;
+  flex: none;
   align-items: center;
+  &:empty {
+    display: none;
+  }
   > button {
     color: var(--app-text-secondary);
   }

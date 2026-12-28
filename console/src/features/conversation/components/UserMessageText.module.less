@@ -1,0 +1,29 @@
+.body {
+  display: flow-root;
+  overflow-wrap: anywhere;
+}
+.clip[data-folded="true"] {
+  max-block-size: 6lh;
+  overflow: clip;
+}
+.toggle {
+  display: grid;
+  place-items: center;
+  margin: 4px auto -4px;
+  min-width: 32px;
+  min-height: 26px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--app-radius);
+  color: var(--app-text-secondary);
+  cursor: pointer;
+  &:hover,
+  &:focus-visible {
+    color: var(--app-text);
+    background: var(--app-fill-subtle);
+  }
+  @media (any-pointer: coarse) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

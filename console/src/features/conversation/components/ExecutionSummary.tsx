@@ -13,10 +13,16 @@ const states = {
   unknown: [CircleHelp, "状态未知"],
 } as const;
 
-export function ExecutionSummary({status, timing, identity}: {
+export function ExecutionSummary({
+  status,
+  timing,
+  identity,
+  showStatusIcon = true,
+}: {
   status: keyof typeof states;
   timing?: ExecutionTiming;
   identity?: {name: string; avatar?: string};
+  showStatusIcon?: boolean;
 }) {
   const {t} = useTranslation();
   const [Icon, fallback] = states[status];
@@ -28,7 +34,7 @@ export function ExecutionSummary({status, timing, identity}: {
       {identity.avatar && <img width={20} height={20} alt="" src={identity.avatar} />}
       <span title={identity.name}>{identity.name}</span>
     </>}
-    <Icon size={14} aria-hidden="true" />
+    {showStatusIcon && <Icon size={14} aria-hidden="true" />}
     {t(`chat.${["completed", "unknown", "cancelled"].includes(status) ? "executionSummary" : "toolStatus"}.${status}`, fallback)}
     {visible && <span aria-live="off"> · <ExecutionTimingLabel timing={timing} /></span>}
   </span>;

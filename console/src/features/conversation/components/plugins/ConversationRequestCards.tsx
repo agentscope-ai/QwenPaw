@@ -158,6 +158,7 @@ export function ConversationRequestCards({
   if (!groups.some((group) => group.code)) return fallback;
   return (
     <UserMessageParts
+      foldable
       parts={groups}
       blockOf={(group) => group.blocks[0]}
       render={(group, index, mediaPart) => {

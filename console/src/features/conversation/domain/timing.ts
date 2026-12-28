@@ -5,6 +5,8 @@ export interface ExecutionTiming {
   durationMs: number;
   /** Local monotonic clock origin, valid only while this connection observes execution. */
   observingSinceMs?: number;
+  /** Origin of a finished tool observation on the same monotonic clock. */
+  observedFromMs?: number;
   source: "server" | "local-observation";
 }
 

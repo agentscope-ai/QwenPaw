@@ -1107,6 +1107,8 @@ class ToolCoordinator:
             entry.final_response,
             entry.ctx,
         )
+        if entry.completed_at is None:
+            entry.completed_at = asyncio.get_running_loop().time()
         entry.status = ToolCallStatus.COMPLETED
         if entry.end_state is None:
             entry.end_state = (

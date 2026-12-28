@@ -1,8 +1,48 @@
 import { historyTurnState } from "./history";
-import { executionGroupKey, type ExecutionRecord } from "./executionRecord";
+import {
+  executionGroupKey,
+  executionTurnTimingKey,
+  type ExecutionRecord,
+} from "./executionRecord";
 import { getTranscriptTurnId } from "./historyFragments";
 
 export type TurnOutcome = "failed" | "canceled";
+export type ExecutionStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "interrupted"
+  | "cancelled"
+  | "unknown";
+
+export function normalizeTurnStatus(
+  status: unknown,
+): ExecutionStatus | undefined {
+  switch (status) {
+    case "created":
+    case "in_progress":
+    case "running":
+      return "running";
+    case "canceled":
+    case "cancelled":
+      return "cancelled";
+    case "completed":
+    case "failed":
+    case "interrupted":
+      return status;
+  }
+}
+
+export function projectTurnStatuses(records: readonly ExecutionRecord[]) {
+  const statuses = new Map<string, ExecutionStatus>();
+  for (const { message, scope } of records) {
+    const turn = getTranscriptTurnId(message);
+    const status = normalizeTurnStatus(historyTurnState(message)?.status);
+    if (turn && status)
+      statuses.set(executionTurnTimingKey(scope, turn), status);
+  }
+  return statuses;
+}
 
 function collectTurns(records: readonly ExecutionRecord[]) {
   const turns = new Map<string, { keys: string[]; status?: string }>();

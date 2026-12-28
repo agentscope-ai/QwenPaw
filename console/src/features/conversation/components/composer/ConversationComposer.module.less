@@ -174,16 +174,18 @@
     order: 2;
     margin-inline-start: auto;
   }
-  > [data-composer-control="model"] {
+  > :is([data-composer-control="model"], [data-model-anchor]) {
     order: 3;
     max-width: min(24cqi, 210px);
     min-width: 0;
   }
   @container composer-controls (width >= 560px) {
-    &:not(:has(> [data-usage-compact])) > [data-composer-control="model"] {
+    &:not(:has(> [data-usage-compact]))
+      > :is([data-composer-control="model"], [data-model-anchor]) {
       margin-inline-start: auto;
     }
   }
+  > [data-model-anchor] > button,
   > button:is(
       .loop,
       .approval,
@@ -231,7 +233,7 @@
   }
   select,
   > button,
-  :where([data-composer-control="model"] > button),
+  :where([data-composer-control="model"] > button, [data-model-anchor] > button),
   summary {
     min-height: var(--app-hit-target);
     padding: 4px 8px;
@@ -300,16 +302,6 @@
     font-size: var(--app-font-secondary);
     color: var(--app-text-secondary);
     overflow-wrap: anywhere;
-
-    &:has(> [role="status"]) {
-      flex-shrink: 0;
-      max-width: max(72px, calc(100% - 48px));
-      [role="status"] {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
   }
   > div:not([data-composer-control]) > button {
     flex-shrink: 0;
@@ -623,7 +615,8 @@
     }
     > button,
     > button.directory,
-    > [data-composer-control="model"] {
+    > [data-composer-control="model"],
+    > [data-model-anchor] > button {
       max-width: 100%;
       min-height: 40px;
       justify-content: flex-start;

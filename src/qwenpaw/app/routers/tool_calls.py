@@ -92,8 +92,11 @@ def _get_entry(
 def _entry_to_info(entry: Any, coordinator: Any = None) -> ToolCallInfo:
     loop = asyncio.get_running_loop()
     now = loop.time()
-    elapsed = now - entry.ctx.started_at
+    elapsed_until = (
+        entry.completed_at if entry.completed_at is not None else now
+    )
     ctx = entry.ctx
+    elapsed = elapsed_until - ctx.started_at
 
     offload_remaining = None
     if ctx.offload_deadline is not None:

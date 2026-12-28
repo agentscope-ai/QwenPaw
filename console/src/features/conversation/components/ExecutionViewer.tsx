@@ -1,6 +1,12 @@
 import {
   BookOpen,
   ChevronRight,
+  CircleCheck,
+  CircleHelp,
+  CirclePause,
+  CircleX,
+  Dot,
+  Square,
   FilePenLine,
   Lightbulb,
   Search,
@@ -9,6 +15,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ExecutionSummary } from "./ExecutionSummary";
+import { toolRowSummary } from "./toolRowSummary";
 import { SelectableText } from "./SelectableAnswer";
 import { ExecutionTimingLabel } from "./ExecutionTimingLabel";
 import { ExecutionNotices } from "./ExecutionNotices";
@@ -19,7 +26,12 @@ import {
 } from "../domain/executionRecord";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { projectTurnOutcomes, type TurnOutcome } from "../domain/turnOutcomes";
+import {
+  projectTurnOutcomes,
+  type TurnOutcome,
+  type ExecutionStatus,
+} from "../domain/turnOutcomes";
+import { getTranscriptTurnId } from "../domain/historyFragments";
 import {
   isToolMessage,
   toolData,
@@ -81,8 +93,13 @@ export interface ExecutionViewerProps<
     fallback: ReactNode,
     openFile?: OpenConversationFile,
   ): ReactNode;
-  renderToolControls?(entry: ExecutionEntry<R>, showTitle: boolean): ReactNode;
+  renderToolControls?(
+    entry: ExecutionEntry<R>,
+    showTitle: boolean,
+    processOpen?: boolean,
+  ): ReactNode;
   toolBackground?: ToolBackground;
+  onPreviewToolFile?: (path: string, trigger: HTMLElement) => void;
   renderContent?(record: R, fallback: ReactNode): ReactNode;
   /** Optional presentation supplied by the main chat; read-only consumers omit it. */
   renderText?: (record: R, text: string, index: number) => ReactNode;
@@ -93,6 +110,7 @@ export interface ExecutionViewerProps<
   /** Only supplied when the source establishes the actual timing scope. */
   timingByMessage?: Readonly<Record<string, ExecutionTiming>>;
   timingByTurn?: Readonly<Record<string, ExecutionTiming>>;
+  mainChatTurn?: { id?: string; status?: ExecutionStatus };
   /** Whole-timeline projection when this viewer renders only one message row. */
   turnOutcomes?: ReadonlyMap<string, TurnOutcome>;
 }
@@ -150,6 +168,15 @@ const statusLabels = {
   failed: "执行失败",
   interrupted: "已中断",
   unknown: "执行结果待确认",
+};
+
+const stepIndicators = {
+  running: Dot,
+  completed: CircleCheck,
+  failed: CircleX,
+  interrupted: CirclePause,
+  cancelled: Square,
+  unknown: CircleHelp,
 };
 
 function traceStatus(
@@ -240,24 +267,50 @@ function StepSummaryContent({
   status,
   timing,
   name,
+  compactStatus,
+  extra,
 }: {
+  extra?: ReactNode;
   icon: LucideIcon;
   label: string;
   name?: string;
   status?: keyof typeof statusLabels;
   timing?: ExecutionTiming;
+  compactStatus?: ExecutionStatus;
 }) {
   const { t } = useTranslation();
+  const Indicator = compactStatus && stepIndicators[compactStatus];
   return (
     <>
       <Icon size={15} aria-hidden="true" />
       <span className={styles.stepBody}>
         <span
-          className={styles.stepLabel}
+          className={
+            compactStatus === "running"
+              ? `${styles.stepLabel} ${styles.activeStepLabel}`
+              : styles.stepLabel
+          }
           title={name && name !== label ? `${label} (${name})` : label}
         >
           {label}
         </span>
+        {extra}
+        {Indicator && compactStatus && (
+          <Indicator
+            className={styles.stepIndicator}
+            data-state={compactStatus}
+            size={14}
+            role="img"
+            aria-label={
+              compactStatus === "cancelled"
+                ? t("chat.executionSummary.cancelled", "已取消")
+                : t(
+                    `chat.toolStatus.${compactStatus}`,
+                    statusLabels[compactStatus],
+                  )
+            }
+          />
+        )}
         {(status || hasDuration(timing)) && (
           <span className={styles.stepMeta}>
             {status && (
@@ -275,7 +328,7 @@ function StepSummaryContent({
 
 function StepSummary(props: Parameters<typeof StepSummaryContent>[0]) {
   return (
-    <summary data-status={props.status}>
+    <summary data-status={props.compactStatus ?? props.status}>
       <StepSummaryContent {...props} />
     </summary>
   );
@@ -285,10 +338,12 @@ function TraceCard({
   record,
   timing,
   onOpenFile,
+  compact = false,
 }: {
   onOpenFile?: OpenConversationFile;
   record: ExecutionRecord;
   timing?: ExecutionTiming;
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -307,9 +362,16 @@ function TraceCard({
       <StepSummary
         icon={reasoning ? Lightbulb : Wrench}
         label={label}
-        status={status}
-        timing={timing}
+        status={compact ? undefined : status}
+        compactStatus={compact ? status : undefined}
+        timing={compact ? undefined : timing}
       />
+      {expanded && compact && hasDuration(timing) && (
+        <p className={styles.stepTiming}>
+          <ExecutionTimingLabel timing={timing} />
+        </p>
+      )}
+      {expanded && compact && <ExecutionNotices payload={record.message} />}
       {expanded && (reasoning || isToolMessage(record)) ? (
         <ToolSection label={label}>{content}</ToolSection>
       ) : (
@@ -387,19 +449,50 @@ function ToolTrace<R extends ExecutionRecord>({
   timing,
   onOpenFile,
   onExpandedChange,
+  compact = false,
+  toolBackground,
+  onPreviewToolFile,
 }: {
+  onPreviewToolFile?: ExecutionViewerProps<R>["onPreviewToolFile"];
   onOpenFile?: OpenConversationFile;
   entry: ExecutionEntry<R>;
   renderTool?: ExecutionViewerProps<R>["renderTool"];
   initiallyExpanded?: boolean;
   timing?: ExecutionTiming;
   onExpandedChange: (open: boolean) => void;
+  compact?: boolean;
+  toolBackground?: ToolBackground;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(initiallyExpanded);
   const tool = entry.tool!;
   const receipt = toolOffloadInstance(tool.result);
+  const id = tool.callData?.call_id ?? tool.resultData?.call_id;
+  const name = tool.callData?.name ?? tool.resultData?.name;
+  const task = useSyncExternalStore(
+    toolBackground?.subscribe ?? noBackgroundSubscription,
+    () => {
+      if (typeof id !== "string" || typeof name !== "string") return;
+      const candidate = toolBackground?.getTask(id, name);
+      if (!receipt || candidate?.info.instance_id === receipt) return candidate;
+    },
+  );
   const status = receipt ? undefined : toolExecutionStatus(tool);
+  const cancelled = [
+    tool.resultData?.state,
+    tool.resultData?.status,
+    (tool.result ?? tool.call)?.message.status,
+  ].some((value) => value === "cancelled" || value === "canceled");
+  const detailTiming: ExecutionTiming | undefined =
+    receipt || task
+      ? task &&
+        offloadStatus(task) === "completed" &&
+        Number.isFinite(task.info.started_at) &&
+        Number.isFinite(task.info.elapsed) &&
+        task.info.elapsed >= 0
+        ? { source: "server", durationMs: task.info.elapsed * 1000 }
+        : undefined
+      : timing;
   const parser = useMemo(
     () => (status === "completed" ? createToolMarkdownParser() : undefined),
     [status],
@@ -415,6 +508,28 @@ function ToolTrace<R extends ExecutionRecord>({
     () => toolHeading(label, args, t, status === "completed"),
     [label, args, t, status],
   );
+  const row = useMemo(
+    () =>
+      compact && onPreviewToolFile
+        ? toolRowSummary(
+            label,
+            args,
+            tool.resultData?.output,
+            status === "completed",
+            t,
+          )
+        : undefined,
+    [
+      compact,
+      onPreviewToolFile,
+      label,
+      args,
+      tool.resultData?.output,
+      status,
+      t,
+    ],
+  );
+  const path = row?.path;
   const fallback = (
     <>
       {tool.call ? (
@@ -453,6 +568,9 @@ function ToolTrace<R extends ExecutionRecord>({
     <details
       className={styles.trace}
       open={expanded}
+      data-background-instance={
+        task?.available ? task.info.instance_id : undefined
+      }
       onToggle={(event) => {
         const open = event.currentTarget.open;
         if (open === expanded) return;
@@ -463,14 +581,84 @@ function ToolTrace<R extends ExecutionRecord>({
       <StepSummary
         icon={icon}
         name={label}
-        label={heading}
-        status={status}
-        timing={receipt ? undefined : timing}
+        label={row?.title || heading}
+        extra={
+          <>
+            {path && onPreviewToolFile && (
+              <button
+                type="button"
+                className={styles.previewLink}
+                aria-label={heading + " " + t("files.preview")}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onPreviewToolFile(path, event.currentTarget);
+                }}
+              >
+                {t("files.preview")}
+              </button>
+            )}
+            {row?.badge && (
+              <span className={styles.toolBadge} title={row.badge}>
+                {row.badge}
+              </span>
+            )}
+          </>
+        }
+        status={compact ? undefined : status}
+        compactStatus={
+          compact
+            ? receipt || task
+              ? offloadStatus(task)
+              : cancelled
+              ? "cancelled"
+              : status
+            : undefined
+        }
+        timing={compact || receipt ? undefined : timing}
       />
-      {expanded &&
-        (renderTool ? renderTool(entry, fallback, onOpenFile) : fallback)}
+      {expanded && (
+        <>
+          {compact && hasDuration(detailTiming) && (
+            <p className={styles.stepTiming}>
+              <ExecutionTimingLabel timing={detailTiming} />
+            </p>
+          )}
+          {compact && result && <ExecutionNotices payload={result.message} />}
+          {renderTool ? renderTool(entry, fallback, onOpenFile) : fallback}
+        </>
+      )}
     </details>
   );
+}
+
+function processSegmentTiming<R extends ExecutionRecord>(
+  group: ProcessGroup<R>,
+  timings: ExecutionViewerProps<R>["timingByMessage"],
+): ExecutionTiming | undefined {
+  const observed = (entry: ProcessEntry<R>) =>
+    timings?.[entry.tool?.result?.key ?? entry.records[0].key] ??
+    timings?.[entry.key];
+  if (group.entries.length === 1) {
+    const entry = group.entries[0];
+    return toolResultTiming(entry.tool?.result) ?? observed(entry);
+  }
+  let first = Infinity;
+  let last = -Infinity;
+  for (const entry of group.entries) {
+    const timing = observed(entry);
+    if (
+      !hasDuration(timing) ||
+      timing.source !== "local-observation" ||
+      timing.observingSinceMs !== undefined ||
+      timing.observedFromMs === undefined ||
+      !Number.isFinite(timing.observedFromMs)
+    )
+      return;
+    first = Math.min(first, timing.observedFromMs);
+    last = Math.max(last, timing.observedFromMs + timing.durationMs);
+  }
+  return { source: "local-observation", durationMs: last - first };
 }
 
 function ProcessSummary<R extends ExecutionRecord>({
@@ -502,7 +690,8 @@ function ProcessSummary<R extends ExecutionRecord>({
   const task = useSyncExternalStore(
     (instance && toolBackground?.subscribe) || noBackgroundSubscription,
     () => {
-      if (!instance || typeof id !== "string" || typeof name !== "string") return;
+      if (!instance || typeof id !== "string" || typeof name !== "string")
+        return;
       const candidate = toolBackground?.getTask(id, name);
       if (candidate?.info.instance_id === instance) return candidate;
     },
@@ -510,12 +699,23 @@ function ProcessSummary<R extends ExecutionRecord>({
   const status = instance
     ? offloadStatus(task)
     : tool
-      ? toolExecutionStatus(tool)
-      : traceStatus(first.records[0]);
+    ? toolExecutionStatus(tool)
+    : traceStatus(first.records[0]);
+  const info = task?.info;
+  let summaryTiming = timing;
+  if (instance) {
+    summaryTiming =
+      status === "completed" &&
+      info &&
+      Number.isFinite(info.started_at) &&
+      Number.isFinite(info.elapsed) &&
+      info.elapsed >= 0
+        ? { source: "server", durationMs: info.elapsed * 1000 }
+        : undefined;
+  }
   const inbox = "runId" in first.records[0].scope;
-  const attention = !inbox && (instance || status !== "completed")
-    ? status
-    : undefined;
+  const attention =
+    !inbox && (instance || status !== "completed") ? status : undefined;
   const inboxStatuses = inbox
     ? new Set(
         steps.map((entry) =>
@@ -561,18 +761,24 @@ function ProcessSummary<R extends ExecutionRecord>({
             <ExecutionSummary
               status={
                 attention === "interrupted" &&
-                ["cancelled", "canceled"].includes(String(
-                  tool?.resultData?.state ?? tool?.resultData?.status ??
-                    (tool?.result ?? first.records[0]).message.status,
-                ))
+                ["cancelled", "canceled"].includes(
+                  String(
+                    tool?.resultData?.state ??
+                      tool?.resultData?.status ??
+                      (tool?.result ?? first.records[0]).message.status,
+                  ),
+                )
                   ? "cancelled"
                   : attention
               }
-              timing={instance ? undefined : timing}
+              timing={summaryTiming}
             />
           </>
         ) : !inbox ? (
-          <ExecutionSummary status={status ?? "unknown"} timing={timing} />
+          <ExecutionSummary
+            status={status ?? "unknown"}
+            timing={summaryTiming}
+          />
         ) : (
           <span className={styles.processLabel}>
             {hasDuration(timing) && (
@@ -626,11 +832,55 @@ function ProcessSummary<R extends ExecutionRecord>({
   );
 }
 
+function TurnProcess({
+  status = "unknown",
+  timing,
+  children,
+}: {
+  status?: ExecutionStatus;
+  timing?: ExecutionTiming;
+  children: (open: boolean, visited: boolean) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [visited, setVisited] = useState(false);
+  return (
+    <details
+      className={styles.process}
+      open={open}
+      data-turn-process=""
+      onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const details = event.currentTarget;
+        setOpen(details.open);
+        if (details.open) setVisited(true);
+        else if (details.contains(details.ownerDocument.activeElement))
+          details.querySelector("summary")?.focus({ preventScroll: true });
+      }}
+    >
+      <summary>
+        <ExecutionSummary
+          status={status}
+          timing={timing}
+          showStatusIcon={false}
+        />
+        <ChevronRight
+          className={styles.executionChevron}
+          size={14}
+          aria-hidden="true"
+        />
+      </summary>
+      <div className={styles.processContent}>{children(open, visited)}</div>
+    </details>
+  );
+}
+
 /** Controlled presentation only: no runtime, SDK context, or execution commands. */
 export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
   records,
   timingByMessage,
   timingByTurn,
+  mainChatTurn,
+  onPreviewToolFile,
   onOpenFile,
   renderText,
   renderTool,
@@ -657,6 +907,8 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
     entry: ProcessEntry<R>,
     processSize = 0,
     inlineControls = false,
+    compact = false,
+    processOpen?: boolean,
   ) => {
     const openFile: OpenConversationFile | undefined = onOpenFile
       ? (file, trigger) => onOpenFile(entry.records[0].scope, file, trigger)
@@ -668,9 +920,12 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
           key={`tool:${key}`}
           entry={entry}
           initiallyExpanded={
-            toolDisclosure.current.get(key) ?? processSize === 1
+            toolDisclosure.current.get(key) ?? (!compact && processSize === 1)
           }
           onExpandedChange={(open) => toolDisclosure.current.set(key, open)}
+          compact={compact}
+          toolBackground={compact ? toolBackground : undefined}
+          onPreviewToolFile={onPreviewToolFile}
           renderTool={renderTool}
           onOpenFile={openFile}
           timing={
@@ -680,10 +935,10 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
           }
         />
       );
-      return renderToolControls && processSize > 1 ? (
+      return renderToolControls && (compact || processSize > 1) ? (
         <div key={`tool:${key}`} className={styles.toolRow}>
           {trace}
-          {inlineControls && renderToolControls(entry, false)}
+          {inlineControls && renderToolControls(entry, false, processOpen)}
         </div>
       ) : (
         trace
@@ -697,6 +952,7 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
     const content = (
       <>
         <MessageContent
+          foldable={!!renderText && !("runId" in record.scope)}
           user={record.message.role === "user"}
           referenceScope={
             record.message.role === "user" ? record.scope : undefined
@@ -742,9 +998,119 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
         record={record}
         onOpenFile={openFile}
         timing={toolResultTiming(record) ?? timingByMessage?.[record.key]}
+        compact={compact}
       />
     );
   };
+  if (mainChatTurn) {
+    const belongs = (group: ProcessGroup<R>) =>
+      mainChatTurn.id &&
+      group.records.every(
+        ({ message }) => getTranscriptTurnId(message) === mainChatTurn.id,
+      );
+    const isAssistantText = (group: ProcessGroup<R>) => {
+      if (group.process || !belongs(group)) return false;
+      const { role, type, content } = group.records[0].message;
+      return (
+        role === "assistant" &&
+        (type === undefined || type === "message") &&
+        (typeof content === "string"
+          ? Boolean(content.trim())
+          : Array.isArray(content) &&
+            content.some(
+              (block) =>
+                block?.type === "text" &&
+                typeof block.text === "string" &&
+                block.text.trim(),
+            ))
+      );
+    };
+    let finalIndex = -1;
+    groups.forEach((group, index) => {
+      if (isAssistantText(group)) finalIndex = index;
+    });
+    const turnGroups = groups.some((group) => group.process && belongs(group))
+      ? groups.filter((group, index) => {
+          if (group.process) return belongs(group);
+          const { status, content } = group.records[0].message;
+          return (
+            index < finalIndex &&
+            isAssistantText(group) &&
+            !["created", "in_progress", "failed"].includes(String(status)) &&
+            (typeof content === "string" ||
+              (Array.isArray(content) &&
+                content.every((block) => block?.type === "text")))
+          );
+        })
+      : [];
+    const turnSet = new Set(turnGroups);
+    const renderProcess = (
+      members: readonly ProcessGroup<R>[],
+      key: string,
+      owned: boolean,
+    ) => (
+      <TurnProcess
+        key={key}
+        status={owned ? mainChatTurn.status : undefined}
+        timing={
+          owned && mainChatTurn.id
+            ? timingByTurn?.[
+                executionTurnTimingKey(records[0].scope, mainChatTurn.id)
+              ]
+            : undefined
+        }
+      >
+        {(open, visited) =>
+          members.flatMap((group) => {
+            if (!group.process)
+              return visited
+                ? [renderEntry(group.entries[0], 0, false, true)]
+                : [];
+            const span =
+              group.entries.length > 1
+                ? processSegmentTiming(group, timingByMessage)
+                : undefined;
+            const tools = group.entries.map((entry) =>
+              renderEntry(entry, group.entries.length, true, true, open),
+            );
+            if (hasDuration(span))
+              tools.push(
+                <p key={`span:${group.key}`} className={styles.stepTiming}>
+                  <ExecutionTimingLabel timing={span} />
+                </p>,
+              );
+            return tools;
+          })
+        }
+      </TurnProcess>
+    );
+    return (
+      <div className={styles.viewer}>
+        {groups.map((group) => {
+          if (turnSet.has(group))
+            return group === turnGroups[0]
+              ? renderProcess(turnGroups, "turn-process", true)
+              : null;
+          if (group.process)
+            return renderProcess([group], `unowned:${group.key}`, false);
+          const first = group.entries[0];
+          const outcome = outcomes.get(first.records[0].key);
+          return (
+            <Fragment key={group.key}>
+              {renderEntry(first)}
+              {outcome && !turnGroups.length && (
+                <p role="status">
+                  {outcome === "canceled"
+                    ? t("chat.executionTurnCanceled", "本轮已取消")
+                    : t("chat.executionTurnFailed", "本轮执行失败")}
+                </p>
+              )}
+            </Fragment>
+          );
+        })}
+      </div>
+    );
+  }
   // Inline media can split a turn into several disclosures. Its duration
   // belongs to the entire turn, never to each individual segment.
   const timedTurns = new Set<string>();

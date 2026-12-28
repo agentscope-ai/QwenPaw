@@ -32,10 +32,12 @@ export function ConversationToolControls({
   entry,
   turnEnded,
   showTitle,
+  processOpen,
 }: {
   entry: ExecutionEntry<HistoryRecord>;
   turnEnded: boolean;
   showTitle: boolean;
+  processOpen?: boolean;
 }) {
   const owner = useContext(ToolCallControlContext);
   const tool = entry.tool;
@@ -60,7 +62,8 @@ export function ConversationToolControls({
     () => {
       if (typeof id !== "string" || !name) return;
       const candidate = background?.getTask(id, name);
-      if (!instance || candidate?.info.instance_id === instance) return candidate;
+      if (!instance || candidate?.info.instance_id === instance)
+        return candidate;
     },
   );
   const [startedId, setStartedId] = useState<string>();
@@ -85,6 +88,7 @@ export function ConversationToolControls({
         running={running}
         task={task}
         showTitle={showTitle}
+        processOpen={processOpen}
       />
     </Suspense>
   );
@@ -111,7 +115,8 @@ export function ConversationToolRenderer({
   const registration = [...lists.customToolRender]
     .reverse()
     .find((item) => item.item.toolName === name);
-  if (!registration && (!owner || toolOffloadInstance(tool.result))) return fallback;
+  if (!registration && (!owner || toolOffloadInstance(tool.result)))
+    return fallback;
   // An ended turn does not prove interruption when its result is off-window.
   if (!registration && historyHasNewer && !tool.result) return fallback;
   const status = toolExecutionStatus(tool);

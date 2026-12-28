@@ -160,6 +160,48 @@ def _open(
     return held, submissions, reads
 
 
+@pytest.mark.ui_smoke
+def test_next_message_width_alignment(page):
+    """Keep the reading column and composer aligned with navigation."""
+    _open(page)
+    page.set_viewport_size({"width": 1920, "height": 960})
+    expect(page.locator('[data-wide] nav[data-compact="false"]')).to_be_visible()
+    widths = []
+    for mode in ("standard", "wide", "full"):
+        page.evaluate(
+            """mode => {
+                localStorage.setItem("qwenpaw_chat_width", mode);
+                localStorage.setItem("qwenpaw_chat_wide_mode",
+                    String(mode !== "standard"));
+                dispatchEvent(new Event("qwenpaw:chat-wide-mode-change"));
+            }""",
+            mode,
+        )
+        root = page.locator(f'[data-wide][data-width="{mode}"]')
+        expect(root).to_be_visible()
+        bounds = root.evaluate(
+            """root => {
+                const box = e => e.getBoundingClientRect();
+                const composer = box([...root.children].find(
+                    e => e.querySelector('[contenteditable="true"]')
+                ));
+                const text = box(root.querySelector("[data-user-text]"));
+                const column = box(root.querySelector(
+                    "[data-code-scroll-root] > div"
+                ));
+                return [composer.left, composer.right, text.right,
+                    column.left, column.right, box(root.querySelector("nav")).left];
+            }""",
+        )
+        left, right, bubble, start, end, nav = bounds
+        assert abs(start - left) <= 1
+        assert abs(end - right) <= 1
+        assert abs(bubble - right) <= 1
+        assert nav > end
+        widths.append(right - left)
+    assert widths[0] < widths[1] < widths[2]
+
+
 def _choose(page, name="Switch target B", compact=False):
     if compact:
         page.get_by_role("button", name="Chat history", exact=True).click()
@@ -587,14 +629,389 @@ def test_next_mobile_rail_during_resize(page, new, width):
     expect(editor).to_have_text("resize draft")
 
 
-def test_next_recording_with_long_plugin_button(page):
+@pytest.mark.parametrize("locale,dark", [("en", False), ("zh", True)])
+def test_next_history_groups_process_and_restores_tool_details(
+    page, locale, dark, tmp_path,
+):
+    _open(page, native=True, locale=locale, dark=dark)
+    position = {"turn_id": "timed-turn", "turn_seq": 1}
+    messages = [
+        {
+            "id": "reason",
+            "role": "assistant",
+            "type": "reasoning",
+            "status": "completed",
+            "content": "thinking",
+            "metadata": {
+                "qwenpaw_transcript_position": {**position, "ordinal": 1},
+                "qwenpaw_turn_duration_ms": 9000,
+                "qwenpaw_turn_state": {"status": "completed"},
+            },
+        },
+        {
+            "id": "tool-result",
+            "role": "tool",
+            "type": "plugin_call_output",
+            "status": "completed",
+            "content": [{"type": "data", "data": {
+                "name": "search", "call_id": "call", "output": "result",
+                "provider_type": "commandExecution", "duration_ms": 2300,
+            }}],
+            "metadata": {
+                "qwenpaw_transcript_position": {**position, "ordinal": 2},
+            },
+        },
+    ]
+    instance = "detached-instance"
+    for ordinal, kind in enumerate(("plugin_call", "plugin_call_output"), 3):
+        output = kind.endswith("_output")
+        metadata = {
+            "qwenpaw_transcript_position": {**position, "ordinal": ordinal},
+        }
+        if output:
+            metadata["qwenpaw_offload_instance_id"] = instance
+        data = {"name": "execute_shell_command", "call_id": "detached"}
+        data.update({"state": "success"} if output else {
+            "arguments": {"title": "Detached command"},
+        })
+        messages.append({
+            "id": kind,
+            "role": "tool" if output else "assistant",
+            "type": kind,
+            "status": "completed",
+            "content": [{"type": "data", "data": data}],
+            "metadata": metadata,
+        })
+    done = False
+    info = {
+        "agent_id": "default",
+        "chat_id": CHAT_ID,
+        "session_id": CHAT_ID,
+        "instance_id": instance,
+        "tool_call_id": "detached",
+        "tool_name": "execute_shell_command",
+        "status": "offloaded",
+        "offload_reason": "user",
+        "offload_remaining": None,
+        "kill_remaining": 60,
+        "started_at": 10,
+        "elapsed": 2,
+    }
+    page.route(f"**/api/tool-calls/{CHAT_ID}?*", lambda route: route.fulfill(
+        json={"items": [] if done else [info]},
+    ))
+    page.route(
+        f"**/api/tool-calls/{CHAT_ID}/detached?*",
+        lambda route: route.fulfill(json={
+            **info,
+            "status": "completed",
+            "end_state": "success",
+            "elapsed": 32.4,
+        }),
+    )
+    page.route(
+        re.compile(rf"/api/chats/{CHAT_ID}/messages(?:\?|$)"),
+        lambda route: route.fulfill(json={
+            "messages": messages, "snapshot": "timed", "has_more": False,
+        }),
+    )
+    messages.extend([
+        {
+            "id": "progress",
+            "role": "assistant",
+            "content": "Collected sources",
+            "metadata": {
+                "qwenpaw_transcript_position": {**position, "ordinal": 5},
+            },
+        },
+        {
+            "id": "answer",
+            "role": "assistant",
+            "content": "The final answer",
+            "metadata": {
+                "qwenpaw_transcript_position": {**position, "ordinal": 6},
+            },
+        },
+    ])
+    page.reload()
+    process = page.locator("details[data-turn-process]")
+    summary = process.locator(":scope > summary")
+    detached = process.locator("details > summary").filter(
+        has_text="Detached command",
+    )
+    marker = detached.locator('svg[role="img"]')
+    expect(process).to_have_count(1)
+    expect(summary).to_contain_text(re.compile(r"9\.0\s*[s秒]"))
+    expect(detached).not_to_be_visible()
+    expect(page.get_by_text("The final answer")).to_be_visible()
+    expect(page.get_by_text("Collected sources")).not_to_be_visible()
+    page.screenshot(path=tmp_path / "collapsed.png")
+
+    locate_name = "在对话中定位" if locale == "zh" else "Locate in conversation"
+    queue = "后台任务" if locale == "zh" else "Background tasks"
+    page.get_by_role("button", name=re.compile(rf"{queue} · 1")).click()
+    page.get_by_role("button", name=locate_name).click()
+    expect(detached).to_be_focused()
+    expect(marker).to_have_attribute("data-state", "running")
+    expect(page.get_by_text("Collected sources")).to_be_visible()
+    expect(detached).not_to_contain_text(re.compile(r"32\.4\s*[s秒]"))
+    page.screenshot(path=tmp_path / "expanded-running.png")
+
+    page.set_viewport_size({"width": 390, "height": 650})
+    page.emulate_media(reduced_motion="reduce")
+    expect(marker).to_be_visible()
+    assert detached.evaluate("e => e.getAnimations({subtree:true}).length") == 0
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    summary.press("Space")
+    expect(detached).not_to_be_visible()
+    done = True
+    expect(marker).to_have_attribute("data-state", "completed")
+    summary.press("Enter")
+    detached.press("Enter")
+    expect(detached.locator("..")).to_contain_text(
+        re.compile(r"32\.4\s*[s秒]"),
+    )
+    search = process.locator("details > summary").filter(has_text="search")
+    search.press("Enter")
+    expect(search.locator("..")).to_contain_text(re.compile(r"2\.3\s*[s秒]"))
+    expect(page.get_by_text("The final answer")).to_be_visible()
+    page.screenshot(path=tmp_path / "expanded-finished.png")
+
+
+@pytest.mark.parametrize("touch", [False, True], ids=["desktop", "touch"])
+def test_next_reply_actions_follow_turn_completion(browser, touch, tmp_path):
+    position = {"turn_id": "latest-turn", "turn_seq": 2}
+    request = {"id": "latest-question", "role": "user", "content": "New task"}
+    reasoning = {
+        "id": "latest-reasoning", "role": "assistant", "type": "reasoning",
+        "status": "completed",
+        "content": [{"type": "text", "text": "Working through the request"}],
+    }
+    answer = {
+        "id": "latest-answer", "role": "assistant", "type": "message",
+        "status": "completed",
+        "content": [{"type": "text", "text": "Fresh answer"}],
+    }
+    current = [request, reasoning, answer]
+    for ordinal, item in enumerate(current):
+        item["metadata"] = {
+            "qwenpaw_transcript_position": {**position, "ordinal": ordinal},
+        }
+    previous = [
+        {"id": "prior-question", "role": "user", "content": "First task"},
+        {
+            "id": "prior-answer", "role": "assistant", "content": "Old answer",
+            "metadata": {"qwenpaw_transcript_position": {
+                "turn_id": "old-turn", "turn_seq": 1, "ordinal": 1,
+            }},
+        },
+    ]
+    done = False
+    with browser.new_context(has_touch=touch) as context:
+        page = context.new_page()
+        page.add_init_script(
+            "localStorage.setItem('qwenpaw.desktop-mode-hint.dismissed', '1')",
+        )
+        _open(page, compact=touch, native=True)
+        page.route(
+            re.compile(rf"/api/chats/{CHAT_ID}/messages(?:\?|$)"),
+            lambda route: route.fulfill(json={
+                "messages": previous + (current if done else []),
+                "snapshot": "reply-actions", "has_more": False,
+            }),
+        )
+        page.reload()
+        old_row = page.locator('[data-message-id="prior-answer"]')
+        expect(old_row).to_be_visible()
+        page.evaluate("""output => {
+            const original = window.fetch.bind(window);
+            window.fetch = (input, options) => {
+                const url = new URL(input, location.href);
+                if (url.pathname !== '/api/console/chat' || url.search) {
+                    return original(input, options);
+                }
+                window.testReplyRequestId = JSON.parse(options.body)
+                    .input[0].metadata.qwenpaw_client_message_id;
+                const header = { object: 'response', id: 'reply-actions' };
+                const body = new ReadableStream({ start(controller) {
+                    const send = frame => controller.enqueue(new TextEncoder()
+                        .encode('data: ' + JSON.stringify(frame) + '\\n\\n'));
+                    send({ ...header, status: 'in_progress', output });
+                    window.finishTestReply = () => {
+                        send({ ...header, status: 'completed' });
+                        controller.close();
+                    };
+                }});
+                return Promise.resolve(new Response(body, {
+                    headers: {'Content-Type': 'text/event-stream'},
+                }));
+            };
+        }""", current[1:])
+        editor = page.locator(EDITOR).first
+        editor.fill("New task")
+        page.get_by_role("button", name="Send", exact=True).click()
+
+        row = page.locator('[data-kind="response"]').filter(
+            has_text="Fresh answer",
+        )
+        expect(row).to_be_visible()
+        summary = row.locator("details[data-turn-process] > summary")
+        expect(summary).to_be_visible()
+        copy = row.get_by_role("button", name="Copy", exact=True)
+        fork = row.get_by_role("button", name="Fork", exact=True)
+        more = row.get_by_role("button", name="Message actions", exact=True)
+        if touch:
+            expect(more).to_be_hidden()
+        else:
+            old_row.hover()
+            expect(old_row.get_by_role("button", name="Copy")).to_have_css(
+                "pointer-events", "auto",
+            )
+            row.hover()
+        expect(copy).to_have_count(0)
+        expect(fork).to_have_count(0)
+        page.screenshot(path=tmp_path / "reply-running.png")
+        if not touch:
+            summary.focus()
+            page.keyboard.press("Tab")
+            assert not row.evaluate(
+                "el => el.contains(document.activeElement)",
+            )
+            page.mouse.move(1, 1)
+
+        request_id = page.evaluate("window.testReplyRequestId")
+        assert isinstance(request_id, str) and request_id
+        request["metadata"]["qwenpaw_client_message_id"] = request_id
+        answer["metadata"]["qwenpaw_turn_state"] = {"status": "completed"}
+        done = True
+        page.evaluate("window.finishTestReply()")
+        expect(summary).to_contain_text("Completed")
+        if touch:
+            expect(more).to_be_visible()
+            more.tap()
+            expect(copy).to_be_visible()
+            expect(fork).to_be_visible()
+        else:
+            expect(copy).to_have_css("pointer-events", "none")
+            row.hover()
+            expect(copy).to_have_css("pointer-events", "auto")
+            expect(fork).to_have_css("pointer-events", "auto")
+            page.screenshot(path=tmp_path / "reply-completed-hover.png")
+            page.mouse.move(1, 1)
+            expect(copy).to_have_css("pointer-events", "none")
+            summary.focus()
+            page.keyboard.press("Tab")
+            expect(copy).to_be_focused()
+            expect(fork).to_have_css("pointer-events", "auto")
+        summary.click()
+        reasoning_summary = row.locator(
+            "details[data-turn-process] details > summary",
+        ).filter(has_text="Reasoning")
+        expect(reasoning_summary).to_be_visible()
+        reasoning_summary.click()
+        expect(row.get_by_text("Working through the request")).to_be_visible()
+
+
+def test_next_model_panel_tracks_bottom_launcher_and_narrow_viewport(page):
+    _open(page, native=True)
+    editor = page.locator(EDITOR).first
+    editor.fill("keep draft")
+    model = page.locator('button[data-composer-control="model"]')
+    model.click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_be_visible()
+    assert dialog.get_attribute("aria-modal") != "true"
+    assert dialog.bounding_box()["y"] + dialog.bounding_box()["height"] <= (
+        model.bounding_box()["y"]
+    )
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    expect(model).to_be_focused()
+    model.click()
+    dialog.get_by_role("button", name="Change model", exact=True).click()
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    expect(dialog.get_by_role("button", name="Change model")).to_be_visible()
+    editor.click(position={"x": 12, "y": 12})
+    expect(dialog).not_to_be_visible()
+    expect(editor).to_be_focused()
+    model.click()
+    page.set_viewport_size({"width": 390, "height": 650})
+    expect(dialog).to_be_visible()
+    expect(dialog).to_have_attribute("aria-modal", "true")
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    expect(editor).to_have_text("keep draft")
+
+
+def test_legacy_running_keeps_only_one_composer_action(page):
+    _switch_fixture(page)
     page.add_init_script("""
-        navigator.mediaDevices.getUserMedia = async () => {
-            const context = new AudioContext();
-            return context.createMediaStreamDestination().stream;
-        };
+        localStorage.setItem('qwenpaw_conversation_version', 'legacy');
+        localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');
+        localStorage.setItem('language', 'en');
     """)
-    _open(page)
+    page.route("**/api/agents", lambda route: route.fulfill(json={
+        "agents": [{
+            "id": "default", "name": "Default Agent", "backend": "qwenpaw",
+            "enabled": True,
+        }],
+    }))
+    held = []
+
+    def hold_response(route):
+        held.append(route)
+        page.evaluate("window.replyHeldForParity = true")
+
+    page.route("**/api/console/chat**", hold_response)
+    page.goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    editor = page.locator(".qwenpaw-sender textarea").first
+    editor.fill("question")
+    editor.press("Enter")
+    page.wait_for_function("window.replyHeldForParity === true")
+    editor.fill("")
+    actions = page.locator("[data-qwenpaw-composer-submit]")
+    expect(actions).to_have_count(1)
+    expect(actions).to_have_attribute("aria-label", "Stop generating")
+    editor.fill("follow up")
+    expect(actions).to_have_count(1)
+    arrow = actions.get_by_role("img", name="arrow-up")
+    expect(arrow).to_be_visible()
+    editor.fill("")
+    expect(arrow).to_have_count(0)
+    expect(actions).to_have_attribute("aria-label", "Stop generating")
+    for route in held:
+        route.fulfill(content_type="text/event-stream", body="")
+
+
+def test_next_running_uses_a_single_action_at_the_composer_end(page):
+    _open(page, running=True, native=True)
+    editor = page.locator(EDITOR).first
+    stop = page.get_by_role("button", name="Stop", exact=True)
+    send = page.get_by_role("button", name="Send", exact=True)
+    expect(stop).to_be_visible()
+    expect(send).to_have_count(0)
+    right = stop.bounding_box()["x"] + stop.bounding_box()["width"]
+    editor.fill("follow up")
+    expect(send).to_be_enabled()
+    expect(stop).to_have_count(0)
+    box = send.bounding_box()
+    assert abs(box["x"] + box["width"] - right) <= 1
+    editor.fill("")
+    expect(stop).to_be_enabled()
+    expect(send).to_have_count(0)
+
+
+@pytest.mark.parametrize("locale,dark", [("en", False), ("zh", True)])
+def test_next_recording_with_long_plugin_button(page, locale, dark):
+    page.add_init_script("""
+        navigator.mediaDevices.getUserMedia = () => new Promise(resolve => {
+            window.grantTestMicrophone = () => {
+                const context = new AudioContext();
+                resolve(context.createMediaStreamDestination().stream);
+            };
+        });
+    """)
+    _open(page, locale=locale, dark=dark)
     page.route(
         "**/workspace/transcription-provider-type",
         lambda route: route.fulfill(
@@ -617,8 +1034,19 @@ def test_next_recording_with_long_plugin_button(page):
     send = page.locator('[data-composer-control="send"] button')
     expect(send).to_be_visible()
     mic = page.locator('button[aria-keyshortcuts*="Shift+M"]').first
-    mic.click()
-    cancel = page.get_by_role("button", name="Cancel voice input")
+    page.set_viewport_size({"width": 320, "height": 650})
+    mic.focus()
+    mic.press("Enter")
+    pending_text = (
+        "等待麦克风授权" if locale == "zh"
+        else "Waiting for microphone permission"
+    )
+    waiting = page.get_by_text(pending_text, exact=True)
+    expect(waiting).to_be_visible()
+    assert waiting.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    page.evaluate("window.grantTestMicrophone()")
+    cancel_text = "取消语音输入" if locale == "zh" else "Cancel voice input"
+    cancel = page.get_by_role("button", name=cancel_text)
     expect(cancel).to_be_visible()
     page.set_viewport_size({"width": 390, "height": 650})
     page.evaluate("""
@@ -629,10 +1057,16 @@ def test_next_recording_with_long_plugin_button(page):
                 .map(a => a.finished));
         }
     """)
-    status = page.get_by_text("Recording", exact=True)
+    recording_text = "录音中" if locale == "zh" else "Recording"
+    status = page.get_by_text(recording_text, exact=True)
     expect(status).to_be_visible()
     assert status.evaluate(
-        "e => e.offsetHeight <= parseFloat(getComputedStyle(e).lineHeight) + 1",
+        """e => {
+            const range = document.createRange();
+            range.selectNodeContents(e);
+            return range.getBoundingClientRect().width
+                <= e.getBoundingClientRect().width + 1;
+        }""",
     )
     # The sidebar also moves during resize. Wait for actionability before
     # checking that the toolbar stays stable across successive frames.

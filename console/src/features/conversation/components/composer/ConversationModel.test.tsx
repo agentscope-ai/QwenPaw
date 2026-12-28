@@ -7,11 +7,13 @@ import {
   render as renderView,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../../../i18n";
 import { conversationActivity } from "../../../conversation-host/activityGate";
 import { ConversationModel } from "./ConversationModel";
+import { OsWindowContainerContext } from "../../../../os/osWindowContainer";
 import {
   saveSessionModel,
   loadSessionThinkingView,
@@ -199,6 +201,46 @@ describe("conversation model selection", () => {
             ),
           }),
         ).toHaveFocus();
+    },
+  );
+
+  it.each(["page", "window"])(
+    "keeps the nonmodal desktop panel and Escape focus in its %s host",
+    async (host) => {
+      const overlay = host === "window"
+        ? document.body.appendChild(document.createElement("div"))
+        : null;
+      const view = render(
+        <OsWindowContainerContext.Provider value={overlay}>
+          <ConversationModel
+            agentId="A"
+            settingsId="draft"
+            disabled={false}
+            onBusy={vi.fn()}
+            onView={vi.fn()}
+          />
+        </OsWindowContainerContext.Provider>,
+      );
+      try {
+        const trigger = await screen.findByRole("button", { name: "old" });
+        trigger.focus();
+        fireEvent.click(trigger);
+        const dialog = await screen.findByRole("dialog", {
+          name: i18n.t("chat.modelSettings"),
+        });
+        expect(overlay ?? document.body).toContainElement(dialog);
+        expect(dialog).not.toHaveAttribute("aria-modal", "true");
+        const change = within(dialog).getByRole("button", {
+          name: i18n.t("chat.chooseModel"),
+        });
+        change.focus();
+        fireEvent.keyDown(change, { key: "Escape" });
+        await waitFor(() => expect(trigger).toHaveFocus());
+        expect(trigger).toHaveAttribute("aria-expanded", "false");
+      } finally {
+        view.unmount();
+        overlay?.remove();
+      }
     },
   );
 

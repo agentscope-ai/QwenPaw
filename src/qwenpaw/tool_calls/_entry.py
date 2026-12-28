@@ -31,3 +31,4 @@ class ToolCallEntry:
     end_state: str | None = None
     force_cancelled: bool = False
     instance_id: str = field(default_factory=lambda: uuid4().hex)
+    completed_at: float | None = None

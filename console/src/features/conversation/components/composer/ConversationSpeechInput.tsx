@@ -161,6 +161,16 @@ export function ConversationSpeechInput({
       )}
     </>
   );
+  const progress = busy && (
+    <span role="status">
+      {snapshot.phase === "acquiring"
+        ? t("chat.speech.acquiring", "等待麦克风授权")
+        : snapshot.phase === "recording"
+        ? t("chat.speech.recording", "录音中")
+        : t("chat.speech.transcribing", "转写中")}
+    </span>
+  );
+  const progressInFeedback = compact && feedbackTarget;
   return (
     <div className={className}>
       <button
@@ -185,15 +195,7 @@ export function ConversationSpeechInput({
           <X size={18} aria-hidden="true" />
         )}
       </button>
-      {busy && (
-        <span role="status">
-          {snapshot.phase === "acquiring"
-            ? t("chat.speech.acquiring", "等待麦克风授权")
-            : snapshot.phase === "recording"
-            ? t("chat.speech.recording", "录音中")
-            : t("chat.speech.transcribing", "转写中")}
-        </span>
-      )}
+      {!progressInFeedback && progress}
       {recording && (
         <button
           type="button"
@@ -204,7 +206,15 @@ export function ConversationSpeechInput({
           {compact ? <X size={18} aria-hidden="true" /> : cancelLabel}
         </button>
       )}
-      {feedbackTarget ? createPortal(feedback, feedbackTarget) : feedback}
+      {feedbackTarget
+        ? createPortal(
+            <>
+              {progressInFeedback && progress}
+              {feedback}
+            </>,
+            feedbackTarget,
+          )
+        : feedback}
     </div>
   );
 }

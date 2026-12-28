@@ -42,8 +42,9 @@ import {
 import { applyLanguagePreference } from "@/utils/languagePreference";
 import { getOsRootHref } from "@/utils/navigationMode";
 import {
-  getChatWideModePreference,
-  setChatWideModePreference,
+  type ContentWidth,
+  useChatWidth,
+  setChatWidth,
 } from "@/utils/chatLayoutPreference";
 import {
   getUiFontSize,
@@ -84,7 +85,6 @@ import NotificationSettings from "@/notifications/NotificationSettings";
 const styles = { ...baseStyles, ...polish };
 
 type CloseBehavior = "ask" | CloseAction;
-type ContentWidth = "standard" | "wide";
 
 const LANGUAGES = LANGUAGE_LIST.map(({ key, label }) => ({
   value: key,
@@ -148,7 +148,7 @@ export default function GeneralSettings() {
   };
   const [draftTheme, setDraftTheme] = useState<ThemeConfig>(previewTheme);
   const [savingTheme, setSavingTheme] = useState(false);
-  const [wideMode, setWideMode] = useState(getChatWideModePreference);
+  const width = useChatWidth();
   const [toolDisplayMode, setToolDisplayMode] = useState(
     getToolDisplayPreference,
   );
@@ -240,9 +240,7 @@ export default function GeneralSettings() {
   };
 
   const changeContentWidth = (width: ContentWidth) => {
-    const enabled = width === "wide";
-    setChatWideModePreference(enabled);
-    setWideMode(enabled);
+    setChatWidth(width);
   };
 
   const changeToolDisplayMode = (mode: ToolDisplayPreference) => {
@@ -610,7 +608,7 @@ export default function GeneralSettings() {
                   className={styles.segmentedControl}
                   vertical={mobile}
                   aria-label={t("settingsCenter.contentWidth", "Message width")}
-                  value={wideMode ? "wide" : "standard"}
+                  value={width}
                   options={[
                     {
                       value: "standard",
@@ -622,6 +620,10 @@ export default function GeneralSettings() {
                     {
                       value: "wide",
                       label: t("settingsCenter.contentWidthWide", "Wide"),
+                    },
+                    {
+                      value: "full",
+                      label: t("settingsCenter.contentWidthFull", "Full width"),
                     },
                   ]}
                   onChange={changeContentWidth}

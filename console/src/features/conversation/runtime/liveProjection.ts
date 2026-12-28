@@ -1,5 +1,9 @@
 import { messageTimestamp } from "../domain/messageTime";
 import {
+  normalizeTurnStatus,
+  type ExecutionStatus,
+} from "../domain/turnOutcomes";
+import {
   responseDuration,
   turnTimingKey,
   type ExecutionTiming,
@@ -27,6 +31,7 @@ export interface LiveSnapshot {
   records: readonly HistoryRecord[];
   timingByMessage: Readonly<Record<string, ExecutionTiming>>;
   timingByTurn: Readonly<Record<string, ExecutionTiming>>;
+  statusByTurn: Readonly<Record<string, ExecutionStatus>>;
   replaying: boolean;
   needsReconcile: boolean;
   response?: ConversationStreamEvent;
@@ -58,6 +63,7 @@ export function createLiveProjection(
     records: [],
     timingByMessage: {},
     timingByTurn: {},
+    statusByTurn: {},
     replaying: false,
     needsReconcile: false,
   };
@@ -126,6 +132,23 @@ export function createLiveProjection(
       let responseTiming: ExecutionTiming | undefined;
       let timedTurn: string | undefined;
       let multipleResponses = false;
+      const previousStatuses = Object.fromEntries(
+        Object.entries(snapshot.statusByTurn).map(([key, status]) => [
+          key,
+          status === "running" ? "unknown" : status,
+        ]),
+      ) as Record<string, ExecutionStatus>;
+      const turnStatuses = (connected: boolean) => {
+        if (!responseId || multipleResponses || turnIds.size !== 1)
+          return previousStatuses;
+        const status = normalizeTurnStatus(responseEnvelope?.status);
+        if (!status) return previousStatuses;
+        return {
+          ...previousStatuses,
+          [turnTimingKey(target, [...turnIds][0])]:
+            status === "running" && !connected ? "unknown" : status,
+        } satisfies Record<string, ExecutionStatus>;
+      };
       const syncTurnTiming = (allowResume = false) => {
         if (timedTurn) {
           turnTimings = { ...turnTimings };
@@ -166,6 +189,7 @@ export function createLiveProjection(
         needsReconcile: false,
         timingByMessage: timings,
         timingByTurn: turnTimings,
+        statusByTurn: previousStatuses,
       });
       const readRecord = (id: string, message: Message) => {
         const record = readHistoryRecords(
@@ -196,6 +220,7 @@ export function createLiveProjection(
           endedRecordKeys: new Set(endedRecordKeys),
           completedAtByRecord: { ...completedAtByRecord },
           timingByTurn: turnTimings,
+          statusByTurn: turnStatuses(true),
           records: [...records.values()],
           replaying: false,
           needsReconcile: uncertain,
@@ -321,7 +346,11 @@ export function createLiveProjection(
               const key = readRecord(id, message).key;
               timings = {
                 ...timings,
-                [key]: { durationMs, source: "local-observation" },
+                [key]: {
+                  durationMs,
+                  observedFromMs: start?.at,
+                  source: "local-observation",
+                },
               };
             }
             starts.delete(id);
@@ -511,6 +540,7 @@ export function createLiveProjection(
           syncTurnTiming();
           publish({
             timingByTurn: turnTimings,
+            statusByTurn: turnStatuses(false),
             timingByMessage: timings,
             ...(replaying ? { replaying: false, needsReconcile: true } : {}),
           });

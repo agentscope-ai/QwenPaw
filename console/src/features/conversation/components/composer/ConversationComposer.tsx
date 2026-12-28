@@ -99,6 +99,7 @@ export interface ConversationComposerProps {
   submitDisabled?: boolean;
   onStop?(): Promise<void>;
   stopping?: boolean;
+  allowBusySubmit?: boolean;
   toolbar?: ReactNode;
   placeholder?: string;
   /** Resolves on acceptance, not after the complete backend execution. */
@@ -159,6 +160,7 @@ export const ConversationComposer = forwardRef<
     submitDisabled,
     onStop,
     stopping,
+    allowBusySubmit,
     toolbar,
     placeholder,
     onSubmit,
@@ -851,6 +853,7 @@ export const ConversationComposer = forwardRef<
       editingReference ||
       attachmentsBlocked ||
       submitDisabled ||
+      (onStop && (!allowBusySubmit || stopping)) ||
       uploading ||
       attachments.some((item) => item.status === "error")
     )
@@ -1000,6 +1003,7 @@ export const ConversationComposer = forwardRef<
       attachments.some((item) => item.status === "error") ||
       !hasDraft,
   );
+  const showStop = onStop && (sendDisabled || !allowBusySubmit || stopping);
   const suggestionsVisible = Boolean(menuVisible && menu?.items.length);
   const activeSuggestionId =
     suggestionsVisible && menu?.items[selected]
@@ -1316,7 +1320,7 @@ export const ConversationComposer = forwardRef<
       {speechScope && (
         <div ref={setSpeechFeedback} className={styles.speechFeedback} />
       )}
-      <div className={styles.controls}>
+      <div className={styles.controls} data-conversation-controls>
         {attachmentControl}
         {toolbar && (
           <>
@@ -1386,8 +1390,9 @@ export const ConversationComposer = forwardRef<
               }}
             />
           )}
-          {onStop && (
+          {showStop && onStop ? (
             <ConversationComposerControl
+              key="stop"
               target="stop"
               label={t("chat.stop", "停止")}
               disabled={stopping}
@@ -1407,9 +1412,9 @@ export const ConversationComposer = forwardRef<
                 onClick={() => void onStop()}
               />
             </ConversationComposerControl>
-          )}
-          {(!onStop || hasDraft) && (
+          ) : (
             <ConversationComposerControl
+              key="send"
               target="send"
               label={t("chat.send", "发送")}
               disabled={sendDisabled}

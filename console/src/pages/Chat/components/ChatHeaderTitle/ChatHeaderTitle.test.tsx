@@ -3,6 +3,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "@/test/common_setup";
 import ChatHeaderTitle from "./index";
+import { SessionTitle } from "./SessionTitle";
 import styles from "./index.module.less";
 
 const {
@@ -35,6 +36,41 @@ vi.mock("../../../../stores/sessionListStore", () => ({
 }));
 
 describe("ChatHeaderTitle", () => {
+  it("keeps failed edits retryable and prevents writing a draft", async () => {
+    const user = userEvent.setup();
+    const rename = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(undefined);
+    const view = renderWithProviders(
+      <SessionTitle
+        sessions={[]}
+        backendId="a"
+        currentSessionId="a"
+        fallback="original"
+        onSelect={vi.fn()}
+        onRename={rename}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "original" }));
+    const field = screen.getByRole("textbox");
+    await user.clear(field);
+    await user.type(field, "  retry  {Enter}");
+    expect(rename).toHaveBeenCalledWith("a", "retry");
+    expect(field).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "common.save" }));
+    expect(rename).toHaveBeenCalledTimes(2);
+    view.unmount();
+    renderWithProviders(
+      <SessionTitle
+        sessions={[]}
+        fallback="draft"
+        onSelect={vi.fn()}
+        onRename={rename}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "draft" })).toBeDisabled();
+  });
   it("displays the current session name", () => {
     mockUseChatAnywhereSessionsState.mockReturnValue({
       sessions: [{ id: "sess-1", name: "My Chat" }],

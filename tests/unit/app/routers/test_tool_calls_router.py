@@ -140,6 +140,28 @@ def test_list_and_detail_scope_shared_session(client, coordinator):
 
 
 @pytest.mark.asyncio
+async def test_completed_call_elapsed_uses_completion_clock(
+    client,
+    coordinator,
+    monkeypatch,
+):
+    entry = coordinator.get("tc-1")
+    entry.ctx.started_at = 20.0
+    loop = asyncio.get_running_loop()
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "time", lambda: 24.25)
+        await coordinator._finalize_completed(entry)
+
+    path = "/api/tool-calls/session-a/tc-1"
+    params = {"instance_id": entry.instance_id}
+    response = client.get(path, params=params)
+    assert response.status_code == 200
+    assert response.json()["status"] == "completed"
+    assert response.json()["elapsed"] == 4.25
+    assert client.get(path, params=params).json()["elapsed"] == 4.25
+
+
+@pytest.mark.asyncio
 async def test_cached_output_never_targets_replacement(client, coordinator):
     old = coordinator.get("tc-1")
     await old.stream.close()

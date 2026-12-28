@@ -16,7 +16,10 @@
   overflow-anchor: none;
   scrollbar-width: thin;
   scrollbar-color: var(--app-border) transparent;
-  padding-inline-end: 8px;
+  padding-inline-end: var(--scroll-outset, 8px);
+  margin-inline-end: calc(
+    -1 * (var(--scroll-outset, 0px) + var(--scrollbar, 0px))
+  );
   scroll-padding-block: 12px 68px;
 }
 .root .pill {
@@ -43,7 +46,7 @@
     position: absolute;
     z-index: 4;
     bottom: 12px;
-    inset-inline: 0 calc(var(--directory-width, 0px) + 8px);
+    inset-inline: 0;
     margin-inline: auto;
     background: var(--app-surface-raised);
     box-shadow: var(--app-shadow-sm);

@@ -76,6 +76,7 @@ export interface TimelineHandle {
   scrollToBottom(): void;
   /** Locate an already-loaded stable row key; does not fetch history. */
   locate(key: string): boolean;
+  locateTool(instanceId: string): boolean;
 }
 
 export const ConversationViewport = forwardRef<
@@ -229,6 +230,30 @@ export const ConversationViewport = forwardRef<
         sync();
         return found;
       },
+      locateTool: (instanceId) => {
+        const tools = Array.from(
+          content.current?.querySelectorAll<HTMLDetailsElement>(
+            "[data-background-instance]",
+          ) ?? [],
+        );
+        const matches = tools.filter(
+          (tool) => tool.dataset.backgroundInstance === instanceId,
+        );
+        if (matches.length !== 1) return false;
+        const tool = matches[0];
+        const process = tool.closest<HTMLDetailsElement>(
+          "details[data-turn-process]",
+        );
+        const summary = tool.querySelector<HTMLElement>(":scope > summary");
+        if (!process || !summary) return false;
+        process.open = true;
+        requestAnimationFrame(() => {
+          if (!summary.isConnected || !process.open) return;
+          summary.scrollIntoView({ block: "nearest" });
+          summary.focus({ preventScroll: true });
+        });
+        return true;
+      },
     }),
     [],
   );
@@ -248,6 +273,11 @@ export const ConversationViewport = forwardRef<
     position.current = owner;
     const resize = () => {
       if (position.current !== owner) return;
+      const node = viewport.current!;
+      node.style.setProperty(
+        "--scrollbar",
+        node.offsetWidth - node.clientWidth + "px",
+      );
       // A collapsed tool group or deferred Markdown can change height
       // after the final fill. Keep the selected row until user interaction.
       if (!target.current || !owner.locate(target.current)) owner.restore();
@@ -407,7 +437,7 @@ export const ConversationViewport = forwardRef<
             event.currentTarget.focus({ preventScroll: true });
           const summary =
             event.target instanceof Element
-              ? event.target.closest("summary")
+              ? event.target.closest("summary,[data-user-toggle]")
               : null;
           if (summary instanceof HTMLElement)
             position.current?.preserveControl(summary);

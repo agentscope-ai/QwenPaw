@@ -3518,7 +3518,8 @@
     "themeReset": "Тема сброшена",
     "themeSaveFailed": "Не удалось сохранить тему",
     "contentWidth": "Ширина сообщения",
-    "contentWidthHint": "Используйте стандартную ширину или растяните диалог на доступную ширину.",
+    "contentWidthHint": "Выберите стандартную, широкую или полную ширину.",
+    "contentWidthFull": "Во всю ширину",
     "contentWidthStandard": "Стандартная",
     "contentWidthWide": "Широкая",
     "chatDisplay": "Отображение сообщений",
@@ -3651,6 +3652,8 @@
     "contextCommandRejected": "Команда контекста не отправлена. Убедитесь, что в чате нет активных задач, и повторите попытку.",
     "conversationNotFound": "Чат не существует или был удалён",
     "backgroundTasks": {
+      "locateTool": "Найти в чате",
+      "toolOutsideWindow": "Этого инструмента нет в загруженной истории чата.",
       "scopeNotice": "Показаны только задачи, связанные с сообщениями этого чата. Задачи из ранней истории могут быть ещё не обнаружены.",
       "unassigned": "Другие задачи без подтверждённого владельца · {{count}}. Управление ими здесь недоступно.",
       "checkStatus": "Проверить статус",
@@ -3769,6 +3772,8 @@
     "executionSummary": { "completed": "Выполнено", "cancelled": "Отменено", "unknown": "Статус неизвестен" },
     "executionProcess": "Ход выполнения",
     "executionElapsed": "Затрачено",
+    "expandUserMessage": "Развернуть сообщение",
+    "collapseUserMessage": "Свернуть сообщение",
     "executionReasoning": "Рассуждение",
     "executionTool": "Инструмент",
     "executionTiming": {

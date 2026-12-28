@@ -631,7 +631,8 @@
     "themeReset": "Đã đặt lại chủ đề",
     "themeSaveFailed": "Không thể lưu chủ đề",
     "contentWidth": "Độ rộng tin nhắn",
-    "contentWidthHint": "Dùng chiều rộng tiêu chuẩn hoặc mở rộng cuộc trò chuyện theo không gian khả dụng.",
+    "contentWidthHint": "Chọn chiều rộng tiêu chuẩn, rộng hoặc toàn bộ.",
+    "contentWidthFull": "Toàn chiều rộng",
     "contentWidthStandard": "Tiêu chuẩn",
     "contentWidthWide": "Rộng",
     "chatDisplay": "Hiển thị tin nhắn",
@@ -1456,6 +1457,8 @@
     "rateLimitSwitched": "Đã chuyển sang {{model}}",
     "rateLimitHit": "Mô hình hiện tại đang bị giới hạn tần suất. Hãy thử chuyển sang mô hình miễn phí khác.",
     "backgroundTasks": {
+      "locateTool": "Tìm trong cuộc trò chuyện",
+      "toolOutsideWindow": "Công cụ này không có trong lịch sử trò chuyện đã tải.",
       "scopeNotice": "Chỉ hiển thị tác vụ liên quan đến tin nhắn trong cuộc trò chuyện này. Có thể chưa tìm thấy tác vụ trong lịch sử cũ.",
       "unassigned": "Còn {{count}} tác vụ chưa xác định được chủ sở hữu và không thể điều khiển tại đây.",
       "checkStatus": "Kiểm tra trạng thái",
@@ -1574,6 +1577,8 @@
     "executionSummary": { "completed": "Đã hoàn thành", "cancelled": "Đã hủy", "unknown": "Chưa rõ trạng thái" },
     "executionProcess": "Quá trình thực thi",
     "executionElapsed": "Thời gian",
+    "expandUserMessage": "Mở rộng tin nhắn",
+    "collapseUserMessage": "Thu gọn tin nhắn",
     "executionReasoning": "Suy luận",
     "executionTool": "Công cụ",
     "executionTiming": {

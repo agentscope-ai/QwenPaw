@@ -44,12 +44,18 @@ export function ConversationPluginSurface({
   );
 }
 
-export function ConversationPluginHeader({ title }: { title: string }) {
+export function ConversationPluginHeader({
+  title,
+  controls,
+}: {
+  title: string;
+  controls?: ReactNode;
+}) {
   const scalar = useChatScalarSnapshot();
   const replacement = scalar["header.leftHeader.render"];
   const label = scalar["header.leftTitle"];
   const logo = scalar["header.leftLogo"];
-  const fallback = <h1 title={title}>{title}</h1>;
+  const fallback = controls ?? <h1 title={title}>{title}</h1>;
   if (replacement)
     return (
       <ConversationPluginSurface

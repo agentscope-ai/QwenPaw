@@ -9,6 +9,7 @@ import {
 import { Button, Image } from "antd";
 import { Download, FileText } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { UserMessageText } from "./UserMessageText";
 import { ConversationReferences } from "./ConversationReferences";
 import type { ExecutionSource } from "../domain/executionRecord";
 import { ConversationReadonlyMarkdown } from "./plugins/ConversationMarkdown";
@@ -353,10 +354,12 @@ type MediaPart = ReturnType<ReturnType<typeof createMediaPart>>;
 
 /** Keep original block indexes for renderers, grouping only the resulting UI. */
 export function UserMessageParts<T>({
+  foldable,
   parts,
   blockOf,
   render,
 }: {
+  foldable?: boolean;
   parts: readonly T[];
   blockOf: (part: T) => unknown;
   render: (part: T, index: number, mediaPart?: MediaPart) => ReactNode;
@@ -381,7 +384,11 @@ export function UserMessageParts<T>({
   });
   return (
     <>
-      {text.length > 0 && <div data-user-text="">{text}</div>}
+      {text.length > 0 && (foldable ? (
+        <UserMessageText>{text}</UserMessageText>
+      ) : (
+        <div data-user-text="">{text}</div>
+      ))}
       {media.length > 0 && (
         <div data-user-attachments="" className={styles.userAttachments}>
           {media}
@@ -397,10 +404,12 @@ export function MessageContent({
   onOpenFile,
   renderText,
   user = false,
+  foldable = false,
   referenceScope,
 }: {
   content: unknown;
   user?: boolean;
+  foldable?: boolean;
   referenceScope?: ExecutionSource;
   onOpenFile?: OpenConversationFile;
   renderText?: (text: string, index: number) => ReactNode;
@@ -459,6 +468,7 @@ export function MessageContent({
   if (user)
     return (
       <UserMessageParts
+        foldable={foldable}
         parts={blocks}
         blockOf={(block) => block}
         render={renderBlock}

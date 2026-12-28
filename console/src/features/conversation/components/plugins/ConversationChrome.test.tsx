@@ -26,6 +26,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../../../../i18n";
@@ -826,6 +827,20 @@ it("does not activate code plugins in user text or a read-only execution viewer"
   ).toHaveTextContent("user code");
 });
 
+function openToolProcess(container: HTMLElement, openTool = false) {
+  const process = container.querySelector<HTMLDetailsElement>(
+    "details[data-turn-process]",
+  )!;
+  process.open = true;
+  fireEvent(process, new Event("toggle"));
+  if (openTool) {
+    const detail = process.querySelector("details")!;
+    detail.open = true;
+    fireEvent(detail, new Event("toggle"));
+  }
+  return process;
+}
+
 async function openConflictingTools(container: HTMLElement) {
   const wrappers = [...container.querySelectorAll("details")].filter(
     (detail) => !detail.parentElement?.closest("details"),
@@ -1137,7 +1152,7 @@ it("uses registered tool renderers only in main chat, isolates data and restores
   await openProcess();
   expect(renderer).not.toHaveBeenCalled();
   view.rerender(<ConversationTimeline records={records} />);
-  await openProcess();
+  openToolProcess(view.container, true);
   await screen.findByText("plugin tool result");
   expect(records[0].message.content).toEqual([
     {
@@ -1618,9 +1633,7 @@ it("opens a tool file in its own conversation with the original trigger", async 
     { wrapper: PluginProvider },
   );
   try {
-    const details = view.container.querySelector("details")!;
-    details.open = true;
-    fireEvent(details, new Event("toggle"));
+    openToolProcess(view.container, true);
     await act(async () => {
       await vi.dynamicImportSettled();
     });
@@ -1716,9 +1729,7 @@ it.each([
       { wrapper: PluginProvider },
     );
     try {
-      const process = view.container.querySelector("details")!;
-      process.open = true;
-      fireEvent(process, new Event("toggle"));
+      if (!("name" in result)) openToolProcess(view.container, true);
       await act(async () => {
         await vi.dynamicImportSettled();
       });
@@ -1809,9 +1820,11 @@ it("loads legacy tool renderers only on expansion with an owner and restores the
   let override: ReturnType<typeof chatExtensions.addToolRender> | undefined;
   try {
     expect(renderCard).not.toHaveBeenCalled();
-    const details = view.container.querySelector("details")!;
-    details.open = true;
-    fireEvent(details, new Event("toggle"));
+    const process = openToolProcess(view.container);
+    expect(renderCard).not.toHaveBeenCalled();
+    const detail = process.querySelector("details")!;
+    detail.open = true;
+    fireEvent(detail, new Event("toggle"));
     await act(async () => {
       await vi.dynamicImportSettled();
     });
@@ -1936,20 +1949,25 @@ it("keeps one execution-row control and one polling lifecycle across detail togg
     { wrapper: PluginProvider },
   );
   try {
-    const details = view.container.querySelector("details")!;
-    expect(details.open).toBe(false);
+    const process = view.container.querySelector<HTMLDetailsElement>(
+      "details[data-turn-process]",
+    )!;
+    expect(process.open).toBe(false);
     await act(async () => vi.dynamicImportSettled());
     const quick = screen.getByRole("button", {
       name: i18n.t("tool.control.row.offload"),
     });
-    expect(quick).toBeVisible();
+    expect(quick).not.toBeVisible();
     expect(getInfo).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    openToolProcess(view.container);
+    expect(quick).toBeVisible();
+    const details = process.querySelector("details")!;
     const toggle = async (open: boolean) => {
       details.open = open;
       fireEvent(details, new Event("toggle"));
       await act(async () => vi.dynamicImportSettled());
     };
-    await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(
       screen.getByLabelText(
         i18n.t("tool.control.row.reminder", { seconds: 27 }),
@@ -1966,7 +1984,7 @@ it("keeps one execution-row control and one polling lifecycle across detail togg
       screen.queryByTitle(i18n.t("tool.control.manage")),
     ).not.toBeInTheDocument();
     await toggle(false);
-    expect(screen.getByText("Lookup detail")).not.toBeVisible();
+    expect(screen.queryByText("Lookup detail")).toBeNull();
     expect(
       screen.getByLabelText(
         i18n.t("tool.control.row.reminder", { seconds: 27 }),
@@ -2052,32 +2070,40 @@ it("does not treat an offload receipt as a successful tool result", async () => 
   const records = (source: "live" | "history") =>
     readHistoryRecords(
       { agentId: "agent", chatId: "chat" },
-      [["detached", "completed"], ["finished", "completed"], ["foreground", "in_progress"]].flatMap(
-        ([id, status]) => {
-          const position = { qwenpaw_transcript_position: { turn_id: "turn" } };
-          const tool = { call_id: id, name: "execute_shell_command" };
-          return [
-            {
-              id: `${id}-call`,
-              role: "assistant" as const,
-              type: "plugin_call",
-              status: "completed",
-              metadata: position,
-              content: [{ type: "data", data: { ...tool, arguments: { title: id } } }],
-            },
-            {
-              id: `${id}-result`,
-              role: "tool" as const,
-              type: "plugin_call_output",
-              status,
-              metadata: id === "detached"
-                ? { ...position, qwenpaw_offload_instance_id: "offloaded-instance" }
+      [
+        ["detached", "completed"],
+        ["finished", "completed"],
+        ["foreground", "in_progress"],
+      ].flatMap(([id, status]) => {
+        const position = { qwenpaw_transcript_position: { turn_id: "turn" } };
+        const tool = { call_id: id, name: "execute_shell_command" };
+        return [
+          {
+            id: `${id}-call`,
+            role: "assistant" as const,
+            type: "plugin_call",
+            status: "completed",
+            metadata: position,
+            content: [
+              { type: "data", data: { ...tool, arguments: { title: id } } },
+            ],
+          },
+          {
+            id: `${id}-result`,
+            role: "tool" as const,
+            type: "plugin_call_output",
+            status,
+            metadata:
+              id === "detached"
+                ? {
+                    ...position,
+                    qwenpaw_offload_instance_id: "offloaded-instance",
+                  }
                 : position,
-              content: [{ type: "data", data: { ...tool, state: "success" } }],
-            },
-          ];
-        },
-      ),
+            content: [{ type: "data", data: { ...tool, state: "success" } }],
+          },
+        ];
+      }),
       source,
     );
   let task: ReturnType<NonNullable<typeof owner.background>["getTask"]>;
@@ -2087,7 +2113,7 @@ it("does not treat an offload receipt as a successful tool result", async () => 
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    getTask: (id) => id === "detached" ? task : undefined,
+    getTask: (id) => (id === "detached" ? task : undefined),
     openOutput: async () => {},
   };
   const timeline = (source: "live" | "history") => (
@@ -2096,8 +2122,14 @@ it("does not treat an offload receipt as a successful tool result", async () => 
     </ToolCallControlContext.Provider>
   );
   const view = render(timeline("live"));
-  const summaries = () => [...view.container.querySelectorAll("details > summary")];
-  const detached = () => summaries().find((node) => node.textContent?.includes("detached"));
+  const summaries = () => [
+    ...view.container.querySelectorAll(
+      "details[data-turn-process] details > summary",
+    ),
+  ];
+  openToolProcess(view.container);
+  const detached = () =>
+    summaries().find((node) => node.textContent?.includes("detached"));
   const info: ToolCallInfo = {
     tool_call_id: "detached",
     tool_name: "execute_shell_command",
@@ -2111,31 +2143,56 @@ it("does not treat an offload receipt as a successful tool result", async () => 
     kill_remaining: 80,
     offload_reason: "user",
   };
-  const publish = (value: ToolCallInfo) => act(() => {
-    task = { info: value, available: true };
-    listeners.forEach((listener) => listener());
-  });
+  const publish = (value: ToolCallInfo) =>
+    act(() => {
+      task = { info: value, available: true };
+      listeners.forEach((listener) => listener());
+    });
 
   expect(summaries()).toHaveLength(3);
   expect(detached()).toHaveAttribute("data-status", "unknown");
-  expect(summaries().find((node) => node.textContent?.includes("foreground")))
-    .toHaveAttribute("data-status", "running");
-  publish({ ...info, instance_id: "another-instance", status: "completed", end_state: "success" });
+  expect(
+    summaries().find((node) => node.textContent?.includes("foreground")),
+  ).toHaveAttribute("data-status", "running");
+  publish({
+    ...info,
+    instance_id: "another-instance",
+    status: "completed",
+    end_state: "success",
+  });
   view.rerender(timeline("history"));
+  const process = openToolProcess(view.container);
   expect(detached()).toHaveAttribute("data-status", "unknown");
-  expect(screen.queryByRole("button", { name: /background task completed/i })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /background task completed/i }),
+  ).toBeNull();
   publish(info);
   expect(detached()).toHaveAttribute("data-status", "running");
-  expect(await screen.findByRole("button", { name: /running in background/i })).toBeVisible();
+  expect(
+    await screen.findByRole("button", { name: /running in background/i }),
+  ).toBeVisible();
 
   for (const [end_state, expected] of [
     ["error", "failed"],
     ["interrupted", "cancelled"],
     ["success", "completed"],
   ] as const) {
-    publish({ ...info, status: "completed", end_state });
+    publish({
+      ...info,
+      status: "completed",
+      end_state,
+      started_at: 10,
+      elapsed: 32.4,
+    });
     expect(detached()).toHaveAttribute("data-status", expected);
     expect(summaries()).toHaveLength(3);
+    expect(detached()).not.toHaveTextContent("32.4 s");
+    if (end_state === "success") {
+      const trace = detached()!.closest("details")!;
+      trace.open = true;
+      fireEvent(trace, new Event("toggle"));
+      expect(within(trace).getByText("32.4 s")).toBeVisible();
+    } else expect(within(process).queryByText("32.4 s")).toBeNull();
   }
 });
 
@@ -2215,6 +2272,7 @@ it("locates only the verified background instance in the existing panel and keep
   await runtime.read.refresh();
   const view = render(timeline(false));
   try {
+    const process = openToolProcess(view.container);
     await screen.findByRole("button", {
       name: i18n.t("tool.control.row.offload"),
     });
@@ -2233,6 +2291,15 @@ it("locates only the verified background instance in the existing panel and keep
     expect(task).toHaveFocus();
     fireEvent.keyDown(task, { key: "Escape" });
     expect(locate).toHaveFocus();
+    fireEvent.click(locate);
+    process.open = false;
+    fireEvent(process, new Event("toggle"));
+    const reopened = screen.getByRole("button", {
+      name: "lookup",
+      expanded: true,
+    });
+    fireEvent.keyDown(reopened, { key: "Escape" });
+    expect(process.querySelector("summary")).toHaveFocus();
     info = { ...info, status: "completed", end_state: "error" };
     await act(async () => runtime.backgroundTasks.refresh());
     view.rerender(timeline(true));
@@ -2349,7 +2416,10 @@ it("locates both same-tool instances from a collapsed success group using their 
   try {
     const group = view.container.querySelector("details")!;
     expect(group.open).toBe(false);
-    expect(group.querySelector("summary")).toHaveTextContent(/^Completed$/);
+    expect(group.querySelector("summary")).not.toHaveTextContent(
+      /report|lookup/,
+    );
+    openToolProcess(view.container);
     for (const [id, title] of [
       ["alpha", "First report"],
       ["beta", "Second report"],
@@ -2359,7 +2429,7 @@ it("locates both same-tool instances from a collapsed success group using their 
         name: `Background task completed · ${title}`,
       });
       expect(locate).toBeVisible();
-      expect(group).not.toContainElement(locate);
+      expect(group).toContainElement(locate);
       await act(async () => fireEvent.click(locate));
       const selected = screen.getByRole("button", {
         name: title,
@@ -2373,10 +2443,9 @@ it("locates both same-tool instances from a collapsed success group using their 
       );
       fireEvent.keyDown(selected, { key: "Escape" });
       expect(locate).toHaveFocus();
-      expect(group.open).toBe(false);
+      expect(group.open).toBe(true);
     }
     expect(view.container).not.toHaveTextContent("private arguments");
-    fireEvent.click(group.querySelector("summary")!);
     const betaLocator = () =>
       screen.getByRole("button", {
         name: "Background task completed · Second report",
@@ -2388,7 +2457,7 @@ it("locates both same-tool instances from a collapsed success group using their 
     expect(expandedLocators).toHaveLength(3);
     for (const locate of expandedLocators) {
       expect(group).toContainElement(locate);
-      expect(locate).toHaveTextContent(/^Background task completed$/);
+      expect(locate).not.toHaveTextContent("Background task completed");
     }
     betaLocator().focus();
     await act(async () => fireEvent.click(betaLocator()));
@@ -2422,6 +2491,7 @@ it("opens foreground execution settings only on request and closes with Escape w
       <ConversationTimeline records={runningToolRecords()} />
     </ToolCallControlContext.Provider>,
   );
+  const process = openToolProcess(view.container);
   const more = await screen.findByRole("button", {
     name: i18n.t("common.more"),
   });
@@ -2457,7 +2527,7 @@ it("opens foreground execution settings only on request and closes with Escape w
   expect(more).toHaveFocus();
   expect(more).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(view.container.querySelector("details")!.open).toBe(false);
+  expect(process.querySelector("details")!.open).toBe(false);
   expect(owner.api.cancel).not.toHaveBeenCalled();
   expect(owner.api.offload).not.toHaveBeenCalled();
 });
@@ -2490,6 +2560,7 @@ it("keeps the automatic reminder independent and uses separate scoped deadline o
   );
   const input = screen.getByRole("textbox");
   input.focus();
+  const process = openToolProcess(view.container);
   const timer = await screen.findByRole("timer");
   const reminder = i18n.t("tool.control.row.reminder", { seconds: 28 });
   expect(timer).toHaveAccessibleName(reminder);
@@ -2503,7 +2574,7 @@ it("keeps the automatic reminder independent and uses separate scoped deadline o
   const more = screen.getByRole("button", { name: i18n.t("common.more") });
   expect(input).toHaveFocus();
   expect(more).toHaveAttribute("aria-expanded", "false");
-  expect(view.container.querySelector("details")!.open).toBe(false);
+  expect(process.querySelector("details")!.open).toBe(false);
   expect(getInfo).toHaveBeenCalledTimes(1);
   const delay = await screen.findByRole("button", {
     name: i18n.t("tool.control.row.delay", { seconds: 30 }),
@@ -2551,7 +2622,7 @@ it("keeps the automatic reminder independent and uses separate scoped deadline o
   expect(
     screen.getByRole("button", { name: i18n.t("tool.control.row.offload") }),
   ).toBeEnabled();
-  expect(view.container.querySelector("details")!.open).toBe(false);
+  expect(process.querySelector("details")!.open).toBe(false);
 });
 
 it("does not offer writes for terminal, read-only or unconfirmed coordinator entries", async () => {
@@ -2653,9 +2724,7 @@ it.each(["header", "response", "card", "tool"] as const)(
     );
     try {
       if (surface === "tool") {
-        const process = view.container.querySelector("details")!;
-        process.open = true;
-        fireEvent(process, new Event("toggle"));
+        openToolProcess(view.container, true);
         await act(async () => {});
         expect(screen.getByText(/Readable tool input/)).toBeVisible();
       }

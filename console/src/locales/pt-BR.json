@@ -3784,7 +3784,8 @@
     "themeReset": "Tema redefinido",
     "themeSaveFailed": "Não foi possível salvar o tema",
     "contentWidth": "Largura da mensagem",
-    "contentWidthHint": "Use a largura padrão ou expanda as conversas para a largura disponível.",
+    "contentWidthHint": "Escolha a largura padrão, ampla ou total.",
+    "contentWidthFull": "Largura total",
     "contentWidthStandard": "Padrão",
     "contentWidthWide": "Ampla",
     "chatDisplay": "Exibição de mensagens",
@@ -3917,6 +3918,8 @@
     "contextCommandRejected": "O comando de contexto não foi enviado. Confira se a conversa está ociosa e tente novamente.",
     "conversationNotFound": "Esta conversa não existe ou foi excluída",
     "backgroundTasks": {
+      "locateTool": "Localizar na conversa",
+      "toolOutsideWindow": "Esta ferramenta não está no histórico carregado da conversa.",
       "scopeNotice": "Só aparecem tarefas vinculadas às mensagens desta conversa. Tarefas do histórico antigo podem ainda não ter sido detectadas.",
       "unassigned": "Outras tarefas sem vínculo confirmado · {{count}}. Não é possível controlá-las aqui.",
       "checkStatus": "Verificar status",
@@ -4035,6 +4038,8 @@
     "executionSummary": { "completed": "Concluído", "cancelled": "Cancelado", "unknown": "Estado desconhecido" },
     "executionProcess": "Execução",
     "executionElapsed": "Duração",
+    "expandUserMessage": "Expandir mensagem",
+    "collapseUserMessage": "Recolher mensagem",
     "executionReasoning": "Raciocínio",
     "executionTool": "Ferramenta",
     "executionTiming": {

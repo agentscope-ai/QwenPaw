@@ -1,5 +1,12 @@
 import { createPortal } from "react-dom";
-import { Check, ChevronRight, Info, ListChecks, RefreshCw } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Crosshair,
+  Info,
+  ListChecks,
+  RefreshCw,
+} from "lucide-react";
 import {
   useId,
   type RefObject,
@@ -23,8 +30,10 @@ export function ConversationBackgroundTasks({
   owner,
   menuSlot,
   moreTrigger,
+  onLocateTool,
 }: {
   owner: Owner;
+  onLocateTool?: (instanceId: string) => boolean;
   menuSlot?: HTMLElement | null;
   moreTrigger?: RefObject<HTMLButtonElement | null>;
 }) {
@@ -69,6 +78,7 @@ export function ConversationBackgroundTasks({
   };
   const [showFinished, setShowFinished] = useState(false);
   const [failedCancel, setFailedCancel] = useState<string>();
+  const [unlocated, setUnlocated] = useState<string>();
   const [batchIds, setBatchIds] = useState<ReadonlySet<string>>();
   const [batchBusy, setBatchBusy] = useState(false);
   useEffect(() => {
@@ -260,6 +270,8 @@ export function ConversationBackgroundTasks({
           collapse();
           (origin?.isConnected
             ? origin
+                .closest("details[data-turn-process]:not([open])")
+                ?.querySelector<HTMLElement>(":scope > summary") ?? origin
             : inMenu
             ? moreTrigger?.current
             : trigger.current
@@ -421,19 +433,43 @@ export function ConversationBackgroundTasks({
                           })}`}
                       </span>
                     </span>
-                    {task.info.status !== "completed" && (
-                      <button
-                        type="button"
-                        disabled={!canCancel(task)}
-                        onClick={(event) => {
-                          retainFocus(event.currentTarget);
-                          void cancel(id);
-                        }}
-                      >
-                        {t("tool.control.bgQueue.cancel", "取消")}
-                      </button>
-                    )}
+                    <div className={styles.taskActions}>
+                      {onLocateTool &&
+                        task.available &&
+                        task.info.instance_id && (
+                          <button
+                            type="button"
+                            title={t("chat.backgroundTasks.locateTool")}
+                            aria-label={t("chat.backgroundTasks.locateTool")}
+                            onClick={() => {
+                              if (onLocateTool(task.info.instance_id!)) {
+                                setUnlocated(undefined);
+                                collapse();
+                              } else setUnlocated(id);
+                            }}
+                          >
+                            <Crosshair size={15} aria-hidden="true" />
+                          </button>
+                        )}
+                      {task.info.status !== "completed" && (
+                        <button
+                          type="button"
+                          disabled={!canCancel(task)}
+                          onClick={(event) => {
+                            retainFocus(event.currentTarget);
+                            void cancel(id);
+                          }}
+                        >
+                          {t("tool.control.bgQueue.cancel", "取消")}
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {unlocated === id && (
+                    <p role="status">
+                      {t("chat.backgroundTasks.toolOutsideWindow")}
+                    </p>
+                  )}
                   {task.cancel && (
                     <p role="status">
                       {t(`chat.backgroundTasks.cancel.${task.cancel}`)}

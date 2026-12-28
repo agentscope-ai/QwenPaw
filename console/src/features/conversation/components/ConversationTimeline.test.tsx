@@ -592,6 +592,123 @@ it("does not force a delayed return-to-latest scroll after newer reader interact
 const position = (turn: string, ordinal: number) => ({
   qwenpaw_transcript_position: { turn_id: turn, turn_seq: 1, ordinal },
 });
+it("offers copy and fork only after the reply's own turn settles", () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      { id: "old-user", role: "user", content: "First question" },
+      {
+        id: "old-reply",
+        role: "assistant",
+        content: "Previous answer",
+        metadata: position("old", 1),
+      },
+      {
+        id: "active-user",
+        role: "user",
+        content: "Next question",
+        metadata: {
+          ...position("run", 0),
+          qwenpaw_turn_state: { status: "running" },
+        },
+      },
+      {
+        id: "handoff",
+        role: "tool",
+        type: "plugin_call_output",
+        status: "completed",
+        content: [{ type: "data", data: { name: "shell", call_id: "call" } }],
+        metadata: {
+          ...position("run", 1),
+          qwenpaw_offload_instance_id: "instance",
+        },
+      },
+      {
+        id: "active-reply",
+        role: "assistant",
+        status: "completed",
+        content: "Response text so far",
+        metadata: position("run", 2),
+      },
+    ],
+    "page",
+  );
+  const onFork = vi.fn();
+  const key = executionTurnTimingKey(scope, "run");
+  const view = render(
+    <ConversationTimeline records={records} onFork={onFork} />,
+  );
+  const actions = (id: string) =>
+    within(
+      view.container.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!,
+    );
+  const copy = { name: i18n.t("common.copy") };
+  const fork = { name: i18n.t("chat.fork") };
+  expect(actions("handoff").queryByRole("button", copy)).toBeNull();
+  expect(actions("handoff").queryByRole("button", fork)).toBeNull();
+  expect(actions("old-reply").getByRole("button", copy)).toBeEnabled();
+  expect(actions("old-reply").getByRole("button", fork)).toBeEnabled();
+  expect(actions("active-user").getByRole("button", copy)).toBeEnabled();
+
+  view.rerender(
+    <ConversationTimeline
+      records={records}
+      onFork={onFork}
+      statusByTurn={{ [key]: "unknown" }}
+    />,
+  );
+  expect(actions("handoff").queryByRole("button", copy)).toBeNull();
+  expect(actions("handoff").queryByRole("button", fork)).toBeNull();
+
+  view.rerender(
+    <ConversationTimeline
+      records={records}
+      onFork={onFork}
+      statusByTurn={{ [key]: "completed" }}
+      forkCapabilities={{ run: false }}
+    />,
+  );
+  expect(actions("handoff").getByRole("button", copy)).toBeEnabled();
+  expect(actions("handoff").queryByRole("button", fork)).toBeNull();
+  view.rerender(
+    <ConversationTimeline
+      records={records}
+      onFork={onFork}
+      statusByTurn={{ [key]: "completed" }}
+    />,
+  );
+  expect(actions("handoff").getByRole("button", fork)).toBeEnabled();
+});
+
+it("does not offer copy on a streaming reply without a turn status", () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      { id: "u", role: "user", content: "question" },
+      {
+        id: "a",
+        role: "assistant",
+        status: "in_progress",
+        content: "partial reply",
+      },
+    ],
+    "page",
+  );
+  const view = render(<ConversationTimeline records={records} />);
+  const reply = within(
+    view.container.querySelector<HTMLElement>('[data-message-id="a"]')!,
+  );
+  const copy = { name: i18n.t("common.copy") };
+  expect(reply.queryByRole("button", copy)).toBeNull();
+  view.rerender(
+    <ConversationTimeline
+      records={records}
+      endedRecordKeys={new Set([records[1].key])}
+    />,
+  );
+  expect(reply.getByRole("button", copy)).toBeEnabled();
+});
+
 it("refreshes an unchanged reply when only the request carries a new turn outcome", () => {
   const [request, reply] = readHistoryRecords(
     scope,
@@ -647,7 +764,11 @@ it("restores the duration from a reply-only history page", () => {
         type: "reasoning",
         status: "completed",
         content: [{ type: "text", text: "thinking" }],
-        metadata: { ...position("run", 1), qwenpaw_turn_duration_ms: 2875 },
+        metadata: {
+          ...position("run", 1),
+          qwenpaw_turn_duration_ms: 2875,
+          qwenpaw_turn_state: { status: "completed" },
+        },
       },
     ],
     "page",
@@ -667,6 +788,236 @@ it("restores the duration from a reply-only history page", () => {
   );
   expect(screen.getByText("3.1 s")).toBeVisible();
   expect(screen.queryByText("2.9 s")).toBeNull();
+});
+
+function toggleDetails(details: HTMLDetailsElement) {
+  details.open = !details.open;
+  fireEvent(details, new Event("toggle", { bubbles: true }));
+}
+
+it("keeps the ordered process in one disclosure with independent tool duration", async () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      {
+        id: "reason",
+        role: "assistant",
+        type: "reasoning",
+        status: "completed",
+        content: "thinking",
+        metadata: { ...position("run", 1), qwenpaw_turn_duration_ms: 9000 },
+      },
+      {
+        id: "comment",
+        role: "assistant",
+        content: "checking another source",
+        metadata: position("run", 2),
+      },
+      {
+        id: "steer",
+        role: "user",
+        content: "check the second source",
+        metadata: { ...position("run", 3), input_kind: "steer" },
+      },
+      {
+        id: "result",
+        role: "tool",
+        type: "plugin_call_output",
+        status: "completed",
+        content: [
+          {
+            type: "data",
+            data: {
+              name: "search",
+              call_id: "call",
+              output: "result",
+              provider_type: "commandExecution",
+              duration_ms: 2300,
+            },
+          },
+        ],
+        metadata: position("run", 4),
+      },
+      {
+        id: "answer",
+        role: "assistant",
+        content: "the final answer",
+        metadata: {
+          ...position("run", 5),
+          qwenpaw_turn_state: { status: "completed" },
+        },
+      },
+    ],
+    "page",
+  );
+  const { container } = render(<ConversationTimeline records={records} />);
+  const process = container.querySelector("details")!;
+  expect(
+    container.querySelectorAll("details:not(details details)"),
+  ).toHaveLength(1);
+  expect(process.querySelector("summary")).toHaveTextContent("9.0 s");
+  expect(screen.getByText("the final answer").closest("details")).toBeNull();
+  expect(
+    screen.getByText("check the second source").closest("details"),
+  ).toBeNull();
+
+  toggleDetails(process);
+  const [reason, tool] = [...process.querySelectorAll("details")];
+  const comment = await screen.findByText("checking another source");
+  expect(process).toContainElement(comment);
+  expect(
+    reason.compareDocumentPosition(comment) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    comment.compareDocumentPosition(tool) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(tool.querySelector("summary")).not.toHaveTextContent(/2\.3 s|9\.0 s/);
+  toggleDetails(tool);
+  expect(await within(tool).findByText("2.3 s")).toBeVisible();
+  expect(screen.getAllByText("9.0 s")).toHaveLength(1);
+});
+
+it("does not replace an open turn summary or mistake tool success for turn success", async () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      {
+        id: "user",
+        role: "user",
+        content: "request",
+        metadata: position("run", 0),
+      },
+      {
+        id: "reason",
+        role: "assistant",
+        type: "reasoning",
+        status: "completed",
+        content: "trace",
+        metadata: position("run", 2),
+      },
+      {
+        id: "result",
+        role: "tool",
+        type: "plugin_call_output",
+        status: "completed",
+        content: [{ type: "data", data: { name: "search", call_id: "call" } }],
+        metadata: position("run", 3),
+      },
+    ],
+    "page",
+  );
+  const before = readHistoryRecords(
+    scope,
+    [
+      {
+        id: "earlier",
+        role: "assistant",
+        type: "reasoning",
+        status: "completed",
+        content: "earlier trace",
+        metadata: position("run", 1),
+      },
+    ],
+    "earlier page",
+  );
+  const timeline = (status: string, prepend = false) => (
+    <ConversationTimeline
+      records={[
+        {
+          ...records[0],
+          message: {
+            ...records[0].message,
+            metadata: { ...position("run", 0), qwenpaw_turn_state: { status } },
+          },
+        },
+        ...(prepend ? before : []),
+        ...records.slice(1),
+      ]}
+      timingByTurn={{
+        [executionTurnTimingKey(scope, "run")]: {
+          source: "server",
+          durationMs: 9000,
+        },
+      }}
+    />
+  );
+  const view = render(timeline("running"));
+  const process = view.container.querySelector("details")!;
+  const summary = process.querySelector("summary")!;
+  expect(summary).toHaveTextContent(i18n.t("chat.toolStatus.running"));
+  toggleDetails(process);
+  summary.focus();
+  view.rerender(timeline("failed", true));
+  expect(view.container.querySelector("details")).toBe(process);
+  expect(process.open).toBe(true);
+  expect(summary).toHaveFocus();
+  expect(summary).toHaveTextContent(i18n.t("chat.toolStatus.failed"));
+  expect(summary).not.toHaveTextContent("9.0 s");
+});
+
+it("uses a compact marker for an active tool without exposing it outside the process", () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      {
+        id: "output",
+        role: "tool",
+        type: "plugin_call_output",
+        status: "in_progress",
+        content: [{ type: "data", data: { name: "search", call_id: "call" } }],
+        metadata: position("run", 1),
+      },
+    ],
+    "page",
+  );
+  const { container } = render(<ConversationTimeline records={records} />);
+  const process = container.querySelector("details")!;
+  expect(process.querySelector("summary")).not.toHaveTextContent("search");
+  expect(screen.getByText("search")).not.toBeVisible();
+  toggleDetails(process);
+  const tool = screen.getByText("search").closest("summary")!;
+  expect(tool).toBeVisible();
+  expect(tool).toHaveTextContent(/^search$/);
+  expect(
+    within(tool).getByRole("img", { name: i18n.t("chat.toolStatus.running") }),
+  ).toBeVisible();
+});
+
+it("measures the span of parallel steps without summing or guessing", () => {
+  const records = readHistoryRecords(
+    scope,
+    ["left", "right"].map((id, index) => ({
+      id,
+      role: "tool",
+      type: "plugin_call_output",
+      status: "completed",
+      content: [{ type: "data", data: { name: "search", call_id: id } }],
+      metadata: position("run", index + 1),
+    })),
+    "page",
+  );
+  const finished = (durationMs: number, observedFromMs?: number) => ({
+    source: "local-observation" as const,
+    durationMs,
+    observedFromMs,
+  });
+  const timeline = (rightStart?: number) => (
+    <ConversationTimeline
+      records={records}
+      timingByMessage={{
+        [records[0].key]: finished(3000, 1000),
+        [records[1].key]: finished(3000, rightStart),
+      }}
+    />
+  );
+  const view = render(timeline(2000));
+  const process = view.container.querySelector("details")!;
+  expect(process.querySelector("summary")).not.toHaveTextContent("4.0 s");
+  toggleDetails(process);
+  expect(within(process).getByText(/4\.0 s/)).toBeVisible();
+  expect(screen.queryByText(/6\.0 s/)).toBeNull();
+  view.rerender(timeline());
+  expect(within(process).queryByText(/4\.0 s/)).toBeNull();
 });
 
 it("refreshes turn and tool timers independently without replacing the open detail", async () => {
@@ -699,6 +1050,7 @@ it("refreshes turn and tool timers independently without replacing the open deta
   ) => (
     <ConversationTimeline
       records={records}
+      statusByTurn={{ [executionTurnTimingKey(scope, "run")]: "completed" }}
       timingByTurn={{ [executionTurnTimingKey(scope, "run")]: total }}
       timingByMessage={{ [records[0].key]: step }}
     />
@@ -707,9 +1059,10 @@ it("refreshes turn and tool timers independently without replacing the open deta
   const total = duration(4000);
   const view = render(timeline(duration(3000), step));
   const details = view.container.querySelector("details")!;
-  details.open = true;
-  fireEvent(details, new Event("toggle"));
-  expect(await screen.findByText("0.5 s")).toBeVisible();
+  toggleDetails(details);
+  const tool = details.querySelector("details")!;
+  toggleDetails(tool);
+  expect(await within(tool).findByText("0.5 s")).toBeVisible();
   view.rerender(timeline(total, step));
   expect(screen.getByText("4.0 s")).toBeVisible();
   view.rerender(timeline(total, duration(800)));
@@ -2009,15 +2362,29 @@ it("keeps the pressed tool under the pointer before the scroll event arrives", (
 it("exposes stable loaded-row anchors and releases resize observation with the view", () => {
   const disconnect = vi.fn();
   const observe = vi.fn();
+  const observeText = vi.fn();
+  const disconnectText = vi.fn();
   let resized!: ResizeObserverCallback;
   const Original = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
+    private text = false;
+    private callback: ResizeObserverCallback;
     constructor(callback: ResizeObserverCallback) {
-      resized = callback;
+      this.callback = callback;
     }
-    observe = observe;
+    observe(node: Element) {
+      this.text = !!node.closest("[data-user-text]");
+      if (this.text) observeText(node);
+      else {
+        resized = this.callback;
+        observe(node);
+      }
+    }
     unobserve = vi.fn();
-    disconnect = disconnect;
+    disconnect() {
+      if (this.text) disconnectText();
+      else disconnect();
+    }
   };
   const handle = createRef<TimelineHandle>();
   const onActiveUser = vi.fn();
@@ -2039,6 +2406,7 @@ it("exposes stable loaded-row anchors and releases resize observation with the v
   try {
     expect(screen.getByText("existing history")).toBeVisible();
     expect(observe).toHaveBeenCalledTimes(2);
+    expect(observeText).toHaveBeenCalledOnce();
     const key = projectConversationRows(records)[0].key;
     expect(onActiveUser).toHaveBeenLastCalledWith(key);
     const scroll = screen.getByRole("region", {
@@ -2099,6 +2467,7 @@ it("exposes stable loaded-row anchors and releases resize observation with the v
     expect(scroll.scrollTop).toBe(1280);
     view.unmount();
     expect(disconnect).toHaveBeenCalledOnce();
+    expect(disconnectText).toHaveBeenCalledOnce();
     act(() => resized([], {} as ResizeObserver));
   } finally {
     view.unmount();

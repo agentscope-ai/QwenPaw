@@ -159,6 +159,35 @@ it("loads the next page during identity resolution without mounting it before ca
   window.history.replaceState({}, "", "/");
   expect(readConversationSession()).toBeUndefined();
 });
+it("ignores a late title save after the owning agent changes", async () => {
+  localStorage.setItem("qwenpaw_conversation_version", "next");
+  vi.spyOn(chatApi, "resolveChat").mockResolvedValue({ agent_id: "A", chat });
+  let complete!: (value: ChatSpec) => void;
+  const update = vi.spyOn(chatApi, "updateChat").mockReturnValue(
+    new Promise((done) => {
+      complete = done;
+    }),
+  );
+  const view = renderRoute("/chat/chat-A");
+  await screen.findByTestId("next-target");
+  const controls = render(<>{probe.props!.titleControls}</>);
+  fireEvent.click(controls.container.querySelector("button")!);
+  const input = controls.container.querySelector("input")!;
+  fireEvent.change(input, { target: { value: "new title" } });
+  fireEvent.submit(input.form!);
+  expect(update).toHaveBeenCalledWith(chat.id, { name: "new title" });
+  act(() => {
+    useAgentStore.setState({ selectedAgent: "B" });
+    useSessionListStore.setState({
+      sessions: [{ id: chat.id, name: "other", messages: [] }],
+    });
+  });
+  await act(async () => complete(chat));
+  expect(useSessionListStore.getState().sessions[0].name).toBe("other");
+  controls.unmount();
+  view.unmount();
+});
+
 it("removes the previous target before a browser navigation can paint", async () => {
   localStorage.setItem("qwenpaw_conversation_version", "next");
   window.history.replaceState({}, "", "/chat/chat-A");

@@ -660,7 +660,8 @@
     "themeReset": "Tema diatur ulang",
     "themeSaveFailed": "Gagal menyimpan tema",
     "contentWidth": "Lebar pesan",
-    "contentWidthHint": "Gunakan lebar standar atau perluas percakapan ke ruang yang tersedia.",
+    "contentWidthHint": "Pilih lebar standar, lebar, atau penuh.",
+    "contentWidthFull": "Lebar penuh",
     "contentWidthStandard": "Standar",
     "contentWidthWide": "Lebar",
     "chatDisplay": "Tampilan pesan",
@@ -1438,6 +1439,8 @@
     "contextCommandRejected": "Perintah konteks belum dikirim. Pastikan percakapan tidak aktif lalu coba lagi.",
     "conversationNotFound": "Percakapan ini tidak ada atau telah dihapus",
     "backgroundTasks": {
+      "locateTool": "Temukan dalam percakapan",
+      "toolOutsideWindow": "Alat ini tidak ada dalam riwayat percakapan yang sedang dimuat.",
       "scopeNotice": "Hanya tugas terkait pesan dalam percakapan ini yang ditampilkan. Tugas dari riwayat lama mungkin belum terdeteksi.",
       "unassigned": "Ada {{count}} tugas lain yang belum diketahui pemiliknya dan tidak dapat dikendalikan di sini.",
       "checkStatus": "Periksa status",
@@ -1556,6 +1559,8 @@
     "executionSummary": { "completed": "Selesai", "cancelled": "Dibatalkan", "unknown": "Status tidak diketahui" },
     "executionProcess": "Proses eksekusi",
     "executionElapsed": "Durasi",
+    "expandUserMessage": "Perluas pesan",
+    "collapseUserMessage": "Ciutkan pesan",
     "executionReasoning": "Penalaran",
     "executionTool": "Alat",
     "executionTiming": {

@@ -3,13 +3,52 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_WIDE_MODE_CHANGE_EVENT,
   getChatWideModePreference,
+  getChatWidth,
+  setChatWidth,
   setChatWideModePreference,
 } from "./chatLayoutPreference";
 
 describe("chatLayoutPreference", () => {
   beforeEach(() => {
-    localStorage.removeItem("qwenpaw_chat_wide_mode");
     vi.restoreAllMocks();
+    localStorage.removeItem("qwenpaw_chat_width");
+    localStorage.removeItem("qwenpaw_chat_wide_mode");
+  });
+
+  it("migrates the old unlimited width and distinguishes wide from full", () => {
+    localStorage.setItem("qwenpaw_chat_wide_mode", "true");
+    expect(getChatWidth()).toBe("full");
+    setChatWidth("wide");
+    expect(getChatWidth()).toBe("wide");
+    expect(getChatWideModePreference()).toBe(true);
+    setChatWidth("full");
+    expect(getChatWidth()).toBe("full");
+    expect(localStorage.getItem("qwenpaw_chat_width")).toBe("full");
+    setChatWidth("standard");
+    expect(getChatWidth()).toBe("standard");
+    expect(localStorage.getItem("qwenpaw_chat_width")).toBe("standard");
+  });
+
+  it.each([
+    ["standard", "true", false],
+    ["wide", "false", true],
+    ["full", "false", true],
+  ] as const)(
+    "prefers explicit %s to the legacy flag",
+    (width, legacy, wide) => {
+      localStorage.setItem("qwenpaw_chat_width", width);
+      localStorage.setItem("qwenpaw_chat_wide_mode", legacy);
+
+      expect(getChatWidth()).toBe(width);
+      expect(getChatWideModePreference()).toBe(wide);
+    },
+  );
+
+  it("ignores an invalid three-way preference and falls back to the legacy flag", () => {
+    localStorage.setItem("qwenpaw_chat_width", "invalid");
+    localStorage.setItem("qwenpaw_chat_wide_mode", "true");
+
+    expect(getChatWidth()).toBe("full");
   });
 
   it("defaults to normal width", () => {

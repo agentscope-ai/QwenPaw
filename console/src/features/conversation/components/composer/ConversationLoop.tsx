@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
-import { LoopModePanel } from "../../../../components/LoopInput/LoopModePanel";
+import {
+  LoopModePanel,
+  ModeIcon,
+} from "../../../../components/LoopInput/LoopModePanel";
 import { useIsMobile } from "../../../../hooks/useIsMobile";
-import { ChevronDown, Repeat2 } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { DEFAULT_LOOP_MODE } from "../../../../stores/loopStore";
 import styles from "./ConversationComposer.module.less";
 import { SettingsFeedback } from "./SettingsFeedback";
 import { ADVISOR_LOOP_MODE_ID } from "../../../../constants/loopMode";
@@ -83,7 +87,7 @@ export function ConversationLoop({
               onClick={isMobile ? () => setOpen((value) => !value) : undefined}
               disabled={locked}
             >
-              <Repeat2 size={16} aria-hidden="true" />
+              <ModeIcon mode={selected ?? DEFAULT_LOOP_MODE} size={16} />
               <span>{name}</span>
               <ChevronDown size={14} aria-hidden="true" />
             </button>

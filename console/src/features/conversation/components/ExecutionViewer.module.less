@@ -89,6 +89,52 @@
   border-inline-start: 1px solid var(--app-border-subtle);
   color: var(--app-text);
 }
+.stepIndicator {
+  flex: none;
+  align-self: center;
+  color: var(--app-text-secondary);
+
+  &[data-state="running"] {
+    color: var(--app-accent-text);
+  }
+  &[data-state="failed"] {
+    color: var(--app-error-text);
+  }
+}
+
+.activeStepLabel {
+  background: linear-gradient(
+    100deg,
+    currentColor 38%,
+    var(--app-accent-text) 50%,
+    currentColor 62%
+  );
+  background-size: 275% 100%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: stepShimmer 2.8s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce), (forced-colors: active) {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+    animation: none;
+  }
+}
+
+@keyframes stepShimmer {
+  from {
+    background-position: 100% 50%;
+  }
+  to {
+    background-position: 0% 50%;
+  }
+}
+
+.stepTiming {
+  margin-block: 0 var(--app-space-2);
+  color: var(--app-text-secondary);
+}
+
 .toolRow {
   min-width: 0;
 
@@ -361,6 +407,27 @@
 .toolKept {
   padding: var(--app-space-1) var(--app-space-2);
 }
+.previewLink {
+  flex: none;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--app-accent-text);
+  cursor: pointer;
+  font: inherit;
+  &:hover,
+  &:focus-visible {
+    text-decoration: underline;
+  }
+}
+.toolBadge {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--app-font-caption);
+}
 .trace:not([open]) > summary .stepLabel {
   overflow: hidden;
   white-space: nowrap;
@@ -376,18 +443,42 @@
   font-size: 14px;
   color: color-mix(in srgb, var(--app-text-secondary) 88%, var(--app-text));
   white-space: nowrap;
-  > svg, img { flex: none; }
-  img { border-radius: 50%; }
-  > [title] { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
-  > [aria-live] { font-size: 13px; font-variant-numeric: tabular-nums; }
-  &[data-state="completed"] svg { color: #539872; }
-  &[data-state="failed"] { color: var(--app-error-text); }
-  &[data-state="running"] svg { color: var(--app-accent-text); }
+  > svg,
+  img {
+    flex: none;
+  }
+  img {
+    border-radius: 50%;
+  }
+  > [title] {
+    max-width: 12ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  > [aria-live] {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  &[data-state="completed"] svg {
+    color: #539872;
+  }
+  &[data-state="failed"] {
+    color: var(--app-error-text);
+  }
+  &[data-state="running"] svg {
+    color: var(--app-accent-text);
+  }
   @media (prefers-reduced-motion: no-preference) {
-    &[data-state="running"] svg { animation: summarySpin 1s linear infinite; }
+    &[data-state="running"] svg {
+      animation: summarySpin 1s linear infinite;
+    }
   }
 }
-@keyframes summarySpin { to { transform: rotate(360deg); } }
+@keyframes summarySpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .process > summary {
   padding-inline: var(--app-space-1);
 
@@ -469,6 +560,11 @@
 }
 // Keep the icon and disclosure arrow outside the wrapping text.
 .trace[open] > summary {
+  .toolBadge {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .stepBody {
     flex-wrap: wrap;
   }
