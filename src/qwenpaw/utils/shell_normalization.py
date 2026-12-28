@@ -7,14 +7,37 @@ import sys
 from pathlib import Path
 
 
+_IS_WINDOWS = os.name == f"nt"
+
+
+def _norm_path_key(entry: str) -> str:
+    """Return a platform-normalized comparison key for a PATH entry."""
+    if _IS_WINDOWS:
+        return os.path.normcase(os.path.normpath(entry))
+    normalized = os.path.normpath(entry)
+    if os.path.exists(normalized):
+        return os.path.realpath(normalized)
+    return normalized
+
+
 def shell_execution_path(inherited_path: str | None) -> str:
-    """Prepend the running Python's bin directory for shell commands."""
+    """Prepend the running Python's bin directory only if not already present.
+
+    When ``inherited_path`` already contains the running Python's directory,
+    return ``inherited_path`` verbatim without reordering or deduplicating
+    other user entries.
+    """
     python_bin = str(Path(sys.executable).parent)
-    return (
-        python_bin + os.pathsep + inherited_path
-        if inherited_path
-        else python_bin
-    )
+    if not inherited_path:
+        return python_bin
+    python_key = _norm_path_key(python_bin)
+    if any(
+        _norm_path_key(part) == python_key
+        for part in inherited_path.split(os.pathsep)
+        if part
+    ):
+        return inherited_path
+    return f"{python_bin}{os.pathsep}{inherited_path}"
 
 
 def normalize_posix_line_continuations(command: str) -> str:

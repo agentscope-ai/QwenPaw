@@ -397,6 +397,8 @@ asyncio.run(main())
 可选的 `connect(ctx, model_id)` 返回异步上下文管理器，yield 服务的 base URL。
 宿主在每次调用前进入它，并在该调用结束或流关闭时退出。宿主保留插件使用权直到所属 turn 结束。
 在 `connect` 中，`ctx.connection_purpose` 区分推理（`inference`）、连接检查（`check`）和多模态探测（`probe`）。
+可选的 `after_restore` 回调会在启动时尝试准备已选模型之后运行（没有选中模型时也会运行），
+用于避免后台工作与模型恢复竞争。
 
 通过 `handle.published_model_ids` 读取 `update(models=...)` 已保存的模型 ID。
 

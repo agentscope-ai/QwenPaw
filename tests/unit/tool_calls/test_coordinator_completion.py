@@ -571,6 +571,107 @@ async def test_timeout_persists_reason_without_streaming_cancel_text():
 
 
 @pytest.mark.asyncio
+async def test_task_timeout_cancel_interrupts_without_duplicate_text():
+    """Outer task timeout must interrupt the parent reply exactly once."""
+    coordinator = ToolCoordinator(
+        default_timeout_secs=30.0,
+        offload_on_deadline=False,
+        cancel_grace_period_secs=0.05,
+    )
+    tool_call = _ToolCall(id="call-task-timeout", name="ignore_task_cancel")
+    started = asyncio.Event()
+
+    async def next_handler(
+        tool_call: _ToolCall,
+    ) -> AsyncGenerator[Any, None]:
+        started.set()
+        await asyncio.sleep(10)
+        yield _text_response(tool_call.id, "should not reach")
+
+    task = asyncio.create_task(
+        _collect(
+            coordinator.execute(
+                tool_call=tool_call,
+                next_handler=next_handler,
+                session_id="session-task-timeout",
+                agent_id="agent-1",
+                root_session_id="root-1",
+            ),
+        ),
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    assert (
+        await coordinator.cancel_running_for_session(
+            "session-task-timeout",
+            agent_id="agent-1",
+            reason=CancelReason.TASK_TIMEOUT,
+        )
+        == 1
+    )
+
+    events = await asyncio.wait_for(task, timeout=2)
+    final = events[-1]
+    assert isinstance(final, ToolResponse)
+    assert final.state == ToolResultState.INTERRUPTED
+    assert final.metadata["cancel_reason"] == "task_timeout"
+    texts = [
+        block.text for block in final.content if isinstance(block, TextBlock)
+    ]
+    assert len(texts) == 1
+    assert "task timed out" in texts[0]
+    assert "consider a longer timeout" not in texts[0]
+    entry = coordinator.get(tool_call.id)
+    assert entry is not None
+    assert entry.ctx.cancel_reason == CancelReason.TASK_TIMEOUT
+    assert entry.end_state == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_normalize_task_timeout_rewrites_wrapper_result_once():
+    coordinator = ToolCoordinator()
+    ctx = ToolCallContext(
+        tool_call_id="call-normalize-task-timeout",
+        tool_name="wrapper_tool",
+        session_id="session-normalize",
+        agent_id="agent-1",
+        root_session_id="root-1",
+        started_at=0.0,
+        offload_deadline=None,
+        cancel_event=asyncio.Event(),
+        cancel_reason=CancelReason.TASK_TIMEOUT,
+    )
+    wrapped = ToolResponse(
+        content=[
+            TextBlock(
+                type="text",
+                text=(
+                    "<system-reminder>The tool call has been "
+                    "interrupted by the user.</system-reminder>"
+                ),
+            ),
+        ],
+        id=ctx.tool_call_id,
+        state=ToolResultState.INTERRUPTED,
+    )
+
+    normalized = coordinator._normalize_interrupted_result(wrapped, ctx)
+    assert isinstance(normalized, ToolResponse)
+    assert normalized.state == ToolResultState.INTERRUPTED
+    assert normalized.metadata["cancel_reason"] == "task_timeout"
+    assert "task timed out" in normalized.content[-1].text
+    assert all("by the user" not in block.text for block in normalized.content)
+
+    once = coordinator._normalize_interrupted_result(normalized, ctx)
+    assert once is normalized
+    cancel_response = coordinator._cancel_response(ctx)
+    assert (
+        coordinator._normalize_interrupted_result(cancel_response, ctx)
+        is cancel_response
+    )
+    assert len(cancel_response.content) == 1
+
+
+@pytest.mark.asyncio
 async def test_error_chunk_drains_final_response_without_generator_exit():
     coordinator = ToolCoordinator(offload_on_deadline=False)
     tool_call = _ToolCall(id="call-error-final", name="error_tool")

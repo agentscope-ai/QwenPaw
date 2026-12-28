@@ -14,6 +14,7 @@ import {
   ListTodo,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { isMemoryReindexConflict } from "@/utils/error";
 import { agentsApi } from "@/api";
 import type { ReMeLightMemoryConfig } from "@/api/types/agent";
 import { useAppMessage } from "@/hooks/useAppMessage";
@@ -140,10 +141,15 @@ export function ReMeLightMemoryCard() {
           );
           message.success(t("agentConfig.rebuildBm25IndexSuccess"));
         } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          message.error(
-            t("agentConfig.rebuildMemoryIndexFailed", { error: detail }),
-          );
+          if (isMemoryReindexConflict(error)) {
+            message.error(t("agentConfig.memoryIndexMaintenanceConflict"));
+          } else {
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            message.error(
+              t("agentConfig.rebuildMemoryIndexFailed", { error: detail }),
+            );
+          }
           throw error;
         } finally {
           setReindexing(false);

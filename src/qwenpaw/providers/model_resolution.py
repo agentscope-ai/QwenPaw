@@ -52,10 +52,20 @@ def resolve_model_info(
         f"thinking_control",
     ):
         for match in matches:
+            origin = match.model.capability_provenance.get(field, {})
+            if (
+                origin.get(f"source") == f"documentation"
+                and origin.get(f"status") == f"unknown"
+            ):
+                provenance[field] = {
+                    f"source": f"unknown",
+                    f"reference": origin.get(f"reference", match.reference),
+                    f"updated_at": origin.get(f"updated_at", match.updated_at),
+                }
+                break
             value = getattr(match.model, field)
             if field in match.model.model_fields_set and value is not None:
                 catalog_values[field] = value
-                origin = match.model.capability_provenance.get(field, {})
                 provenance[field] = {
                     f"source": match.source,
                     f"reference": origin.get(f"reference", match.reference),
@@ -121,6 +131,11 @@ def resolve_model_info(
         elif field in catalog_values:
             setattr(result, field, catalog_values[field])
             setattr(result, f"{field}_source", provenance[field][f"source"])
+        elif provenance.get(field, {}).get(
+            f"source",
+        ) == f"unknown" and source in {f"catalog", f"template", f"unknown"}:
+            setattr(result, field, None)
+            setattr(result, f"{field}_source", f"unknown")
         elif existing is not None:
             provenance[field] = {f"source": source}
     for field in (

@@ -93,10 +93,17 @@ class SlackDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        route = self._target(params["to_handle"], params.get("meta") or {})
-        if not route["channel_id"]:
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
-        handle = "slack:reply:" + uuid.uuid4().hex
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+            if not route[f"channel_id"]:
+                raise SlackDeliveryError(
+                    f"OUTBOUND_TARGET_UNKNOWN",
+                    side_effect_possible=False,
+                )
+        handle = f"slack:reply:{uuid.uuid4().hex}"
         await self._persist_route(handle, route)
         return {"response_handle": handle}
 

@@ -44,6 +44,61 @@ async def replace(host, root, candidate, mode):
         await getattr(manager_for(host), mode + "_driver")("same")
 
 
+async def test_retired_connection_failure_keeps_new_source_usable(tmp_path):
+    async with PluginTestHost(tmp_path / "host") as host:
+        context = await host.load(
+            driver_plugin(tmp_path),
+            config={"directory": str(tmp_path)},
+        )
+        await host.open_driver(card(config={"fail_close": True}))
+        try:
+            await host.open_driver(card(config={"label": "new"}))
+            assert await label(host) == "new"
+            assert not events(context, "closed")
+            with pytest.raises(SDKError, match="cleanup has not stopped"):
+                await host.open_driver(card(config={"label": "blocked"}))
+        finally:
+            (tmp_path / "allow-close").touch()
+            await host.close_driver("same")
+        assert len(events(context, "closed")) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"endpoint": {"url": "https://changed.invalid"}},
+        {"credentials": {"token": {"kind": "static", "ref": "other"}}},
+        {"enabled": False},
+        {"config": {"wait_open": True, "tools": []}},
+    ],
+)
+async def test_opening_rejects_policy_edit_with_source_change(
+    tmp_path,
+    change,
+):
+    root = tmp_path / "host"
+    async with PluginTestHost(root) as host:
+        context = await host.load(
+            driver_plugin(tmp_path),
+            config={"directory": str(tmp_path)},
+        )
+        source = card(config={"wait_open": True})
+        pending = asyncio.create_task(host.open_driver(source))
+        try:
+            await wait_until(lambda: events(context, "open"))
+            updated = {
+                **source,
+                **change,
+                "policy": {"default_effect": "deny"},
+            }
+            seed_card(root, "test", updated)
+        finally:
+            (tmp_path / "release-open").touch()
+        with pytest.raises(SDKError, match="source configuration changed"):
+            await pending
+        assert len(events(context, "closed")) == 1
+
+
 @pytest.mark.parametrize(
     "mode",
     ["register", "reload", "refresh", "transient"],

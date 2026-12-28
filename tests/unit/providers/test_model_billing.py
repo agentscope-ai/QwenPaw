@@ -66,8 +66,8 @@ def test_generic_discovery_preserves_api_prices():
 @pytest.mark.parametrize(
     f"model_id",
     [
-        f"tencent/Hunyuan-MT-7B",
-        f"THUDM/GLM-4-9B-0414",
+        f"Qwen/Qwen3-8B",
+        f"Qwen/Qwen2.5-7B-Instruct",
         f"Qwen/Qwen3.5-4B",
     ],
 )
@@ -194,7 +194,9 @@ def test_discount_is_not_a_usage_charge():
     ],
 )
 async def test_subscription_endpoint_does_not_inherit_free_model(provider):
-    assert provider.resolve_model_info(f"glm-4.7-flash").billing == f"paid"
+    model = provider.resolve_model_info(f"glm-4.7-flash")
+    assert model.billing == f"unknown"
+    assert model.is_free is False
     assert not (await provider.get_info()).is_free_tier
 
 
@@ -208,13 +210,14 @@ def test_trial_quota_is_not_zero_price():
 
 def test_updated_catalog_replaces_saved_catalog_billing():
     provider = PROVIDER_ZHIPU_CN_CODINGPLAN.model_copy(deep=True)
+    model_id = f"glm-5.3-flash"
     provider.models = [
         ModelInfo(
-            id=f"glm-4.7-flash",
+            id=model_id,
             name=f"Flash",
             billing=f"free",
             is_free=True,
             billing_source=f"catalog",
         ),
     ]
-    assert provider.resolve_model_info(f"glm-4.7-flash").billing == f"paid"
+    assert provider.resolve_model_info(model_id).billing == f"paid"

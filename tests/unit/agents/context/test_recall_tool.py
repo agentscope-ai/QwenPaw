@@ -35,6 +35,7 @@ from qwenpaw.agents.context.scroll.recall_tool import (
 )
 from qwenpaw.agents.context.scroll.serialize import msg_to_entries
 from qwenpaw.agents.context.types import LogEntry
+from qwenpaw.utils.tool_call_extra import TOOL_CALL_EXTRAS_METADATA_KEY
 
 
 @pytest.fixture
@@ -609,9 +610,9 @@ async def test_recall_tool_pages_full_input_of_nonfinal_call(tmp_path):
             ToolCallBlock(id="other", name="shell", input="unrelated"),
         ],
     )
-    for entry in msg_to_entries(msg):
-        history.append(session_id="s1", agent_id="ag1", entry=entry)
-    history.close()
+    turn, result = msg_to_entries(msg)
+    seq = history.append(session_id="s1", agent_id="ag1", entry=turn)
+    history.append(session_id="s1", agent_id="ag1", entry=result)
     recall = make_recall_history(
         history_db_path=str(path),
         session_id="s1",
@@ -635,6 +636,25 @@ async def test_recall_tool_pages_full_input_of_nonfinal_call(tmp_path):
         cursor = chunk.metadata[RECALL_PAGE_METADATA_KEY]["next_cursor"]
         if not cursor:
             break
+        if len(parts) == 1:
+            # A later call can acquire a provider signature between pages.
+            history.update_entry(
+                seq,
+                content=turn.content,
+                headline=turn.headline,
+                blocks=turn.blocks,
+                name=turn.name,
+                tool_call_id=turn.tool_call_id,
+                tool_input=turn.tool_input,
+                metadata={
+                    TOOL_CALL_EXTRAS_METADATA_KEY: {
+                        "other": {
+                            "extra_content": {"thought_signature": "new"},
+                        },
+                    },
+                },
+            )
+    history.close()
     recalled = "".join(parts)
     assert "RESULT-FULL" in recalled
     assert "unrelated" not in recalled

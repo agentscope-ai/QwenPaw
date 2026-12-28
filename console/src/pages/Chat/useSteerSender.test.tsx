@@ -63,8 +63,9 @@ it.each([false, true])(
   },
 );
 
-it("keeps the local submission time when the acknowledgment omits it", async () => {
+it("uses the server acceptance time after acknowledgment", async () => {
   const now = 1_700_000_000_000;
+  const acceptedAt = now / 1000 + 2;
   const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
   vi.mocked(request).mockImplementation(async (_url, options) => {
     if (options?.method !== "POST") return status as never;
@@ -72,6 +73,7 @@ it("keeps the local submission time when the acknowledgment omits it", async () 
     return {
       ...payload,
       status: "accepted",
+      created_at: acceptedAt,
       user_message_id: "s1",
       append_seq: 1,
       revision: 1,
@@ -85,7 +87,7 @@ it("keeps the local submission time when the acknowledgment omits it", async () 
       ).toBe(true);
     });
     expect(useSteerStore.getState().receipts[status.scope][0].created_at).toBe(
-      now / 1000,
+      acceptedAt,
     );
   } finally {
     nowSpy.mockRestore();

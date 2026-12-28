@@ -699,8 +699,8 @@ Commands for managing and switching AI models. These commands execute directly w
 | `/model`                         | Show current active model                        | ✅   |
 | `/model -h` or `/model help`     | Show help information                            | ✅   |
 | `/model list`                    | List all available models                        | ✅   |
-| `/model <provider>:<model>`      | Change the agent default model                   | ✅   |
-| `/model reset`                   | Reset to global default model                    | ✅   |
+| `/model <provider>:<model>`      | Switch the current conversation's model          | ✅   |
+| `/model reset`                   | Restore the default model and thinking           | ✅   |
 | `/model info <provider>:<model>` | Show detailed information about a specific model | ✅   |
 
 ---
@@ -745,14 +745,14 @@ Display help information for all `/model` commands.
 ```
 **Model Management Commands**
 
-Manage and switch AI models for the current agent.
+Manage the model for this conversation.
 
 **Available Commands:**
 
 `/model` - Show current active model
 `/model list` - List all available models
-`/model <provider>:<model>` - Switch to specified model
-`/model reset` - Reset to global default model
+`/model <provider>:<model>` - Switch this conversation's model
+`/model reset` - Restore the default model and thinking
 `/model info <provider>:<model>` - Show model information
 `/model help` or `/model -h` - Show this help message
 
@@ -760,8 +760,8 @@ Manage and switch AI models for the current agent.
 
 `/model` - Show current model
 `/model list` - List all models
-`/model openai:gpt-4o` - Switch to GPT-4o
-`/model reset` - Reset to global default
+`/model openai:gpt-4o` - Use GPT-4o in this conversation
+`/model reset` - Inherit the default model again
 `/model info openai:gpt-4o` - Show GPT-4o information
 
 **Capability Indicators:**
@@ -776,7 +776,7 @@ Manage and switch AI models for the current agent.
 
 Display all configured providers and their available models. The currently active model is marked with **[ACTIVE]**.
 
-`/model` and the **[ACTIVE]** marker include the current conversation's model override. Switching or resetting a model with `/model` updates the agent default; an existing conversation override remains in effect. Clear that override in the conversation's model selector to inherit the agent default.
+`/model` and the **[ACTIVE]** marker reflect the model active in the current conversation. Using `/model <provider>:<model>` or `/model reset` updates only the current conversation without changing the agent or global default.
 
 **Usage:**
 
@@ -817,9 +817,9 @@ Example: `/model openai:gpt-4o`
 
 ---
 
-### /model <provider>:<model> - Switch Model
+### /model <provider>:<model> - Switch Conversation Model
 
-Change the current agent's default model. Conversations with their own model override keep that selection; the command reports this when the current conversation has an override.
+Switch and persist the model for the current conversation without affecting other conversations or the agent default.
 
 **Usage:**
 
@@ -843,16 +843,16 @@ Change the current agent's default model. Conversations with their own model ove
 Provider: `anthropic`
 Model: `claude-3-5-sonnet-20241022`
 
-The new agent default will be used for subsequent messages that inherit it.
+Saved as the model for this conversation.
 ```
 
-> 💡 **Tip**: Model changes only affect the current agent. Other agents continue using their configured models.
+> 💡 **Tip**: Model changes only affect the current conversation. To edit the agent default model, go to **Runtime Configuration → Primary Model** in the web console.
 
 ---
 
-### /model reset - Reset to Global Default
+### /model reset - Restore Default Model
 
-Reset the current agent's default model to the global default configured in the web UI. Existing conversation overrides remain in effect.
+Clear the current conversation's model and thinking overrides so it inherits the agent default (or the global default if no agent default is set).
 
 **Usage:**
 
@@ -865,12 +865,12 @@ Reset the current agent's default model to the global default configured in the 
 ```
 **Model Reset**
 
-Agent now uses global default model:
-Provider: `openai`
-Model: `gpt-4o`
+This conversation now inherits the default model and thinking.
+
+Current model (global default): `openai:gpt-4o`
 ```
 
-> 💡 **Tip**: Use this command to revert agent-specific model overrides.
+> 💡 **Tip**: Use this command to revert conversation-specific model and thinking overrides, matching Console's restore action.
 
 ---
 

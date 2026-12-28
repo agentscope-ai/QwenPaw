@@ -230,10 +230,11 @@ class VoiceDriver(SharedResponseDriver):
         target = decode_reply_target(str(params["to_handle"]))
         session = target["session_id"] if target else str(params["to_handle"])
         call_sid = session.removeprefix("voice:")
-        connection = platform._calls.get(call_sid)
-        if connection is None:
-            raise VoicePlatformError("CALL_CLOSED")
-        platform.connection(connection.session_binding)
+        with self.target_resolution():
+            connection = platform._calls.get(call_sid)
+            if connection is None:
+                raise VoicePlatformError(f"CALL_CLOSED")
+            platform.connection(connection.session_binding)
         self._admit_turn(connection.session_binding)
         handle = "voice:reply:" + uuid.uuid4().hex
         await self._persist_route(

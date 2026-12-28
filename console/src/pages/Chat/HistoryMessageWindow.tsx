@@ -1,3 +1,4 @@
+import { getHistoryContentFragment } from "./sessionApi/historyFragments";
 import { BOTTOM_THRESHOLD_PX } from "./bottomFollow";
 import {
   PureComponent,
@@ -30,18 +31,26 @@ import {
   followInitialHistoryBottom,
   followInitialHistoryPosition,
 } from "./initialHistoryBottom";
-import { restoreMessageScrollAnchor } from "./messageScroll";
+import {
+  captureMessageScrollAnchor,
+  captureTextPosition,
+  type MessageScrollAnchor,
+  restoreMessageScrollAnchor,
+} from "./messageScroll";
 import {
   createMessageWindowState,
   MessageWindowStateContext,
 } from "./messageWindowState";
 import {
   historyMessageWindow,
+  hasPendingToolFragment,
   type HistoryUserMessage,
 } from "./historyMessageWindowStore";
 import styles from "./HistoryMessageWindow.module.less";
 import {
+  hasHistoryQuestion,
   historyPagingId,
+  historyAnchorId,
   projectLiveHistoryResponse,
 } from "./chatHistoryRefresh";
 
@@ -238,8 +247,7 @@ interface ContentsProps {
 }
 
 interface ScrollAnchor {
-  messageId: string;
-  offset: number;
+  target: MessageScrollAnchor;
   fromStart: number;
   fromEnd: number;
   progress: number;
@@ -305,23 +313,64 @@ class HistoryContents extends PureComponent<ContentsProps> {
     }
   };
 
-  getSnapshotBeforeUpdate(): ScrollAnchor | null {
+  getSnapshotBeforeUpdate(previous: ContentsProps): ScrollAnchor | null {
     const content = this.content;
     const scroll = content?.parentElement;
     if (!content || !scroll) return null;
-    const viewport = scroll.getBoundingClientRect();
-    const bounds = content.getBoundingClientRect();
+    const target = captureMessageScrollAnchor(scroll);
+    if (!target) return null;
     const element = Array.from(
       content.querySelectorAll<HTMLElement>("[data-role][id]"),
-    ).find((item) => {
-      const row = item.getBoundingClientRect();
-      return item.id && row.bottom > viewport.top && row.top < viewport.bottom;
-    });
+    ).find((item) => item.id === target.id);
     if (!element) return null;
+    const parts = (props: ContentsProps, id: string) => {
+      const data = props.messages.find((item) => item.id === id)?.cards?.[0]
+        ?.data;
+      return (data?.output ?? data?.input ?? []) as {
+        id: string;
+        metadata?: unknown;
+      }[];
+    };
+    const old = parts(previous, target.id);
+    target.id = historyAnchorId(
+      target.id,
+      previous.messages,
+      this.props.messages,
+    );
+    const row =
+      target.row &&
+      Array.from(
+        element.querySelectorAll<HTMLElement>("[data-window-row]"),
+      ).find((node) => node.dataset.windowRow === target.row?.id);
+    const part =
+      old.find((item) => item.id === target.row?.id) ??
+      old.find((item) => target.row?.id.startsWith(item.id + ":")) ??
+      old[0];
+    const next = parts(this.props, target.id).find(
+      (item) => item.id === part?.id,
+    );
+    const prior = part && getHistoryContentFragment(part);
+    const updated = next && getHistoryContentFragment(next);
+    if (prior && next) {
+      const textPrefix = (prior.text_start ?? 0) > (updated?.text_start ?? 0);
+      const wholeBlocks = prior.content_start > (updated?.content_start ?? 0);
+      const sameBlock =
+        !row ||
+        row.dataset.windowRow === part.id ||
+        row.dataset.windowRow === part.id + ":" + prior.text_content_index;
+      if (sameBlock && (textPrefix || wholeBlocks)) {
+        target.height = (row ?? element).getBoundingClientRect().height;
+        if (textPrefix)
+          target.text = captureTextPosition(
+            row ?? element,
+            scroll.getBoundingClientRect(),
+          );
+      }
+    }
+    const bounds = content.getBoundingClientRect();
     const anchorTop = element.getBoundingClientRect().top;
     return {
-      messageId: element.id,
-      offset: anchorTop - viewport.top,
+      target,
       fromStart: anchorTop - bounds.top,
       fromEnd: bounds.bottom - anchorTop,
       progress:
@@ -340,7 +389,7 @@ class HistoryContents extends PureComponent<ContentsProps> {
     if (!content || !scroll) return;
     const element = Array.from(
       content.querySelectorAll<HTMLElement>("[data-role][id]"),
-    ).find((item) => item.id === anchor?.messageId);
+    ).find((item) => item.id === anchor?.target.id);
     const estimate = this.estimateSpace();
     if (!element || !anchor) {
       this.rangeAfter = 0;
@@ -370,11 +419,7 @@ class HistoryContents extends PureComponent<ContentsProps> {
       before,
       this.after + anchor.fromEnd - (bounds.bottom - anchorTop),
     );
-    const offset =
-      element.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-    if (Math.abs(offset - anchor.offset) > 0.5) {
-      scroll.scrollTop += offset - anchor.offset;
-    }
+    restoreMessageScrollAnchor(scroll, anchor.target);
     // Moving the reader's anchor forward by one pixel per added pixel of
     // padding needs a corresponding adjustment to the available scroll range.
     if (prepend && anchor.progress > 0 && anchor.progress < 1) {
@@ -427,8 +472,10 @@ export function HistoryMessageWindowCard() {
   );
   const placeholderRef = useRef<HTMLSpanElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pendingNavigationRef = useRef<string>();
-  const pendingBottomRef = useRef(false);
+  const pendingBottomRef = useRef<{
+    sessionId: string;
+    rows: typeof EMPTY_TURN_ROWS;
+  }>();
   const stopBottomFollowRef = useRef<() => void>();
   const [atBottom, setAtBottom] = useState(true);
   const wheelUntilRef = useRef(0);
@@ -459,32 +506,6 @@ export function HistoryMessageWindowCard() {
       stopBottomFollowRef.current = followInitialHistoryBottom(scroll);
   }, []);
 
-  const locate = useCallback((messageId: string) => {
-    const scroll = scrollRef.current;
-    const element = Array.from(
-      scroll?.querySelectorAll<HTMLElement>("[data-role][id]") ?? [],
-    ).find((item) => item.id === messageId);
-    if (!scroll || !element) return false;
-    const header = scroll
-      .closest(".qwenpaw-chat-anywhere-layout-right")
-      ?.querySelector<HTMLElement>(
-        ".qwenpaw-chat-anywhere-layout-right-header",
-      );
-    const headerInset = header
-      ? Math.max(
-          0,
-          header.getBoundingClientRect().bottom -
-            scroll.getBoundingClientRect().top,
-        )
-      : 0;
-    scroll.scrollTop +=
-      element.getBoundingClientRect().top -
-      scroll.getBoundingClientRect().top -
-      headerInset -
-      24;
-    return true;
-  }, []);
-
   useLayoutEffect(() => {
     setPortalTarget(
       placeholderRef.current?.closest<HTMLElement>(
@@ -502,7 +523,7 @@ export function HistoryMessageWindowCard() {
       stopBottomFollowRef.current = followInitialHistoryPosition(scroll, () => {
         if (restoreMessageScrollAnchor(scroll, initialAnchor)) return;
         cached ??= revealCachedMessage(scroll, initialAnchor.id);
-        if (!cached) scroll.scrollTop = scroll.scrollHeight;
+        // An unmounted reading target is never an instruction to follow the tail.
       });
     } else followBottom();
     return () => stopBottomFollowRef.current?.();
@@ -547,15 +568,19 @@ export function HistoryMessageWindowCard() {
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!current || !scroll) return;
-    const pending = pendingNavigationRef.current;
-    if (pending && locate(pending)) {
-      pendingNavigationRef.current = undefined;
-      if (pendingBottomRef.current) {
-        followBottom();
-        pendingBottomRef.current = false;
-      }
+    const pending = pendingBottomRef.current;
+    if (!pending || current.loading) return;
+    pendingBottomRef.current = undefined;
+    // The bottom belongs to the newly published range, even if the last
+    // question has an SDK alias or only the end of its reply is mounted.
+    if (
+      pending.sessionId === current.sessionId &&
+      pending.rows !== turnRows &&
+      current.canLoadNewer === false
+    ) {
+      followBottom();
     }
-  }, [current, messages, locate, portalTarget, followBottom]);
+  }, [current, turnRows, portalTarget, followBottom]);
 
   const loadNewerHistory = useCallback(() => {
     if (!current || current.loading || current.newerLoadFailed) return;
@@ -564,7 +589,18 @@ export function HistoryMessageWindowCard() {
       .find((item) => item.role === "user");
     // Optimistic SDK identities cannot be used as durable history cursors.
     // Keep the live response mounted and return to it only at the viewport edge.
-    if (!historyPagingId(lastUser) || current.canLoadNewer === false) {
+    if (
+      !current.pendingForwardFill &&
+      (!historyPagingId(lastUser) || current.canLoadNewer === false)
+    ) {
+      // Reaching the end of a complete historical range does not require
+      // remounting the SDK tree. Only a retained stream needs a handoff.
+      if (
+        current.canLoadNewer === false &&
+        !current.livePending &&
+        (current.livePending === false || historyPagingId(lastUser))
+      )
+        return;
       const scroll = scrollRef.current;
       if (
         scroll &&
@@ -655,9 +691,8 @@ export function HistoryMessageWindowCard() {
     const scroll = scrollRef.current;
     if (!scroll || !current) return;
     const cancelNavigation = () => {
-      if (!pendingNavigationRef.current) return;
-      pendingNavigationRef.current = undefined;
-      pendingBottomRef.current = false;
+      if (!pendingBottomRef.current) return;
+      pendingBottomRef.current = undefined;
       current.onCancelPending();
     };
     const wheel = (event: WheelEvent) => {
@@ -713,15 +748,22 @@ export function HistoryMessageWindowCard() {
     const scroll = scrollRef.current;
     if (!current || !scroll || current.loading) return;
     const frame = requestAnimationFrame(() => {
-      if (
-        scroll.clientHeight > 0 &&
-        historyScrollEdges(scroll).loadedHeight <= scroll.clientHeight + 1
+      if (scroll.clientHeight <= 0) return;
+      // Finish a split question or opaque tool before advancing to another turn.
+      // A forward page has its own cursor, separate from the oldest turn.
+      if (current.pendingForwardFill) {
+        loadNewerHistory();
+      } else if (
+        current.canLoadOlder &&
+        hasPendingToolFragment(current.turnRows)
       ) {
-        if (current.canLoadOlder) {
-          current.onFillOlder(scroll);
-        } else {
-          loadNewerHistory();
-        }
+        current.onFillOlder(scroll);
+      } else if (
+        historyScrollEdges(scroll).loadedHeight <=
+        scroll.clientHeight + 1
+      ) {
+        if (current.canLoadOlder) current.onFillOlder(scroll);
+        else loadNewerHistory();
       }
     });
     return () => cancelAnimationFrame(frame);
@@ -781,10 +823,14 @@ export function HistoryMessageWindowCard() {
                     const latest = latestUser;
                     if (
                       latest &&
+                      !hasHistoryQuestion(messages, latest.messageId) &&
                       !messages.some((item) => item.id === latest.messageId)
                     ) {
-                      pendingNavigationRef.current = latest.messageId;
-                      pendingBottomRef.current = true;
+                      pendingBottomRef.current = {
+                        sessionId: current.sessionId,
+                        rows: turnRows,
+                      };
+                      scrollIntentRef.current = null;
                       current.onNavigateToUserMessage(latest, "replace");
                     } else if (scrollRef.current) {
                       followBottom();
