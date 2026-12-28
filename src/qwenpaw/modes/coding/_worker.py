@@ -22,7 +22,17 @@ class Worker:
 
     def __init__(self) -> None:
         # Keep the daemon reader off Python's shutdown-managed stdin buffer.
-        self.input = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
+        stdin_fd = sys.stdin.fileno()
+        self.input = os.fdopen(os.dup(stdin_fd), "rb")
+        if sys.platform == "win32":
+            # A child probing stdin at startup can block behind the RPC
+            # reader. Give it EOF without opening NUL in an AppContainer.
+            read_fd, write_fd = os.pipe()
+            try:
+                os.close(write_fd)
+                os.dup2(read_fd, stdin_fd)
+            finally:
+                os.close(read_fd)
         self.output = sys.stdout.buffer
         self.lock = threading.Lock()
         self.pending: dict[int, asyncio.Future] = {}
