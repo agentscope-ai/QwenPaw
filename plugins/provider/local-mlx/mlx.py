@@ -42,7 +42,9 @@ from .download_manager import (
 logger = logging.getLogger(__name__)
 
 MLX_LM_VERSION = "0.32.2"
+MLX_VERSION = "0.33.0"
 _MLX_MARKER = ".qwenpaw-mlx-lm-version"
+_MLX_FRAMEWORK_MARKER = ".qwenpaw-mlx-version"
 _MIN_MACOS_VERSION = (14, 0)
 _PYPI_MLX_URL = "https://pypi.org/pypi/mlx-lm/json"
 _LATEST_VERSION_TTL_SECONDS = 6 * 60 * 60
@@ -115,9 +117,16 @@ class MlxBackend:  # pylint: disable=too-many-public-methods
             return False, "MLX runtime is not installed"
         try:
             version = marker.read_text(encoding="utf-8").strip()
+            mlx_version = (
+                (self.venv_dir / _MLX_FRAMEWORK_MARKER)
+                .read_text(encoding="utf-8")
+                .strip()
+            )
         except OSError:
             return False, "MLX runtime is not installed"
-        if _version_tuple(version) < _version_tuple(MLX_LM_VERSION):
+        if _version_tuple(version) < _version_tuple(
+            MLX_LM_VERSION,
+        ) or _version_tuple(mlx_version) < _version_tuple(MLX_VERSION):
             return False, "MLX runtime needs to be updated"
         return True, ""
 
@@ -368,6 +377,7 @@ class MlxBackend:  # pylint: disable=too-many-public-methods
                     "install",
                     "--disable-pip-version-check",
                     "--no-input",
+                    f"mlx=={MLX_VERSION}",
                     f"mlx-lm=={version}",
                 ],
                 log_path,
@@ -376,7 +386,7 @@ class MlxBackend:  # pylint: disable=too-many-public-methods
                 raise asyncio.CancelledError
 
             await self._run_install_command(
-                [str(staging_python), "-c", "import mlx_lm"],
+                [str(staging_python), "-c", "import mlx, mlx_lm"],
                 log_path,
             )
             if self._cancel_requested:
@@ -384,6 +394,10 @@ class MlxBackend:  # pylint: disable=too-many-public-methods
 
             (staging_dir / _MLX_MARKER).write_text(
                 version,
+                encoding="utf-8",
+            )
+            (staging_dir / _MLX_FRAMEWORK_MARKER).write_text(
+                MLX_VERSION,
                 encoding="utf-8",
             )
             if self.venv_dir.exists():

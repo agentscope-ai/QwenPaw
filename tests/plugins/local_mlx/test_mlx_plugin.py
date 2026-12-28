@@ -12,7 +12,7 @@ import pytest
 
 import local_mlx.mlx as mlx_module
 from local_mlx.manager import MlxModelManager
-from local_mlx.mlx import MLX_LM_VERSION, MlxBackend
+from local_mlx.mlx import MLX_LM_VERSION, MLX_VERSION, MlxBackend
 from local_mlx.model_manager import ModelManager
 from local_mlx.model_types import DownloadSource
 from local_mlx.provider import MlxProvider
@@ -36,6 +36,10 @@ def _write_fake_venv(
     python_path.write_text("", encoding="utf-8")
     (directory / ".qwenpaw-mlx-lm-version").write_text(
         MLX_LM_VERSION,
+        encoding="utf-8",
+    )
+    (directory / ".qwenpaw-mlx-version").write_text(
+        MLX_VERSION,
         encoding="utf-8",
     )
 
@@ -92,12 +96,22 @@ def test_installation_requires_matching_marker(tmp_path):
         MLX_LM_VERSION,
         encoding="utf-8",
     )
+    assert backend.check_installation()[0] is False
+    (backend.venv_dir / ".qwenpaw-mlx-version").write_text(
+        MLX_VERSION,
+        encoding="utf-8",
+    )
     assert backend.check_installation() == (True, "")
     (backend.venv_dir / ".qwenpaw-mlx-lm-version").write_text(
         "99.0.0",
         encoding="utf-8",
     )
     assert backend.check_installation() == (True, "")
+    (backend.venv_dir / ".qwenpaw-mlx-version").write_text(
+        "0.32.2",
+        encoding="utf-8",
+    )
+    assert backend.check_installation()[0] is False
 
 
 def test_check_installation_recovers_interrupted_swap(tmp_path):
