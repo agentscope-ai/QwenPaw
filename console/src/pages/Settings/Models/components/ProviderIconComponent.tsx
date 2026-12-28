@@ -31,8 +31,6 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
   const rawUrl = providerIcon(providerId);
   const imageUrl = rawUrl === DEFAULT_FALLBACK_URL ? undefined : rawUrl;
   const [imageFailed, setImageFailed] = useState(false);
-  const isMaritaca = providerId === "maritaca";
-  const imageSize = isMaritaca ? Math.round(size * 0.9) : size;
 
   const borderRadius = size * 0.25;
 
@@ -64,15 +62,15 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
           aria-hidden={decorative || undefined}
           className={styles.providerIcon}
           data-provider-id={providerId}
-          width={imageSize}
-          height={imageSize}
+          width={size}
+          height={size}
           loading={loading}
           decoding="async"
           style={{
-            width: imageSize,
-            height: imageSize,
-            borderRadius: isMaritaca ? imageSize * 0.25 : borderRadius,
-            objectFit: isMaritaca ? "contain" : "cover",
+            width: size,
+            height: size,
+            borderRadius,
+            objectFit: "contain",
             objectPosition: "center",
             display: "block",
             flexShrink: 0,
