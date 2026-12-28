@@ -246,6 +246,57 @@ async def test_console_subagent_inherits_parent_model_and_thinking(
     assert config.thinking_level == "high"
 
 
+@pytest.mark.parametrize("channel", ["console", "feishu"])
+async def test_nested_subagent_follows_conversation_model_switch(
+    tmp_path,
+    channel,
+):
+    """A worker of a worker reads the live model of the conversation."""
+    from qwenpaw.hooks.request_setup.contextvars_hook import _model_source
+
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
+    conversation = await manager.create_chat(
+        ChatSpec(session_id="conversation", user_id="alice", channel=channel),
+    )
+    # The first worker has its own chat, which stores no model.
+    await manager.create_chat(
+        ChatSpec(session_id="worker", user_id="alice", channel=channel),
+    )
+    route = {"_spawn_subagent": True, "channel": channel, "user_id": "alice"}
+    worker = SimpleNamespace(
+        session_id="worker",
+        request=AgentRequest(
+            request_context={**route, "parent_session_id": "conversation"},
+        ),
+    )
+    source = _model_source(worker, worker.request.request_context)
+    assert source == {"session_id": "conversation", "override": None}
+
+    # The user switches models after the first worker started.
+    selected = ModelSlotConfig(provider_id="p", model="switched")
+    await manager.set_session_model(conversation.id, selected.model_dump())
+    config = AgentProfileConfig(
+        id="agent",
+        name="Agent",
+        active_model=ModelSlotConfig(provider_id="p", model="default"),
+    )
+    snapshot = await apply_session_thinking(
+        SimpleNamespace(
+            workspace=SimpleNamespace(chat_manager=manager),
+            session_id="helper",
+            request=AgentRequest(
+                request_context={
+                    **route,
+                    "parent_session_id": "worker",
+                    "model_session_id": source["session_id"],
+                },
+            ),
+        ),
+        config,
+    )
+    assert snapshot.active_model == selected
+
+
 @pytest.mark.asyncio
 async def test_session_isolation_reload_and_reset(tmp_path):
     path = tmp_path / f"chats.json"

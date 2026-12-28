@@ -51,6 +51,13 @@ _current_approval_route: ContextVar[Optional[dict]] = ContextVar(
     default=None,
 )
 
+# Where the current turn got its model from. Spawned children need it to
+# follow the same selection as the conversation that started them.
+_current_model_source: ContextVar[Optional[dict]] = ContextVar(
+    "current_model_source",
+    default=None,
+)
+
 # Background task id owning the current turn. Tools use it as
 # ``parent_task_id`` when they submit nested tasks, so lineage is derived
 # from the running process instead of trusting the model.
@@ -409,6 +416,20 @@ def set_current_approval_route(route: Optional[dict]) -> None:
 def get_current_approval_route() -> Optional[dict]:
     """Return routing metadata used only for spawned-child approvals."""
     return _current_approval_route.get()
+
+
+def set_current_model_source(source: Optional[dict]) -> None:
+    """Set the model selection that spawned children should follow.
+
+    ``session_id`` names the conversation that owns the model settings and
+    ``override`` is the model named by the request itself, if any.
+    """
+    _current_model_source.set(source)
+
+
+def get_current_model_source() -> Optional[dict]:
+    """Return the model selection that spawned children should follow."""
+    return _current_model_source.get()
 
 
 def set_current_task_id(task_id: Optional[str]) -> None:

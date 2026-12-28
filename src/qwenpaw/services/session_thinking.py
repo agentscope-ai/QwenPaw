@@ -354,6 +354,21 @@ async def thinking_view(
     }
 
 
+def model_settings_session_id(request_context: dict, session_id: str) -> str:
+    """Return the session whose chat owns the model settings of a turn.
+
+    ``model_session_id`` is set for nested children, whose direct parent is
+    itself a spawned turn without model settings.
+    """
+    if not request_context.get("_spawn_subagent"):
+        return session_id
+    return (
+        request_context.get("model_session_id")
+        or request_context.get("parent_session_id")
+        or session_id
+    )
+
+
 async def get_session_chat(ctx, *, chat=None):
     """Find settings for runtime/control contexts or an already loaded chat.
 
@@ -404,7 +419,7 @@ async def get_session_chat(ctx, *, chat=None):
         or None
     )
     if spawned:
-        session_id = request_context.get(f"parent_session_id") or session_id
+        session_id = model_settings_session_id(request_context, session_id)
         # Console submissions keep the child's transport identity separate
         # from the parent conversation's owner and channel.
         channel = request_context.get("channel") or channel

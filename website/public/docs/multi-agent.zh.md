@@ -713,6 +713,7 @@ cp -r ~/.qwenpaw/workspaces ~/backups/workspaces-$(date +%Y%m%d)
 
 - **临时性（Ephemeral）**：子 Agent 不可恢复。每次调用创建一个新 session，完成后即丢弃。
 - **同一 Agent**：子 Agent 使用相同的 Agent 配置（persona、tools），只是在独立 session 中运行。
+- **模型**：如果设置了 **Sub-agent 模型**（`subagent_model`），子 Agent 及其再派发的子 Agent 会使用该模型；否则跟随父会话或父请求所选的模型。
 - **无需额外配置**：`fork=True` 始终可用，无论是否开启 Coding Mode。
 
 ### fork=True 在不同环境下的行为

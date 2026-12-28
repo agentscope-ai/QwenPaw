@@ -50,6 +50,24 @@ def _background_task_id(request_context: Any) -> Optional[str]:
     return task_id.strip() or None
 
 
+def _model_source(ctx: HookContext, request_context: Any) -> dict:
+    """Describe where this turn's model comes from, for spawned children.
+
+    A spawned turn has no model settings of its own. It names the
+    conversation it follows, so that deeper children follow it as well.
+    """
+    from ...providers.model_selection import request_model_override
+    from ...services.session_thinking import model_settings_session_id
+
+    return {
+        "session_id": model_settings_session_id(
+            request_context if isinstance(request_context, dict) else {},
+            ctx.session_id or "",
+        ),
+        "override": request_model_override(ctx.request),
+    }
+
+
 @dataclass(frozen=True)
 class _ResolvedTurn:
     """What one turn's project-dir resolution produced."""
@@ -84,6 +102,7 @@ class ContextVarsSetupHook(LifecycleHook):
             set_current_agent_id,
             set_current_approval_route,
             set_current_channel,
+            set_current_model_source,
             set_current_root_session_id,
             set_current_session_id as _set_app_session_id,
             set_current_task_id,
@@ -132,6 +151,7 @@ class ContextVarsSetupHook(LifecycleHook):
                 "approval_level",
             )
         set_current_approval_route(approval_route)
+        set_current_model_source(_model_source(ctx, request_context))
 
         agent_project_dir = None
         agent_project_dirs = None
