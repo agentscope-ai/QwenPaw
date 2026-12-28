@@ -6,6 +6,7 @@ import {
   InputNumber,
   Modal,
   Select,
+  Switch,
   Tooltip,
 } from "@agentscope-ai/design";
 import { useAppMessage } from "../../../../../hooks/useAppMessage.ts";
@@ -31,6 +32,7 @@ import styles from "../../index.module.less";
 import { JsonConfigEditor } from "./JsonConfigEditor.tsx";
 import { LocalModelRow } from "./local-models/LocalModelRow";
 import { LocalRuntimePanel } from "./local-models/LocalRuntimePanel";
+import InlineHelp from "../../../../../components/InlineHelp";
 import huggingFaceLogo from "./local-models/huggingface.svg";
 import modelScopeLogo from "./local-models/modelscope.png";
 import {
@@ -50,6 +52,8 @@ type LocalDownloadStatus = LocalDownloadProgress["status"];
 function getInitialLocalModelConfig(config?: LocalModelConfig | null): {
   maxContextLength: number;
   port: number | null;
+  gpuAcceleration: boolean;
+  autoUpdate: boolean;
 } {
   return {
     maxContextLength:
@@ -65,7 +69,15 @@ function getInitialLocalModelConfig(config?: LocalModelConfig | null): {
       config.port <= MAX_LOCAL_SERVER_PORT
         ? config.port
         : null,
+    gpuAcceleration: config?.gpu_acceleration !== false,
+    autoUpdate: config?.auto_update === true,
   };
+}
+
+function isRuntimeMetadataPending(
+  status: LocalServerStatus | null | undefined,
+): boolean {
+  return Boolean(status?.installed) && status?.accelerator === null;
 }
 
 function isSameServerStatus(
@@ -78,7 +90,10 @@ function isSameServerStatus(
     left?.installed === right?.installed &&
     left?.port === right?.port &&
     left?.model_name === right?.model_name &&
-    left?.message === right?.message
+    left?.message === right?.message &&
+    left?.accelerator === right?.accelerator &&
+    left?.device_name === right?.device_name &&
+    left?.version === right?.version
   );
 }
 
@@ -165,6 +180,10 @@ export function LocalModelManageModal({
   );
   const [serverPort, setServerPort] = useState<number | null>(null);
   const [savedServerPort, setSavedServerPort] = useState<number | null>(null);
+  const [gpuAcceleration, setGpuAcceleration] = useState(true);
+  const [savedGpuAcceleration, setSavedGpuAcceleration] = useState(true);
+  const [autoUpdate, setAutoUpdate] = useState(false);
+  const [savedAutoUpdate, setSavedAutoUpdate] = useState(false);
   const [generateKwargsText, setGenerateKwargsText] = useState("");
   const [savedGenerateKwargsText, setSavedGenerateKwargsText] = useState("");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -262,6 +281,10 @@ export function LocalModelManageModal({
       setSavedMaxContextLength(normalizedConfig.maxContextLength);
       setServerPort(normalizedConfig.port);
       setSavedServerPort(normalizedConfig.port);
+      setGpuAcceleration(normalizedConfig.gpuAcceleration);
+      setSavedGpuAcceleration(normalizedConfig.gpuAcceleration);
+      setAutoUpdate(normalizedConfig.autoUpdate);
+      setSavedAutoUpdate(normalizedConfig.autoUpdate);
       return normalizedConfig;
     } catch {
       const fallbackConfig = getInitialLocalModelConfig();
@@ -269,6 +292,10 @@ export function LocalModelManageModal({
       setSavedMaxContextLength(fallbackConfig.maxContextLength);
       setServerPort(fallbackConfig.port);
       setSavedServerPort(fallbackConfig.port);
+      setGpuAcceleration(fallbackConfig.gpuAcceleration);
+      setSavedGpuAcceleration(fallbackConfig.gpuAcceleration);
+      setAutoUpdate(fallbackConfig.autoUpdate);
+      setSavedAutoUpdate(fallbackConfig.autoUpdate);
       return fallbackConfig;
     } finally {
       setLoadingLocalConfig(false);
@@ -403,7 +430,8 @@ export function LocalModelManageModal({
 
         if (
           !isBusyDownloadStatus(nextLlamacppDownload.status) &&
-          !isBusyDownloadStatus(nextModelDownload.status)
+          !isBusyDownloadStatus(nextModelDownload.status) &&
+          !isRuntimeMetadataPending(nextServerStatus)
         ) {
           stopPolling();
         }
@@ -454,6 +482,10 @@ export function LocalModelManageModal({
     setSavedMaxContextLength(DEFAULT_LOCAL_MAX_CONTEXT_LENGTH);
     setServerPort(null);
     setSavedServerPort(null);
+    setGpuAcceleration(true);
+    setSavedGpuAcceleration(true);
+    setAutoUpdate(false);
+    setSavedAutoUpdate(false);
     setGenerateKwargsText(initialLocalConfig.generateKwargsText);
     setSavedGenerateKwargsText(initialLocalConfig.generateKwargsText);
 
@@ -466,7 +498,8 @@ export function LocalModelManageModal({
       if (
         statuses &&
         (isBusyDownloadStatus(statuses.llamacpp.status) ||
-          isBusyDownloadStatus(statuses.model.status))
+          isBusyDownloadStatus(statuses.model.status) ||
+          isRuntimeMetadataPending(statuses.server))
       ) {
         startPolling();
       }
@@ -552,6 +585,47 @@ export function LocalModelManageModal({
       setAdvancedSaving(false);
     }
   }, [message, serverPort, t]);
+
+  const handleSaveGpuAcceleration = useCallback(async () => {
+    setAdvancedSaving(true);
+    try {
+      await api.configureLocalModelSettings({
+        gpu_acceleration: gpuAcceleration,
+      });
+      setSavedGpuAcceleration(gpuAcceleration);
+      message.success(t("models.localAdvancedConfigSaved"));
+      await onSavedRef.current();
+      await refreshStatus();
+    } catch (error) {
+      const errMsg =
+        error instanceof Error
+          ? error.message
+          : t("models.localAdvancedConfigSaveFailed");
+      message.error(errMsg);
+    } finally {
+      setAdvancedSaving(false);
+    }
+  }, [gpuAcceleration, message, refreshStatus, t]);
+
+  const handleSaveAutoUpdate = useCallback(async () => {
+    setAdvancedSaving(true);
+    try {
+      await api.configureLocalModelSettings({
+        auto_update: autoUpdate,
+      });
+      setSavedAutoUpdate(autoUpdate);
+      message.success(t("models.localAdvancedConfigSaved"));
+      await onSavedRef.current();
+    } catch (error) {
+      const errMsg =
+        error instanceof Error
+          ? error.message
+          : t("models.localAdvancedConfigSaveFailed");
+      message.error(errMsg);
+    } finally {
+      setAdvancedSaving(false);
+    }
+  }, [autoUpdate, message, t]);
 
   const handleSaveGenerateKwargs = useCallback(async () => {
     let parsed: Record<string, unknown> = {};
@@ -1154,6 +1228,66 @@ export function LocalModelManageModal({
 
         {advancedOpen ? (
           <div className={styles.localAdvancedConfigFields}>
+            <div className={styles.localAdvancedConfigSwitchRow}>
+              <span className={styles.localAdvancedConfigSwitchLabel}>
+                {t("models.localGpuAccelerationLabel")}
+                <InlineHelp subject={t("models.localGpuAccelerationLabel")}>
+                  {t("models.localGpuAccelerationHint")}
+                </InlineHelp>
+              </span>
+              <div className={styles.localAdvancedConfigSwitchControls}>
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<SaveOutlined size="1em" />}
+                  loading={advancedSaving}
+                  disabled={gpuAcceleration === savedGpuAcceleration}
+                  onClick={() => {
+                    if (gpuAcceleration !== savedGpuAcceleration) {
+                      void handleSaveGpuAcceleration();
+                    }
+                  }}
+                >
+                  {t("models.save")}
+                </Button>
+                <Switch
+                  checked={gpuAcceleration}
+                  onChange={setGpuAcceleration}
+                  aria-label={t("models.localGpuAccelerationLabel")}
+                />
+              </div>
+            </div>
+
+            <div className={styles.localAdvancedConfigSwitchRow}>
+              <span className={styles.localAdvancedConfigSwitchLabel}>
+                {t("models.localAutoUpdateLabel")}
+                <InlineHelp subject={t("models.localAutoUpdateLabel")}>
+                  {t("models.localAutoUpdateHint")}
+                </InlineHelp>
+              </span>
+              <div className={styles.localAdvancedConfigSwitchControls}>
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<SaveOutlined size="1em" />}
+                  loading={advancedSaving}
+                  disabled={autoUpdate === savedAutoUpdate}
+                  onClick={() => {
+                    if (autoUpdate !== savedAutoUpdate) {
+                      void handleSaveAutoUpdate();
+                    }
+                  }}
+                >
+                  {t("models.save")}
+                </Button>
+                <Switch
+                  checked={autoUpdate}
+                  onChange={setAutoUpdate}
+                  aria-label={t("models.localAutoUpdateLabel")}
+                />
+              </div>
+            </div>
+
             <div
               className={`${styles.localAdvancedConfigField} ${styles.localAdvancedConfigFieldRow}`}
             >

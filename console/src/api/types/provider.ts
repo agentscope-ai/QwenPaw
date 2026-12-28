@@ -227,12 +227,16 @@ export interface ModelConfigRequest {
 export interface LocalModelConfig {
   max_context_length: number;
   port: number | null;
+  gpu_acceleration: boolean;
+  auto_update: boolean;
 }
 
 export interface LocalModelConfigRequest {
   max_context_length?: number;
   port?: number | null;
   generate_kwargs?: Record<string, unknown>;
+  gpu_acceleration?: boolean;
+  auto_update?: boolean;
 }
 
 /* ---- Local models ---- */
@@ -248,6 +252,8 @@ export interface LocalModelInfo {
 
 export type LocalDownloadSource = "huggingface" | "modelscope" | "auto";
 
+export type LocalAccelerator = "metal" | "cuda" | "cpu" | null;
+
 export interface LocalServerStatus {
   available: boolean;
   installable: boolean;
@@ -255,6 +261,9 @@ export interface LocalServerStatus {
   port: number | null;
   model_name: string | null;
   message: string | null;
+  accelerator: LocalAccelerator;
+  device_name: string | null;
+  version: string | null;
 }
 
 export interface LocalServerUpdateStatus {
