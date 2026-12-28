@@ -3152,6 +3152,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "open",
  "rand 0.9.5",
  "reqwest 0.12.28",
  "rfd",

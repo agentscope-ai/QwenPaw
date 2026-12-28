@@ -28,7 +28,8 @@ pub(crate) async fn open_workspace_item(
     headers: Option<HashMap<String, String>>,
 ) -> Result<(), String> {
     let path = openable_path(resolve_local_file(&url, headers).await?)?;
-    run_blocking(move || tauri_plugin_opener::open_path(path, None::<&str>)).await
+    // Wait for the launcher on the blocking pool so Unix reaps the child.
+    run_blocking(move || open::that(path).map_err(Into::into)).await
 }
 
 /// Select a workspace file in Finder, Explorer, or the Linux file manager.
