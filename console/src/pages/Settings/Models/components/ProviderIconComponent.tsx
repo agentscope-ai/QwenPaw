@@ -31,7 +31,8 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
   const rawUrl = providerIcon(providerId);
   const imageUrl = rawUrl === DEFAULT_FALLBACK_URL ? undefined : rawUrl;
   const [imageFailed, setImageFailed] = useState(false);
-  const imageFit = providerId === "maritaca" ? "contain" : "cover";
+  const isMaritaca = providerId === "maritaca";
+  const imageSize = isMaritaca ? Math.round(size * 0.9) : size;
 
   const borderRadius = size * 0.25;
 
@@ -49,25 +50,36 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
 
   if (imageUrl && !imageFailed) {
     return (
-      <img
-        src={imageUrl}
-        alt={decorative ? "" : providerId}
-        aria-hidden={decorative || undefined}
-        className={styles.providerIcon}
-        data-provider-id={providerId}
-        width={size}
-        height={size}
-        loading={loading}
-        decoding="async"
+      <span
+        className={styles.providerIconFrame}
         style={{
           width: size,
           height: size,
-          borderRadius,
-          objectFit: imageFit,
           flexShrink: 0,
         }}
-        onError={() => setImageFailed(true)}
-      />
+      >
+        <img
+          src={imageUrl}
+          alt={decorative ? "" : providerId}
+          aria-hidden={decorative || undefined}
+          className={styles.providerIcon}
+          data-provider-id={providerId}
+          width={imageSize}
+          height={imageSize}
+          loading={loading}
+          decoding="async"
+          style={{
+            width: imageSize,
+            height: imageSize,
+            borderRadius: isMaritaca ? imageSize * 0.25 : borderRadius,
+            objectFit: isMaritaca ? "contain" : "cover",
+            objectPosition: "center",
+            display: "block",
+            flexShrink: 0,
+          }}
+          onError={() => setImageFailed(true)}
+        />
+      </span>
     );
   }
 
