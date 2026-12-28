@@ -1,0 +1,28 @@
+{
+  "id": "cobranch-live",
+  "name": "CoBranch Live",
+  "version": "0.4.2",
+  "description": "Report QwenPaw work status and optionally share public conversations in CoBranch.",
+  "type": "general",
+  "entry": {
+    "backend": "plugin.py"
+  },
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": [
+      "events",
+      "hooks",
+      "resources",
+      "storage",
+      "tools"
+    ]
+  },
+  "description_i18n": {
+    "zh-CN": "向共知同步 Agent 的实时工作进展，并按用户授权分享对话。",
+    "en-US": "Report QwenPaw work status and optionally share public conversations in CoBranch."
+  },
+  "author": "QwenPaw",
+  "qwenpaw_version": {
+    "min": "2.3.1"
+  }
+}
