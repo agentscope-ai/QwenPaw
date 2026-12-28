@@ -14,6 +14,7 @@ export interface ToolInputProgress {
 export interface ToolCallContent {
   type: "tool_call";
   id: string;
+  runId?: string;
   name: string;
   serverLabel?: string;
   rawInput?: unknown;

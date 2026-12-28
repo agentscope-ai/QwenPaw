@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import uuid
 from dataclasses import fields, replace
 from contextlib import asynccontextmanager, contextmanager
@@ -33,6 +34,7 @@ from .shell import ShellBackendSpec
 from .workflows import WorkflowSpec
 
 if TYPE_CHECKING:
+    from ..tool_calls import ToolCallContext
     from .harnesses import HarnessSpec
     from .cli import CliSpec
     from .extensions import ExtensionPoint
@@ -40,17 +42,90 @@ if TYPE_CHECKING:
     from .drivers import DriverProtocolSpec
 
 
+logger = logging.getLogger(__name__)
+
 _ExtensionSpec = TypeVar("_ExtensionSpec")
 
 _activation_owners = ContextVar("sdk_activation_owners", default=frozenset())
 
 
 class _RunStreams:
-    def __init__(self):
+    def __init__(self, activity):
+        self.activity = activity
         self.tasks = set()
         self.scopes = {}
         self.streams = {}
         self.closing = False
+
+    def start_tool(self, run, name):
+        """Join the tool and its SDK descendants until the coordinator offloads it."""
+        if self.closing:
+            raise StaleContextError("The owning run is closing")
+        child = _RunStreams(self.activity)
+
+        async def produce():
+            token = current_run_streams.set(child)
+            try:
+                await run()
+            finally:
+                current_run_streams.reset(token)
+                child.closing = True
+                if child.tasks or child.streams or child.scopes:
+                    from ..utils.io_utils import run_async_to_completion
+
+                    cleanup = asyncio.create_task(child.close())
+                    child.activity.retain_cleanup(cleanup)
+                    await run_async_to_completion(cleanup)
+
+        task = asyncio.create_task(produce(), name=name)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+    def detach_tool(self, task):
+        """Release the foreground owner when the coordinator takes over."""
+        self.tasks.discard(task)
+        task.remove_done_callback(self.tasks.discard)
+
+    async def close(
+        self,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> bool:
+        """Join producers and release their scopes. Report cancellation during cleanup."""
+        from ..utils.io_utils import run_async_to_completion
+
+        self.closing = True
+        cancelled = False
+        while pending := {task for task in self.tasks if not task.done()}:
+            for task in pending:
+                if not task.cancelling():
+                    task.cancel()
+            try:
+                await asyncio.wait(pending)
+            except asyncio.CancelledError:
+                cancelled = True
+
+        while self.streams or self.scopes:
+            for close in self._closers():
+                closing = asyncio.create_task(close())
+                self.activity.retain_cleanup(closing)
+                try:
+                    await run_async_to_completion(closing)
+                except asyncio.CancelledError:
+                    cancelled = True
+                except Exception as exc:
+                    if on_error:
+                        on_error(exc)
+                    else:
+                        logger.warning(
+                            "SDK stream cleanup requires retry: %s",
+                            exc,
+                        )
+            # Failed scopes retain their handles until a lifecycle retry.
+            if self.streams or self.scopes:
+                if await self.activity.retry_cleanup():
+                    cancelled = True
+        return cancelled
 
     def retain(self, stream):
         async def close():
@@ -63,12 +138,10 @@ class _RunStreams:
 
         self.streams.setdefault(stream, close)
         if self.closing:
-            # The factory already created it: retain cleanup even when
-            # rejecting
-            # late work, rather than losing the returned generator to GC.
+            # Retain the generator for cleanup even when rejecting late work.
             raise StaleContextError("The model run is closing")
 
-    def closers(self):
+    def _closers(self):
         yield from tuple(self.streams.values())
         # An outer stream can still need its child scopes while closing.
         if not self.streams:
@@ -276,6 +349,7 @@ class PluginContext:  # pylint: disable=protected-access
         cleanup=False,
         identity=None,
         owner=None,
+        call_context: ToolCallContext | None = None,
     ):
         self._guard()
         from ._models import model_deadline
@@ -338,7 +412,14 @@ class PluginContext:  # pylint: disable=protected-access
                 scope,
                 deadline=deadline,
                 identity=identity,
-                _is_cancelled=lambda: bool(task and task.cancelling()),
+                run_id=call_context.run_id if call_context else None,
+                tool_call_id=(
+                    call_context.tool_call_id if call_context else None
+                ),
+                _is_cancelled=lambda: bool(
+                    (call_context and call_context.is_cancelled)
+                    or (task and task.cancelling()),
+                ),
                 _plugin=self,
             )
 
@@ -453,6 +534,7 @@ class PluginContext:  # pylint: disable=protected-access
         *,
         workspace_id="",
         session_id="",
+        call_context: ToolCallContext | None = None,
     ):
         timeout = self._tools[name][0].timeout
         deadline = (
@@ -467,9 +549,12 @@ class PluginContext:  # pylint: disable=protected-access
                 workspace_id=workspace_id,
                 session_id=session_id,
                 deadline=deadline,
+                call_context=call_context,
             ),
             f"tool:{name}",
             deadline=deadline,
+            wait_for_cleanup=call_context is not None
+            and current_run_streams.get() is None,
         )
         try:
             async for event in stream:
@@ -487,6 +572,7 @@ class PluginContext:  # pylint: disable=protected-access
         workspace_id="",
         session_id="",
         deadline=None,
+        call_context: ToolCallContext | None = None,
     ):
         import jsonschema
         from ..utils.json_schema import schema_validator
@@ -503,6 +589,7 @@ class PluginContext:  # pylint: disable=protected-access
             workspace_id=workspace_id,
             session_id=session_id,
             deadline=deadline,
+            call_context=call_context,
         ) as context:
             if spec.config_fields:
                 values = dict(self._api.config)
@@ -621,10 +708,18 @@ class PluginContext:  # pylint: disable=protected-access
             from agentscope.tool import ToolChunk, ToolResponse
             from agentscope.message import ToolResultState
             from ..config.context import get_current_session_id
+            from ..tool_calls import get_call_context
             from ._identity import request_identity
             from ._workspace import current_workspace_id
 
             identity = request_identity.get()
+            call = get_call_context()
+            if call and (
+                not identity
+                or (call.agent_id, call.session_id)
+                != (identity.workspace_id, identity.session_id)
+            ):
+                call = None
             stream = self._stream_tool(
                 spec.name,
                 arguments,
@@ -638,6 +733,7 @@ class PluginContext:  # pylint: disable=protected-access
                     if identity
                     else get_current_session_id() or ""
                 ),
+                call_context=call,
             )
             failed = False
             accumulated = ToolResponse()

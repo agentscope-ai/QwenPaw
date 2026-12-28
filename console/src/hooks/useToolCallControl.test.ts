@@ -147,7 +147,11 @@ describe("useToolCallControl", () => {
       await Promise.resolve();
     });
 
-    expect(getInfo).toHaveBeenCalledWith("backend-ready", "tc-retry");
+    expect(getInfo).toHaveBeenCalledWith(
+      "backend-ready",
+      "tc-retry",
+      undefined,
+    );
     expect(result.current.offloadRemaining).toBe(12);
     expect(result.current.killRemaining).toBe(40);
   });
@@ -215,36 +219,41 @@ describe("useToolCallControl", () => {
     expect(result.current.bannerVisible).toBe(true);
   });
 
-  it("registers alreadyCompleted only when offload_reason is set", async () => {
-    getInfo.mockResolvedValue({
-      status: "completed",
-      offload_remaining: null,
-      kill_remaining: null,
-      offload_reason: "timeout",
-    });
+  it.each([false, true])(
+    "registers a fast offload only for a mounted card (unmounted %s)",
+    async (unmounted) => {
+      getInfo.mockResolvedValue({
+        status: "completed",
+        offload_remaining: null,
+        kill_remaining: null,
+        offload_reason: "timeout",
+      });
 
-    const { rerender } = renderHook(
-      ({ calling }: { calling: boolean }) =>
-        useToolCallControl("backend-sid", "tc-bg-fast", calling, "shell"),
-      { initialProps: { calling: true } },
-    );
+      const { rerender, unmount } = renderHook(
+        ({ calling }: { calling: boolean }) =>
+          useToolCallControl("backend-sid", "tc-bg-fast", calling, "shell"),
+        { initialProps: { calling: true } },
+      );
 
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
-    await act(async () => {
       rerender({ calling: false });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      if (unmounted) unmount();
+      await act(async () => {});
+      if (unmounted) {
+        expect(registerBackgroundTask).not.toHaveBeenCalled();
+        return;
+      }
 
-    expect(registerBackgroundTask).toHaveBeenCalledWith(
-      expect.objectContaining({
-        toolCallId: "tc-bg-fast",
-        alreadyCompleted: true,
-      }),
-    );
-  });
+      expect(registerBackgroundTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolCallId: "tc-bg-fast",
+          alreadyCompleted: true,
+        }),
+      );
+    },
+  );
 });

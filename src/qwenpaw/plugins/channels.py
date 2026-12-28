@@ -37,6 +37,8 @@ class OutgoingMessage:
 
 @dataclass(frozen=True)
 class ChannelStreamEvent:
+    """An end with empty text closes the current preview in place."""
+
     phase: Literal["start", "delta", "end"]
     target: str
     event: ChatEvent

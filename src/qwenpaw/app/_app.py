@@ -396,15 +396,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
         from .workspace_registry import WorkspaceRegistry
 
         app_services = AppServiceManager()
-        await app_services.start()
         app.state.app_services = app_services
-
-        workspace_registry = WorkspaceRegistry(
-            app_services=app_services,
-            startup_plugins_ready=startup_plugins_ready,
-        )
-        app.state.workspace_registry = workspace_registry
-        logger.debug("Runtime infrastructure initialized")
 
         # --- @api_action auto-registration ---
         _api_action_command_specs: list[Any] = []
@@ -445,37 +437,19 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 exc_info=True,
             )
 
-        # --- HITL slash commands ---
-        try:
-            from .app_services._builtin_tool_commands import (
-                build_tool_command_specs,
-            )
-
-            _api_action_command_specs.extend(
-                build_tool_command_specs(app_services.tool_coordinator),
-            )
-            logger.debug("HITL tool commands registered")
-        except Exception:
-            logger.debug(
-                "HITL tool command registration skipped",
-                exc_info=True,
-            )
-
-        # --- Use shared bootstrap factory ---
         from .workspace.bootstrap_factory import WorkspaceBootstrapFactory
 
-        factory_kwargs = WorkspaceBootstrapFactory.build_bootstrap_kwargs(
-            app_services,
-            extra_command_specs=(
-                _api_action_command_specs
-                if _api_action_command_specs
-                else None
-            ),
+        bootstrap = WorkspaceBootstrapFactory.build_bootstrap_kwargs(
+            app_services.tool_coordinator,
+            extra_command_specs=_api_action_command_specs,
         )
-        # Merge factory output into workspace_registry._bootstrap_kwargs
-        for key, value in factory_kwargs.items():
-            # pylint: disable-next=protected-access
-            workspace_registry._bootstrap_kwargs[key] = value
+        workspace_registry = WorkspaceRegistry(
+            app_services=app_services,
+            bootstrap_plugins_kwargs=bootstrap,
+            startup_plugins_ready=startup_plugins_ready,
+        )
+        app.state.workspace_registry = workspace_registry
+        logger.debug("Runtime infrastructure initialized")
 
         # Warm descriptor-driven caches off the event loop so the first
         # /tools or agent-config path does not pay full import cost inline.
@@ -1015,7 +989,7 @@ if CORS_ORIGINS:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", "X-QwenPaw-Run-Id"],
     )
 
 

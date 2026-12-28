@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 
+from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
@@ -58,7 +60,7 @@ async def test_pawapp_dialogues_are_catalogued_and_scoped(tmp_path) -> None:
         channel="console",
         user_id="default",
         _workspace_registry=_WorkspaceRegistry(
-            SimpleNamespace(chat_manager=manager),
+            SimpleNamespace(chat_manager=manager, sessions=SessionRegistry()),
         ),
     )
 
@@ -118,7 +120,7 @@ async def test_pawapp_dialogue_pin_and_delete_respect_ownership(
         channel="console",
         user_id="default",
         _workspace_registry=_WorkspaceRegistry(
-            SimpleNamespace(chat_manager=manager),
+            SimpleNamespace(chat_manager=manager, sessions=SessionRegistry()),
         ),
     )
     created = await context.create_chat_session(name="Deletable")
@@ -128,3 +130,27 @@ async def test_pawapp_dialogue_pin_and_delete_respect_ownership(
     assert await context.delete_chat_session(created["id"]) is True
     assert await manager.get_chat(created["id"]) is None
     assert await manager.get_chat(foreign.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_closing_app_chat_stream_joins_workspace_execution():
+    closed_by = None
+
+    async def stream_query(_request):
+        nonlocal closed_by
+        try:
+            yield "first"
+        finally:
+            closed_by = asyncio.current_task()
+
+    context = PawAppContext(
+        app_id="qwenpaw-data",
+        agent_id="qwenpaw-data",
+        _workspace_registry=_WorkspaceRegistry(
+            SimpleNamespace(stream_query=stream_query),
+        ),
+    )
+    stream = context.chat_stream("hello")
+    assert await anext(stream) == "first"
+    await stream.aclose()
+    assert closed_by is asyncio.current_task()

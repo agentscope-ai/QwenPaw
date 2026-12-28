@@ -23,8 +23,13 @@ from qwenpaw.agents.fork_project import (
     register_fork,
 )
 from qwenpaw.app.routers import console
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.channels.console.channel import ConsoleChannel
+from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app import task_runtime, task_store
+
+from .console_task_support import COMPLETED_SSE
+
+pytestmark = pytest.mark.usefixtures("isolated_task_store")
 
 
 @dataclass(frozen=True)
@@ -89,8 +94,8 @@ def _install_hook(fork: _Fork, tmp_path: Path, body: str) -> None:
 
 
 class _ChatManager:
-    async def can_start_run(self, chat_id: str) -> bool:
-        return True
+    async def get_chat(self, chat_id):
+        return SimpleNamespace(id=chat_id, meta={})
 
     async def get_or_create_chat(
         self,
@@ -100,49 +105,31 @@ class _ChatManager:
         return SimpleNamespace(id="test-chat", meta={})
 
     async def mark_chat_finished(self, chat_id: str, finish_time: Any) -> None:
-        """Match the production completion callback used by TaskTracker."""
+        """Match the production completion callback used by SessionRegistry."""
 
 
-class _ConsoleChannel:
-    def resolve_session_id(
-        self,
-        *,
-        sender_id: str,
-        channel_meta: dict[str, Any],
-    ) -> str:
-        return channel_meta["session_id"]
-
+class _ConsoleChannel(ConsoleChannel):
     async def stream_one(
         self,
         payload: dict[str, Any],
     ) -> AsyncGenerator[str, None]:
-        yield 'data: {"type":"message","output":[]}\n\n'
+        yield COMPLETED_SSE
 
 
 class _ChannelManager:
     async def get_channel(self, name: str) -> _ConsoleChannel | None:
-        return _ConsoleChannel() if name == "console" else None
+        return _ConsoleChannel(None, True, "") if name == "console" else None
 
 
 class _Workspace:
+    config = SimpleNamespace(backend="qwenpaw")
+
     def __init__(self, workspace_dir: Path) -> None:
         self.agent_id = "test-agent"
         self.workspace_dir = workspace_dir
         self.chat_manager = _ChatManager()
         self.channel_manager = _ChannelManager()
-        self.task_tracker = TaskTracker()
-
-
-@pytest.fixture(autouse=True)
-def _isolated_task_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(
-        task_store,
-        "_TASKS_PATH",
-        tmp_path / "background_tasks.json",
-    )
-    task_runtime.clear()
-    yield
-    task_runtime.clear()
+        self.sessions = SessionRegistry()
 
 
 async def _submit_forked_task(
