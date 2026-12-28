@@ -27,6 +27,7 @@ SDK_CAPABILITIES = frozenset(
         "skills",
         "markets",
         "providers",
+        "web_search",
         "transcription",
         "memory",
         "events",
@@ -96,6 +97,8 @@ def validate_sdk(declaration, plugin_id=None):
         raise SDKCompatibilityError("harnesses requires SDK version >= 1.1.0")
     if "drivers" in capabilities and requested < Version("1.2.0"):
         raise SDKCompatibilityError("drivers requires SDK version >= 1.2.0")
+    if "web_search" in capabilities and requested < Version("1.3.0"):
+        raise SDKCompatibilityError("web_search requires SDK >= 1.3.0")
     if "themeTokens" in capabilities and requested < Version("1.2.0"):
         raise SDKCompatibilityError(
             "themeTokens requires SDK version >= 1.2.0",

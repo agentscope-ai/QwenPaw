@@ -307,6 +307,7 @@ export function useTools() {
       try {
         await api.updateToolConfig(toolName, config, agentId);
       } catch (error) {
+        if (toolName === "web_search" && config.provider_plugin_id) throw error;
         console.error("Failed to save tool config:", error);
         message.error(t("tools.configSaveError"));
         throw error;

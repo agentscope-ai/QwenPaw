@@ -13,7 +13,18 @@ export interface ToolConfigField {
   max?: number;
 }
 
+export interface WebSearchBackendDescriptor {
+  id: string;
+  plugin_id: string | null;
+  label: string;
+  description?: string;
+  status: "available" | "disabled" | "missing" | "failed" | "unavailable";
+}
+
 export interface ToolInfo {
+  web_search_error?: boolean;
+  web_search_backends?: WebSearchBackendDescriptor[];
+  web_search_current?: WebSearchBackendDescriptor;
   name: string;
   enabled: boolean;
   source_plugin_id?: string | null;

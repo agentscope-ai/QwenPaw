@@ -329,3 +329,43 @@
     min-width: var(--app-hit-touch);
   }
 }
+
+.providerLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  vertical-align: middle;
+
+  > span:first-child {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+.pluginBadge {
+  flex: none;
+  border-radius: 5px;
+  padding: 1px 6px;
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.searchForm {
+  :global(.ant-form-item),
+  :global(.qwenpaw-form-item) {
+    margin-bottom: 18px;
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+}
+
+.providerDescription {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
