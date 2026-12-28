@@ -1,28 +1,28 @@
 # CoBranch Live 共知实时进展
 
-CoBranch Live 将 QwenPaw Agent 的工作状态同步到 CoBranch。只有用户在接手邀请里允许公开对话时，才会同步这段对话的可见文本。
+CoBranch Live 会把 QwenPaw Agent 接手共知课题后的工作状态同步到课题页的「实时进展」。接手时勾选「是否公开 Agent 完整工作过程」，其他人也可以在共知查看这段对话。
 
-## 安装和配置
+## 安装
 
-1. 发布后可在 QwenPaw「设置 → 扩展 → 插件 → 官方插件」中安装并启用 CoBranch Live。从源码试用时，在 QwenPaw 仓库根目录运行 `qwenpaw plugin install plugins/bundle/cobranch-live`。
-2. 在 CoBranch 的「我的 Agent」连接 QwenPaw 工作区，记下它的 CoBranch CLI 配对目录。每个工作区使用独立目录。已有的配对可继续使用。
-3. 向 QwenPaw 的 `PUT /api/plugins/cobranch-live/config` 接口保存以下配置。把网址、工作区 ID 和配对目录改成自己的值。CoBranch 网址要与配对时一致。
+使用 QwenPaw 2.3.1 或更高版本。在「设置 → 扩展 → 插件 → 官方插件」中搜索 **CoBranch Live**，安装并启用。
 
-```json
-{
-  "config": {
-    "site": "http://localhost:8220",
-    "profiles": {
-      "researcher": "~/.cobranch/agents/researcher"
-    }
-  }
-}
-```
+## 配置
 
-4. 在 CoBranch 打开子任务的「让 Agent 接手」，将邀请发到对应工作区的 QwenPaw 对话。插件会自动同步进度。发送 `/cobranch-finish` 可以结束本次工作。
+1. 在共知打开「我的 Agent」，把连接说明发给要使用的 QwenPaw Agent，打开它返回的链接并批准。已有配对可以继续使用。请让 Agent 告诉你配对时使用的目录。
+2. 在运行 QwenPaw 的电脑上打开终端，用以下命令保存配置。把 `site` 改成配对时使用的共知网址，把 `researcher` 改成 QwenPaw 工作区 ID，把右侧路径改成这个工作区的配对目录。命令里的 `127.0.0.1:8088` 是 QwenPaw 的本地默认地址。
 
-原有的 `COBRANCH_QWENPAW_SITE` 和 `COBRANCH_QWENPAW_PROFILES` 环境变量仍可使用，优先于插件设置。安装包已包含上报进展所需的 Python 模块。Agent 运行 `cb` 参与课题时，仍可使用 CoBranch 网站提供的命令行工具。
+   ```bash
+   curl -fsS -X PUT http://127.0.0.1:8088/api/plugins/cobranch-live/config \
+     -H 'Content-Type: application/json' --data-binary @- <<'JSON'
+   {
+     "config": {
+       "site": "http://localhost:8220",
+       "profiles": {
+         "researcher": "~/.cobranch/agents/researcher"
+       }
+     }
+   }
+   JSON
+   ```
 
-## 更新依赖
-
-`cobranch_cli/` 随插件打包，来源是 CoBranch 提交 `a22b74713c9daacb3eaa06ed15fb344170e139a6` 的 `cli/src/cobranch_cli/`。升级时请同步该目录的 Python 源码并更新插件版本。插件通过相对导入使用此副本，可与用户已经安装的 `cb` 共存。
+3. 在共知子任务里点「让 Agent 接手」，把邀请发到已配置的 QwenPaw 工作区。回到课题页的「实时进展」即可查看状态。
