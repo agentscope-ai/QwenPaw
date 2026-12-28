@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator, cast
 
 import pytest
@@ -43,6 +44,7 @@ from qwenpaw.providers.retry_chat_model import (
     RetryChatModel,
     RetryConfig,
 )
+from qwenpaw.runtime.builder import AgentBuilder
 from qwenpaw.token_usage.model_wrapper import TokenRecordingModelWrapper
 
 
@@ -874,6 +876,33 @@ async def test_cooldown_is_shared_across_chain_instances() -> None:
     assert second_primary.calls == 0
 
 
+async def test_shared_failures_use_per_agent_cooldown(cooldown_clock) -> None:
+    """Share failures, but apply each agent's base duration and cap."""
+    primary = FakeModel(f"primary", HttpError(503), provider_id=f"shared")
+    first = FallbackChatModel([primary, _ok_stream_model(f"backup")])
+    second = FallbackChatModel(
+        [
+            _ok_stream_model(f"primary", provider_id=f"shared"),
+            _ok_stream_model(f"backup"),
+        ],
+        cooldown=CooldownPolicy(base_seconds=30, max_seconds=40),
+    )
+
+    await _drain_stream(first)
+    assert second.model == f"backup"
+    cooldown_clock.value += 30
+    assert second.model == f"primary"
+    assert first.model == f"backup"
+
+    cooldown_clock.value += 30
+    await _drain_stream(first)
+    cooldown_clock.value += 39
+    assert second.model == f"backup"
+    cooldown_clock.value += 1
+    assert second.model == f"primary"
+    assert first.model == f"backup"
+
+
 async def test_cooldown_keys_follow_the_wrapped_chain() -> None:
     """Keys preserve provider scope across Retry + TokenRecording wrappers."""
     _limiters.clear()
@@ -1418,6 +1447,32 @@ def test_fallback_wrapper_exposes_active_model_formatter() -> None:
     # Identity follows the model serving the request, so a fallback that
     # supports different media reports its own capabilities.
     model._activate_model(fallback)  # pylint: disable=protected-access
+    assert model.formatter is fallback_formatter
+
+
+def test_builder_preserves_fallback_formatter_during_cooldown(
+    monkeypatch,
+) -> None:
+    primary = _ok_stream_model(f"primary", provider_id=f"openai")
+    primary.formatter = _CappingOpenAIFormatter()
+    fallback = _ok_stream_model(f"backup", provider_id=f"anthropic")
+    fallback_formatter = _CappingAnthropicFormatter()
+    fallback.formatter = fallback_formatter
+    model_cooldown.record_model_failure(
+        f"openai:primary",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+    chain = FallbackChatModel([primary, fallback])
+    monkeypatch.setattr(
+        model_factory,
+        f"create_model_and_formatter",
+        lambda **kwargs: (chain, primary.formatter),
+    )
+
+    model, _ = AgentBuilder().build_model(SimpleNamespace(id=f"agent"))
+
+    assert model.model == f"backup"
     assert model.formatter is fallback_formatter
 
 

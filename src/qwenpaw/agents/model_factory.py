@@ -74,7 +74,10 @@ from ..providers.capping_formatter import (
     inline_media_size as _inline_media_size,
     media_dedup_key as _anthropic_media_dedup_key,
 )
-from ..providers.model_cooldown import CooldownPolicy
+from ..providers.model_cooldown import (
+    CooldownPolicy,
+    resolve_cooldown_policy,
+)
 from ..providers.typesafe_provider import (
     TypeSafeEvaluationError,
     resolve_decision_model,
@@ -2803,22 +2806,8 @@ def _load_agent_model_settings(
             )
             # Read defensively inside ``except Exception: pass`` so legacy
             # policy objects without cooldown fields keep later settings.
-            settings.fallback_cooldown = CooldownPolicy(
-                enabled=getattr(
-                    fallback_policy,
-                    f"cooldown_enabled",
-                    True,
-                ),
-                base_seconds=getattr(
-                    fallback_policy,
-                    f"cooldown_base_seconds",
-                    60.0,
-                ),
-                max_seconds=getattr(
-                    fallback_policy,
-                    f"cooldown_max_seconds",
-                    3600.0,
-                ),
+            settings.fallback_cooldown = resolve_cooldown_policy(
+                fallback_policy,
             )
         running = agent_config.running
         settings.retry_config = RetryConfig(

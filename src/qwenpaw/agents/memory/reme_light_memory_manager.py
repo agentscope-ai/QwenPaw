@@ -85,6 +85,7 @@ from ...providers.fallback_chat_model import (
     FallbackChatModel,
     get_model_identity,
 )
+from ...providers.model_cooldown import resolve_cooldown_policy
 from ...utils.io_utils import run_sync_io
 
 if TYPE_CHECKING:
@@ -672,10 +673,18 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                         fallback = None
                     if isinstance(fallback, FallbackChatModel):
                         fallback = fallback.without_models({memory_identity})
+                    cooldown_policy = (
+                        resolve_cooldown_policy(
+                            getattr(agent_config, f"fallback_policy", None),
+                        )
+                        if agent_config is not None
+                        else getattr(fallback, f"_cooldown", None)
+                    )
                     model = (
                         FallbackChatModel(
                             [memory_model, fallback],
                             fallback_on_any_error=True,
+                            cooldown=cooldown_policy,
                         )
                         if fallback is not None
                         else memory_model

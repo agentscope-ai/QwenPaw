@@ -22,6 +22,7 @@ from qwenpaw.providers.model_cooldown import (
     record_model_failure,
     record_model_success,
     reset_model_cooldowns,
+    resolve_cooldown_policy,
 )
 
 
@@ -176,3 +177,18 @@ def test_fallback_policy_config_rejects_max_below_base() -> None:
         0.0,
         0.0,
     )
+
+
+def test_resolve_cooldown_policy_handles_config_legacy_and_none() -> None:
+    assert resolve_cooldown_policy(None) == CooldownPolicy()
+    cfg = FallbackPolicyConfig(
+        cooldown_enabled=False,
+        cooldown_base_seconds=15.0,
+        cooldown_max_seconds=120.0,
+    )
+    assert resolve_cooldown_policy(cfg) == CooldownPolicy(
+        enabled=False,
+        base_seconds=15.0,
+        max_seconds=120.0,
+    )
+    assert resolve_cooldown_policy(object()) == CooldownPolicy()

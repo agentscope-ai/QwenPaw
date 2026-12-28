@@ -248,7 +248,7 @@ class FallbackChatModel(ChatModelBase):
         ready: list[int] = []
         cooling: list[int] = []
         for index, key in enumerate(self._cooldown_keys):
-            if key is not None and is_on_cooldown(key):
+            if key is not None and is_on_cooldown(key, self._cooldown):
                 cooling.append(index)
             else:
                 ready.append(index)
@@ -490,7 +490,9 @@ class FallbackChatModel(ChatModelBase):
         logger.info(
             f"Primary model %s is cooling down (%.1fs left); starting from %s",
             primary_key,
-            cooldown_remaining(primary_key) if primary_key else 0.0,
+            cooldown_remaining(primary_key, self._cooldown)
+            if primary_key
+            else 0.0,
             following_key,
         )
         event = self._event(primary, following, f"cooldown")

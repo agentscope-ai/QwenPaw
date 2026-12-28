@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from ..utils.logging import sanitize_log_value
 from .model_error_policy import ModelErrorDecision, classify_model_error
@@ -35,6 +36,7 @@ class CooldownPolicy:
 class _CooldownState:
     """State of one ``provider_id:model_id`` pair."""
 
+    last_failure_at: float
     expires_at: float
     consecutive_failures: int = 0
 
@@ -45,6 +47,23 @@ _states: dict[str, _CooldownState] = {}
 def _now() -> float:
     """Return the monotonic clock every deadline is measured against."""
     return time.monotonic()
+
+
+def resolve_cooldown_policy(fallback_policy: Any) -> CooldownPolicy:
+    """Build a ``CooldownPolicy`` from config or a legacy duck-type."""
+    if fallback_policy is None:
+        return CooldownPolicy()
+    return CooldownPolicy(
+        enabled=bool(
+            getattr(fallback_policy, f"cooldown_enabled", True),
+        ),
+        base_seconds=float(
+            getattr(fallback_policy, f"cooldown_base_seconds", 60.0),
+        ),
+        max_seconds=float(
+            getattr(fallback_policy, f"cooldown_max_seconds", 3600.0),
+        ),
+    )
 
 
 def model_cooldown_key(provider_id: str, model_id: str) -> str:
@@ -66,18 +85,26 @@ def is_cooldown_eligible(error: Exception | ModelErrorDecision) -> bool:
     return decision.fallback_eligible or decision.kind == f"authentication"
 
 
-def is_on_cooldown(key: str) -> bool:
-    """Return whether *key* is cooling down (expired entries stay for backoff)."""
-    state = _states.get(key)
-    return state is not None and _now() < state.expires_at
+def is_on_cooldown(key: str, policy: CooldownPolicy | None = None) -> bool:
+    """Return whether *key* is cooling down under the given policy."""
+    return cooldown_remaining(key, policy) > 0.0
 
 
-def cooldown_remaining(key: str) -> float:
-    """Return the seconds left on *key*, or 0.0 when it is not cooling."""
+def cooldown_remaining(
+    key: str,
+    policy: CooldownPolicy | None = None,
+) -> float:
+    """Use the caller's policy, or the recorded deadline if omitted."""
     state = _states.get(key)
-    if state is None:
+    if state is None or (policy is not None and not policy.enabled):
         return 0.0
-    return max(0.0, state.expires_at - _now())
+    expires_at = state.expires_at
+    if policy is not None:
+        expires_at = state.last_failure_at + _cooldown_seconds(
+            state.consecutive_failures,
+            policy,
+        )
+    return max(0.0, expires_at - _now())
 
 
 def record_model_failure(
@@ -98,8 +125,10 @@ def record_model_failure(
     state = _states.get(key)
     failures = (state.consecutive_failures if state is not None else 0) + 1
     cooldown = _cooldown_seconds(failures, policy)
+    now = _now()
     _states[key] = _CooldownState(
-        expires_at=_now() + cooldown,
+        last_failure_at=now,
+        expires_at=now + cooldown,
         consecutive_failures=failures,
     )
     _prune()

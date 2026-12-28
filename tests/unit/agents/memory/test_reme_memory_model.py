@@ -11,6 +11,9 @@ import pytest
 from qwenpaw.agents.memory import reme_light_memory_manager
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers import model_cooldown
+from qwenpaw.providers.fallback_chat_model import FallbackChatModel
+from qwenpaw.providers.model_cooldown import CooldownPolicy
 from qwenpaw.providers.provider_manager import ProviderManager
 
 
@@ -288,4 +291,110 @@ async def test_image_jobs_exclude_unsafe_main_model_fallback(
     assert (
         manager._reme.update_component.await_args.kwargs["model"]
         is actual_model
+    )
+
+
+class _DummyMemoryModel:
+    """Minimal async chat model stub for ReMe cooldown forwarding tests."""
+
+    def __init__(
+        self,
+        model_id: str,
+        provider_id: str,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.model = model_id
+        self._provider_id = provider_id
+        self.model_key = f"{provider_id}:{model_id}"
+        self.context_size = 32_768
+        self.stream = False
+        self.parameters = None
+        self.credential = None
+        self._error = error
+        self.calls = 0
+
+    async def __call__(self, *args, **kwargs):
+        _ = (args, kwargs)
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        return SimpleNamespace(content=[{f"type": f"text", f"text": f"ok"}])
+
+
+async def test_reme_memory_model_respects_disabled_cooldown(
+    monkeypatch,
+    make_memory_model_manager,
+) -> None:
+    """Disabling cooldown prevents ReMe's memory model from cooling down."""
+    agent_config = AgentProfileConfig(id=f"default", name=f"Default")
+    agent_config.fallback_policy.cooldown_enabled = False
+    agent_config.running.reme_light_memory_config.memory_model = (
+        ModelSlotConfig(provider_id=f"mem-prov", model=f"mem-fast")
+    )
+    main_model = _DummyMemoryModel(f"main-chat", f"main-prov")
+    memory_model = _DummyMemoryModel(
+        f"mem-fast",
+        f"mem-prov",
+        error=ConnectionError(f"temporary outage"),
+    )
+    factory = AsyncMock(side_effect=[(main_model, None), (memory_model, None)])
+    monkeypatch.setattr(
+        reme_light_memory_manager,
+        f"load_agent_config_async",
+        AsyncMock(return_value=agent_config),
+    )
+    monkeypatch.setattr(
+        reme_light_memory_manager,
+        f"create_model_and_formatter_async",
+        factory,
+    )
+    manager = make_memory_model_manager()
+
+    actual_model = await manager._update_qwenpaw_model()
+
+    assert isinstance(actual_model, FallbackChatModel)
+    assert actual_model._cooldown.enabled is False
+    for _ in range(2):
+        response = await actual_model(messages=[])
+        assert response.content[0][f"text"] == f"ok"
+    assert memory_model.calls == 2
+    assert main_model.calls == 2
+    assert model_cooldown.is_on_cooldown(f"mem-prov:mem-fast") is False
+
+
+async def test_reme_memory_model_forwards_custom_cooldown_durations(
+    monkeypatch,
+    make_memory_model_manager,
+) -> None:
+    """Custom cooldown bounds propagate to ReMe's memory fallback chain."""
+    agent_config = AgentProfileConfig(id=f"default", name=f"Default")
+    agent_config.fallback_policy.cooldown_enabled = True
+    agent_config.fallback_policy.cooldown_base_seconds = 15.0
+    agent_config.fallback_policy.cooldown_max_seconds = 120.0
+    agent_config.running.reme_light_memory_config.memory_model = (
+        ModelSlotConfig(provider_id=f"mem-prov", model=f"mem-fast")
+    )
+    main_model = _DummyMemoryModel(f"main-chat", f"main-prov")
+    memory_model = _DummyMemoryModel(f"mem-fast", f"mem-prov")
+    factory = AsyncMock(side_effect=[(main_model, None), (memory_model, None)])
+    monkeypatch.setattr(
+        reme_light_memory_manager,
+        f"load_agent_config_async",
+        AsyncMock(return_value=agent_config),
+    )
+    monkeypatch.setattr(
+        reme_light_memory_manager,
+        f"create_model_and_formatter_async",
+        factory,
+    )
+    manager = make_memory_model_manager()
+
+    actual_model = await manager._update_qwenpaw_model()
+
+    assert isinstance(actual_model, FallbackChatModel)
+    assert actual_model._cooldown == CooldownPolicy(
+        enabled=True,
+        base_seconds=15.0,
+        max_seconds=120.0,
     )
