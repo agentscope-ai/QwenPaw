@@ -135,6 +135,29 @@ async def detect_git_context(project_dir: Path) -> dict[str, Any]:
     return ctx
 
 
+_GITIGNORE_SPECIAL_CHARS = frozenset(r"\#!*?[]")
+
+
+def _escape_gitignore_path(path: Path) -> str:
+    """Escape glob special characters so a path is matched literally.
+
+    Git ignore patterns interpret ``*``, ``?``, ``[``, ``!`` and
+    leading ``#`` as glob / comment syntax.  When a project name
+    contains these characters (e.g. ``[lang]``, ``#docs``) the
+    unescaped pattern would match unintended files or be treated as
+    a comment.  Each path component is escaped individually so the
+    ``/`` separators remain literal.
+    """
+    escaped_parts: list[str] = []
+    for part in path.parts:
+        escaped = "".join(
+            (chr(92) + ch) if ch in _GITIGNORE_SPECIAL_CHARS else ch
+            for ch in part
+        )
+        escaped_parts.append(escaped)
+    return "/".join(escaped_parts)
+
+
 def ensure_mission_git_exclude(
     project_dir: Path,
     git_context: dict[str, Any],
@@ -153,7 +176,7 @@ def ensure_mission_git_exclude(
             if relative_project.parts
             else Path(".qwenpaw")
         )
-        pattern = f"{relative_state.as_posix().rstrip('/')}/"
+        pattern = f"{_escape_gitignore_path(relative_state).rstrip('/')}/"
         exclude_path = repo_root / ".git" / "info" / "exclude"
         exclude_path.parent.mkdir(parents=True, exist_ok=True)
         existing = (
