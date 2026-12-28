@@ -46,7 +46,7 @@
 .toolCallCompactSummary {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 28px;
   font-size: var(--app-font-secondary);
   cursor: pointer;
@@ -67,11 +67,24 @@
   }
 }
 
-.toolCallIcon {
-  font-size: 13px;
+.toolCallIcon,
+.toolCallSpinner {
+  width: var(--app-icon-md);
+  height: var(--app-icon-md);
+  box-sizing: border-box;
   flex-shrink: 0;
+}
+
+.toolCallIcon {
+  font-size: var(--app-icon-md);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+
+  // The SDK accordion scales descendant SVGs, including tool icons.
+  .toolCallCompactSummary & > svg {
+    transform: none;
+  }
 }
 
 .toolCallIconSuccess {
@@ -83,12 +96,9 @@
 }
 
 .toolCallSpinner {
-  width: 14px;
-  height: 14px;
   border: 2px solid var(--app-border);
   border-top-color: var(--app-accent);
   border-radius: 50%;
-  flex-shrink: 0;
   animation: toolSpin 0.8s linear infinite;
 }
 

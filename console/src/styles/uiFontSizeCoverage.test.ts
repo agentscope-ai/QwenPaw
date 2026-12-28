@@ -573,10 +573,31 @@ describe("console font-size coverage", () => {
     expect(source).not.toMatch(/font-size:\s*\d+px/);
   });
 
+  it("keeps tool and thinking labels aligned as a tool finishes", () => {
+    const summary = readRule(toolCardStyles, ".toolCallCompactSummary");
+    const reasoning = readRule(hostBubbleStyles, ".reasoningStep");
+    const status = readRule(toolCardStyles, ".toolCallSpinner");
+
+    expect(summary).toContain("gap: 8px");
+    expect(toolCardStyles).toMatch(/\.toolCallIcon,\s*\.toolCallSpinner \{/);
+    expect(status).toContain("width: var(--app-icon-md)");
+    expect(status).toContain("height: var(--app-icon-md)");
+    // A single class ties the SDK's group svg rule and loses on load order.
+    expect(readRule(toolCardStyles, ".toolCallIcon")).toMatch(
+      /\.toolCallCompactSummary & > svg\s*\{\s*transform: none/,
+    );
+    expect(reasoning).toContain("font-size: var(--app-font-secondary)");
+    expect(reasoning).toContain("var(--app-icon-md)");
+    expect(reasoning).toContain("transform: none");
+  });
+
   it("scales collapsed-step text, status icon, arrow, and header height", () => {
     const rule = readRule(hostBubbleStyles, ".collapsedSteps");
 
-    expect(rule).toContain("font-size: var(--app-font-caption)");
+    expect(rule).toContain("font-size: var(--app-font-secondary)");
+    expect(rule).toContain("gap: 8px");
+    // The SDK also adds first/last modifier classes after the icon class.
+    expect(rule).toContain('[class*="-accordion-group-header-icon"]');
     expect(rule).toContain("min-height: var(--app-icon-button)");
     expect(rule).toContain("width: var(--app-icon-md)");
     expect(rule).toContain("width: 1em");
