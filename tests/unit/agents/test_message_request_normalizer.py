@@ -9,12 +9,14 @@ import pytest
 from agentscope.message import (
     Base64Source,
     DataBlock,
+    HintBlock,
     Msg,
     TextBlock,
     ToolCallBlock,
     ToolResultBlock,
     URLSource,
 )
+from pydantic import ValidationError
 
 from qwenpaw.agents.utils.message_request_normalizer import (
     _clean_provider_specific_fields,
@@ -33,6 +35,10 @@ from qwenpaw.constant import (
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
     SYNTHETIC_USER_MESSAGE_TAGS,
+)
+from qwenpaw.exceptions import (
+    InvalidSessionMessageError,
+    convert_model_exception,
 )
 
 # -----------------------------------------------------------------------------
@@ -186,6 +192,34 @@ def test_clone_msg_modifications_dont_affect_original(text_message):
     cloned = _clone_msg(text_message)
     cloned.content[0].text = "Modified text"
     assert text_message.content[0].text == "Hello world"
+
+
+def test_invalid_user_history_gives_recovery_guidance(text_message):
+    # A reconstructed message can acquire blocks after role validation.
+    text_message.content.append(HintBlock(hint="private context"))
+    original = text_message.model_dump()
+
+    with pytest.raises(InvalidSessionMessageError) as caught:
+        normalize_messages_for_model_request(
+            [text_message],
+            supports_multimodal=True,
+        )
+
+    assert isinstance(caught.value.__cause__, ValidationError)
+    error = convert_model_exception(caught.value)
+    assert error.error_code == "MODEL_FORMATTER_ERROR"
+    assert "Start a new session" in error.message
+    assert "private context" not in error.message
+    assert text_message.model_dump() == original
+
+
+def test_clone_msg_preserves_valid_assistant_hint():
+    msg = Msg(
+        name="assistant",
+        role="assistant",
+        content=[HintBlock(hint="summarize the work")],
+    )
+    assert _clone_msg(msg).model_dump() == msg.model_dump()
 
 
 # -----------------------------------------------------------------------------
