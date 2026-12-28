@@ -1,11 +1,24 @@
 # -*- coding: utf-8 -*-
-"""Compress complete JSON and text responses without delaying streams."""
+"""Compress complete JSON, text, and static asset responses without delaying streams."""
 
 import asyncio
 import gzip
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+# Media types that benefit from gzip compression.  In addition to API JSON
+# and plain text, the Console's built JavaScript and CSS bundles are served
+# as `application/javascript` and `text/css` respectively.  Compressing
+# these on first load reduces the largest bundle from ~2 MB to ~600 KB.
+COMPRESSIBLE_MEDIA_TYPES: frozenset[str] = frozenset(
+    {
+        "application/json",
+        "text/plain",
+        "application/javascript",
+        "text/css",
+    },
+)
 
 
 class ResponseCompressionMiddleware:
@@ -62,7 +75,7 @@ class ResponseCompressionMiddleware:
                     and not message.get("more_body", False)
                     and start["status"] == 200
                     and len(body) >= self.minimum_size
-                    and media_type in {"application/json", "text/plain"}
+                    and media_type in COMPRESSIBLE_MEDIA_TYPES
                     and "content-encoding" not in headers
                     and "content-disposition" not in headers
                     and "content-range" not in headers
