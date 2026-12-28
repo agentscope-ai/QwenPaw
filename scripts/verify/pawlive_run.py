@@ -643,7 +643,7 @@ def window_options(args):
     }
 
 
-async def run_case(client, args, log):
+async def run_case(client, args, log, *, completion=None):
     mode = args.routing_mode
     requested = {
         **args.router,
@@ -711,6 +711,15 @@ async def run_case(client, args, log):
                 while True:
                     # Keep SSE alive through /stop so a timeout still returns evidence.
                     pending_read = asyncio.ensure_future(anext(stream))
+                    if completion is not None:
+                        done, _ = await asyncio.wait(
+                            (pending_read, completion),
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if completion in done:
+                            log.event("benchmark_finished", {})
+                            result = {"outcome": "benchmark_done"}
+                            break
                     kind, data = await asyncio.shield(pending_read)
                     cached = data.pop("final_evidence", None) or cached
                     log.event(kind, data)
@@ -833,6 +842,24 @@ async def available(client):
     return status
 
 
+async def run_selected_benchmark(client, args, directory):
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from scripts.verify.pawlive_arena import SkydiveArena
+    from scripts.verify.pawlive_benchmark import run_benchmark
+
+    arena = SkydiveArena(args.arena_dir, args.arena_language)
+    async with arena.serve():
+        return await run_benchmark(
+            arena,
+            client,
+            args,
+            directory,
+            record_case,
+            available,
+        )
+
+
 async def main(args):
     runtime = json.loads(args.runtime.read_text())
     port = int(runtime["port"])
@@ -882,6 +909,8 @@ async def main(args):
         directory = args.output or Path(
             "pawlive-runs",
         ) / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        if args.benchmark:
+            return await run_selected_benchmark(client, args, directory)
         primary, metrics = await record_case(client, args, directory)
         if primary["outcome"] == "cancelled":
             return 130
@@ -912,11 +941,11 @@ def needs_reset(result, metrics):
     )
 
 
-async def record_case(client, args, directory):
+async def record_case(client, args, directory, *, completion=None):
     log = RunLog(directory, trace=args.trace)
     print(f"日志目录 {directory.resolve()}\n正在启动屏幕采集。", flush=True)
     try:
-        result = await run_case(client, args, log)
+        result = await run_case(client, args, log, completion=completion)
     except httpx.HTTPStatusError as exc:
         result = {
             "outcome": "failed",
@@ -956,9 +985,41 @@ def positive(value):
     return number
 
 
+def configure_benchmark(parser, args):
+    if not args.arena_dir or not args.router or not args.planner:
+        parser.error("--benchmark 需要 --arena-dir、--router 和 --planner")
+    if args.task or args.reset_task or args.window or args.list_models:
+        parser.error("评测会管理任务、复位及 Safari 窗口，请勿同时指定这些选项")
+    cases = args.bench_case or ()
+    if args.bench_repeats < 1 or len(set(cases)) != len(cases):
+        parser.error("每题运行次数必须为正，--bench-case 请每题只指定一次")
+    args.routing_mode = "full"
+    args.foreground = True
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-models", action="store_true")
+    parser.add_argument("--benchmark", choices=["skydive-arena"])
+    parser.add_argument(
+        "--arena-dir",
+        type=Path,
+        help="MiniSkydive 的 skydive-arena 目录",
+    )
+    parser.add_argument("--arena-language", choices=["en", "zh"], default="en")
+    parser.add_argument(
+        "--bench-case",
+        choices=["a1", "b3"],
+        type=str.lower,
+        action="append",
+        help="可重复指定题目，默认跑 A1 Cups 和 B3 Foley",
+    )
+    parser.add_argument(
+        "--bench-repeats",
+        type=int,
+        default=1,
+        help="每题串行运行次数",
+    )
     parser.add_argument("--reset-task", help="测试结束后另开会话执行复位指令，回执和截图单独保存")
     parser.add_argument("--task", help="逐段追加给 PawLive 的任务原文")
     parser.add_argument(
@@ -1045,8 +1106,7 @@ def arguments():
     parser.add_argument(
         "--timeout",
         type=positive,
-        default=100.0,
-        help="录屏就绪后的任务超时（秒）",
+        help="录屏就绪后的任务超时（秒），普通任务默认 100，Arena 默认 360",
     )
     parser.add_argument("--consent-timeout", type=positive, default=75.0)
     parser.add_argument("--output", type=Path, help="本次运行的新目录")
@@ -1056,8 +1116,14 @@ def arguments():
         default=Path.home() / ".qwenpaw/runtime/shared/runtime.json",
     )
     args = parser.parse_args()
+    if args.timeout is None:
+        args.timeout = 360.0 if args.benchmark else 100.0
+    if args.benchmark:
+        configure_benchmark(parser, args)
     if not args.list_models:
-        if not args.task or not args.task.strip() or not args.router:
+        if not args.benchmark and (
+            not args.task or not args.task.strip() or not args.router
+        ):
             parser.error("请提供 --task 和 --router")
         if args.routing_mode == "full" and not args.planner:
             parser.error("--enable-planning 需要 --planner")
@@ -1079,15 +1145,16 @@ def arguments():
             )
         if args.min_window_width is not None and not (
             320 <= args.min_window_width <= 4096
-            and args.window
+            and (args.window or args.benchmark)
             and args.routing_mode == "full"
         ):
             parser.error(
                 "--min-window-width 需要 320–4096、--window 和 --enable-planning",
             )
-        if args.foreground and not args.window:
+        if args.foreground and not (args.window or args.benchmark):
             parser.error("--foreground 需要 --window")
-        args.task = args.task.strip()
+        if args.task:
+            args.task = args.task.strip()
     return args
 
 
@@ -1095,10 +1162,13 @@ if __name__ == "__main__":
     try:
         raise SystemExit(asyncio.run(main(arguments())))
     except KeyboardInterrupt:
-        raise SystemExit(130)
+        raise SystemExit(130) from None
+    except RuntimeError as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(2) from None
     except (KeyError, OSError, ValueError, httpx.HTTPError) as error:
         print(
             f"PawLive 运行失败（{type(error).__name__}）。请确认 QwenPaw 桌面端在线。",
             file=sys.stderr,
         )
-        raise SystemExit(2)
+        raise SystemExit(2) from None

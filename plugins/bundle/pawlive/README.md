@@ -127,6 +127,22 @@ macOS 已授予录屏权限后，脚本可直接启动会话。脚本按标点�
 
 测试目录是本地的，可能含任务文本、窗口标题和屏幕内容。后台只会在符合 `--window` 且唯一匹配的窗口上执行脚本任务。脚本选择的模型独立于桌面窗口保存的偏好。
 
+## 运行 Skydive-Arena 评测
+
+使用 QwenPaw 桌面端和已启动的路由模型。从 [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive/tree/main/skydive-arena) 准备一份本地 Arena 源码，传入其中的 `skydive-arena` 目录。可以用同一个 checkout 重跑不同 PawLive 版本。
+
+```bash
+.venv/bin/python scripts/verify/pawlive_run.py \
+  --benchmark skydive-arena --arena-dir /path/to/MiniSkydive/skydive-arena \
+  --router qwenpaw-local/AgentScope/Piccolo-4B-Q8_0 \
+  --planner dashscope/deepseek-v4.1-flash \
+  --bench-case a1 --bench-case b3 --bench-repeats 1 --trace
+```
+
+目前支持 A1 Cups 和 B3 Foley，省略 `--bench-case` 会运行两题。使用官方种子、连续关卡和 Agent 记分，Foley 使用进阶版。默认英文，可用 `--arena-language zh`。评测会打开一个专用 Safari 标签页，逐局复用，期间请保持该标签页在前台。每局重新加载，脚本配置好题目后由 PawLive 自己点击开始。
+
+输出目录的 `benchmark.json` 汇总每题有效局的中位分、尝试次数和状态。每局有动作日志 `events.jsonl`、PawLive 退出会话时的 `final.jpg`，以及 Arena 结算后导出的 `arena-score.json`。如果 PawLive 提前结束，截图可能早于 Arena 的结算。Arena 的真实零分记为 `scored`，未开始、未结算或无效局有各自的状态。总表只覆盖所选题目。
+
 ## Chat 后台操作
 
 PawLive 从 QwenPaw Chat 绑定用户授权的窗口，并可在本次请求的已授权窗口之间切换。原生进程持续采集窗口，选窗和每次动作后自动提交最近约四秒的 MP4。请为测试 Agent 选用支持视频与工具调用的普通 Qwen3.8-Omni 模型。

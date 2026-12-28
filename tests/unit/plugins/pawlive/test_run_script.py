@@ -148,10 +148,14 @@ def test_deadline_frame_excludes_late_receipts_and_other_tasks():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("routing_mode", ["three_routes", "full"])
+@pytest.mark.parametrize(
+    "routing_mode, scored",
+    [("three_routes", False), ("full", False), ("full", True)],
+)
 async def test_runner_streams_input_and_saves_final_frame(
     tmp_path,
     routing_mode,
+    scored,
     capsys,
 ):
     options = (
@@ -178,6 +182,7 @@ async def test_runner_streams_input_and_saves_final_frame(
         **options,
     )
     utterance = asyncio.Event()
+    completion = asyncio.get_running_loop().create_future() if scored else None
     prefixes = []
     jpg = b"\xff\xd8fixture-image\xff\xd9"
 
@@ -267,6 +272,9 @@ async def test_runner_streams_input_and_saves_final_frame(
                         },
                     },
                 )
+            if completion is not None:
+                completion.set_result({"score": 0})
+                await asyncio.Future()
             yield sse(
                 "execution",
                 {
@@ -319,12 +327,16 @@ async def test_runner_streams_input_and_saves_final_frame(
         transport=httpx.MockTransport(respond),
         base_url="http://localhost",
     ) as client:
-        outcome = await runner.run_case(client, args, log)
+        outcome = await runner.run_case(
+            client,
+            args,
+            log,
+            completion=completion,
+        )
     stats = log.finish(outcome)
     assert stopped and len(prefixes) > 1
-    assert outcome["outcome"] == (
-        "planner_done" if routing_mode == "full" else "reply"
-    )
+    expected = "planner_done" if routing_mode == "full" else "reply"
+    assert outcome["outcome"] == ("benchmark_done" if scored else expected)
     assert outcome["evidence"]["after_last_action"]
     assert (log.directory / "final.jpg").read_bytes() == jpg
     events = (log.directory / "events.jsonl").read_text()
