@@ -404,6 +404,11 @@ class AzureBotPlatform:
                     "activity_id": activity.get("id", ""),
                     "bot_mentioned": bool(mentions),
                     "is_dm": not route["is_group"],
+                    "supports_private_reply": (
+                        (activity.get("conversation") or {}).get("isGroup")
+                        is False
+                        and not route["is_group"]
+                    ),
                 },
             },
         )

@@ -262,6 +262,13 @@ async def send(rt, handle, parts=None, **fields):
     return await rt.peer.methods["channel.send"](params, None)
 
 
+async def test_missing_chat_type_cannot_authorize_private_replies(native):
+    value = message("missing-type")
+    del value["event"]["message"]["chat_type"]
+    event = await ingress(native, value)
+    assert event["metadata"]["supports_private_reply"] is False
+
+
 @pytest.mark.parametrize("group", [False, True])
 async def test_dm_and_group_mention_keep_sender_and_reply_target(
     native,
@@ -275,8 +282,9 @@ async def test_dm_and_group_mention_keep_sender_and_reply_target(
         rt,
         message("accepted", group=group, mentioned=group),
     )
-    assert event["acl_sender_id"] == "ou_alice"
+    assert event["acl_sender_id"] == event["sender_id"] == "ou_alice"
     assert event["conversation"]["type"] == ("group" if group else "dm")
+    assert event["metadata"]["supports_private_reply"] is (not group)
     assert event["content_parts"] == [{"type": "text", "text": "hello"}]
     assert (
         await send(

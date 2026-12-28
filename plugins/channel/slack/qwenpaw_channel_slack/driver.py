@@ -78,11 +78,11 @@ class SlackDriver(SharedResponseDriver):
     @staticmethod
     def _target(handle, meta):
         target = decode_reply_target(str(handle))
-        to_handle = (
-            (target["session_id"] or target["user_id"])
-            if target
-            else str(handle)
-        )
+        to_handle = str(handle)
+        if target:
+            to_handle = target["session_id"] or target["user_id"]
+            if meta.get("is_group") is False:
+                to_handle = meta.get("conversation_id") or to_handle
         channel, thread = SlackSender.resolve_route(to_handle, meta)
         return {
             "channel_id": channel,
@@ -140,6 +140,9 @@ class SlackDriver(SharedResponseDriver):
             metadata={
                 **meta,
                 "session_id": session,
+                "supports_private_reply": meta["slack_channel_id"].startswith(
+                    "D",
+                ),
                 "user_id": value["user_id"],
                 "debounce_key": session,
                 **(
@@ -250,6 +253,6 @@ class SlackDriver(SharedResponseDriver):
     async def _perform_stream_cleanup(self, ref, resource, sequence):
         await self._require_connected().update_stream(
             resource,
-            resource.get("text") or "...",
+            "",
             final=True,
         )

@@ -98,6 +98,18 @@ def session_filename(session_id: str, user_id: str = "") -> str:
     return f"{safe_uid}_{safe_sid}.json" if safe_uid else f"{safe_sid}.json"
 
 
+def session_storage_key(
+    session_id: str,
+    user_id: str = "",
+    channel: str = "",
+) -> tuple[str, str]:
+    """Return the current state file's directory and name without touching disk."""
+    safe_channel = sanitize_filename(channel)
+    if safe_channel in {".", ".."}:
+        raise ValueError(f"invalid session channel: {channel!r}")
+    return safe_channel, session_filename(session_id, user_id)
+
+
 def session_relative_paths(
     session_id: str,
     user_id: str = "",
@@ -108,12 +120,9 @@ def session_relative_paths(
     The returned paths are pure relative POSIX paths so startup migration can
     compare them directly with ``Path.relative_to(...).as_posix``.
     """
-    filename = session_filename(session_id, user_id)
+    safe_channel, filename = session_storage_key(session_id, user_id, channel)
     paths = {filename}
     if channel:
-        safe_channel = sanitize_filename(channel)
-        if safe_channel in {".", ".."}:
-            raise ValueError(f"invalid session channel: {channel!r}")
         relative = PurePosixPath(safe_channel, filename)
         if relative.is_absolute() or ".." in relative.parts:
             raise ValueError(
@@ -298,12 +307,13 @@ class SafeJSONSession:
             )
             raise ValueError("session_id must not be None or empty")
 
-        filename = session_filename(session_id, user_id)
+        safe_channel, filename = session_storage_key(
+            session_id,
+            user_id,
+            channel,
+        )
 
         if channel:
-            safe_channel = sanitize_filename(channel)
-            if safe_channel in {".", ".."}:
-                raise ValueError(f"invalid session channel: {channel!r}")
             target_dir = os.path.join(self.save_dir, safe_channel)
             os.makedirs(target_dir, exist_ok=True)
             target_path = os.path.join(target_dir, filename)

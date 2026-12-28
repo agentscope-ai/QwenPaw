@@ -30,3 +30,47 @@ export async function cancelSdkChatRequest(
     throw error;
   }
 }
+
+/** Bind a cancel to its SDK transport, including while its response headers are pending. */
+export class ChatRunCancellation {
+  private readonly ids = new WeakMap<AbortSignal, Promise<string | null>>();
+
+  private readonly pendingStops = new Map<string, object>();
+
+  bind(
+    key: string,
+    signal: AbortSignal | undefined,
+    response: Promise<Response>,
+  ) {
+    this.pendingStops.delete(key);
+    if (signal) {
+      this.ids.set(
+        signal,
+        response.then(
+          (value) => value.headers?.get("X-QwenPaw-Run-Id") ?? null,
+          () => null,
+        ),
+      );
+    }
+    return response;
+  }
+
+  /** Apply a stop acknowledgement only until the next transport starts for this chat. */
+  async confirmStop(key: string, stop: () => Promise<boolean>) {
+    const attempt = {};
+    this.pendingStops.set(key, attempt);
+    try {
+      return (await stop()) && this.pendingStops.get(key) === attempt;
+    } finally {
+      if (this.pendingStops.get(key) === attempt) this.pendingStops.delete(key);
+    }
+  }
+
+  isStopping(key: string) {
+    return this.pendingStops.has(key);
+  }
+
+  get(signal?: AbortSignal) {
+    return signal && this.ids.get(signal);
+  }
+}

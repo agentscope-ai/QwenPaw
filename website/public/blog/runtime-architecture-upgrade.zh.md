@@ -60,13 +60,13 @@ excerpt: "QwenPaw Runtime 从 650 行 god method 重构为 8 阶段编排引擎�
 以下是代码中实际实现的结构：
 
 ```
-AppServiceManager（FastAPI lifespan 级，跨 workspace 共享）
-│   ├── TaskTracker（跨 workspace 任务追踪）
+FastAPI lifespan
+├── AppServiceManager
 │   ├── ToolCoordinator（跨 workspace tool 生命周期管控）
 │   └── ApprovalCoordinator（子 agent 审批）
-│
 └── Workspace (per-agent)
     ├── Runtime（执行引擎：8-phase orchestration）
+    ├── SessionRegistry（当前 Agent 的会话和执行）
     ├── ServiceManager（per-agent 资源生命周期）
     │   ├── MemoryManager / CronManager / ChatManager
     │   ├── DriverManager (MCP / Channel / ACP / A2A)
@@ -83,26 +83,13 @@ AppServiceManager（FastAPI lifespan 级，跨 workspace 共享）
 
 | 层级                  | 生命周期            | 职责                                              |
 | --------------------- | ------------------- | ------------------------------------------------- |
-| **AppServiceManager** | FastAPI lifespan    | 跨 workspace 共享的三个 coordinator               |
+| **AppServiceManager** | FastAPI lifespan    | 跨工作区共享工具和审批协调器                      |
 | **Workspace**         | per-agent (dynamic) | 单 agent 的资源 + 执行完整单元                    |
 | **Runtime**           | per-request         | 执行引擎：8 阶段 hook 编排 + build + execute      |
 | **ServiceManager**    | per-agent           | 管理 per-agent 资源的启停 / 依赖排序 / 并行初始化 |
 | **WorkspacePlugins**  | 启动时注册          | Hook / Command / Tool / Prompt / Mode 注册表      |
 
-严格契约：`AppServiceManager` **有且只有三个**字段——`task_tracker`、`tool_coordinator`、`approval_coordinator`。代码通过 `__slots__` 强制约束，添加任何其他字段都违反契约。Per-workspace 的状态属于 `WorkspacePlugins` / `ServiceManager`。
-
-代码中的实际约束：
-
-```python
-# src/qwenpaw/app/app_services/app_service_manager.py
-
-class AppServiceManager:
-    __slots__ = (
-        "task_tracker",
-        "tool_coordinator",
-        "approval_coordinator",
-    )
-```
+每个 Agent 通过 `workspace.sessions` 管理自己的会话。Web 和 ACP 使用同一套初始化逻辑，将工具命令绑定到各自宿主的工具协调器。
 
 ---
 
@@ -434,11 +421,7 @@ class CronManager(ManagerBase):
 
 ## 7. 跨 Workspace 服务：AppServiceManager
 
-`AppServiceManager` 持有**恰好三个**跨 workspace 的 coordinator，通过 `__slots__` 强制约束——添加任何其他字段都违反契约。Per-workspace 状态属于 `Workspace.plugins` / `Workspace.service_manager`。
-
-### TaskTracker — 跨 Agent 会话追踪
-
-`TaskTracker` 跨所有 workspace 追踪进行中的流式请求。它支持优雅关闭（等待活跃会话完成）并提供对当前处理请求的 agent 的可见性。
+`AppServiceManager` 只持有 `tool_coordinator` 和 `approval_coordinator`。查询聊天状态时，在所属工作区调用 `workspace.sessions.get_status(chat_id)`。重新加载 Agent 时，新工作区接管该 Agent 的会话注册表。
 
 ### ToolCoordinator — Tool 调用生命周期
 

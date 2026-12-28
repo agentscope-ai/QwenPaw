@@ -374,6 +374,31 @@ def test_cron_agent_tool_call_execution(
         event = events[0]
         assert event["source_type"] == "cron"
         assert event.get("body"), "event body should not be empty"
+        trace_id = event["payload"]["run_id"]
+        response = app_server.api_request(
+            "GET",
+            f"/api/console/inbox/traces/{trace_id}",
+            timeout=_CRON_HTTP_TIMEOUT,
+        )
+        assert response.status_code == 200, app_server.logs_tail()
+        trace = response.json()
+        assert trace["run_id"] == trace_id
+        assert trace["meta"]["execution_run_id"]
+        messages = [entry["event"] for entry in trace["events"]]
+        ids = [message["id"] for message in messages]
+        assert len(ids) == len(set(ids))
+        assert messages[0]["role"] == "user"
+        tools = [
+            block
+            for message in messages
+            for block in message["content"]
+            if block["type"] in {"tool_call", "tool_result"}
+        ]
+        call, result = tools
+        assert call["type"] == "tool_call"
+        assert result["type"] == "tool_result"
+        assert call["name"] == "get_current_time"
+        assert call["id"] == result["id"]
     finally:
         srv.force_tool_call = False
         _delete_job(app_server, job_id)

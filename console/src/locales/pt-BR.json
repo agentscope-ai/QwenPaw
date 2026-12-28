@@ -3833,6 +3833,8 @@
     "description": "I am a helpful assistant that can help you with your questions.",
     "prompt1": "Let's start a new journey!",
     "prompt2": "Can you tell me what skills you have?",
+    "privateReplyFailed": "Falha ao enviar à conversa privada.",
+    "privateReplyUnknown": "Envio não confirmado. Confira a conversa privada.",
     "inputPlaceholder": "\"↑↓\" for message navigation · \"/\" for quick commands",
     "composer": {
       "attach": "Anexar arquivos",
@@ -3942,12 +3944,12 @@
       "edit": "Editar",
       "retry": "Tentar novamente",
       "skip": "Pular",
-      "interruptAndSend": "Interromper e enviar",
+      "sendNow": "Enviar agora",
+      "interruptAndSend": "Enviar agora e interromper a resposta em andamento",
       "delete": "Excluir",
       "file": "Arquivo",
       "noChatWarning": "Envie uma mensagem primeiro para criar uma conversa antes de usar a fila",
-      "queueFull": "Fila cheia (máx. {{max}} itens). Envie ou remova algumas mensagens primeiro",
-      "otherTabOwner": "This tab queues only; sending is handled by another tab"
+      "queueFull": "Fila cheia (máx. {{max}} itens). Envie ou remova algumas mensagens primeiro"
     },
     "group": {
       "pinned": "Fixados",

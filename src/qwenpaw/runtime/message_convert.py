@@ -167,7 +167,8 @@ def _request_input_to_msgs(
                                     url=url,
                                     media_type="application/octet-stream",
                                 ),
-                                name=getattr(c, "file_name", None),
+                                name=getattr(c, "filename", None)
+                                or getattr(c, "file_name", None),
                             ),
                         )
                     except Exception:

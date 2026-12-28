@@ -33,6 +33,8 @@ from .transcript import (
 logger = logging.getLogger(__name__)
 
 _BUSY_TIMEOUT_MS = 5_000
+_CATALOG_SCHEMA_VERSION = 1
+_DELETING_PREFIX = ".deleting-"
 
 
 @dataclass(frozen=True)
@@ -136,8 +138,8 @@ class TranscriptCatalog:
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-            self._conn.execute("PRAGMA journal_mode=DELETE")
             self._create_schema()
+            self._conn.execute("PRAGMA journal_mode=DELETE")
             if recover_on_open:
                 self.recover_startup_state()
         except BaseException:
@@ -154,7 +156,13 @@ class TranscriptCatalog:
 
     def _create_schema(self) -> None:
         with self._conn:
-            self._conn.executescript(
+            self._conn.execute("BEGIN IMMEDIATE")
+            version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, _CATALOG_SCHEMA_VERSION):
+                raise ValueError(
+                    f"unsupported transcript catalog schema version {version}",
+                )
+            self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS transcript_files (
                     storage_id       TEXT PRIMARY KEY,
@@ -162,7 +170,11 @@ class TranscriptCatalog:
                     user_id          TEXT NOT NULL,
                     channel          TEXT NOT NULL,
                     UNIQUE(channel, user_id, session_id)
-                );
+                )
+                """,
+            )
+            self._conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS deletion_operations (
                     operation_id   TEXT PRIMARY KEY,
                     chat_ids_json  TEXT NOT NULL,
@@ -170,26 +182,32 @@ class TranscriptCatalog:
                     phase          TEXT NOT NULL,
                     last_error     TEXT,
                     attempt_count  INTEGER NOT NULL DEFAULT 0
-                );
+                )
+                """,
+            )
+            self._conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS pending_forks (
                     child_chat_id  TEXT PRIMARY KEY,
                     chat_json      TEXT NOT NULL,
                     provider       TEXT NOT NULL,
                     phase          TEXT NOT NULL,
                     external_id    TEXT
-                );
-                PRAGMA user_version=1;
+                )
                 """,
             )
-        columns = {
-            str(row[1])
-            for row in self._conn.execute(
-                "PRAGMA table_info(transcript_files)",
-            ).fetchall()
-        }
-        expected = {"storage_id", "session_id", "user_id", "channel"}
-        if columns != expected:
-            raise ValueError("unsupported transcript catalog schema")
+            columns = {
+                row[1]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(transcript_files)",
+                )
+            }
+            if columns != {"storage_id", "session_id", "user_id", "channel"}:
+                raise ValueError("unsupported transcript catalog schema")
+            if version == 0:
+                self._conn.execute(
+                    f"PRAGMA user_version={_CATALOG_SCHEMA_VERSION}",
+                )
 
     def _store_path(self, storage_id: str) -> Path:
         return self._transcript_dir / f"{storage_id}.db"
@@ -1176,23 +1194,17 @@ class TranscriptCatalog:
                     )
                 raise
 
-    def history_steers(self, **kwargs: Any) -> dict:
-        return self._write_existing("history_steers", **kwargs)
-
     def can_fork_turn(self, **kwargs: Any) -> bool:
         return self._write_existing("can_fork_turn", **kwargs)
 
-    def accept_steer(self, **kwargs: Any) -> dict:
-        return self._write_existing("accept_steer", **kwargs)
+    def has_applied_input(self, input_id: str, **identity: Any) -> bool:
+        with self._lease(create=False, **identity) as handle:
+            return handle is not None and handle.store.has_applied_input(
+                input_id,
+            )
 
     def apply_steers(self, **kwargs: Any) -> None:
         self._write_existing("apply_steers", **kwargs)
-
-    def fail_steers(self, **kwargs: Any) -> None:
-        self._write_existing("fail_steers", **kwargs)
-
-    def list_steers(self, **kwargs: Any) -> list[dict]:
-        return self._write_existing("list_steers", **kwargs)
 
     def upsert_message(self, **kwargs: Any) -> None:
         self._write_existing("upsert_message", **kwargs)
@@ -1516,7 +1528,10 @@ class TranscriptCatalog:
                 result.append((session_id, channel, snapshot.state))
         return result
 
-    def find_turn_for_message(self, **kwargs: Any) -> str | None:
+    def find_message_position(
+        self,
+        **kwargs: Any,
+    ) -> tuple[str, int] | None:
         session_id = str(kwargs["session_id"])
         route_user = kwargs.pop("user_id", None)
         route_channel = kwargs.pop("channel", None)
@@ -1535,7 +1550,7 @@ class TranscriptCatalog:
         ) as handle:
             if handle is None:
                 return None
-            return handle.store.find_turn_for_message(**kwargs)
+            return handle.store.find_message_position(**kwargs)
 
     def delete_session(
         self,
