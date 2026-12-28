@@ -34,7 +34,7 @@ type LiveResult<T> = Result<T, &'static str>;
 enum Command {
     BeginInput {},
     ReadInput { seq: u64 },
-    BeginLocal {},
+    BeginLocal { #[serde(default)] foreground: bool },
     AdvanceLocal { version: u64 },
     ResolveLocal { version: u64, app: Option<String>, title: Option<String>, #[serde(default)] scope: local::Scope },
     FindLocalApp { version: u64, app: String },
@@ -42,8 +42,11 @@ enum Command {
     LaunchLocal { version: u64, #[serde(default)] scope: local::Scope },
     BindLocal { version: u64, candidate: String, #[serde(default)] scope: local::Scope },
     UseLocal { version: u64, grant: String, action: local::Action, action_id: Option<u64>, frame: Option<String> },
-    ObserveLocal { version: u64, grant: String },
-    ActLocal { version: u64, action_id: u64, grant: String, frame: String, action: vision::Action },
+    ObserveLocal { version: u64, grant: String, #[serde(default)] pixels_only: bool },
+    ActLocal {
+        version: u64, action_id: u64, grant: String, frame: String, action: vision::Action,
+        #[serde(default)] background_fields: bool,
+    },
     ListApps {
         query: Option<String>,
         cursor: Option<String>,
@@ -78,7 +81,7 @@ enum Command {
 
 impl Command {
     fn is_local(&self) -> bool {
-        matches!(self, Self::BeginLocal {} | Self::AdvanceLocal { .. } |
+        matches!(self, Self::BeginLocal { .. } | Self::AdvanceLocal { .. } |
             Self::ResolveLocal { .. } | Self::FindLocalApp { .. } | Self::ListLocalApps { .. } | Self::LaunchLocal { .. } |
             Self::BindLocal { .. } | Self::UseLocal { .. } | Self::ObserveLocal { .. } | Self::ActLocal { .. })
     }
@@ -157,6 +160,7 @@ struct Session {
     controls: Vec<Control>,
     observed_surface: Option<String>,
     observed_focus: Option<accessibility::AXUIElement>,
+    observed_navigation: bool,
     observed_edits: HashMap<String, input::EditState>,
     generation: u64,
     frame: Option<Frame>,
@@ -278,7 +282,7 @@ impl Runtime {
             self.session = None;
         }
         match cmd {
-            Command::BeginLocal {} | Command::AdvanceLocal { .. } | Command::ResolveLocal { .. }
+            Command::BeginLocal { .. } | Command::AdvanceLocal { .. } | Command::ResolveLocal { .. }
             | Command::FindLocalApp { .. } | Command::ListLocalApps { .. } | Command::LaunchLocal { .. } | Command::BindLocal { .. }
             | Command::UseLocal { .. } | Command::ObserveLocal { .. } | Command::ActLocal { .. } => {
                 Err("invalid_local_mode")
@@ -466,7 +470,8 @@ impl Session {
     fn new(grant: String, target: Target, source: Source, stream: Option<WindowVideo>, generation: u64, progress: Progress) -> Self {
         Self {
             grant, target, source, stream, generation, progress, controls: vec![],
-            observed_surface: None, observed_focus: None, observed_edits: HashMap::new(), frame: None, pointer: Pointer::default(),
+            observed_surface: None, observed_focus: None, observed_navigation: false,
+            observed_edits: HashMap::new(), frame: None, pointer: Pointer::default(),
             surface_stream: None, summary: vec![], truncated: true,
         }
     }
@@ -652,7 +657,7 @@ impl Session {
             let menu_trigger = matches!(role, "AXPopUpButton" | "AXMenuButton" | "AXComboBox")
                 && matches!(&action, Action::Click | Action::Select(Some(_)));
             let before_menu = self.target.shown_menu();
-            if menu_trigger && self.target.active_surface().is_none() {
+            if menu_trigger && self.target.active_surface().is_none_or(|s| s.kind != "menu") {
                 self.target.menu_trigger = Some(node.clone());
             }
             let action_name = action.name();

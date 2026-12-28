@@ -1,6 +1,7 @@
 //! Snapshot-based grounding for the PawLive window. All writes still use Session.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use core_foundation::base::TCFType;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -15,6 +16,10 @@ use super::{
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
     Move {
+        x: u32,
+        y: u32,
+    },
+    TargetClick {
         x: u32,
         y: u32,
     },
@@ -49,7 +54,7 @@ pub(super) enum Action {
     },
     SetValue {
         r#ref: usize,
-        value: f64,
+        value: Value,
     },
     Select {
         r#ref: usize,
@@ -67,6 +72,24 @@ pub(super) enum Action {
 }
 
 impl Action {
+    fn field_ref(&self) -> Option<usize> {
+        match self {
+            Self::AxClick { r#ref }
+            | Self::SetValue { r#ref, .. }
+            | Self::Select { r#ref, option: Some(_) } => r#ref.checked_sub(1),
+            _ => None,
+        }
+    }
+
+    fn edits_field(&self, role: &str) -> bool {
+        match self {
+            Self::AxClick { .. } => matches!(role, "AXCheckBox" | "AXRadioButton"),
+            Self::SetValue { .. } => ax::date_role(role) || role == "AXTextField",
+            Self::Select { option: Some(_), .. } => role == "AXPopUpButton",
+            _ => false,
+        }
+    }
+
     fn request(self, session: &Session, id: String) -> LiveResult<ActionRequest> {
         let mut req = ActionRequest {
             frame: Some(id),
@@ -81,6 +104,28 @@ impl Action {
             Self::Move { x, y } => {
                 point(x, y);
                 "move"
+            }
+            Self::TargetClick { x, y } => {
+                let frame = session.frame.as_ref().ok_or("stale_frame")?;
+                if !session.allows_target_click() {
+                    return Err("background_unsupported");
+                }
+                let [_, _, w, h] = frame.source.bounds;
+                let px = (f64::from(x) + 0.5) * f64::from(w) / f64::from(frame.width);
+                let py = (f64::from(y) + 0.5) * f64::from(h) / f64::from(frame.height);
+                if session.controls.iter().any(|control| {
+                    <[f64; 4]>::deserialize(&control.info["window_rect"])
+                        .is_ok_and(|[left, top, w, h]| {
+                            (left..left + w).contains(&px) && (top..top + h).contains(&py)
+                        })
+                }) {
+                    return Err("unsupported_action");
+                }
+                // An inactive web view can consume an ordinary click. Command
+                // is observable by the page, so never add it to normal clicks.
+                point(x, y);
+                req.modifiers = Some(vec!["cmd".into()]);
+                "click"
             }
             Self::Click {
                 x,
@@ -118,9 +163,9 @@ impl Action {
                 req.text = Some(text);
                 "type"
             }
-            Self::SetValue { r#ref, value } if value.is_finite() => {
+            Self::SetValue { r#ref, value } => {
                 ax = Some(r#ref);
-                req.value = Some(json!(value));
+                req.value = Some(value);
                 "set_value"
             }
             Self::Select { r#ref, option } => {
@@ -149,6 +194,26 @@ impl Action {
                 .get(r.checked_sub(1).ok_or("stale_control")?)
                 .ok_or("stale_control")?;
             let frame = session.frame.as_ref().ok_or("stale_frame")?;
+            if let Some(value) = &req.value {
+                let role = control.info["role"].as_str().unwrap_or_default();
+                let valid = if role == "AXTextField" {
+                    control.info["replaceable"] == true
+                        && value.as_str().is_some_and(|s| {
+                            !s.trim().is_empty()
+                                && s.chars().count() <= 300
+                                && !s.chars().any(char::is_control)
+                        })
+                        && target::ax_string(&control.ax, "AXValue").as_deref()
+                            == control.info["value"].as_str()
+                } else if ax::date_role(role) {
+                    value.is_string()
+                } else {
+                    value.is_number()
+                };
+                if !valid {
+                    return Err("invalid_action");
+                }
+            }
             if !session.target.owns(&control.ax)
                 || !super::input::enabled(&control.ax)
                 || target::ax_string(&control.ax, "AXSubrole").as_deref()
@@ -177,21 +242,40 @@ impl Action {
 }
 
 const KEYS: &str =
-    "tab shift+tab escape return space left right up down home end pageup pagedown cmd+a cmd+f";
-
-fn capture(source: Source) -> LiveResult<still::CapturedImage> {
-    let [_, _, w, h] = source.bounds;
-    let (w, h) = still::bounded_dimensions(w, h);
-    still::capture(
-        still::Target::Window(source.window_id),
-        w,
-        h,
-        Duration::from_millis(700),
-    )
-    .map_err(|_| "capture_failed")
-}
+    "tab shift+tab escape return space left right up down home end pageup pagedown cmd+a cmd+f cmd+l cmd+n cmd+t";
 
 impl Session {
+    fn allows_target_click(&self) -> bool {
+        !self.target.foreground && self.target.active_surface().is_none()
+            && self.observed_focus.is_none() && !self.controls.is_empty()
+    }
+
+    fn start_view_capture(
+        &self,
+        source: Source,
+    ) -> impl FnOnce() -> LiveResult<(still::RgbImage, u64)> {
+        let target = if source != self.source
+            && self
+                .target
+                .active_surface()
+                .is_some_and(|s| matches!(s.kind, "popover" | "sheet"))
+        {
+            still::Target::Panel {
+                parent: self.source.window_id,
+                child: source.window_id,
+            }
+        } else {
+            still::Target::Window(source.window_id)
+        };
+        let (w, h) = still::bounded_dimensions(source.bounds[2], source.bounds[3]);
+        let capture = still::start_capture(target, w, h, Duration::from_millis(700));
+        move || {
+            let image = capture().map_err(|_| "capture_failed")?;
+            let rgb = image.rgb().map_err(|_| "capture_failed")?;
+            Ok((rgb, image.captured_us))
+        }
+    }
+
     pub(super) fn refresh_view_target(&mut self) -> LiveResult<(Source, Option<String>)> {
         if self.target.had_ax_identity() {
             self.target.revalidate()?;
@@ -207,11 +291,18 @@ impl Session {
         ))
     }
 
-    pub(super) fn observe_still(&mut self) -> LiveResult<Value> {
+    pub(super) fn observe_still(&mut self, pixels_only: bool) -> LiveResult<Value> {
         let (source, surface) = self.refresh_view_target()?;
         let before = self.frame.take();
-        let image = capture(source)?;
-        let rgb = image.rgb().map_err(|_| "capture_failed")?;
+        let root = self.source;
+        // AX stays on the session thread while ScreenCaptureKit captures the same source.
+        let capture = self.start_view_capture(source);
+        let (controls, reason) = if pixels_only {
+            (Vec::new(), None)
+        } else {
+            self.target.controls(self.generation + 1, source)
+        };
+        let (rgb, captured_us) = capture()?;
         let grid = FrameGrid::from_rgb(&rgb);
         let jpeg = rgb
             .jpeg(still::JPEG_QUALITY)
@@ -220,8 +311,7 @@ impl Session {
             return Err("frame_too_large");
         }
         self.generation += 1;
-        let (controls, reason) = self.target.controls(self.generation, source);
-        if self.refresh_view_target()? != (source, surface.clone()) {
+        if self.refresh_view_target()? != (source, surface.clone()) || self.source != root {
             return Err("stale_frame");
         }
         self.target.check_dispatch()?;
@@ -270,6 +360,13 @@ impl Session {
         let active = self.target.active_surface();
         let coordinate_available = active.is_none_or(|s| s.inline || s.source.is_some());
         self.observed_focus = self.target.safe_focus();
+        let focus_ref = self.observed_focus.as_ref().and_then(|focus| {
+            controls
+                .iter()
+                .position(|c| c.ax.as_CFType() == focus.as_CFType())
+                .map(|i| i + 1)
+        });
+        self.observed_navigation = self.observed_focus.is_none() && self.target.window_navigation();
         self.observed_edits = controls
             .iter()
             .filter_map(|control| {
@@ -290,27 +387,50 @@ impl Session {
             surface,
             width,
             height,
-            source_time: image.captured_us,
+            source_time: captured_us,
             pixels: Some(grid),
         });
         Ok(json!({
             "frame": id, "width": width, "height": height,
-            "captured_us": image.captured_us, "jpeg": STANDARD.encode(jpeg),
+            "captured_us": captured_us, "jpeg": STANDARD.encode(jpeg),
+            "focus_role": self.observed_focus.as_ref().and_then(|node| target::ax_string(node, "AXRole")),
+            "focus_ref": focus_ref,
             "controls": list, "truncated": reason.is_some_and(|e| e != "unavailable"),
             "surface": active.map(|s| s.kind), "coordinate_available": coordinate_available,
-            "change": change, "app": self.target.candidate().app, "title": self.target.candidate().title,
+            "target_click": self.allows_target_click() && reason.is_none(),
+            "change": change, "app": self.target.candidate().app, "title": self.target.window.as_ref().and_then(|w| target::ax_string(w, "AXTitle"))
+                .unwrap_or_else(|| self.target.candidate().title.clone()),
         }))
     }
 
-    pub(super) fn act_still(&mut self, id: String, action: Action) -> LiveResult<Value> {
+    pub(super) fn act_still(&mut self, id: String, action: Action, background_fields: bool) -> LiveResult<Value> {
         self.refresh_view_target()?;
+        // An explicitly enabled sheet edit can stay on the same grant after
+        // deactivation. Buttons, pointer gestures and key events never qualify.
+        let inactive = background_fields && self.target.foreground
+            && self.target.active_surface().is_some_and(|s| s.kind == "sheet")
+            && action.field_ref().and_then(|i| self.controls.get(i))
+                .and_then(|c| c.info["role"].as_str()).is_some_and(|role| action.edits_field(role))
+            && matches!(self.target.writable(), Err("focus_lost"));
+        if !inactive {
+            return self.dispatch_still(id, action);
+        }
+        self.target.foreground = false;
+        let result = self.dispatch_still(id, action);
+        self.target.foreground = true;
+        let mut result = result?;
+        result["receipt"]["background_field"] = json!(true);
+        Ok(result)
+    }
+
+    fn dispatch_still(&mut self, id: String, action: Action) -> LiveResult<Value> {
         self.target.writable()?;
         self.check_frame(&id)?;
         let request = action.request(self, id.clone())?;
         if request.element.is_none() {
             let frame = self.check_frame(&id)?;
-            let grid =
-                FrameGrid::from_rgb(&capture(frame.source)?.rgb().map_err(|_| "capture_failed")?);
+            let capture = self.start_view_capture(frame.source);
+            let grid = FrameGrid::from_rgb(&capture()?.0);
             if let Some((x, y)) = request.x.zip(request.y) {
                 frame.check_point(&grid, x, y)?;
                 if let Some((x, y)) = request.x2.zip(request.y2) {
@@ -328,7 +448,24 @@ impl Session {
         }
         self.target.check_dispatch()?;
         let started = clock_us();
-        let focus = if matches!(request.action.as_str(), "type_text" | "press_key") {
+        let navigation = self.observed_navigation
+            && matches!(
+                request.key.as_deref(),
+                Some(
+                    "left"
+                        | "right"
+                        | "up"
+                        | "down"
+                        | "home"
+                        | "end"
+                        | "pageup"
+                        | "pagedown"
+                        | "cmd+l"
+                        | "cmd+f"
+                )
+            )
+            && self.target.window_navigation();
+        let focus = if !navigation && matches!(request.action.as_str(), "type_text" | "press_key") {
             Some(
                 self.observed_focus
                     .clone()
@@ -353,4 +490,13 @@ impl Session {
             "receipt": receipt, "refresh": refresh, "event_time": event_time,
         }))
     }
+}
+
+#[test]
+fn only_semantic_sheet_edits_can_continue_in_background() {
+    let click = Action::AxClick { r#ref: 1 };
+    assert!(click.edits_field("AXCheckBox"));
+    assert!(!click.edits_field("AXButton"));
+    assert!(!Action::PressKey { key: "return".into() }.edits_field("AXTextField"));
+    assert!(Action::SetValue { r#ref: 2, value: json!("16:11") }.edits_field("AXDateTimeArea"));
 }

@@ -18,6 +18,56 @@ def router(monkeypatch):
     return routing
 
 
+def test_local_navigation_requires_selected_target_and_complete_request(
+    router,
+):
+    from pawlive.scheduler import Progress
+
+    current = Progress(active_app="预览")
+    direct = router.direct_route
+    assert direct("打开预览，向下滚动一页", current)["action"]["type"] == "scroll"
+    assert direct("下一标签页", current)["action"]["direction"] == "next"
+    assert direct("打开预览，输入“北方”", current) == {
+        "route": "plan",
+        "goal": "输入“北方”",
+    }
+    assert direct('click "Details"', current)["route"] == "plan"
+    assert direct("点击“详情”，不对，先别动", current) is None
+    assert direct("输入“北方", current) is None
+    assert direct('type "abc"', Progress()) is None
+    assert direct("打开文稿，向下滚动一页", current) is None
+    assert direct("下一标签页，不对，先别动", current) is None
+    assert direct("向下滚动一页", Progress()) is None
+
+
+def test_explicit_setup_keeps_the_full_plan_on_the_bound_app(router):
+    from pawlive.scheduler import Progress
+
+    current = Progress(active_app="Document Viewer", active_alias="Viewer")
+    for task in (
+        "切换到列表视图，找到附件",
+        "visit https://example.org/, then read the heading",
+        "新建工作簿，填写三行数据",
+    ):
+        text = "打开Viewer，" + task
+        assert router.direct_route(text, current) == {
+            "route": "plan",
+            "goal": text,
+            "app": "Viewer",
+        }
+        assert router.direct_route(text, Progress(active_app="Other")) is None
+        busy = replace(current, in_flight=(("click", "running"),))
+        assert router.direct_route(text, busy) is None
+    for task in (
+        "切换到列表视图，不对，停止",
+        "切换到列表视图，可以吗？",
+        "进入https://example.org/，先不要打开",
+        "进入https://",
+        "新建工作簿，填写",
+    ):
+        assert router.direct_route("打开Viewer，" + task, current) is None
+
+
 @pytest.mark.asyncio
 async def test_app_inference_uses_only_numbered_display_and_package_names(
     router,
@@ -80,14 +130,7 @@ async def test_decision_router_offers_local_action_without_a_frame(router):
     offered = []
 
     async def classify(context, questions):
-        assert context["pending_text"] == speech.text
-        assert set(context) == {
-            "transcript",
-            "pending_text",
-            "added_text",
-            "last_decision",
-            "progress",
-        }
+        assert context == {"pending_text": speech.text}
         assert set(questions["route"].criteria) == {
             "local",
             "listen",
@@ -124,6 +167,31 @@ async def test_decision_router_offers_local_action_without_a_frame(router):
 
 
 @pytest.mark.asyncio
+async def test_negation_never_becomes_a_positive_action(router):
+    for text in (
+        "先别打开预览",
+        "不要滚动",
+        "打开文稿，先不要操作",
+        "打开文稿，不要切换到列表模式",
+    ):
+        assert router.interrupted(text)
+        assert not router.opening_action(text)
+        decision = await router.route_with_classifier(
+            None,
+            {"pending_text": text, "progress": {}},
+            allow_plan=True,
+        )
+        assert decision["route"] == "reply"
+
+
+def test_only_a_self_contained_correction_replaces_the_request(router):
+    latest = "打开预览，向下滚动一页"
+    assert router.current_request("打开文稿，打印，不对，" + latest) == latest
+    for text in ("打开文稿，输入两行，不对，改成三行", "输入“开始，不对，打开预览，滚动”"):
+        assert router.current_request(text) == text
+
+
+@pytest.mark.asyncio
 async def test_decision_router_passes_compound_goal_to_visual_planner(router):
     from agentscope.classifier import ChoiceAnswer
     from types import SimpleNamespace
@@ -143,6 +211,27 @@ async def test_decision_router_passes_compound_goal_to_visual_planner(router):
         allow_plan=True,
     )
     assert decision == {"route": "plan", "goal": goal, "app": "日历"}
+    for goal in ("打开工具栏，查看颜色", "Open the formatting panel."):
+        assert not router.opening_action(goal)
+        decision = await route_with_classifier(
+            classify,
+            {"pending_text": goal, "progress": {"in_flight": ()}},
+            allow_plan=True,
+        )
+        assert decision == {"route": "plan", "goal": goal}
+    goal = "在 Preview 的 March Report 窗口中，告诉我标题"
+    assert router.opening_action(goal, allow_window=True) == {
+        "type": "switch_window",
+        "app": "Preview",
+        "title": "March Report",
+    }
+    assert not router.opening_action(goal)
+    decision = await route_with_classifier(
+        classify,
+        {"pending_text": goal, "progress": {"in_flight": ()}},
+        allow_plan=True,
+    )
+    assert (decision["app"], decision["title"]) == ("Preview", "March Report")
 
 
 @pytest.mark.asyncio

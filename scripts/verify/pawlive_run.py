@@ -8,8 +8,10 @@ import base64
 import json
 import re
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 from time import monotonic
 
 import httpx
@@ -137,19 +139,43 @@ class TerminalTrace:
                 else:
                     output = route.get("decision") or route.get("error")
                     yield label, f"{route['latency_ms']} ms · {trace_json(output)}"
+        elif name == "planner_hedge":
+            yield f"规划 · 第 {data['turn']} 轮", "首块等待过久，已向主模型并行补发"
+        elif name == "planner_winner":
+            yield f"规划 · 第 {data['turn']} 轮", "采用补发请求" if data[
+                "duplicate"
+            ] else "采用原请求"
+        elif name == "planner_stream_started":
+            yield f"规划 · 第 {data['turn']} 轮", f"首个响应块 {data['elapsed_ms']} ms"
+        elif name == "planner_error":
+            yield "规划请求失败", trace_json(data)
         elif name in {"instruction", "instruction_rejected"}:
-            label = f"规划 · 第 {data['turn']} 轮第 {data['line']} 行"
+            source = "本地展开" if data.get("prepared") else "规划"
+            label = f"{source} · 第 {data['turn']} 轮第 {data['line']} 行"
+            if data.get("paired"):
+                label = f"成对点击 · 第 {data['turn']} 轮第 {data['line']} 步"
             if name == "instruction":
                 yield label, f"已解析 {data['verb']} {trace_json(data['args'])}"
             else:
                 yield label, f"已拒绝 {trace_json(data['reason'])} · {trace_json(data['text'])}"
+        elif name == "unchanged_sequence":
+            yield "操作核对", f"第 {data['turn']} 轮连续点击后画面和控件回到了原状"
+        elif name == "panel_changed":
+            yield "操作核对", f"第 {data['turn']} 轮规划期间面板变化，已取消旧规划"
+        elif name == "tracking":
+            yield "本地追踪", trace_json(data)
+        elif name == "observation_error":
+            yield "观察失败", trace_json(data)
+        elif name == "window_recovery":
+            yield "原窗口复核", trace_json(data)
         elif name == "observation":
             target = {
                 key: data[key]
                 for key in ("app", "title", "frame")
                 if key in data
             }
-            yield "观察", f"{trace_json(target)} · {len(data.get('controls', ()))} 个 AX 控件"
+            label = "复用预取画面" if data.get("prefetched") else "观察"
+            yield label, f"{trace_json(target)} · {len(data.get('controls', ()))} 个 AX 控件"
         elif name == "app_lookup":
             yield "找应用", trace_json(data)
         elif name == "input":
@@ -158,9 +184,18 @@ class TerminalTrace:
             yield "模型", trace_json(
                 {
                     key: data[key]
-                    for key in ("routing_mode", "router", "planner")
+                    for key in (
+                        "routing_mode",
+                        "router",
+                        "planner",
+                        "recovery_planner",
+                        "navigation_planner",
+                        "hedge_planner",
+                    )
                 },
             )
+        elif name == "refocus":
+            yield "重新聚焦", trace_json(data)
         elif name == "error":
             yield "会话", trace_json(data.get("code"))
 
@@ -189,10 +224,277 @@ class TerminalTrace:
                             "effect",
                             "error",
                             "elapsed_ms",
+                            "background_field",
+                            "evidence",
                         )
                         if key in receipt
                     }
                     yield f"动作回执 #{action_id}", trace_json(detail)
+
+
+def _is_write(item):
+    return item["dispatch"] == "sent" and item["action"]["type"] not in {
+        "launch_app",
+        "switch_window",
+        "fit_width",
+    }
+
+
+def timings(records):
+    """Time from speech end, excluding target selection and duplicate SSE snapshots."""
+    ready = end = reported = text_length = None
+    receipts = {}
+    stale = {}
+    observation_errors = Counter()
+    readbacks = []
+    written_at = write_version = None
+    match_times = []
+    planning = {}
+    recovery_turns = set()
+    hedges = hedge_wins = 0
+    navigation_turns = set()
+    fast_turns = set()
+    first_chunks = []
+    first_lines = {}
+    rejected = 0
+    activity = {}
+    activity_version = deadline = None
+    commands = []
+    prefetched = 0
+    for event in records:
+        at, data = event["elapsed_ms"], event["data"]
+        if event["event"] == "ready":
+            ready = at
+        elif event["event"] == "input":
+            end = at
+            text_length = len(data["text"])
+            reported = None
+        elif event["event"] == "observation":
+            prefetched += bool(data.get("prefetched"))
+            if (
+                written_at is not None
+                and write_version == data.get("version")
+                and not data.get("prefetched")
+            ):
+                readbacks.append(at - written_at)
+                written_at = None
+            if (
+                deadline is not None
+                and at <= deadline
+                and data.get("version") == activity_version
+                and data.get("file")
+            ):
+                activity["last_frame_before_deadline"] = {
+                    "file": data["file"],
+                    "ms_remaining": deadline - at,
+                }
+        elif event["event"] == "observation_error":
+            observation_errors[data["reason"]] += 1
+        elif event["event"] == "tracking" and data.get("point"):
+            match_times.append(data["match_ms"])
+        elif event["event"] == "planner_hedge":
+            hedges += 1
+        elif event["event"] == "planner_winner":
+            hedge_wins += data["duplicate"]
+        elif event["event"] == "planner_stream_started":
+            first_chunks.append(data["elapsed_ms"])
+        elif event["event"] == "instruction_rejected":
+            rejected += 1
+        elif event["event"] == "instruction":
+            verb = data.get("verb")
+            commands.append(
+                data.get("args", {}).get("key") if verb == "press" else verb,
+            )
+            if data.get("line") != 1:
+                continue
+            key = (data.get("version"), data["turn"])
+            start = planning.get(key)
+            if start is not None and not data.get("prepared"):
+                first_lines.setdefault(key, at - start)
+        if event["event"] not in {"execution", "route", "tick"}:
+            continue
+        execution = data.get("execution") or {}
+        plan = execution.get("planner") or {}
+        if reported is None and text_length is not None:
+            result = outcome(data, text_length)
+            if result and result["outcome"] in {"planner_done", "model_done"}:
+                reported = at
+        if event["event"] != "execution":
+            continue
+        if plan.get("phase") == "planning":
+            key = (plan["version"], plan["turn"])
+            planning.setdefault(key, at)
+            if plan.get("recovery"):
+                recovery_turns.add(key)
+            if plan.get("navigation_only"):
+                navigation_turns.add(key)
+            if plan.get("fast_navigation"):
+                fast_turns.add(key)
+        seconds = plan.get("activity_seconds")
+        if seconds and not activity:
+            activity = {"activity_start_ms": at, "activity_seconds": seconds}
+            activity_version = plan.get("version")
+            deadline = at + seconds * 1000
+        for item in reversed(execution.get("recent", ())):
+            if item["action_id"] in receipts:
+                continue
+            if (
+                item.get("error") in {"stale_frame", "stale_control"}
+                and item.get("dispatch") == "none"
+            ):
+                stale.setdefault(item["action_id"], (at, item.get("version")))
+            if item.get("dispatch") == "sent" or not item.get("error"):
+                receipts[item["action_id"]] = at, {
+                    **item,
+                    "turn": plan.get("turn"),
+                }
+                if _is_write(item):
+                    written_at, write_version = at, item.get("version")
+    if end is None:
+        return {}
+    target = {}
+    for at, item in receipts.values():
+        if item.get("via") == "launch" and item["dispatch"] == "sent":
+            target.setdefault("launch_receipt_ms", at)
+        if (
+            item["action"]["type"] in {"launch_app", "switch_window"}
+            and item.get("target")
+            and item.get("effect") == "verified"
+            and not item.get("error")
+        ):
+            target.update(
+                first_target_via=item.get("via"),
+                first_target_elapsed_ms=item.get("elapsed_ms"),
+                first_target_before_speech_end_ms=end - at,
+            )
+            break
+    writes = [(at, item) for at, item in receipts.values() if _is_write(item)]
+    actions = [at for at, _ in writes]
+    by_type = {}
+    for at, item in writes:
+        counts = by_type.setdefault(
+            item["action"]["type"],
+            {"count": 0, "first_after_speech_ms": at - end},
+        )
+        counts["count"] += 1
+    native = [
+        item["elapsed_ms"]
+        for _, item in writes
+        if item.get("elapsed_ms") is not None
+    ]
+    primary = [
+        ms
+        for key, ms in first_lines.items()
+        if key not in recovery_turns | fast_turns
+    ]
+    recovery = [ms for key, ms in first_lines.items() if key in recovery_turns]
+    navigation = [
+        ms for key, ms in first_lines.items() if key in navigation_turns
+    ]
+    gaps = [b - a for a, b in zip(actions, actions[1:])]
+    if activity:
+        # The timer is armed by the first sent action. Its receipt can
+        # precede the corresponding planner event by a few milliseconds.
+        start = activity["activity_start_ms"]
+        waits = [
+            min(ms, deadline - planning[key])
+            for key, ms in first_lines.items()
+            if key[0] == activity_version and start <= planning[key] < deadline
+        ]
+        activity["activity_first_lines"] = len(waits)
+        activity["activity_first_line_wait_ms"] = sum(waits)
+        activity["activity_stale_before_dispatch"] = sum(
+            start <= at <= deadline and version == activity_version
+            for at, version in stale.values()
+        )
+        active = []
+        key_gaps = []
+        last_turn = None
+        late = 0
+        for at, item in writes:
+            if item.get("version", activity_version) != activity_version:
+                continue
+            if at > deadline:
+                late += 1
+                continue
+            turn = (
+                item["turn"] if item["action"]["type"] == "press_key" else None
+            )
+            if at <= start:
+                active = [start]
+            else:
+                if turn is not None and turn == last_turn:
+                    key_gaps.append(at - active[-1])
+                active.append(at)
+            last_turn = turn
+        activity["median_batch_key_interval_ms"] = (
+            median(key_gaps) if key_gaps else None
+        )
+        activity_gaps = [b - a for a, b in zip(active, active[1:])]
+        activity["activity_write_count"] = len(active)
+        activity["receipts_after_deadline"] = late
+        activity["median_activity_write_interval_ms"] = (
+            median(activity_gaps) if activity_gaps else None
+        )
+        if active:
+            activity["last_write_after_start_ms"] = active[-1] - start
+            activity["activity_max_gap_ms"] = max(
+                active[0] - start,
+                *activity_gaps,
+                deadline - active[-1],
+            )
+    return {
+        **activity,
+        **target,
+        "session_ready_ms": ready,
+        "ready_to_planner_done_ms": reported - ready
+        if reported is not None and ready is not None
+        else None,
+        "speech_end_ms": end,
+        "first_receipt_ms": next((at for at, _ in receipts.values()), None),
+        "speech_end_to_first_write_ms": actions[0] - end if actions else None,
+        "speech_end_to_last_write_ms": actions[-1] - end if actions else None,
+        "speech_end_to_planner_done_ms": reported - end
+        if reported is not None
+        else None,
+        "write_count": len(actions),
+        # visit expands to a location shortcut, then set/Return.
+        "visit_only": 0 < len(actions) <= len(commands)
+        and commands == ["visit", "set", "return"][: len(commands)],
+        "writes_by_type": by_type,
+        "observation_errors": dict(observation_errors),
+        "median_write_receipt_ms": median(native) if native else None,
+        "median_receipt_to_observation_ms": median(readbacks)
+        if readbacks
+        else None,
+        "stale_before_dispatch": len(stale),
+        "planner_first_lines": len(first_lines),
+        "planner_first_line_wait_ms": sum(first_lines.values()),
+        "recovery_turns": len(recovery_turns),
+        "hedge_requests": hedges,
+        "hedge_wins": hedge_wins,
+        "median_planner_first_chunk_ms": median(first_chunks)
+        if first_chunks
+        else None,
+        "median_planner_first_line_ms": median(first_lines.values())
+        if first_lines
+        else None,
+        "median_primary_first_line_ms": median(primary) if primary else None,
+        "median_recovery_first_line_ms": median(recovery)
+        if recovery
+        else None,
+        "recovery_first_lines": len(recovery),
+        "navigation_turns": len(navigation_turns),
+        "fast_navigation_turns": len(fast_turns),
+        "median_navigation_first_line_ms": median(navigation)
+        if navigation
+        else None,
+        "rejected_instructions": rejected,
+        "prefetched_views": prefetched,
+        "local_matches": len(match_times),
+        "median_match_ms": median(match_times) if match_times else None,
+        "median_write_interval_ms": median(gaps) if gaps else None,
+    }
 
 
 class RunLog:
@@ -211,6 +513,12 @@ class RunLog:
     def event(self, name, data):
         self.counts[name] = self.counts.get(name, 0) + 1
         elapsed_ms = round((monotonic() - self.start) * 1000)
+        if name == "observation" and (jpeg := data.pop("jpeg", None)):
+            frames = self.directory / "frames"
+            frames.mkdir(exist_ok=True)
+            path = frames / f"{self.counts[name]:04d}.jpg"
+            path.write_bytes(base64.b64decode(jpeg, validate=True))
+            data["file"] = str(path.relative_to(self.directory))
         self.handle.write(
             json.dumps(
                 {
@@ -234,7 +542,12 @@ class RunLog:
                 )
 
     def finish(self, result):
+        with (self.directory / "events.jsonl").open(
+            encoding="utf-8",
+        ) as events_file:
+            metrics = timings(map(json.loads, events_file))
         result = {
+            "timings": metrics,
             **result,
             "duration_ms": round((monotonic() - self.start) * 1000),
             "events": self.counts,
@@ -244,6 +557,7 @@ class RunLog:
             encoding="utf-8",
         )
         self.handle.close()
+        return metrics
 
 
 async def events(response):
@@ -271,7 +585,7 @@ async def feed(client, path, args, log):
         await asyncio.sleep(max(0, start + offset - monotonic()))
         response = await client.post(
             path + "/transcript",
-            json={"text": prefix},
+            json={"text": prefix, "final": prefix == args.task},
         )
         response.raise_for_status()
         log.event(
@@ -284,7 +598,7 @@ async def feed(client, path, args, log):
         )
 
 
-async def fetch_evidence(client, path, cached):
+async def fetch_evidence(client, path, cached, *, prefer_window=False):
     # A router-only action may finish between display frames.
     for attempt in range(5):
         try:
@@ -293,9 +607,11 @@ async def fetch_evidence(client, path, cached):
                 cached = reply.json()
         except httpx.HTTPError:
             break
-        if (
-            cached and cached.get("after_last_action") is not False
-        ) or attempt == 4:
+        if attempt == 4 or (
+            cached
+            and cached.get("after_last_action") is not False
+            and (not prefer_window or cached.get("source") == "window")
+        ):
             break
         await asyncio.sleep(0.25)
     return cached
@@ -315,6 +631,18 @@ def save_evidence(log, cached):
     return evidence
 
 
+def window_options(args):
+    return {
+        key: getattr(args, key, False)
+        for key in (
+            "foreground",
+            "refocus_once",
+            "background_fields",
+            "min_window_width",
+        )
+    }
+
+
 async def run_case(client, args, log):
     mode = args.routing_mode
     requested = {
@@ -323,21 +651,35 @@ async def run_case(client, args, log):
         "record": True,
         "window_rules": args.window,
     }
+    if getattr(args, "save_frames", False):
+        requested["record_frames"] = True
+    options = window_options(args)
+    requested.update({key: value for key, value in options.items() if value})
     planner = args.planner if mode == "full" else None
     if planner:
         requested["planner"] = planner
+        if getattr(args, "hedge_planner", False):
+            requested["hedge_planner"] = True
+        for role in ("recovery_planner", "navigation_planner"):
+            if alternate := getattr(args, role, None):
+                requested[role] = alternate
     log.event(
         "case",
         {
             "task": args.task,
             "router": args.router,
             "planner": planner,
+            "hedge_planner": requested.get("hedge_planner", False),
+            "recovery_planner": requested.get("recovery_planner"),
+            "navigation_planner": requested.get("navigation_planner"),
             "routing_mode": mode,
             "speed": args.speed,
             "allowed_windows": args.window,
+            **options,
         },
     )
     path = None
+    pending_read = None
     feeder = None
     cached = None
     last_state = {}
@@ -366,7 +708,10 @@ async def run_case(client, args, log):
             feeder = asyncio.create_task(feed(client, path, args, log))
             answered = set()
             async with asyncio.timeout(args.timeout):
-                async for kind, data in stream:
+                while True:
+                    # Keep SSE alive through /stop so a timeout still returns evidence.
+                    pending_read = asyncio.ensure_future(anext(stream))
+                    kind, data = await asyncio.shield(pending_read)
                     cached = data.pop("final_evidence", None) or cached
                     log.event(kind, data)
                     if kind in {"error", "stopped"}:
@@ -387,34 +732,41 @@ async def run_case(client, args, log):
                         if terminal:
                             result = terminal
                             break
-                        pending = (data.get("execution") or {}).get(
-                            "pending",
-                        ) or {}
-                        if (
-                            pending.get("phase") == "confirm_launch"
-                            and pending.get("text_length") == len(args.task)
-                            and pending["action_id"] not in answered
-                        ):
-                            action_id = pending["action_id"]
-                            answered.add(action_id)
-                            confirmation = await client.post(
-                                path + "/launch-confirmation",
-                                json={
-                                    "action_id": action_id,
-                                    "confirmed": args.confirm_inferred_app,
-                                },
+                    pending = (data.get("execution") or {}).get(
+                        "pending",
+                    ) or {}
+                    if (
+                        pending.get("phase") == "confirm_launch"
+                        and (
+                            args.confirm_inferred_app
+                            or (
+                                final_input
+                                and pending.get("text_length")
+                                == len(args.task)
                             )
-                            if confirmation.status_code != 409:
-                                confirmation.raise_for_status()
-                            log.event(
-                                "launch_confirmation",
-                                {
-                                    "action_id": action_id,
-                                    "app": pending["proposed_app"],
-                                    "confirmed": args.confirm_inferred_app,
-                                    "status": confirmation.status_code,
-                                },
-                            )
+                        )
+                        and pending["action_id"] not in answered
+                    ):
+                        action_id = pending["action_id"]
+                        answered.add(action_id)
+                        confirmation = await client.post(
+                            path + "/launch-confirmation",
+                            json={
+                                "action_id": action_id,
+                                "confirmed": args.confirm_inferred_app,
+                            },
+                        )
+                        if confirmation.status_code != 409:
+                            confirmation.raise_for_status()
+                        log.event(
+                            "launch_confirmation",
+                            {
+                                "action_id": action_id,
+                                "app": pending["proposed_app"],
+                                "confirmed": args.confirm_inferred_app,
+                                "status": confirmation.status_code,
+                            },
+                        )
         except TimeoutError:
             result = {
                 "outcome": "timeout",
@@ -430,7 +782,17 @@ async def run_case(client, args, log):
                 await asyncio.gather(feeder, return_exceptions=True)
             if path:
                 if result["outcome"] in SUCCESS | {"model_done", "unverified"}:
-                    cached = await fetch_evidence(client, path, cached)
+                    cached = await fetch_evidence(
+                        client,
+                        path,
+                        cached,
+                        prefer_window=bool(
+                            requested.get("record_frames")
+                            and planner
+                            and result.get("receipt", {}).get("dispatch")
+                            == "sent",
+                        ),
+                    )
                 try:
                     stopped = await client.post(path + "/stop", timeout=3)
                     final = stopped.json() if stopped.is_success else {}
@@ -443,6 +805,9 @@ async def run_case(client, args, log):
                     log.event("stop", {"status": stopped.status_code, **final})
                 except (httpx.HTTPError, ValueError) as exc:
                     log.event("stop_failed", {"reason": type(exc).__name__})
+                if pending_read:
+                    pending_read.cancel()
+                    await asyncio.gather(pending_read, return_exceptions=True)
                 try:
                     result["evidence"] = save_evidence(log, cached)
                 except (OSError, ValueError) as exc:
@@ -456,6 +821,16 @@ async def run_case(client, args, log):
         "routing": last_state.get("routing"),
         "execution": last_state.get("execution"),
     }
+
+
+async def available(client):
+    # The stop response can arrive just before the SSE connection releases its slot.
+    for delay in (0, 0.1, 0.2, 0.4, 0.8):
+        await asyncio.sleep(delay)
+        status = (await client.get("/status")).raise_for_status().json()
+        if not status["busy"]:
+            break
+    return status
 
 
 async def main(args):
@@ -480,7 +855,7 @@ async def main(args):
                 ):
                     print(f'{model["provider_id"]}/{model["model"]}')
             return 0
-        status = (await client.get("/status")).raise_for_status().json()
+        status = await available(client)
         if status.get("recording") != 2 or status["busy"]:
             print(
                 "当前 PawLive 有会话正在运行。"
@@ -489,28 +864,89 @@ async def main(args):
                 file=sys.stderr,
             )
             return 2
+        for flag in ("navigation_planner", "hedge_planner"):
+            if getattr(args, flag) and not status.get(flag):
+                print(f"请先更新支持 {flag} 的 PawLive。", file=sys.stderr)
+                return 2
+        for key, value in window_options(args).items():
+            if (
+                value
+                and key != "foreground"
+                and key not in status.get("window_options", ())
+            ):
+                print(f"当前 PawLive 不支持 {key}，请先更新插件。", file=sys.stderr)
+                return 2
         if args.routing_mode not in status.get("routing_modes", ()):
             print("请先安装支持路由模式切换的 PawLive。", file=sys.stderr)
             return 2
         directory = args.output or Path(
             "pawlive-runs",
         ) / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        log = RunLog(directory, trace=args.trace)
-        print(f"日志目录 {directory.resolve()}\n正在启动屏幕采集。", flush=True)
-        try:
-            result = await run_case(client, args, log)
-        except httpx.HTTPStatusError as exc:
-            result = {
-                "outcome": "failed",
-                "reason": f"http_{exc.response.status_code}",
-            }
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            result = {"outcome": "failed", "reason": type(exc).__name__}
-        log.finish({**result, "routing_mode": args.routing_mode})
-        print(f'结果 {result["outcome"]} · {directory / "summary.json"}')
-        if result["outcome"] == "cancelled":
+        primary, metrics = await record_case(client, args, directory)
+        if primary["outcome"] == "cancelled":
             return 130
-        return 0 if result["outcome"] in SUCCESS else 1
+        if args.reset_task and needs_reset(primary, metrics):
+            if (await available(client))["busy"]:
+                print("会话仍在使用，未执行复位。", file=sys.stderr)
+                return 2
+            reset = argparse.Namespace(
+                **{**vars(args), "task": args.reset_task},
+            )
+            result, _ = await record_case(
+                client,
+                reset,
+                directory / "reset",
+            )
+            if result["outcome"] not in SUCCESS:
+                return 1
+        return 0 if primary["outcome"] in SUCCESS else 1
+
+
+def needs_reset(result, metrics):
+    # Address-bar edits alone can leave the previous page on screen.
+    if not metrics.get("write_count"):
+        return False
+    return "activity_seconds" in metrics or not (
+        metrics.get("visit_only")
+        or result.get("reason") == "page_load_timeout"
+    )
+
+
+async def record_case(client, args, directory):
+    log = RunLog(directory, trace=args.trace)
+    print(f"日志目录 {directory.resolve()}\n正在启动屏幕采集。", flush=True)
+    try:
+        result = await run_case(client, args, log)
+    except httpx.HTTPStatusError as exc:
+        result = {
+            "outcome": "failed",
+            "reason": f"http_{exc.response.status_code}",
+        }
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        result = {"outcome": "failed", "reason": type(exc).__name__}
+    metrics = log.finish(
+        {
+            **result,
+            "routing_mode": args.routing_mode,
+            **window_options(args),
+        },
+    )
+    reason = result.get("reason")
+    print(f'结果 {result["outcome"]} · {directory / "summary.json"}')
+    if frame := metrics.get("last_frame_before_deadline"):
+        print(
+            f'截止前 {frame["ms_remaining"]} ms 的画面 · {directory / frame["file"]}',
+        )
+    if reason == "window_not_uniquely_allowed":
+        print("请确认恰好一个窗口匹配 --window 指定的应用和完整标题。浏览器需选中目标标签页。")
+    elif reason:
+        print(f"原因 {trace_json(reason)}")
+    if result["outcome"] in {"model_done", "unverified"}:
+        evidence = result.get("evidence") or {}
+        print("结果未经独立核验，脚本将返回非零退出码。")
+        if evidence.get("file"):
+            print(f'请核对 {directory / evidence["file"]}')
+    return result, metrics
 
 
 def positive(value):
@@ -523,6 +959,7 @@ def positive(value):
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-models", action="store_true")
+    parser.add_argument("--reset-task", help="测试结束后另开会话执行复位指令，回执和截图单独保存")
     parser.add_argument("--task", help="逐段追加给 PawLive 的任务原文")
     parser.add_argument(
         "--router",
@@ -533,6 +970,21 @@ def arguments():
         "--planner",
         type=model_slot,
         help="视觉规划模型 provider/model",
+    )
+    parser.add_argument(
+        "--navigation-planner",
+        type=model_slot,
+        help="计时导航模型 provider/model，仅在连续按键阶段接收任务、画面和近期按键",
+    )
+    parser.add_argument(
+        "--hedge-planner",
+        action="store_true",
+        help="主规划模型 2 秒无首块时并行补发一次，可能额外计费",
+    )
+    parser.add_argument(
+        "--recovery-planner",
+        type=model_slot,
+        help="可选的备用视觉模型 provider/model，接手时会收到任务窗口和控件",
     )
     parser.add_argument(
         "--enable-planning",
@@ -551,6 +1003,31 @@ def arguments():
         "--confirm-inferred-app",
         action="store_true",
         help="允许打开 --window 指定范围内的模型推测应用",
+    )
+    parser.add_argument(
+        "--save-frames",
+        action="store_true",
+        help="在本地单独保存每轮授权窗口截图，可能包含敏感内容",
+    )
+    parser.add_argument(
+        "--min-window-width",
+        type=int,
+        help="规划前临时放宽第一个授权窗口至指定逻辑宽度，范围 320–4096。",
+    )
+    parser.add_argument(
+        "--background-fields",
+        action="store_true",
+        help="前台实验中允许在失焦后继续用 AX 填写当前表单，提交按钮仍需前台。",
+    )
+    parser.add_argument(
+        "--refocus-once",
+        action="store_true",
+        help="仅限前台测试。表单失焦时允许重新聚焦一次，核验控件后继续未派发的操作。",
+    )
+    parser.add_argument(
+        "--foreground",
+        action="store_true",
+        help="显式聚焦授权窗口，失焦时停止派发。默认在后台操作。",
     )
     parser.add_argument(
         "--window",
@@ -584,8 +1061,32 @@ def arguments():
             parser.error("请提供 --task 和 --router")
         if args.routing_mode == "full" and not args.planner:
             parser.error("--enable-planning 需要 --planner")
+        if args.hedge_planner and args.routing_mode != "full":
+            parser.error("--hedge-planner 需要 --enable-planning")
+        for role in ("recovery_planner", "navigation_planner"):
+            alternate = getattr(args, role)
+            if alternate and (
+                args.routing_mode != "full" or alternate == args.planner
+            ):
+                parser.error(f"--{role.replace('_', '-')} 要求启用规划且与主规划模型不同")
         if args.routing_mode == "three_routes" and args.planner:
             print("三路模式已忽略 --planner。", file=sys.stderr)
+        if (
+            args.refocus_once or args.background_fields
+        ) and not args.foreground:
+            parser.error(
+                "--refocus-once 和 --background-fields 仅用于 --foreground",
+            )
+        if args.min_window_width is not None and not (
+            320 <= args.min_window_width <= 4096
+            and args.window
+            and args.routing_mode == "full"
+        ):
+            parser.error(
+                "--min-window-width 需要 320–4096、--window 和 --enable-planning",
+            )
+        if args.foreground and not args.window:
+            parser.error("--foreground 需要 --window")
         args.task = args.task.strip()
     return args
 

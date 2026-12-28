@@ -294,7 +294,7 @@ async def test_recording_keeps_intermediate_events_and_final_evidence(
             "change": "unknown",
             "jpeg": base64.b64encode(b"desktop").decode(),
         },
-        0,
+        timestamp,
         timestamp,
     )
     session._emit("route", {"phase": "running"})
@@ -314,3 +314,99 @@ async def test_recording_keeps_intermediate_events_and_final_evidence(
     final = (await session.stop())["final_evidence"]
     assert final["source"] == "window" and final["after_last_action"]
     assert base64.b64decode(final["jpeg"]) == b"target"
+
+
+@pytest.mark.asyncio
+async def test_correction_does_not_wait_for_an_obsolete_model_call(live_input):
+    from pawlive.scheduler import Frame, Speech
+
+    session = live_input.LiveSession(
+        None,
+        None,
+        routing_mode="full",
+        open_planner=object(),
+    )
+    session._scheduler.accept_frame(
+        Frame(1, 0, 0, (0, 0, 2, 2), 2, 2, b"test"),
+    )
+    session._scheduler.publish(1, 1000, Speech())
+    started, cancelled, states = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Queue(),
+    )
+
+    async def ask(_):
+        if not started.is_set():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        return '{"route":"reply","text":"已停止"}'
+
+    session._router = live_input.FastRouter(
+        session._inbox,
+        ask,
+        session.transcript.snapshot,
+        states.put_nowait,
+    )
+    worker = asyncio.create_task(session._router.run())
+    try:
+        session.update_transcript("查看文件", True)
+        await asyncio.wait_for(started.wait(), 1)
+        session.update_transcript("查看文件，不对，停止", True)
+        await asyncio.wait_for(cancelled.wait(), 1)
+        async with asyncio.timeout(1):
+            while (state := await states.get())["phase"] in {
+                "running",
+                "idle",
+            }:
+                pass
+        assert state["decision"]["text"] == "已停止"
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stream_prepares_once_and_routes_whole_request(live_input):
+    from pawlive.scheduler import Speech
+
+    session = live_input.LiveSession(
+        None,
+        None,
+        routing_mode="full",
+        open_planner=object(),
+    )
+    session._scheduler.publish(0, 0, Speech())
+    launches = []
+
+    def launch(_, decision, text):
+        launches.append(decision.action.app)
+        return True
+
+    session._router = live_input.FastRouter(
+        session._inbox,
+        None,
+        session.transcript.snapshot,
+        lambda _: None,
+        offer_local=launch,
+    )
+    for partial in ("打开文稿，", "打开文稿，检查", "打开文稿，检查标题"):
+        session.update_transcript(partial, False)
+        assert session._inbox.peek() is None
+    assert launches == ["文稿"]
+    version = session._executor.version
+    session.update_transcript(partial + "，不对，改用其他窗口", False)
+    assert session._executor.version > version
+    assert launches == ["文稿"]
+    replacement = partial + "，不对，改用其他窗口查看，不对，打开预览，检查"
+    session.update_transcript(replacement, False)
+    version = session._executor.version
+    text = replacement + "附件"
+    session.update_transcript(text, False)
+    assert session._executor.version == version
+    session.update_transcript(text, True)
+    assert session._inbox.peek().speech.text == text
+    assert launches == ["文稿", "预览"]

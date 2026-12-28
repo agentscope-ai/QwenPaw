@@ -270,6 +270,9 @@ impl Pointer {
                     };
                     sent.0 = Some(crate::desktop_media::clock_us());
                     down.post_to_pid(expected.pid);
+                    if end.is_none() {
+                        thread::sleep(Duration::from_millis(16));
+                    }
                     if let Some(end) = end {
                         thread::sleep(Duration::from_millis(50));
                         for i in 1..=12 {

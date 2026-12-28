@@ -107,6 +107,7 @@ libc = "0.2"
 notify-rust = { version = "=4.18.2", default-features = false, features = ["z"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 bytes = "1"
 mp4 = "0.14"
 # The modern UserNotifications adapter requires Rust 1.90+ on macOS.
@@ -126,4 +127,4 @@ dispatch2 = "0.3"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSApplication", "NSButton", "NSResponder", "NSRunningApplication", "NSWorkspace", "block2", "libc"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSError", "NSBundle", "NSString"] }
-objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["SCShareableContent", "SCScreenshotManager", "SCStream", "block2", "objc2-core-graphics"] }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["SCShareableContent", "SCScreenshotManager", "SCStream", "block2", "objc2-core-graphics", "objc2-core-foundation"] }

@@ -34,6 +34,7 @@ pub(super) struct Candidate {
 #[derive(Clone)]
 pub(super) struct Target {
     candidate: Candidate,
+    pub foreground: bool,
     pub app: AXUIElement,
     identity: Option<AXUIElement>,
     pub window: Option<AXUIElement>,
@@ -44,6 +45,42 @@ pub(super) struct Target {
 }
 
 pub(super) type WindowInfo = CFDictionary<CFString, CFType>;
+
+/// Temporary layout for an explicitly sized script run. The window may have
+/// been moved, replaced or resized by the user before the client disconnects.
+pub(super) struct WindowResize {
+    target: Target,
+    original: Source,
+    width: i32,
+}
+
+fn set_size(window: &AXUIElement, width: i32, height: i32) -> LiveResult<()> {
+    use accessibility_sys::{kAXValueTypeCGSize, AXValueCreate};
+    use core_graphics::geometry::CGSize;
+    let size = CGSize::new(f64::from(width), f64::from(height));
+    let value = unsafe { AXValueCreate(kAXValueTypeCGSize, (&size as *const CGSize).cast()) };
+    if value.is_null() {
+        return Err("invalid_action");
+    }
+    let value = unsafe { CFType::wrap_under_create_rule(value.cast()) };
+    window.set_attribute(&attr("AXSize"), value).map_err(|_| "resize_unconfirmed")
+}
+
+impl Drop for WindowResize {
+    fn drop(&mut self) {
+        let mut expected = self.original;
+        expected.bounds[2] = self.width;
+        if let Some(window) = &self.target.identity {
+            if desktop_ready() && ax_available()
+                && self.target.current_source() == Ok(expected)
+                && ax_window_number(window) == Some(expected.window_id)
+            {
+                let [_, _, w, h] = self.original.bounds;
+                let _ = set_size(window, w, h);
+            }
+        }
+    }
+}
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -224,6 +261,24 @@ impl Candidate {
 }
 
 impl Target {
+    pub fn fit_width(&self, original: Source, width: i32) -> LiveResult<Option<WindowResize>> {
+        if !(320..=4096).contains(&width) {
+            return Err("invalid_action");
+        }
+        if width <= original.bounds[2] {
+            return Ok(None);
+        }
+        let window = self.identity.as_ref().filter(|w| settable(w, "AXSize"))
+            .ok_or("resize_unsupported")?;
+        if self.writable()? != original {
+            return Err("stale_frame");
+        }
+        let restore = WindowResize { target: self.clone(), original, width };
+        self.check_dispatch()?;
+        set_size(window, width, original.bounds[3])?;
+        Ok(Some(restore))
+    }
+
     pub fn check_dispatch(&self) -> LiveResult<()> {
         self.ticket.as_ref().map_or(Ok(()), |ticket| ticket.check())
     }
@@ -233,6 +288,7 @@ impl Target {
         let _ = app.set_messaging_timeout(0.12);
         let mut target = Self {
             candidate,
+            foreground: false,
             app,
             identity: None,
             window: None,
@@ -366,12 +422,46 @@ impl Target {
         })
     }
 
+    pub fn focus(&self) -> LiveResult<()> {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.candidate.pid)
+            .ok_or("window_not_found")?;
+        let window = self.window.as_ref().ok_or("focus_failed")?;
+        self.check_dispatch()?;
+        crate::desktop_ax::request_window_focus(&self.app, window, &app);
+        for _ in 0..25 {
+            self.check_dispatch()?;
+            match self.writable() {
+                Ok(_) => return Ok(()),
+                Err("focus_lost" | "window_focus_unverified") => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err("focus_failed")
+    }
+
     pub fn writable(&self) -> LiveResult<Source> {
         let source = self.source()?;
         let front = NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .ok_or("desktop_unavailable")?;
-        if front.processIdentifier() == source.pid {
+        let active = front.processIdentifier() == source.pid;
+        if self.foreground {
+            if !active {
+                return Err("focus_lost");
+            }
+            let focused = self.app.attribute(&AXAttribute::focused_window())
+                .map_err(|_| "window_focus_unverified")?;
+            let id = ax_window_number(&focused);
+            // Some attached panels have an AX identity but no CG window number.
+            if id != Some(source.window_id) && !self.active_surface().is_some_and(|panel| {
+                panel.source.is_some_and(|s| Some(s.window_id) == id)
+                    || (focused.as_CFType() == panel.node.as_CFType() && self.surface_current(panel))
+            }) {
+                return Err("window_focus_unverified");
+            }
+        } else if active {
             return Err("target_in_use");
         }
         Ok(source)

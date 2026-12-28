@@ -1,8 +1,10 @@
 use accessibility::{AXAttribute, AXUIElement};
+use chrono::{DateTime, Local, NaiveDate, NaiveTime};
 use core_foundation::{
     array::CFArray,
     base::{CFType, TCFType},
     boolean::CFBoolean,
+    date::CFDate,
     number::CFNumber,
     string::CFString,
 };
@@ -52,6 +54,29 @@ pub(super) struct Control {
     pub info: Value,
 }
 
+// AX uses CFAbsoluteTime (seconds since 2001 UTC). Edit only the requested
+// local component, rejecting ambiguous and nonexistent times at DST changes.
+const CF_EPOCH: i64 = 978_307_200;
+
+fn local_date(date: &CFDate) -> Option<DateTime<Local>> {
+    DateTime::from_timestamp(date.abs_time().floor() as i64 + CF_EPOCH, 0)
+        .map(|utc| utc.with_timezone(&Local))
+}
+
+fn edit_date(date: &CFDate, text: &str) -> Option<CFDate> {
+    let old = local_date(date)?;
+    let new = match text.len() {
+        10 => NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_time(old.time()),
+        5 => old.date_naive().and_time(NaiveTime::parse_from_str(text, "%H:%M").ok()?),
+        _ => return None,
+    };
+    Some(CFDate::new((new.and_local_timezone(Local).single()?.timestamp() - CF_EPOCH) as f64))
+}
+
+pub(super) fn date_role(role: &str) -> bool {
+    matches!(role, "AXDateField" | "AXTimeField" | "AXDateTimeArea")
+}
+
 pub(super) fn value(node: &AXUIElement, key: &str) -> Value {
     let Ok(v) = node.attribute(&attr(key)) else {
         return Value::Null;
@@ -62,6 +87,8 @@ pub(super) fn value(node: &AXUIElement, key: &str) -> Value {
         json!(n)
     } else if let Some(b) = v.downcast::<CFBoolean>() {
         json!(bool::from(b))
+    } else if let Some(date) = v.downcast::<CFDate>().as_ref().and_then(local_date) {
+        json!(date.format("%Y-%m-%dT%H:%M:%S").to_string())
     } else {
         Value::Null
     }
@@ -76,7 +103,9 @@ pub(super) fn label(node: &AXUIElement) -> String {
 
 pub(super) fn control_label(node: &AXUIElement, role: &str) -> String {
     let name = label(node);
-    let name = if name.is_empty() && matches!(role, "AXRow" | "AXCell") {
+    let name = if name.is_empty() && matches!(role, "AXTextField" | "AXTextArea" | "AXComboBox") {
+        ax_string(node, "AXPlaceholderValue").unwrap_or_default()
+    } else if name.is_empty() && matches!(role, "AXRow" | "AXCell") {
         row_label(node).unwrap_or_default()
     } else {
         name
@@ -166,10 +195,8 @@ impl Target {
                 continue;
             }
             let mut parent = parent;
-            let name = control_label(&node, &role);
-            let current = value(&node, "AXValue");
             let is_row = matches!(role.as_str(), "AXRow" | "AXCell");
-            let actionable = matches!(
+            let standard = date_role(&role) || matches!(
                 role.as_str(),
                 "AXButton"
                     | "AXCheckBox"
@@ -187,9 +214,20 @@ impl Target {
                     | "AXRow"
                     | "AXCell"
             );
-            if actionable || role == "AXStaticText" && parent.is_none() {
+            // Custom controls can expose AXPress without a standard button role.
+            // Do not infer editing or selection support for these elements.
+            let pressable = !standard && supported(&node, "AXPress");
+            let actionable = standard || pressable
+                && matches!(role.as_str(), "AXGroup" | "AXImage" | "AXStaticText" | "AXHeading");
+            let custom = (pressable && !actionable)
+                .then(|| control_label(&node, &role)).filter(|label| !label.is_empty());
+            if actionable || custom.is_some() || role == "AXStaticText" && parent.is_none() {
+                let name = custom.unwrap_or_else(|| control_label(&node, &role));
+                let current = value(&node, "AXValue");
                 let mut actions = Vec::new();
-                if actionable && enabled(&node) {
+                if !actionable && pressable && enabled(&node) {
+                    actions.push("click");
+                } else if actionable && enabled(&node) {
                     let names = node.action_names().ok();
                     let has = |a| {
                         names
@@ -220,7 +258,12 @@ impl Target {
                     {
                         actions.push("select");
                     }
-                    if settable(&node, "AXValue") || has("AXIncrement") || has("AXDecrement") {
+                    if date_role(&role) {
+                        if settable(&node, "AXValue") && node.attribute(&attr("AXValue"))
+                            .is_ok_and(|v| v.instance_of::<CFDate>()) {
+                            actions.push("set_value");
+                        }
+                    } else if settable(&node, "AXValue") || has("AXIncrement") || has("AXDecrement") {
                         actions.push("set_value");
                     }
                     if has("AXConfirm") {
@@ -249,6 +292,13 @@ impl Target {
                 });
                 if let Some(id) = ax_string(&node, "AXIdentifier").filter(|id| !id.is_empty()) {
                     info["identifier"] = json!(id);
+                }
+                // Never offer whole-field replacement for a truncated value.
+                if role == "AXTextField" && actions.contains(&"set_value")
+                    && settable(&node, "AXValue") && current.is_string()
+                    && ax_string(&node, "AXValue").as_deref() == current.as_str()
+                {
+                    info["replaceable"] = json!(true);
                 }
                 if role == "AXTextArea" {
                     if let Some(text) = current.as_str().filter(|text| !text.is_empty()) {
@@ -295,7 +345,7 @@ impl Target {
             // Preserve traversal order within a priority and keep opaque IDs.
             controls.sort_by_key(|control| {
                 let role = control.info["role"].as_str().unwrap_or_default();
-                if matches!(
+                if date_role(role) || matches!(
                     role,
                     "AXSlider" | "AXScrollBar" | "AXTextField" | "AXTextArea"
                 ) {
@@ -445,8 +495,17 @@ impl Target {
     }
 
     fn set_value(&self, node: &AXUIElement, requested: Value) -> LiveResult<Receipt> {
+        if ax_string(node, "AXRole").is_some_and(|r| date_role(&r)) {
+            let date = node.attribute(&attr("AXValue")).ok()
+                .and_then(|v| v.downcast::<CFDate>()).ok_or("unsupported_action")?;
+            let new = requested.as_str().and_then(|text| edit_date(&date, text))
+                .ok_or("value_out_of_range")?;
+            return self.ax_write(node, "AXValue", new.as_CFType(), "ax_value", || {
+                node.attribute(&attr("AXValue")).is_ok_and(|v| v == new.as_CFType())
+            });
+        }
         let before = value(node, "AXValue");
-        if let Some(action) = match requested.as_str() {
+        if let Some(action) = match requested.as_str().filter(|_| !is_text(node)) {
             Some("increment") => Some("AXIncrement"),
             Some("decrement") => Some("AXDecrement"),
             _ => None,
@@ -563,7 +622,7 @@ impl Target {
                     matches_option(
                         value(trigger, "AXValue").as_str().unwrap_or_default(),
                         option,
-                    ) && self.find_surface().is_none()
+                    ) && self.find_surface().is_none_or(|s| s.kind != "menu")
                 })
             });
             if verified {
@@ -859,6 +918,16 @@ impl Target {
             scrollbar: None,
         }))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn date_edits_preserve_the_other_local_component() {
+    let day = edit_date(&CFDate::now(), "2028-02-29").unwrap();
+    let updated = edit_date(&day, "18:05").unwrap();
+    assert_eq!(local_date(&updated).unwrap().format("%F %R").to_string(), "2028-02-29 18:05");
+    assert!(edit_date(&day, "2027-02-29").is_none());
+    assert!(edit_date(&day, "24:00").is_none());
 }
 
 #[cfg(test)]

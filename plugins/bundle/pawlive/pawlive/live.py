@@ -12,7 +12,7 @@ from uuid import uuid4
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from qwenpaw.app.auth import is_loopback_ip, resolve_client_ip
 from qwenpaw.pawapp import get_scoped_ctx
@@ -44,7 +44,15 @@ class LiveSession:
         client_factory=Client,
         open_planner=None,
         planner_model_id="",
+        hedge_planner=False,
+        recovery=None,
+        navigation=None,
         record=False,
+        foreground=False,
+        refocus_once=False,
+        background_fields=False,
+        min_window_width=None,
+        record_frames=False,
         routing_mode: RoutingMode = "three_routes",
         window_rules=(),
         decision_model=False,
@@ -65,6 +73,9 @@ class LiveSession:
         self._tick = {}
         self._routing = {"phase": "idle", "calls": 0}
         self._router = None
+        self._boundary = None
+        self._prepared = False
+        self._waiting = False
         self.record = record
         self._started_at = monotonic()
         self._latest_display = None
@@ -78,7 +89,15 @@ class LiveSession:
             self._execution_update,
             open_planner if self._planning else None,
             planner_model_id,
+            hedge_planner=hedge_planner,
+            recovery=recovery,
+            navigation=navigation,
             window_rules=window_rules if record else None,
+            foreground=foreground,
+            refocus_once=refocus_once,
+            background_fields=background_fields,
+            min_window_width=min_window_width,
+            record_frames=record and record_frames,
             trace=self._emit if record else None,
         )
         self._execution_task = None
@@ -90,7 +109,7 @@ class LiveSession:
         captured_at = asyncio.get_running_loop().time() - data["age_ms"] / 1000
         return data, captured_at
 
-    def _accept(self, data: dict, captured_ms: int, captured_at: float):
+    def _accept(self, data: dict, origin: float, captured_at: float):
         if self.record:
             keys = ("seq", "width", "height", "display_id", "jpeg")
             self._latest_display = captured_at, {
@@ -100,7 +119,7 @@ class LiveSession:
         self._scheduler.accept_frame(
             Frame(
                 seq=data["seq"],
-                captured_ms=captured_ms,
+                captured_ms=round(1000 * (captured_at - origin)),
                 display_id=data["display_id"],
                 bounds=tuple(data["bounds"]),
                 width=data["width"],
@@ -114,23 +133,17 @@ class LiveSession:
         clock = asyncio.get_running_loop().time
         seq = 1
         while True:
-            sample_at = origin + seq * self._period
-            await asyncio.sleep(max(0, sample_at - clock()))
-            if clock() < sample_at + self._budget:
+            due = origin + seq * self._period
+            await asyncio.sleep(max(0, due - self._budget - clock()))
+            if clock() < due:
                 try:
                     data, captured_at = await self._read(seq)
                 except NativeError as exc:
                     if str(exc) not in RETRYABLE_FRAME_ERRORS:
                         raise
                 else:
-                    if clock() < sample_at + self._budget:
-                        self._accept(
-                            data,
-                            round(
-                                1000 * (captured_at - origin - self._budget),
-                            ),
-                            captured_at,
-                        )
+                    if clock() < due:
+                        self._accept(data, origin, captured_at)
             seq = max(seq + 1, int((clock() - origin) / self._period))
 
     def _emit(self, event: str, body: dict):
@@ -165,12 +178,23 @@ class LiveSession:
 
     def _route_update(self, body: dict):
         if not self._closing:
+            if (
+                body["phase"] == "running"
+                and self._routing.get("partial")
+                and body["version"] == self._routing["version"] + 1
+            ):
+                self._executor.prefetch()
             self._routing = body
             self._snapshot("route")
 
     def _execution_update(self):
         if not self._closing:
             self._snapshot("execution")
+            if self._waiting and not self._preparing():
+                self._waiting = False
+                self._boundary = asyncio.get_running_loop().call_soon(
+                    self._commit_speech,
+                )
 
     def _snapshot(self, event: str):
         self._emit(
@@ -182,11 +206,58 @@ class LiveSession:
             },
         )
 
-    def update_transcript(self, text: str):
-        previous = self.transcript.snapshot().text
-        self.transcript.update(text)
-        if text != previous:
+    def update_transcript(self, text: str, final: bool | None = None):
+        previous = self.transcript.snapshot()
+        if text == previous.text and not (final and previous.pending):
+            return
+        self.transcript.update(text, pending=self._planning)
+        if not self._planning:
             self._executor.invalidate()
+            return
+        self._router.supersede()
+        if self._boundary:
+            self._boundary.cancel()
+        self._waiting = False
+        if (
+            not previous.pending
+            or self._prepared
+            and self._router.interrupted(text)
+        ):
+            self._executor.invalidate()
+            self._prepared = False
+        if final:
+            self._commit_speech()
+            return
+        if not self._prepared:
+            packet = self._scheduler.submit(
+                self.transcript.snapshot(),
+                self._executor.progress(),
+            )
+            self._prepared = self._router.prepare(packet)
+        if final is None:
+            self._boundary = asyncio.get_running_loop().call_later(
+                0.85,
+                self._commit_speech,
+            )
+
+    def _preparing(self):
+        pending = self._executor.snapshot()["pending"]
+        return pending and pending["phase"] != "confirm_launch"
+
+    def _commit_speech(self):
+        if self._closing:
+            return
+        if self._prepared:
+            if self._preparing():
+                self._waiting = True
+                return
+            self._prepared = False
+            self._executor.invalidate(prepared=True)
+        self.transcript.update(self.transcript.snapshot().text)
+        self._scheduler.submit(
+            self.transcript.snapshot(),
+            self._executor.progress(),
+        )
 
     def retry(self):
         self._router.retry()
@@ -198,14 +269,14 @@ class LiveSession:
         clock = asyncio.get_running_loop().time
         # Warm SCK before setting the cadence so F0 is available to pair.
         try:
-            first, origin = await self._read(0)
+            first, captured_at = await self._read(0)
         except NativeError as exc:
             if str(exc) not in RETRYABLE_FRAME_ERRORS:
                 raise
-            first, origin = await self._read(0)
-        self._accept(first, -round(1000 * self._budget), origin)
+            first, captured_at = await self._read(0)
+        origin = clock()
+        self._accept(first, origin, captured_at)
         self._scheduler.publish(0, 0, self.transcript.snapshot())
-        await asyncio.sleep(max(0, origin + self._budget - clock()))
         if not self._decision_model:
             self._executor.find_app = partial(identify_app, ask)
             self._executor.suggest_app = partial(propose_app, ask)
@@ -242,7 +313,7 @@ class LiveSession:
             submitted = 0
             tick = 1
             while True:
-                due = origin + self._budget + tick * self._period
+                due = origin + tick * self._period
                 done, _ = await asyncio.wait(
                     tasks,
                     timeout=max(0, due - clock()),
@@ -252,13 +323,11 @@ class LiveSession:
                     for task in done:
                         task.result()
                     raise RuntimeError("PawLive worker exited")
-                tick = max(
-                    tick,
-                    int((clock() - origin - self._budget) / self._period),
-                )
+                elapsed = clock() - origin
+                tick = max(tick, int(elapsed / self._period))
                 packet = self._scheduler.publish(
                     tick,
-                    round(1000 * (clock() - origin - self._budget)),
+                    round(1000 * elapsed),
                     self.transcript.snapshot(),
                     progress=self._executor.progress(),
                 )
@@ -340,6 +409,8 @@ class LiveSession:
     def _begin_close(self, error=None):
         if self._cleanup is None:
             self._closing = True
+            if self._boundary:
+                self._boundary.cancel()
             self.ready = False
             self._closing_version = self._executor.version
             self._executor.stop()
@@ -394,12 +465,21 @@ class LiveSession:
 class LiveStart(RouterSlot):
     routing_mode: RoutingMode = "three_routes"
     planner: RouterSlot | None = None
+    hedge_planner: bool = False
+    recovery_planner: RouterSlot | None = None
+    navigation_planner: RouterSlot | None = None
     record: bool = False
+    foreground: bool = False
+    refocus_once: bool = False
+    background_fields: bool = False
+    min_window_width: int | None = Field(None, ge=320, le=4096)
+    record_frames: bool = False
     window_rules: tuple[tuple[str, str], ...] = ()
 
 
 class TranscriptUpdate(BaseModel):
     text: str
+    final: bool | None = None
 
 
 class LaunchConfirmation(BaseModel):
@@ -482,6 +562,13 @@ class LiveApp:
                 "scope": "main_display",
                 "busy": self._session is not None,
                 "recording": 2,
+                "navigation_planner": True,
+                "hedge_planner": True,
+                "window_options": [
+                    "refocus_once",
+                    "background_fields",
+                    "min_window_width",
+                ],
                 "routing_modes": ["three_routes", "full"],
             }
 
@@ -523,9 +610,33 @@ class LiveApp:
                 find(router_slot, "router").model_type == "decision"
             )
             planner = find(planner_slot, "planner") if planner_slot else None
+
+            def optional_model(selected, role):
+                if not selected:
+                    return None
+                if not planner or selected == planner_slot:
+                    raise HTTPException(400, f"invalid_{role}_planner")
+                find(selected, "planner")
+                return (
+                    partial(self._open_planner, ctx.agent_id, selected),
+                    selected.model,
+                )
+
+            recovery = optional_model(slot.recovery_planner, "recovery")
+            navigation = optional_model(slot.navigation_planner, "navigation")
             if self._session is not None:
                 raise HTTPException(409, "pawlive_session_busy")
             record = slot.record
+            if (
+                slot.refocus_once or slot.background_fields
+            ) and not slot.foreground:
+                raise HTTPException(400, "refocus_requires_foreground")
+            if slot.min_window_width and not (
+                record and slot.window_rules and planner
+            ):
+                raise HTTPException(400, "resize_requires_authorized_plan")
+            if slot.foreground and not (record and slot.window_rules):
+                raise HTTPException(400, "foreground_requires_window_rules")
             open_router = (
                 partial(self._open_decision, router_slot)
                 if decision_model
@@ -545,7 +656,15 @@ class LiveApp:
                 if planner
                 else None,
                 planner_model_id=planner.model if planner else "",
+                hedge_planner=slot.hedge_planner,
+                recovery=recovery,
+                navigation=navigation,
                 record=record,
+                foreground=slot.foreground,
+                refocus_once=slot.refocus_once,
+                background_fields=slot.background_fields,
+                min_window_width=slot.min_window_width,
+                record_frames=slot.record_frames,
                 routing_mode=routing_mode,
                 window_rules=slot.window_rules,
                 decision_model=decision_model,
@@ -591,7 +710,7 @@ class LiveApp:
         ):
             session = owned_session(session_id, ctx)
             try:
-                session.update_transcript(update.text)
+                session.update_transcript(update.text, update.final)
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
             return Response(status_code=204)

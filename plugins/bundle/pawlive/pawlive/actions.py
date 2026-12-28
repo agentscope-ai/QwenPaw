@@ -2,13 +2,13 @@
 """Run the latest accepted local action against its selected window."""
 
 import asyncio
-from collections import deque
-from contextlib import AsyncExitStack
+from collections import Counter, deque
+from contextlib import AsyncExitStack, aclosing
 from dataclasses import dataclass, replace
 from time import monotonic
 
 from .client import NativeError
-from .planner import VisualPlanner, stream_text
+from .planner import VisualPlanner, same_controls, stream_text
 from .routing import LaunchApp, Local, Plan, PreviousWindow, SwitchWindow
 from .scheduler import Frame, Progress, RouteInput
 
@@ -29,6 +29,12 @@ class Window:
 
     def display(self) -> dict:
         return {"app": self.app, "title": self.title}
+
+
+@dataclass(frozen=True)
+class Preview:
+    version: int
+    grant: str
 
 
 @dataclass(frozen=True)
@@ -76,16 +82,33 @@ class LocalExecutor:
         open_planner=None,
         planner_model_id="",
         *,
+        hedge_planner=False,
+        recovery=None,
+        navigation=None,
         window_rules=None,
+        foreground=False,
+        refocus_once=False,
+        background_fields=False,
+        min_window_width=None,
+        record_frames=False,
         trace=None,
     ):
         self._factory = client_factory
+        self._foreground = foreground
+        self._refocus_once = foreground and refocus_once
+        self._background_fields = foreground and background_fields
+        self._min_width = min_window_width
+        self._deferred_focus = None
+        self._record_frames = record_frames
         self._changed = changed
         self.version = 0
         self._offered = 0
         self._action_id = 0
         self._open_planner = open_planner
         self._planner_model_id = planner_model_id
+        self._hedge_planner = hedge_planner
+        self._recovery = recovery
+        self._navigation = navigation
         self._planner = None
         self._window_rules = (
             None
@@ -107,7 +130,8 @@ class LocalExecutor:
         self._closed = False
         self._client = None
         self._connected = False
-        self._queue: Job | None = None
+        self._queue: Job | Preview | None = None
+        self._preview = None
         self._queued_action: Action | None = None
         self._running: Action | None = None
         self._wake = asyncio.Event()
@@ -115,6 +139,12 @@ class LocalExecutor:
         self._previous: Window | None = None
         self._armed = False
         self._recent: deque = deque(maxlen=3)
+
+    def prefetch(self):
+        """Use the serial native worker while routing the prepared request."""
+        if self._armed and self._current and self._current.scope == "visual":
+            self._queue = Preview(self.version, self._current.grant)
+            self._wake.set()
 
     def offer(
         self,
@@ -143,6 +173,9 @@ class LocalExecutor:
             self._queued_action = self._action(
                 self._queue,
                 decision.action.model_dump(exclude_none=True),
+                "visual"
+                if self._open_planner and packet.speech.pending
+                else "local",
             )
         self._wake.set()
         self._changed()
@@ -164,8 +197,14 @@ class LocalExecutor:
         self._plan = {**(self._plan or {}), **fields}
         self._changed()
 
-    def invalidate(self):
+    def invalidate(self, *, prepared=False):
         self.version += 1
+        self._preview = None
+        if not prepared and self._deferred_focus:
+            # A cancelled preview never acquired focus. Require a fresh
+            # selection rather than reusing it as an active target.
+            self._armed = False
+            self._deferred_focus = None
         if self._connected:
             try:
                 self._client.advance_local(self.version)
@@ -220,9 +259,11 @@ class LocalExecutor:
                 pending["proposed_app"] = action.proposed_app
         return {
             "version": self.version,
-            "target": self._current.display()
-            if self._current and self._armed
-            else None,
+            "target": (
+                self._current.display()
+                if self._current and self._armed
+                else None
+            ),
             "pending": pending,
             "planner": self._plan,
             "recent": sorted(
@@ -245,23 +286,25 @@ class LocalExecutor:
 
         snap = self.snapshot()
         pending = snap["pending"]
+        current = self._current if self._armed else None
         return Progress(
             task_version=self.version,
-            active_app=(
-                self._current.app if self._armed and self._current else None
-            ),
+            active_app=current.app if current else None,
+            active_alias=current.alias if current else None,
             executed=tuple(
                 summary(r) for r in snap["recent"] if r["effect"] == "verified"
             ),
-            in_flight=((pending["action"]["type"], pending["phase"]),)
-            if pending
-            else (
-                (("plan", self._plan["phase"]),)
-                if self._plan
-                and self._job
-                and self._job.version == self.version
-                and isinstance(self._job.decision, Plan)
-                else ()
+            in_flight=(
+                ((pending["action"]["type"], pending["phase"]),)
+                if pending
+                else (
+                    (("plan", self._plan["phase"]),)
+                    if self._plan
+                    and self._job
+                    and self._job.version == self.version
+                    and isinstance(self._job.decision, Plan)
+                    else ()
+                )
             ),
             last_result=summary(snap["recent"][0]) if snap["recent"] else None,
         )
@@ -291,7 +334,7 @@ class LocalExecutor:
             },
         )
 
-    def check_job(self, item: Action | Job):
+    def check_job(self, item: Action | Job | Preview):
         if self._closed or item.version != self.version:
             raise NativeError("stale_action")
 
@@ -307,7 +350,7 @@ class LocalExecutor:
 
     async def _request(
         self,
-        item: Action | Job,
+        item: Action | Job | Preview,
         method: str,
         *,
         write=False,
@@ -320,11 +363,21 @@ class LocalExecutor:
             self._client = self._factory()
             await self._client.start()
             self.check_job(item)
-            await self._client.request("begin_local")
+            modes = await self._client.request(
+                "begin_local",
+                foreground=self._foreground,
+            )
+            if self._foreground and not modes.get("foreground"):
+                raise NativeError("foreground_unavailable")
+            if self._background_fields and not modes.get("background_fields"):
+                raise NativeError("background_fields_unavailable")
+            if self._min_width and not modes.get("fit_width"):
+                raise NativeError("resize_unsupported")
             self._connected = True
             self._client.advance_local(self.version)
             self.check_job(item)
         if write:
+            await self._activate_prepared(item, params.get("grant"))
             item.write_requested = True
         try:
             return await self._client.request(
@@ -384,6 +437,14 @@ class LocalExecutor:
             self._changed()
 
     async def _infer_app(self, action, app):
+        if self._window_rules:
+            names = {
+                name
+                for name, _ in self._window_rules
+                if name.endswith(" " + app.casefold())
+            }
+            if len(names) == 1:
+                return names.pop(), "allowed_window"
         if self.suggest_app:
             catalog = (await self._request(action, "list_local_apps"))["apps"]
             self.check_job(action)
@@ -441,7 +502,42 @@ class LocalExecutor:
         self.check_job(action)
         if receipt["error"]:
             raise NativeError(receipt["error"])
-        return result["candidates"]
+        items = result["candidates"]
+        if receipt["dispatch"] != "sent" or len(items) > 1:
+            return items
+        # Cold starts may show a splash window, no window, then the document.
+        # Re-list the same bundle without ever repeating the launch.
+        if items:
+            bundle = items[0].get("bundle")
+        elif action.scope == "visual":
+            catalog = await self._request(action, "list_local_apps")
+            bundles = {
+                entry["bundle"]
+                for entry in catalog["apps"]
+                if entry["app"] == found["app"]
+            }
+            bundle = bundles.pop() if len(bundles) == 1 else None
+        else:
+            return items
+        for delay in (100, 200, 400, 800, 1000):
+            if not bundle or len(items) > 1:
+                break
+            if items and (
+                self._window_rules is None
+                or self._matches_rule(items[0]["app"], items[0]["title"])
+            ):
+                break
+            await self.wait(action, delay)
+            result = await self._request(
+                action,
+                "resolve_local",
+                app=bundle,
+                **scope,
+            )
+            items = result["candidates"]
+            if any(w["bundle"] != bundle for w in items):
+                raise NativeError("target_changed")
+        return items
 
     async def _select(
         self,
@@ -473,28 +569,39 @@ class LocalExecutor:
             )
             if not items and can_launch:
                 items = await self._launch(action, request.app, scope)
-                if not items and isinstance(request, LaunchApp):
+                if not items and isinstance(request, LaunchApp) and not scope:
                     return action.launch_receipt
             if not items:
                 raise NativeError("window_not_found")
-            chosen = self._target_candidate(items)
-            grant = chosen.get("grant")
-            if not grant:
-                result = await self._request(
-                    action,
-                    "bind_local",
-                    candidate=chosen["candidate"],
-                    **scope,
-                )
-                self.check_job(action)
-                grant = result["grant"]
+            grant = await self._bind(
+                action,
+                self._target_candidate(items),
+                **scope,
+            )
+        defer = (
+            self._foreground
+            and action.scope == "visual"
+            and isinstance(
+                action.job.decision,
+                Local,
+            )
+        )
         result = await self._request(
             action,
             "use_local",
             grant=grant,
-            action={"type": "check"},
+            action={
+                "type": "check",
+                **({"defer_focus": True} if defer else {}),
+            },
         )
         self.check_job(action)
+        if self._window_rules is not None and not self._matches_rule(
+            result["app"],
+            result["title"],
+        ):
+            raise NativeError("window_not_uniquely_allowed")
+        self._deferred_focus = grant if defer else None
         known = next(
             (
                 w
@@ -532,6 +639,68 @@ class LocalExecutor:
         ):
             return {**action.launch_receipt, "window_selected": True}
         return result["receipt"]
+
+    async def _bind(self, action, chosen, **scope):
+        if chosen.get("grant"):
+            return chosen["grant"]
+        result = await self._request(
+            action,
+            "bind_local",
+            candidate=chosen["candidate"],
+            **scope,
+        )
+        self.check_job(action)
+        return result["grant"]
+
+    async def _windows(self, item, target):
+        result = await self._request(
+            item,
+            "resolve_local",
+            app=target.app,
+            scope="visual",
+        )
+        self.check_job(item)
+        return result["candidates"]
+
+    async def _follow_new_window(self, job, origin, before):
+        """Follow a single newly created sibling without taking foreground focus."""
+
+        # Candidate tokens expire on every resolve. Grants are stable, but
+        # unbound siblings can only be distinguished by their exact titles.
+        def identity(window):
+            return window["bundle"], window.get("grant"), window["title"]
+
+        old = Counter(map(identity, before))
+        bundle = next(
+            w["bundle"] for w in before if w.get("grant") == origin.grant
+        )
+        for delay in (80, 180, 400, 600):
+            await self.wait(job, delay)
+            windows = await self._windows(job, origin)
+            current = Counter(map(identity, windows))
+            if current == old:
+                continue
+            self._armed = False
+            siblings = [w for w in windows if identity(w) not in old]
+            if (
+                not old <= current
+                or len(siblings) != 1
+                or len(windows) != len(before) + 1
+            ):
+                raise NativeError("window_not_uniquely_allowed")
+            child = self._target_candidate(siblings)
+            if (
+                child.get("grant")
+                or child["bundle"] != bundle
+                or child["app"] != origin.app
+            ):
+                raise NativeError("target_changed")
+            grant = await self._bind(job, child, scope="visual")
+            self._previous = origin
+            self._current = replace(origin, grant=grant, title=child["title"])
+            self._armed = True
+            self._changed()
+            return
 
     async def _execute(self, action: Action, request) -> dict:
         if (
@@ -617,22 +786,80 @@ class LocalExecutor:
                 self._changed()
         return receipt
 
-    async def observe(self, job):
+    async def _activate_prepared(self, item, grant):
+        """Activate only on a committed plan or local action, never a preview."""
+        if grant and grant == self._deferred_focus:
+            await self._focus(item, grant)
+
+    async def _focus(self, item, grant):
+        await self._request(
+            item,
+            "use_local",
+            grant=grant,
+            action={"type": "check"},
+        )
+        self.check_job(item)
+        # Activation can change the focused editor and the active panel.
+        # Discard the entire preview, including its AX references.
+        self._deferred_focus = self._preview = None
+
+    async def _read_view(self, item: Preview, pixels_only=False):
+        return await self._request(
+            item,
+            "observe_local",
+            grant=item.grant,
+            pixels_only=pixels_only,
+        )
+
+    async def observe(self, job, *, pixels_only=False):
         self.check_job(job)
         if not self._armed or self._current is None:
             raise NativeError("target_required")
-        for _ in range(2):
+        item = Preview(job.version, self._current.grant)
+        await self._activate_prepared(item, item.grant)
+        cached, self._preview = self._preview, None
+        # A live resize can invalidate several captures in a row. Extend
+        # retries only for an unstable frame on the same grant, never a write.
+        delays = (0, 60, 160, 320, 420, 600)
+        for delay in delays:
+            if delay:
+                await self.wait(job, delay)
             try:
-                view = await self._request(
-                    job,
-                    "observe_local",
-                    grant=self._current.grant,
-                )
+                if (
+                    not delay
+                    and not pixels_only
+                    and cached
+                    and cached[0] == item
+                    and monotonic() - cached[1] < 1
+                ):
+                    view = cached[2]
+                else:
+                    view = await self._read_view(item, pixels_only)
+                self.check_job(job)
             except NativeError as exc:
-                if str(exc) not in {"capture_failed", "stale_frame"}:
+                if self._trace:
+                    self._trace(
+                        "observation_error",
+                        {"reason": str(exc), "after_wait_ms": delay},
+                    )
+                if delay == delays[-1] or not (
+                    str(exc) == "stale_frame"
+                    or delay < 320
+                    and str(exc)
+                    in {"capture_failed", "target_changed", "window_not_found"}
+                ):
                     raise
             else:
                 if view["captured_us"] >= (self._last_event_time or 0):
+                    # Navigation can change the title without changing the grant.
+                    if (
+                        "title" in view
+                        and view["title"] != self._current.title
+                    ):
+                        self._current = replace(
+                            self._current,
+                            title=view["title"],
+                        )
                     if self._trace and view.get("jpeg"):
                         evidence = {
                             key: view[key]
@@ -655,7 +882,7 @@ class LocalExecutor:
                                 **{
                                     key: value
                                     for key, value in evidence.items()
-                                    if key != "jpeg"
+                                    if key != "jpeg" or self._record_frames
                                 },
                                 "controls": [
                                     {
@@ -672,10 +899,20 @@ class LocalExecutor:
                                     for control in view.get("controls", ())
                                 ],
                                 "surface": view.get("surface"),
+                                "change": view.get("change"),
+                                "focus_ref": view.get("focus_ref"),
+                                "prefetched": bool(
+                                    cached and view is cached[2],
+                                ),
                                 "truncated": view.get("truncated"),
+                                "focus_role": view.get("focus_role"),
                             },
                         )
-                    return {**view, "app_alias": self._current.alias}
+                    return {
+                        **view,
+                        "app_alias": self._current.alias,
+                        "background": not self._foreground,
+                    }
         raise NativeError("capture_failed")
 
     async def wait(self, job, ms):
@@ -711,6 +948,12 @@ class LocalExecutor:
             raise NativeError(receipt["error"])
         return receipt
 
+    def _rechecked(self, event, action, view, fresh):
+        stable = not fresh.get("truncated") and same_controls(view, fresh)
+        if self._trace:
+            self._trace(event, {"action_id": action.id, "stable": stable})
+        return stable
+
     async def execute_step(self, job, view, step):
         self.check_job(job)
         if step.verb == "window":
@@ -728,6 +971,12 @@ class LocalExecutor:
             **({"length": len(args["text"])} if "text" in args else {}),
         }
         action = self._action(job, label, "visual")
+        origin = action.target
+        windows = None
+        if args.get("key") == "cmd+n" and not view.get("surface") and origin:
+            windows = await self._windows(job, origin)
+            if not any(w.get("grant") == origin.grant for w in windows):
+                raise NativeError("target_changed")
 
         async def dispatch(item):
             method = "use_local" if step.verb == "tab" else "act_local"
@@ -744,13 +993,63 @@ class LocalExecutor:
                 grant=item.target.grant,
                 frame=view["frame"],
                 action={"type": kind, **args},
+                **(
+                    {"background_fields": True}
+                    if method == "act_local" and self._background_fields
+                    else {}
+                ),
             )
             self._last_event_time = (
                 data.get("event_time") or self._last_event_time
             )
             return {**data["receipt"], "refresh": data.get("refresh", False)}
 
-        return await self._perform(action, dispatch)
+        receipt = await self._perform(action, dispatch)
+        if (
+            receipt["error"] == "window_not_found"
+            and receipt["dispatch"] == "none"
+            and (
+                step.navigation
+                and (self._plan or {}).get("activity_seconds")
+                or args.get("key") == "return"
+                and view.get("pending_address")
+            )
+            and origin
+            and not view.get("truncated")
+        ):
+            # WindowServer may briefly omit a live window. Probe only the
+            # original grant. Leave any decision to retry to the planner.
+            await self.wait(job, 60)
+            item = Preview(job.version, origin.grant)
+            fresh = await self._read_view(item)
+            self.check_job(job)
+            if self._rechecked("window_recovery", action, view, fresh):
+                self._current, self._armed = origin, True
+                self._preview = item, monotonic(), fresh
+                return {**receipt, "reobserved": True}
+        if (
+            self._refocus_once
+            and receipt["error"] == "focus_lost"
+            and receipt["dispatch"] == "none"
+            and origin
+            and origin == self._current
+            and view.get("surface") in {"sheet", "popover", "dialog"}
+            and not view.get("truncated")
+            and "ref" in args
+        ):
+            # Only the explicitly opted-in session may reacquire this grant.
+            # Never replay a dispatched action or reuse the old frame.
+            self._refocus_once = False
+            await self._focus(job, origin.grant)
+            fresh = await self.observe(job)
+            if self._rechecked("refocus", action, view, fresh):
+                return await self.execute_step(job, fresh, step)
+        if windows and receipt["dispatch"] == "sent" and not receipt["error"]:
+            await self._follow_new_window(job, origin, windows)
+        if "x" in args and step.barrier and receipt["dispatch"] == "sent":
+            # Allow event-driven views to render before taking the next frame.
+            await self.wait(job, 50)
+        return {**receipt, "elapsed_ms": action.elapsed_ms}
 
     async def _run_plan(self, job, models):
         self._plan = None
@@ -764,22 +1063,83 @@ class LocalExecutor:
         )
         app, title = job.decision.app, job.decision.title
         request = self._named_target(job, app, title, initial=True)
-        if not app and self._armed and self._current:
-            if self._current.scope == "local":
-                request = SwitchWindow(
-                    type="switch_window",
-                    app=self._current.app,
-                    title=self._current.title or None,
-                )
-        if app or request or not self._armed or not self._current:
+        # Keep the exact window grant acquired while the user was speaking.
+        # Re-resolving by name can switch windows or steal focus back.
+        current = self._current if self._armed else None
+        same = current and (
+            not app
+            or (
+                request
+                and request.app.casefold()
+                in {
+                    current.app.casefold(),
+                    (current.alias or "").casefold(),
+                }
+                and (not request.title or request.title == current.title)
+            )
+        )
+        if same and current.scope == "local":
+            request = SwitchWindow(
+                type="switch_window",
+                app=current.app,
+                title=current.title or None,
+            )
+        if not same or current.scope != "visual":
             await self._choose_visual(job, request)
         self.check_job(job)
+        if self._min_width:
+            fit = {"type": "fit_width", "width": self._min_width}
+            action = self._action(job, fit, "visual")
+
+            async def resize(item):
+                result = await self._request(
+                    item,
+                    "use_local",
+                    grant=item.target.grant,
+                    write=True,
+                    action=fit,
+                )
+                return result["receipt"]
+
+            self._preview = self._min_width = None
+            receipt = await self._perform(action, resize)
+            self.check_job(job)
+            if receipt["error"] or receipt["effect"] != "verified":
+                raise NativeError(receipt["error"] or "resize_unconfirmed")
         if self._planner is None:
-            model = await models.enter_async_context(self._open_planner())
-            self._planner = VisualPlanner(
-                lambda messages: stream_text(model, messages),
+
+            def build(open_model, model_id, **roles):
+                model = None
+                opening = asyncio.Lock()
+
+                async def stream(messages):
+                    nonlocal model
+                    async with opening:
+                        if model is None:
+                            model = await models.enter_async_context(
+                                open_model(),
+                            )
+                    async with aclosing(
+                        stream_text(model, messages),
+                    ) as chunks:
+                        async for chunk in chunks:
+                            yield chunk
+
+                return VisualPlanner(
+                    stream,
+                    model_id,
+                    trace=self._trace,
+                    **roles,
+                )
+
+            self._planner = build(
+                self._open_planner,
                 self._planner_model_id,
-                trace=self._trace,
+                hedge=self._hedge_planner,
+                recovery=build(*self._recovery) if self._recovery else None,
+                navigation=build(*self._navigation)
+                if self._navigation
+                else None,
             )
         await self._planner.run(job, self)
 
@@ -792,15 +1152,32 @@ class LocalExecutor:
                 action, self._queued_action = self._queued_action, None
                 if job is None:
                     continue
+                if isinstance(job, Preview):
+                    start = monotonic()
+                    try:
+                        view = await self._read_view(job)
+                        self.check_job(job)
+                        self._preview = job, start, view
+                    except NativeError:
+                        pass  # The committed plan can take a fresh observation.
+                    continue
                 self._job = job
                 self._stop_version = asyncio.Event()
                 try:
                     if isinstance(job.decision, Local):
                         request = job.decision.action
-                        await self._perform(
+                        receipt = await self._perform(
                             action,
                             lambda item: self._execute(item, request),
                         )
+                        if (
+                            self._record_frames
+                            and receipt["dispatch"] == "sent"
+                            and self._armed
+                            and self._current.scope == "visual"
+                            and not isinstance(request, LaunchApp)
+                        ):
+                            await self.observe(job, pixels_only=True)
                     elif self._open_planner:
                         await self._run_plan(job, models)
                 except NativeError as exc:

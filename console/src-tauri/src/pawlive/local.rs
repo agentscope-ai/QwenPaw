@@ -64,7 +64,8 @@ pub(super) enum Unit {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
-    Check,
+    Check { #[serde(default)] defer_focus: bool },
+    FitWidth { width: i32 },
     SwitchTab { direction: TabDirection },
     Scroll { direction: Direction, unit: Unit, count: u8 },
 }
@@ -107,23 +108,27 @@ impl Candidates {
 }
 
 pub(super) struct LocalRuntime {
+    foreground: bool,
     version: Arc<AtomicU64>,
     candidates: Candidates,
     pending_open: Option<(u64, OpenRequest)>,
     grants: HashMap<String, Grant>,
     vision: Option<Session>,
+    resize: Option<target::WindowResize>,
     last_action: u64,
     pointer: Pointer,
 }
 
 impl LocalRuntime {
-    pub fn new(version: Arc<AtomicU64>) -> Self {
+    pub fn new(version: Arc<AtomicU64>, foreground: bool) -> Self {
         Self {
+            foreground,
             version,
             candidates: Candidates::default(),
             pending_open: None,
             grants: HashMap::new(),
             vision: None,
+            resize: None,
             last_action: 0,
             pointer: Pointer::default(),
         }
@@ -158,7 +163,8 @@ impl LocalRuntime {
                 }
                 let candidate = self.candidates.take(version, &candidate)?.recheck()?;
                 ticket.check()?;
-                let target = Target::bind(candidate)?;
+                let mut target = Target::bind(candidate)?;
+                target.foreground = self.foreground;
                 ticket.check()?;
                 let window = target.candidate();
                 let grant = self.grants.iter().find_map(|(id, old)| {
@@ -179,21 +185,21 @@ impl LocalRuntime {
                     vision.refresh_view_target()?;
                     vision.check_frame(&id)?;
                 }
-                if !matches!(action, Action::Check)
+                if !matches!(action, Action::Check { .. })
                     || self.vision.as_ref().is_some_and(|v| v.grant != grant)
                 {
                     self.vision = None;
                 }
                 self.use_target(grant, action, ticket)
             }
-            Command::ObserveLocal { version, grant } => {
+            Command::ObserveLocal { version, grant, pixels_only } => {
                 let ticket = self.ticket(version)?;
-                self.visual(&grant, ticket)?.observe_still()
+                self.visual(&grant, ticket)?.observe_still(pixels_only)
             }
-            Command::ActLocal { version, action_id, grant, frame, action } => {
+            Command::ActLocal { version, action_id, grant, frame, action, background_fields } => {
                 let ticket = self.ticket(version)?;
                 self.accept_action(action_id)?;
-                self.visual(&grant, ticket)?.act_still(frame, action)
+                self.visual(&grant, ticket)?.act_still(frame, action, background_fields)
             }
             _ => Err("invalid_local_mode"),
         }
@@ -229,6 +235,7 @@ impl LocalRuntime {
             session.frame = None;
             session.controls.clear();
             session.observed_focus = None;
+            session.observed_navigation = false;
             session.observed_edits.clear();
             session.progress = Default::default();
         }
@@ -303,8 +310,15 @@ impl LocalRuntime {
         let app = window.app.clone();
 
         let receipt = match action {
-            Action::Check => {
+            Action::Check { defer_focus } => {
                 target.check_dispatch()?;
+                if target.foreground && !defer_focus {
+                    // The window server can publish a cold launch before AX
+                    // exposes that window. Resolve the same window ID again.
+                    target.refresh_ax();
+                    target.refresh_surface();
+                    target.focus()?;
+                }
                 Receipt::selected()
             }
             action => {
@@ -314,6 +328,22 @@ impl LocalRuntime {
                     return Err("target_has_popup");
                 }
                 match action {
+                    Action::FitWidth { width } => {
+                        if self.resize.is_some() || self.grants[&grant].scope != Scope::Visual {
+                            return Err("invalid_action");
+                        }
+                        let old = source.bounds[2];
+                        self.resize = target.fit_width(source, width)?;
+                        let mut receipt = Receipt::selected();
+                        if self.resize.is_some() {
+                            let ready = target.poll_effect(|| {
+                                target.source().is_ok_and(|s| s.bounds[2] >= width)
+                            });
+                            receipt = Receipt::sent("ax_size", ready, (!ready).then_some("resize_unconfirmed"));
+                        }
+                        receipt.evidence = Some(json!({"original_width": old, "requested_width": width}));
+                        receipt
+                    }
                     Action::SwitchTab { direction } => target.switch_tab(direction)?,
                     Action::Scroll { direction, unit, count } => {
                         let horizontal = matches!(direction, Direction::Left | Direction::Right);
@@ -333,7 +363,7 @@ impl LocalRuntime {
                         }
                         receipt
                     }
-                    Action::Check => unreachable!(),
+                    Action::Check { .. } => unreachable!(),
                 }
             }
         };
@@ -375,7 +405,7 @@ mod tests {
 
     #[test]
     fn rejects_unapproved_targets_and_repeated_writes() {
-        let mut runtime = LocalRuntime::new(Default::default());
+        let mut runtime = LocalRuntime::new(Default::default(), false);
         assert!(!Scope::Local.allows(Scope::Visual));
         assert!(Scope::Visual.allows(Scope::Local));
         let ticket = runtime.ticket(0).unwrap();

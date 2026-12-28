@@ -20,7 +20,13 @@ from pydantic import (
     model_validator,
 )
 
-from .decision_routing import route_with_classifier
+from .decision_routing import (
+    current_request,
+    direct_route,
+    interrupted,
+    opening_action,
+    route_with_classifier,
+)
 from .router_model import image_block
 from .scheduler import RouteInput
 
@@ -222,7 +228,7 @@ def route_context(
     speech = packet.speech
     return {
         "transcript": speech.text,
-        "pending_text": speech.text[handled_end:],
+        "pending_text": current_request(speech.text[handled_end:]),
         "added_text": speech.patch.suffix if speech.patch else "",
         "last_decision": last_decision.model_dump(exclude_none=True)
         if last_decision
@@ -404,15 +410,54 @@ class FastRouter:
         self._decision_model = decision_model
         self._progress = progress
         self._handled_end = 0
+        self._prepared_start = 0
         self._last_decision = None
         self._last_attempt = None
         self._decision = None
         self._failed = False
         self._calls = 0
+        self._deadline = None
+
+    def supersede(self):
+        """Release the serial router as soon as a new utterance invalidates its call."""
+        if self._deadline and not self._deadline.expired():
+            self._deadline.reschedule(0)
+            self._last_attempt = None
+            self._emit({"phase": "idle", "calls": self._calls})
 
     def retry(self):
         if self._failed:
             self._last_attempt = None
+
+    def interrupted(self, text):
+        return interrupted(text[self._prepared_start :])
+
+    def prepare(self, packet):
+        text = current_request(packet.speech.text[self._handled_end :])
+        # Only preparation can bind an exact title. The action shortcuts
+        # know the active application but cannot distinguish its windows.
+        action = opening_action(text, allow_window=True)
+        if not action:
+            return False
+        decision = Local(route="local", action=action)
+        if not self._offer_local(packet, decision, text):
+            return False
+        self._prepared_start = len(packet.speech.text) - len(text)
+        # This is only a prefix. The planner still needs the full request.
+        self._emit(
+            {
+                "phase": "ready",
+                "partial": True,
+                "calls": self._calls,
+                "version": packet.progress.task_version,
+                "source_tick": packet.tick,
+                "rev": packet.speech.rev,
+                "text_length": len(packet.speech.text),
+                "latency_ms": 0,
+                "decision": decision.model_dump(exclude_none=True),
+            },
+        )
+        return True
 
     def _eligible(self, packet: RouteInput) -> bool:
         if (
@@ -472,7 +517,13 @@ class FastRouter:
             self._last_attempt = packet
             self._failed = False
             self._decision = None
-            self._calls += 1
+            request = current_request(speech.text[self._handled_end :])
+            direct = (
+                self._offer_plan
+                and self._allow_plan
+                and direct_route(request, packet.progress)
+            )
+            self._calls += int(not direct)
             state = {
                 "source_tick": packet.tick,
                 "rev": speech.rev,
@@ -480,12 +531,18 @@ class FastRouter:
                 "calls": self._calls,
                 "version": packet.progress.task_version,
             }
-            self._emit({**state, "phase": "running"})
+            if not direct:
+                self._emit({**state, "phase": "running"})
             start = clock()
             decision, error = None, None
             try:
-                async with asyncio.timeout(self._timeout):
-                    decision = await self._decide(packet)
+                async with asyncio.timeout(self._timeout) as deadline:
+                    self._deadline = deadline
+                    decision = (
+                        DECISION.validate_python(direct)
+                        if direct
+                        else await self._decide(packet)
+                    )
                     if (
                         isinstance(decision, Listen)
                         and decision.until == "progress"
@@ -498,6 +555,11 @@ class FastRouter:
                 error = "router_invalid_output"
             except Exception:
                 error = "router_request_failed"
+            finally:
+                self._deadline = None
+
+            if self._last_attempt is not packet:
+                continue
 
             needs_progress = isinstance(decision, Reply) or (
                 isinstance(decision, Listen) and decision.until == "progress"
@@ -521,11 +583,7 @@ class FastRouter:
                 if isinstance(decision, Local)
                 else (self._offer_plan if isinstance(decision, Plan) else None)
             )
-            if offer and not offer(
-                packet,
-                decision,
-                speech.text[self._handled_end :],
-            ):
+            if offer and not offer(packet, decision, request):
                 continue
             self._decision = decision
             if not isinstance(decision, Listen):

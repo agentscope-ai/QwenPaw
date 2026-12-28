@@ -29,11 +29,14 @@ const errors = {
   scroll_ambiguous: "无法确定要滚动的区域。",
   ambiguous_route: "无法确认事件会到达目标窗口。",
   keyboard_target_unknown: "无法确认目标窗口会收到快捷键。",
+  no_progress_terminal: "多次操作后未确认到变化，已停止重复尝试。",
   accessibility_permission_required: "请在系统设置中允许 QwenPaw PawLive 使用辅助功能。",
   event_post_permission_required: "请在系统设置中允许 QwenPaw PawLive 使用辅助功能。",
   permissions_revoked: "请检查 QwenPaw PawLive 的屏幕录制权限。",
   planner_model_unavailable: "所选视觉规划模型不可用，请重新选择。",
+  invalid_recovery_planner: "请选择与主规划模型不同的备用模型。",
   planner_model_failed: "视觉规划模型请求失败。",
+  planner_rate_limited: "视觉规划模型请求过于频繁，请稍后重试。",
   planner_value_out_of_range: "规划给出的数值超出了当前控件的范围。",
   planner_control_bounds_unknown: "当前控件没有提供可核验的上限或下限。",
   planner_control_unavailable: "当前画面没有提供规划指令要用的控件或操作。",
@@ -52,11 +55,12 @@ const errors = {
 const direction = { up: "上", down: "下", left: "左", right: "右" };
 
 const visualAction = {
-  click: "点击", move: "移动指针", type: "输入文字", type_text: "输入文字",
+  click: "点击", target_click: "后台目标点击 (⌘)", move: "移动指针", type: "输入文字", type_text: "输入文字",
   set_value: "设定数值", select: "选择", confirm: "确认", drag: "拖拽", press_key: "按键",
 };
 const planPhase = {
   authorizing: "正在定位后台窗口", observing: "正在看图", planning: "正在规划",
+  waiting_for_paint: "等待网页更新 · 可以让后台窗口露出一角",
   executing: "正在后台执行", done: "规划结束", model_done: "模型判断完成 · 未独立核验",
   blocked: "需要你处理", cancelled: "已停止",
 };
@@ -141,7 +145,10 @@ function PawLiveInput() {
   const [models, setModels] = useState([]);
   const [selected, setSelected] = useState("");
   const [planner, setPlanner] = useState("");
+  const [recovery, setRecovery] = useState("");
+  const [navigation, setNavigation] = useState("");
   const [planning, setPlanning] = useState(false);
+  const [hedge, setHedge] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const [catalogVersion, setCatalogVersion] = useState(0);
 
@@ -190,11 +197,17 @@ function PawLiveInput() {
     setError("");
     setPhase("starting");
     try {
-      const chosen = planning && models.find((item) => modelKey(item) === planner && canSelect(item, false));
+      const visual = (key) => models.find((item) => modelKey(item) === key && canSelect(item, false));
+      const chosen = planning && visual(planner);
+      const backup = chosen && visual(recovery);
+      const navigator = chosen && visual(navigation);
       const slot = ({ provider_id, model }) => ({ provider_id, model });
       const body = {
         ...slot(model), routing_mode: planning ? "full" : "three_routes",
         ...(chosen ? { planner: slot(chosen) } : {}),
+        ...(chosen && hedge ? { hedge_planner: true } : {}),
+        ...(backup ? { recovery_planner: slot(backup) } : {}),
+        ...(navigator ? { navigation_planner: slot(navigator) } : {}),
       };
       for await (const event of app.api.events("/live", {
         method: "POST", body, signal,
@@ -318,13 +331,13 @@ function PawLiveInput() {
   const plan = planning && execution?.planner;
   const routerModel = models.find((model) => modelKey(model) === selected);
   const plannerModel = models.find((model) => modelKey(model) === planner);
-  const modelSelect = (name, value, setValue, placeholder, forRouting = false) => h("label", null, name,
+  const modelSelect = (name, value, setValue, placeholder, forRouting = false, exclude = "") => h("label", null, name,
       h("select", {
         value, disabled: phase !== "idle",
         onChange: (event) => setValue(event.currentTarget.value),
       },
         h("option", { value: "" }, placeholder),
-        ...models.filter((model) => forRouting || !isDecision(model)).map((model) => h("option", {
+        ...models.filter((model) => (forRouting || !isDecision(model)) && modelKey(model) !== exclude).map((model) => h("option", {
           key: modelKey(model), value: modelKey(model), disabled: !canSelect(model, forRouting),
         }, `${model.provider_name} / ${model.model_name}${
           isDecision(model) ? "（决策模型 · 文字）"
@@ -341,12 +354,23 @@ function PawLiveInput() {
     ),
     h("div", { className: "pawlive-models" },
       modelSelect("快速路由模型", selected, setSelected, "选择模型", true),
-      planning && modelSelect("视觉规划模型", planner, setPlanner, "仅预览"),
+      planning && modelSelect("视觉规划模型", planner, (key) => {
+        setPlanner(key);
+        setHedge(false);
+        setRecovery("");
+        setNavigation("");
+      }, "仅预览"),
+      planning && planner && modelSelect("备用规划模型", recovery, setRecovery, "不启用", false, planner),
+      planning && planner && modelSelect("计时导航模型", navigation, setNavigation, "沿用视觉规划模型", false, planner),
     ),
     h("label", { className: "pawlive-planning" }, h("input", {
       type: "checkbox", checked: planning, disabled: phase !== "idle",
       onChange: (event) => setPlanning(event.currentTarget.checked),
     }), "启用视觉规划"),
+    planning && planner && h("label", { className: "pawlive-planning" }, h("input", {
+      type: "checkbox", checked: hedge, disabled: phase !== "idle",
+      onChange: (event) => setHedge(event.currentTarget.checked),
+    }), "主模型 2 秒未响应时并行补发一次（可能额外计费）"),
     phase === "idle" && h("button", { onClick: () => setCatalogVersion((version) => version + 1) }, "刷新模型列表"),
     phase === "idle" && h("small", null,
       isDecision(routerModel)
@@ -354,7 +378,9 @@ function PawLiveInput() {
         : "主屏与转写会发送给快速路由模型。应用名未匹配时也会发送应用名称列表。",
       planning && plannerModel
         ? `任务窗口的画面和可用控件会发送给 ${plannerModel.provider_name} / ${plannerModel.model_name}。`
-        : "模型调用可能产生费用。"),
+        : "模型调用可能产生费用。",
+      planning && planner && recovery && "规划受阻时，备用模型也会收到任务、画面、控件和近期操作，可能产生额外费用。",
+      planning && planner && navigation && "计时任务连续按键时，导航模型会收到任务、窗口画面和近期按键，可能产生额外费用。"),
     h("p", { role: "status" }, status),
     h("label", null, "实时转写",
       h("textarea", {
@@ -395,7 +421,7 @@ function PawLiveInput() {
         }, label)),
       ) : pending && h("p", null, pending.phase === "queued" ? "等待执行" : "正在后台执行"),
       plan && h("div", null,
-        h("p", null, planPhase[plan.phase]),
+        h("p", null, (plan.recovery ? "备用模型 · " : plan.fast_navigation ? "计时导航 · " : "") + planPhase[plan.phase]),
         plan.turn > 0 && h("small", null, "第 " + plan.turn + " 轮 · 已复用预检 " + plan.reused + " 步"),
         (plan.message || plan.reason) && h("p", null, plan.message ?? errors[plan.reason] ?? plan.reason),
       ),

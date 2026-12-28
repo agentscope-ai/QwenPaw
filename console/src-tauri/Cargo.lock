@@ -2721,6 +2721,7 @@ checksum = "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394"
 dependencies = [
  "block2",
  "objc2",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
 ]
@@ -3182,6 +3183,7 @@ dependencies = [
  "block2",
  "bytes",
  "cc",
+ "chrono",
  "core-foundation",
  "core-graphics 0.24.0",
  "dirs 5.0.1",

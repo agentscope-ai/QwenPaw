@@ -10,7 +10,7 @@ use crate::desktop_keys::keycode_for;
 #[cfg(test)]
 use core_graphics::event::KeyCode;
 use accessibility::{AXAttribute, AXUIElement};
-use accessibility_sys::kAXRaiseAction;
+use crate::desktop_ax::request_window_focus;
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
@@ -26,7 +26,7 @@ use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
     kCGWindowListOptionOnScreenOnly, kCGWindowNumber,
 };
-use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+use objc2_app_kit::NSRunningApplication;
 use serde_json::{json, Map, Value};
 
 use super::super::state::{
@@ -541,38 +541,6 @@ fn set_focus(window: &WindowInfo) -> Result<i32, (&'static str, String)> {
         "focus_failed",
         "The window did not take focus; it may be blocked by another window.".to_string(),
     ))
-}
-
-/// Ask macOS to focus one exact window, not merely one of the application's
-/// windows. Every request is best effort because applications decide which AX
-/// attributes they expose; `window_holds_focus` remains the authority.
-fn request_window_focus(
-    app: &AXUIElement,
-    window: &AXUIElement,
-    running_app: &NSRunningApplication,
-) {
-    let _ = running_app.unhide();
-
-    // AppKit activation brings the application's main window forward. Select
-    // the observed window first so a multi-window application cannot choose a
-    // different main window during activation.
-    set_ax_boolean(window, AXAttribute::main());
-    let _ = window.perform_action(&CFString::from_static_string(kAXRaiseAction));
-    set_ax_boolean(app, AXAttribute::frontmost());
-    let _ = running_app.activateWithOptions(NSApplicationActivationOptions::empty());
-
-    // Some applications only accept window focus after their process is
-    // active. Repeating the idempotent requests covers both AX behaviours and
-    // also leaves sheets free to keep focus in their descendant editor.
-    set_ax_boolean(window, AXAttribute::main());
-    set_ax_boolean(window, AXAttribute::focused());
-    let _ = window.perform_action(&CFString::from_static_string(kAXRaiseAction));
-}
-
-fn set_ax_boolean(element: &AXUIElement, attribute: AXAttribute<CFBoolean>) {
-    if element.is_settable(&attribute).unwrap_or(false) {
-        let _ = element.set_attribute(&attribute, CFBoolean::true_value());
-    }
 }
 
 /// Whether keyboard input belongs to this window or one of its descendants.

@@ -16,6 +16,7 @@ pub(crate) const JPEG_QUALITY: u8 = 80;
 #[derive(Clone, Copy)]
 pub(crate) enum Target {
     Window(u32),
+    Panel { parent: u32, child: u32 },
     Display(u32),
 }
 
@@ -49,14 +50,26 @@ pub(crate) fn capture(
     height: usize,
     timeout: Duration,
 ) -> Result<CapturedImage, &'static str> {
+    let finish = start_capture(target, width, height, timeout);
+    finish()
+}
+
+/// Start ScreenCaptureKit now and let the caller do other work before waiting.
+pub(crate) fn start_capture(
+    target: Target,
+    width: usize,
+    height: usize,
+    timeout: Duration,
+) -> impl FnOnce() -> Result<CapturedImage, &'static str> {
     let (sender, receiver) = mpsc::sync_channel(1);
-    let window = matches!(target, Target::Window(_));
+    let window = !matches!(target, Target::Display(_));
     let content_handler = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut objc2_foundation::NSError| {
             let Some(content) = (unsafe { content.as_ref() }).filter(|_| error.is_null()) else {
                 let _ = sender.send(Err("ScreenCaptureKit could not list capture targets."));
                 return;
             };
+            let config = unsafe { SCStreamConfiguration::init(SCStreamConfiguration::alloc()) };
             let filter = unsafe {
                 match target {
                     Target::Window(id) => content
@@ -69,6 +82,37 @@ pub(crate) fn capture(
                                 &w,
                             )
                         }),
+                    // Desktop-independent capture can return the entire window group
+                    // scaled into the child buffer. Limit both the window list and
+                    // source rectangle, even for a panel extending past the parent.
+                    Target::Panel { parent, child } => {
+                        let find = |id| {
+                            content
+                                .windows()
+                                .iter()
+                                .find(|w| w.windowID() == id && w.isOnScreen())
+                        };
+                        find(parent).zip(find(child)).and_then(|(root, panel)| {
+                            let mut rect = panel.frame();
+                            let display = content.displays().iter().find(|d| {
+                                let frame = d.frame();
+                                let x = rect.origin.x - frame.origin.x;
+                                let y = rect.origin.y - frame.origin.y;
+                                x >= 0.0
+                                    && y >= 0.0
+                                    && x + rect.size.width <= frame.size.width
+                                    && y + rect.size.height <= frame.size.height
+                            })?;
+                            rect.origin.x -= display.frame().origin.x;
+                            rect.origin.y -= display.frame().origin.y;
+                            config.setSourceRect(rect);
+                            Some(SCContentFilter::initWithDisplay_includingWindows(
+                                SCContentFilter::alloc(),
+                                &display,
+                                &NSArray::from_retained_slice(&[root, panel]),
+                            ))
+                        })
+                    }
                     Target::Display(id) => content
                         .displays()
                         .iter()
@@ -86,7 +130,6 @@ pub(crate) fn capture(
                 let _ = sender.send(Err("The capture target is no longer available."));
                 return;
             };
-            let config = unsafe { SCStreamConfiguration::init(SCStreamConfiguration::alloc()) };
             let image_sender = sender.clone();
             let image_handler = RcBlock::new(
                 move |image: *mut objc2_core_graphics::CGImage,
@@ -111,9 +154,12 @@ pub(crate) fn capture(
             window, !window, &content_handler,
         );
     }
-    receiver
-        .recv_timeout(timeout)
-        .map_err(|_| "capture_timeout")?
+    let started = std::time::Instant::now();
+    move || {
+        receiver
+            .recv_timeout(timeout.saturating_sub(started.elapsed()))
+            .map_err(|_| "capture_timeout")?
+    }
 }
 
 impl CapturedImage {

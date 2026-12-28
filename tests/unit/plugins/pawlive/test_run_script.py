@@ -35,6 +35,116 @@ def test_earlier_completion_does_not_count():
         },
     }
     assert runner.outcome(data, 20) is None
+    current = {"version": 3, "phase": "model_done"}
+    metrics = runner.timings(
+        [
+            {"elapsed_ms": 0, "event": "ready", "data": {}},
+            {"elapsed_ms": 40, "event": "input", "data": {"text": "x" * 20}},
+            {"elapsed_ms": 50, "event": "execution", "data": data},
+            {
+                "elapsed_ms": 100,
+                "event": "tick",
+                "data": {
+                    **data,
+                    "execution": {"version": 3, "planner": current},
+                },
+            },
+        ],
+    )
+    assert metrics["speech_end_to_planner_done_ms"] == 60
+    assert metrics["ready_to_planner_done_ms"] == 100
+
+
+def test_deadline_frame_excludes_late_receipts_and_other_tasks():
+    def event(at, kind, **data):
+        return {"elapsed_ms": at, "event": kind, "data": data}
+
+    def write(at, action_id, kind="press_key"):
+        receipt = dict(
+            action_id=action_id,
+            version=2,
+            action={"type": kind},
+            dispatch="sent",
+        )
+        plan = (
+            dict(version=2, turn=1, activity_seconds=1)
+            if kind == "press_key"
+            else {}
+        )
+        return event(
+            at,
+            "execution",
+            execution=dict(planner=plan, recent=[receipt]),
+        )
+
+    metrics = runner.timings(
+        [
+            event(0, "input", text="go"),
+            write(10, 0, "fit_width"),
+            write(100, 1),
+            write(150, 1),
+            event(160, "observation", version=1),
+            event(170, "observation", version=2, prefetched=True),
+            event(190, "observation", version=2),
+            event(
+                800,
+                "execution",
+                execution={
+                    "planner": dict(version=2, turn=3, phase="planning"),
+                },
+            ),
+            event(1050, "observation", version=2, file="before.jpg"),
+            event(1099, "observation", version=1, file="stale.jpg"),
+            write(1110, 2),
+            event(1120, "instruction", version=2, turn=3, line=1),
+            event(1120, "observation", version=2, file="after.jpg"),
+        ],
+    )
+    assert metrics["receipts_after_deadline"] == 1
+    assert metrics["planner_first_line_wait_ms"] == 320
+    assert metrics["activity_first_line_wait_ms"] == 300
+    assert runner.needs_reset({"outcome": "failed"}, metrics)
+    assert not runner.needs_reset(
+        {"reason": "page_load_timeout"},
+        {"write_count": 3},
+    )
+    visit = [
+        event(0, "input", text="visit https://example.org"),
+        event(1, "instruction", verb="visit"),
+        write(2, 1, "set_value"),
+        event(3, "instruction", verb="set"),
+        event(4, "instruction", verb="press", args={"key": "return"}),
+    ]
+    assert not runner.needs_reset({}, runner.timings(visit))
+    visit.extend([event(5, "instruction", verb="click"), write(6, 2, "click")])
+    assert runner.needs_reset({}, runner.timings(visit))
+    assert metrics["activity_write_count"] == 1
+    assert metrics["last_write_after_start_ms"] == 0
+    assert metrics["activity_max_gap_ms"] == 1000
+    assert metrics["speech_end_to_first_write_ms"] == 100
+    assert metrics["median_receipt_to_observation_ms"] == 50
+    assert metrics["last_frame_before_deadline"] == dict(
+        file="before.jpg",
+        ms_remaining=50,
+    )
+
+    blocked = write(320, 4)
+    blocked["data"]["execution"]["recent"][0].update(
+        dispatch="none",
+        error="stale_frame",
+    )
+    batch = runner.timings(
+        [
+            event(0, "input", text="go"),
+            write(100, 1),
+            write(300, 2),
+            blocked,
+            blocked,
+            write(1110, 5),
+        ],
+    )
+    assert batch["activity_stale_before_dispatch"] == 1
+    assert batch["median_batch_key_interval_ms"] == 200
 
 
 @pytest.mark.asyncio
@@ -44,15 +154,28 @@ async def test_runner_streams_input_and_saves_final_frame(
     routing_mode,
     capsys,
 ):
+    options = (
+        dict(
+            foreground=True,
+            refocus_once=True,
+            background_fields=True,
+            min_window_width=1280,
+        )
+        if routing_mode == "full"
+        else {}
+    )
     args = SimpleNamespace(
         task="输入 PawLive，完成后告诉我。",
         router={"provider_id": "a", "model": "router"},
         planner={"provider_id": "b", "model": "planner"},
+        navigation_planner={"provider_id": "b", "model": "fast"},
+        hedge_planner=True,
         window=[("fixture", "a")],
         routing_mode=routing_mode,
         speed=1000,
         timeout=2,
         consent_timeout=2,
+        **options,
     )
     utterance = asyncio.Event()
     prefixes = []
@@ -104,6 +227,8 @@ async def test_runner_streams_input_and_saves_final_frame(
                     "execution": {"version": len(prefixes)},
                 },
             )
+            yield sse("planner_hedge", {"turn": 1})
+            yield sse("planner_winner", {"turn": 1, "duplicate": True})
             yield sse(
                 "instruction_rejected",
                 {
@@ -122,6 +247,7 @@ async def test_runner_streams_input_and_saves_final_frame(
                     "args": {"text": "PawLive"},
                 },
             )
+            yield sse("observation_error", {"reason": "stale_frame"})
             receipt = {
                 "action_id": 2,
                 "action": {"type": "type_text"},
@@ -166,12 +292,15 @@ async def test_runner_streams_input_and_saves_final_frame(
         if path == "/live":
             requested = {
                 **args.router,
+                **options,
                 "routing_mode": routing_mode,
                 "record": True,
                 "window_rules": [["fixture", "a"]],
             }
             if routing_mode == "full":
                 requested["planner"] = args.planner
+                requested["navigation_planner"] = args.navigation_planner
+                requested["hedge_planner"] = True
             assert json.loads(request.content) == requested
             return httpx.Response(200, stream=Stream())
         if path.endswith("/transcript"):
@@ -191,7 +320,7 @@ async def test_runner_streams_input_and_saves_final_frame(
         base_url="http://localhost",
     ) as client:
         outcome = await runner.run_case(client, args, log)
-    log.finish(outcome)
+    stats = log.finish(outcome)
     assert stopped and len(prefixes) > 1
     assert outcome["outcome"] == (
         "planner_done" if routing_mode == "full" else "reply"
@@ -209,6 +338,11 @@ async def test_runner_streams_input_and_saves_final_frame(
     assert "[路由 #1 · F2] 请求中" in terminal and "120 ms" in terminal
     assert "opaque-a" not in terminal and frame["jpeg"] not in terminal
     if routing_mode == "full":
+        assert stats["hedge_requests"] == stats["hedge_wins"] == 1
+        assert "采用补发请求" in terminal
+        assert stats["observation_errors"] == {"stale_frame": 1}
+        assert stats["writes_by_type"]["type_text"]["count"] == 1
+        assert stats["stale_before_dispatch"] == 0
         assert '"route": "plan"' in terminal
         assert "已解析 type" in terminal and "已拒绝" in terminal
         assert "\x1b" not in terminal

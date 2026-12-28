@@ -46,6 +46,7 @@ class Progress:
     in_flight: tuple = ()
     active_app: str | None = None
     last_result: dict | None = None
+    active_alias: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ class Scheduler:
         self._last_tick = -1
         self._previous = None
         self._speech = Speech()
+        self._packet: RouteInput | None = None
 
     def accept_frame(self, frame: Frame) -> None:
         if frame.seq > self._last_tick:
@@ -139,9 +141,24 @@ class Scheduler:
         }
         previous = self._previous if self._last_tick == tick - 1 else None
         self._previous, self._last_tick = current, tick
-        if tick == 0:
-            return None
+        self._packet = RouteInput(
+            session_id=self._session_id,
+            tick=tick,
+            period_ms=self._period_ms,
+            due_ms=tick * self._period_ms,
+            submitted_ms=now_ms,
+            speech=speech,
+            previous=previous,
+            current=current,
+            change=current.change if previous and current else "unknown",
+            capture_error=None if current else "capture_timeout",
+            progress=progress,
+        )
+        return self.submit(speech, progress) if tick else None
 
+    def submit(self, speech: Speech, progress: Progress) -> RouteInput:
+        """Use the last frame pair immediately at a speech boundary."""
+        assert self._packet is not None
         old = self._speech
         patch = None
         if speech.text != old.text:
@@ -156,18 +173,7 @@ class Scheduler:
             rev=old.rev + bool(patch or speech.stable_end != old.stable_end),
             patch=patch,
         )
-        packet = RouteInput(
-            session_id=self._session_id,
-            tick=tick,
-            period_ms=self._period_ms,
-            due_ms=tick * self._period_ms,
-            submitted_ms=now_ms,
-            speech=self._speech,
-            previous=previous,
-            current=current,
-            change=current.change if previous and current else "unknown",
-            capture_error=None if current else "capture_timeout",
-            progress=progress,
-        )
-        self._ingress.submit(packet)
+        packet = replace(self._packet, speech=self._speech, progress=progress)
+        if not speech.pending:
+            self._ingress.submit(packet)
         return packet

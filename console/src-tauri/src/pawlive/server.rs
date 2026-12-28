@@ -34,9 +34,9 @@ enum Connection {
 impl Connection {
     fn execute(&mut self, command: Command, version: &Arc<AtomicU64>) -> LiveResult<Value> {
         match (&mut *self, command) {
-            (Self::New, Command::BeginLocal {}) => {
-                *self = Self::Local(Box::new(LocalRuntime::new(version.clone())));
-                Ok(json!({}))
+            (Self::New, Command::BeginLocal { foreground }) => {
+                *self = Self::Local(Box::new(LocalRuntime::new(version.clone(), foreground)));
+                Ok(json!({"foreground": foreground, "background_fields": true, "fit_width": true}))
             }
             (Self::Local(runtime), command) => runtime.execute(command),
             (_, command) if command.is_local() => Err("invalid_local_mode"),
@@ -78,7 +78,7 @@ impl Control {
     fn consume(&mut self, request: &Request, version: &AtomicU64) -> io::Result<bool> {
         if !self.started {
             self.started = true;
-            self.local = request.id != 0 && matches!(request.command, Command::BeginLocal {});
+            self.local = request.id != 0 && matches!(request.command, Command::BeginLocal { .. });
         }
         match (request.id, &request.command) {
             (0, Command::AdvanceLocal { version: next }) if self.local => {

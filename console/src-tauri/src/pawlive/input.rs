@@ -151,8 +151,18 @@ impl Target {
     pub(super) fn safe_focus(&self) -> Option<AXUIElement> {
         let focus = self.app.attribute(&attr("AXFocusedUIElement"))
             .ok()?.downcast::<AXUIElement>()?;
-        (self.owns(&focus) && super::target::ax_string(&focus, "AXSubrole").as_deref()
+        let window = crate::desktop_ax::ax_window_number(&focus);
+        ((self.owns(&focus) || (self.active_surface().is_none()
+            && window == Some(self.candidate().id))) && ax_string(&focus, "AXSubrole").as_deref()
             != Some("AXSecureTextField")).then_some(focus)
+    }
+
+    pub(super) fn window_navigation(&self) -> bool {
+        use accessibility_sys::{kAXErrorAttributeUnsupported, kAXErrorNoValue};
+        self.active_surface().is_none() && matches!(
+            self.app.attribute(&attr("AXFocusedUIElement")),
+            Err(accessibility::Error::Ax(error)) if [kAXErrorNoValue, kAXErrorAttributeUnsupported].contains(&error)
+        ) && self.keyboard_target(None).is_ok()
     }
     pub fn keyboard_target(&self, element: Option<&AXUIElement>) -> LiveResult<Source> {
         let source = self.writable()?;

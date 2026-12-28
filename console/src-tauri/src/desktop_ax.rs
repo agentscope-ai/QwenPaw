@@ -2,7 +2,9 @@
 
 use accessibility::{AXAttribute, AXUIElement};
 use accessibility_sys::{AXError, AXUIElementRef};
-use core_foundation::base::TCFType;
+use core_foundation::{base::TCFType, boolean::CFBoolean, string::CFString};
+use accessibility_sys::kAXRaiseAction;
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 
 // The mapping uses the private API already used by Computer Use.
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -34,4 +36,36 @@ fn find_ax_window_in(element: &AXUIElement, target: u32, depth: usize) -> Option
     children
         .iter()
         .find_map(|child| find_ax_window_in(&child, target, depth + 1))
+}
+
+/// Ask macOS to focus one exact window, not merely one of the application's
+/// windows. Every request is best effort because applications decide which AX
+/// attributes they expose; `window_holds_focus` remains the authority.
+pub(crate) fn request_window_focus(
+    app: &AXUIElement,
+    window: &AXUIElement,
+    running_app: &NSRunningApplication,
+) {
+    let _ = running_app.unhide();
+
+    // AppKit activation brings the application's main window forward. Select
+    // the observed window first so a multi-window application cannot choose a
+    // different main window during activation.
+    set_ax_boolean(window, AXAttribute::main());
+    let _ = window.perform_action(&CFString::from_static_string(kAXRaiseAction));
+    set_ax_boolean(app, AXAttribute::frontmost());
+    let _ = running_app.activateWithOptions(NSApplicationActivationOptions::empty());
+
+    // Some applications only accept window focus after their process is
+    // active. Repeating the idempotent requests covers both AX behaviours and
+    // also leaves sheets free to keep focus in their descendant editor.
+    set_ax_boolean(window, AXAttribute::main());
+    set_ax_boolean(window, AXAttribute::focused());
+    let _ = window.perform_action(&CFString::from_static_string(kAXRaiseAction));
+}
+
+fn set_ax_boolean(element: &AXUIElement, attribute: AXAttribute<CFBoolean>) {
+    if element.is_settable(&attribute).unwrap_or(false) {
+        let _ = element.set_attribute(&attribute, CFBoolean::true_value());
+    }
 }

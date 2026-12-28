@@ -1,7 +1,7 @@
 {
   "id": "pawlive",
   "name": "PawLive",
-  "version": "0.8.0",
+  "version": "0.8.6",
   "description": "Route live desktop requests and execute approved background actions",
   "type": "app",
   "entry": {"backend": "plugin.py", "frontend": "ui/index.js"},
