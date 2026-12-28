@@ -156,7 +156,15 @@ def test_mission_fork_checks_project_before_editing() -> None:
     controller, worker = prompt.split("## Worker Instructions (include")
     before_edits = worker[: worker.index("Implement this")]
     probe = "git rev-parse --path-format=absolute --git-common-dir"
+    dispatch = controller.index("spawn_subagent(task=worker_prompt, fork=True")
+    setup = controller.index("non-forked setup worker")
+    capture = controller.index("git rev-parse --verify HEAD", setup)
+    assert setup < capture < dispatch
+    assert "expected_base_sha" in controller[capture:dispatch]
     assert probe in before_edits
+    assert "git rev-parse --verify HEAD" in before_edits
+    assert "expected_base_sha" in before_edits
+    assert "repository mismatch" in before_edits
     assert "/mission project" in before_edits
     assert "stop without editing" in before_edits
     assert "/state/custom-prd.json" in before_edits

@@ -373,6 +373,11 @@ For an existing repository with commits, confirm the integration branch
 (PRD `branchName` if specified, otherwise the current branch). If a
 branch needs creating or switching, use a non-forked setup worker first.
 Preserve existing edits. If setup is unsafe, stop and ask the user.
+Before dispatching any forks in each batch, run `git rev-parse --verify HEAD`
+on the confirmed integration branch in `{source_project_dir}`. Include the
+full commit SHA as `expected_base_sha` in every fork worker's prompt.
+Capture it again after integration or before a retry batch. If the base
+cannot be verified, use the repository mismatch fallback below.
 Without Git history, dispatch one in-place story with `fork=False`.
 Keep dispatching serially until a first commit exists and the project
 can support worktrees.
@@ -528,7 +533,9 @@ Never switch to the PRD branch or edit the source checkout from a fork.
 Before editing in a fork, compare the output of
 `git rev-parse --path-format=absolute --git-common-dir` in your worktree
 and the Mission project `{source_project_dir}` (use `git -C` for the
-read-only project check). If either check fails or the paths differ,
+read-only project check). Also run `git rev-parse --verify HEAD` in the
+fork and compare its initial commit with the controller's `expected_base_sha`.
+If a check fails, the SHA is missing, the paths differ, or the commits differ,
 stop without editing and report a repository mismatch to the controller.
 Only in-place workers edit the project directory directly.
 Use the supplied absolute paths for Mission state in either case.
