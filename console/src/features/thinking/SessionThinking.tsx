@@ -42,16 +42,28 @@ export function SessionThinking({
 }) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
-  const [view, setView] = useState<ThinkingView>();
+  const [resolved, setResolved] = useState<{
+    agentId: string;
+    identity: string | null;
+    view: ThinkingView;
+  }>();
   const [open, setOpen] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [preview, setPreview] = useState<ThinkingPreference>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [saving, setSaving] = useState(false);
   const generation = useRef(0);
   const previewRevision = useRef(0);
   const revision = useRef(0);
   const identity = JSON.stringify([agentId, sessionId, chatId ?? null]);
+  // Only the current chat can supply editable settings. Keep the last
+  // same-agent result for the trigger alone while its replacement loads.
+  const view = resolved?.identity === identity ? resolved.view : undefined;
+  const trigger = resolved?.agentId === agentId ? resolved.view : undefined;
+  const pending = !view && (busy || !!resolved);
+  function setView(next: ThinkingView) {
+    setResolved({ agentId, identity, view: next });
+  }
   const scope = sessionThinkingScope(agentId, sessionId, chatId);
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -60,7 +72,9 @@ export function SessionThinking({
     onDecisionConfiguredChange?.(undefined);
     setOpen(false);
     setChoosing(false);
-    setView(undefined);
+    setResolved((last) =>
+      last?.agentId === agentId ? { ...last, identity: null } : undefined,
+    );
     setPreview(undefined);
     setBusy(false);
     setSaving(false);
@@ -76,7 +90,7 @@ export function SessionThinking({
       revision.current += 1;
       window.removeEventListener("session-model-changed", refresh);
     };
-  }, [identity, onDecisionConfiguredChange]);
+  }, [agentId, identity, onDecisionConfiguredChange]);
   async function load() {
     const version = ++revision.current;
     setBusy(true);
@@ -100,8 +114,10 @@ export function SessionThinking({
         .getState()
         .setActiveMaxInputLength(next.effective_max_input_length ?? null);
     } catch (error) {
-      if (identityRef.current === identity && revision.current === version)
+      if (identityRef.current === identity && revision.current === version) {
+        setResolved((last) => (last?.identity === identity ? last : undefined));
         message.error(String(error));
+      }
     } finally {
       if (identityRef.current === identity && revision.current === version) {
         setBusy(false);
@@ -188,20 +204,20 @@ export function SessionThinking({
   );
   const value = view?.value ?? { level: "inherit" as const };
   const displayedValue = preview ?? value;
+  const triggerValue = view ? displayedValue : trigger?.value;
   const display =
-    displayedValue.level === "inherit"
-      ? view?.effective ?? displayedValue
-      : displayedValue;
+    triggerValue?.level === "inherit" ? trigger?.effective : triggerValue;
   const modelLabel =
-    view?.model_name ||
-    (view?.provider_id !== "hub-managed" ? view?.model : undefined) ||
-    t("modelSelector.selectModel");
+    trigger?.model_name ||
+    (trigger?.provider_id !== "hub-managed" ? trigger?.model : undefined) ||
+    (pending ? t("common.loading") : t("modelSelector.selectModel"));
   const showPicker = choosing || !view?.model;
   return (
     <ModelPickerPopover
       picker={showPicker}
-      open={open}
+      open={open && !pending}
       onOpenChange={(next) => {
+        if (next && pending) return;
         setOpen(next);
         if (!next) {
           setChoosing(false);
@@ -267,22 +283,29 @@ export function SessionThinking({
       <button
         type="button"
         className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
-        aria-expanded={open}
+        aria-expanded={open && !pending}
+        aria-busy={pending}
+        disabled={pending}
         aria-label={t("thinkingControl.title")}
-        title={compact ? modelLabel : undefined}
+        title={pending ? t("common.loading") : compact ? modelLabel : undefined}
       >
-        {view?.provider_id && (
-          <ProviderIcon providerId={view.provider_id} size={16} />
+        {trigger?.provider_id && (
+          <ProviderIcon providerId={trigger.provider_id} size={16} />
         )}
-        {(!view?.provider_id || (view && !view.model)) && (
+        {(!trigger?.provider_id || !trigger.model) && (
           <Plug size={16} aria-hidden="true" />
         )}
         {!compact && (
           <>
-            <span data-composer-collapse-content>{modelLabel}</span>
-            {view?.model && display.level !== "inherit" && (
+            <span
+              data-composer-collapse-content
+              className={pending && !trigger ? styles.loadingLabel : undefined}
+            >
+              {modelLabel}
+            </span>
+            {trigger?.model && display && display.level !== "inherit" && (
               <span data-composer-collapse-content>
-                <ThinkingIndicator control={view.control} value={display} />
+                <ThinkingIndicator control={trigger.control} value={display} />
               </span>
             )}
             <ChevronDown data-composer-collapse-content size={12} />
