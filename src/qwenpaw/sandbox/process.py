@@ -8,16 +8,19 @@ import os
 import shlex
 import signal
 import sys
-import tempfile
 from contextlib import AsyncExitStack, ExitStack
-from pathlib import Path
+from typing import Any
 
 import psutil
 
 from ..utils.io_utils import run_sync_io
 from .bubblewrap_sandbox import BubblewrapSandbox
 from .config import SandboxConfig, create_sandbox
-from .linux_sandbox import LinuxSandbox, _generate_sandbox_script
+from .linux_sandbox import (
+    LinuxSandbox,
+    _generate_sandbox_script,
+    _spawn_landlock,
+)
 from .local_sandbox import NoneSandbox
 from .macos_sandbox import MacOSSandbox
 from .windows_appcontainer_sandbox import WindowsAppContainerSandbox
@@ -26,7 +29,6 @@ from .windows_elevated_sandbox import WindowsElevatedSandbox
 from .windows_elevated_sandbox import _create_process_with_token
 from .windows_unelevated_sandbox import WindowsUnelevatedSandbox
 from .windows_unelevated_sandbox import _create_process_as_user
-
 
 if sys.platform == f"win32":
     import msvcrt
@@ -88,17 +90,35 @@ class SandboxProcess:
         ):
             await asyncio.to_thread(self._start_windows, sandbox)
             return
-        command = await run_sync_io(self._prepare_command, sandbox)
-        self.process = await asyncio.create_subprocess_exec(
-            *command,
+        options: dict[str, Any] = dict(
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             cwd=self.cwd,
             env=self.env,
-            start_new_session=sys.platform != f"win32",
             limit=self.limit,
         )
+        if isinstance(sandbox, LinuxSandbox):
+            # The worker already supplies its own writable TMPDIR mount.
+            script = await run_sync_io(
+                _generate_sandbox_script,
+                sandbox.config,
+                f"exec {shlex.join(self.command)}",
+                self.cwd,
+                sandbox._abi_version,  # pylint: disable=protected-access
+            )
+            self.process = await _spawn_landlock(
+                self.command[0],
+                script,
+                **options,
+            )
+        else:
+            command = await run_sync_io(self._prepare_command, sandbox)
+            self.process = await asyncio.create_subprocess_exec(
+                *command,
+                start_new_session=sys.platform != "win32",
+                **options,
+            )
         self.input = self.process.stdin
         self.output = self.process.stdout
 
@@ -123,19 +143,6 @@ class SandboxProcess:
                     self.cwd,
                 ),
             ]
-        if isinstance(sandbox, LinuxSandbox):
-            script = _generate_sandbox_script(
-                sandbox.config,
-                f"exec {shlex.join(self.command)}",
-                self.cwd,
-                sandbox._abi_version,
-            )
-            directory = self._files.enter_context(
-                tempfile.TemporaryDirectory(prefix=f"qwenpaw-landlock-"),
-            )
-            path = Path(directory) / f"launch.py"
-            path.write_text(script, encoding=f"utf-8")
-            return [self.command[0], str(path)]
         raise TypeError(
             f"Unsupported process backend: {type(sandbox).__name__}",
         )

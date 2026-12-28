@@ -22,16 +22,20 @@ import ctypes.util
 import logging
 import os
 import signal
+import socket
 import struct
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from typing import List, Optional, Tuple
 
+from ..utils.io_utils import run_sync_io
 from ..utils.shell_resources import communicate_shell_process
 
 from .config import (
     ExecutionResult,
+    MountSpec,
     NETWORK_DOMAIN_HINT,
     SandboxConfig,
     network_allow_is_absolute,
@@ -329,16 +333,6 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
         if os.path.exists(sp):
             path_rules.append((sp, _FS_READ_ACCESS | _FS_EXEC_ACCESS, True))
 
-    # /tmp always writable (many tools need it)
-    if os.path.exists("/tmp"):
-        path_rules.append(
-            (
-                "/tmp",
-                _FS_READ_ACCESS | _FS_WRITE_ACCESS | _FS_EXEC_ACCESS,
-                True,
-            ),
-        )
-
     # Mounts from config (workspace mount is critical)
     for mount in config.mounts:
         if not os.path.exists(mount.path):
@@ -485,13 +479,9 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
 
     # Generate the Python enforcement script
     script_lines = [
-        "import ctypes, ctypes.util, os, struct, sys",
+        "import ctypes, os, struct, sys",
         "",
-        (
-            "libc = ctypes.CDLL("
-            "ctypes.util.find_library('c') or 'libc.so.6', "
-            "use_errno=True)"
-        ),
+        "libc = ctypes.CDLL(None, use_errno=True)",
         "libc.syscall.restype = ctypes.c_long",
         "",
         "# prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)",
@@ -500,10 +490,8 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
             "libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, "
             "ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]"
         ),
-        (
-            f"assert libc.prctl({PR_SET_NO_NEW_PRIVS}, 1, 0, 0, 0) "
-            f"== 0, 'prctl failed'"
-        ),
+        f"if libc.prctl({PR_SET_NO_NEW_PRIVS}, 1, 0, 0, 0) != 0:",
+        "    sys.exit(f'landlock: prctl failed: {ctypes.get_errno()}')",
         "",
         (
             f"# Create ruleset (handled_fs=0x{handled_fs:x}, "
@@ -525,7 +513,8 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
             "ctypes.cast(attr_buf, ctypes.c_void_p), "
             "ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))"
         ),
-        "assert fd >= 0, f'create_ruleset failed: {{ctypes.get_errno()}}'",
+        "if fd < 0:",
+        "    sys.exit(f'landlock: create_ruleset failed: {ctypes.get_errno()}')",
         "",
         "O_PATH = 0o10000000",
         "",
@@ -594,7 +583,8 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
         f"ret = libc.syscall(ctypes.c_long({SYS_LANDLOCK_RESTRICT_SELF}), "
         "ctypes.c_int(fd), ctypes.c_uint32(0))",
         "os.close(fd)",
-        "assert ret == 0, f'restrict_self failed: {ctypes.get_errno()}'",
+        "if ret != 0:",
+        "    sys.exit(f'landlock: restrict_self failed: {ctypes.get_errno()}')",
         "",
     ]
 
@@ -615,9 +605,59 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
     return "\n".join(script_lines)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# LinuxSandbox class
-# ═══════════════════════════════════════════════════════════════════════════════
+# Keep both the policy and command out of the filesystem and argv. A separate
+# socket leaves stdin available for duplex workers. Reject incomplete scripts
+# if the parent is cancelled during transfer, and close the fd before exec.
+_BOOTSTRAP = """\
+import os, sys
+with os.fdopen(int(sys.argv[1]), "rb") as channel:
+    script = channel.read()
+if len(script) != int(sys.argv[2]):
+    sys.exit("landlock: incomplete launcher")
+exec(script)
+"""
+
+
+async def _spawn_landlock(
+    python: str,
+    script: str,
+    **kwargs,
+) -> asyncio.subprocess.Process:
+    """Start an isolated interpreter with an inherited, anonymous channel."""
+    data = script.encode("utf-8")
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        sender.setblocking(False)
+        fd = receiver.fileno()
+        process = await asyncio.create_subprocess_exec(
+            python,
+            "-I",
+            "-S",
+            "-c",
+            _BOOTSTRAP,
+            str(fd),
+            str(len(data)),
+            pass_fds=(fd,),
+            start_new_session=True,
+            **kwargs,
+        )
+        receiver.close()
+        try:
+            await asyncio.get_running_loop().sock_sendall(sender, data)
+        except BaseException:
+            _kill_group(process)
+            await process.wait()
+            raise
+    return process
+
+
+def _kill_group(process: asyncio.subprocess.Process) -> None:
+    # start_new_session makes the child's PID the group ID. Its leader may
+    # already have exited while other members are still running.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 class LinuxSandbox:
@@ -629,7 +669,7 @@ class LinuxSandbox:
 
     deny-default whitelist model:
       - System paths (/usr, /lib, /etc, /proc, /sys, /dev) readonly + exec
-      - /tmp writable
+      - Private writable temporary directory for each command
       - config.mounts paths with declared permissions
       - allow_read_all=True → "/" readable
       - network controlled via ABI v4 (if available)
@@ -637,7 +677,7 @@ class LinuxSandbox:
 
     def __init__(self, config: SandboxConfig):
         self._config = config
-        self._process: Optional[asyncio.subprocess.Process] = None
+        self._processes: set[asyncio.subprocess.Process] = set()
         self._abi_version = self._detect_abi_version()
         report_unenforced_config(
             config,
@@ -713,109 +753,94 @@ class LinuxSandbox:
 
         start = time.monotonic()
 
-        # Generate the enforcement script
-        script = _generate_sandbox_script(
-            self._config,
-            cmd,
-            cwd_resolved,
-            self._abi_version,
-        )
-
-        # Write script to a temp file (in /tmp which is always accessible).
-        # Defensive structure:
-        #   - mkstemp returns a fd; we hand it to os.fdopen() in a `with`
-        #     so the fd is closed even if the write itself raises.
-        #   - The outer try/finally ALWAYS unlinks the temp file, including
-        #     when os.write / os.chmod / subprocess setup raise. This
-        #     prevents leaking files that contain the full sandbox policy
-        #     and the command to be executed.
-        script_fd, script_path = tempfile.mkstemp(
-            prefix="landlock_",
-            suffix=".py",
-            dir="/tmp",
-        )
+        # Landlock grants are additive. Only grant this command's directory,
+        # never its shared parent. Leave the caller's config unchanged.
+        scratch = tempfile.TemporaryDirectory(prefix="qwenpaw-", dir="/tmp")
         try:
-            with os.fdopen(script_fd, "wb") as _f:
-                _f.write(script.encode("utf-8"))
-            os.chmod(script_path, 0o755)
-
-            # Find python3
+            config = replace(
+                self._config,
+                mounts=[
+                    *self._config.mounts,
+                    MountSpec(scratch.name, writable=True),
+                ],
+                env_vars={
+                    **self._config.env_vars,
+                    "TMPDIR": scratch.name,
+                    "TMP": scratch.name,
+                    "TEMP": scratch.name,
+                },
+            )
+            script = await run_sync_io(
+                _generate_sandbox_script,
+                config,
+                cmd,
+                cwd_resolved,
+                self._abi_version,
+            )
             python = sys.executable or "/usr/bin/python3"
             if not os.path.exists(python):
                 python = "/usr/bin/python3"
 
-            try:
-                self._process = await asyncio.create_subprocess_exec(
+            async with asyncio.timeout(config.timeout_seconds):
+                process = await _spawn_landlock(
                     python,
-                    script_path,
+                    script,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd_resolved,
-                    start_new_session=True,
                 )
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    communicate_shell_process(self._process),
-                    timeout=self._config.timeout_seconds,
-                )
-                duration_ms = int((time.monotonic() - start) * 1000)
-                stdout = stdout_bytes.decode("utf-8", errors="replace")
-                stderr = stderr_bytes.decode("utf-8", errors="replace")
+                self._processes.add(process)
+                try:
+                    out, err = await communicate_shell_process(process)
+                finally:
+                    self._stop_process(process)
 
-                # Detect sandbox violation from stderr
-                violation = None
-                if self._process.returncode != 0 and (
-                    "permission denied" in stderr.lower()
-                    or "operation not permitted" in stderr.lower()
-                    or "landlock" in stderr.lower()
-                    or "eacces" in stderr.lower()
-                ):
-                    violation = stderr.strip()
+            stdout = out.decode("utf-8", errors="replace")
+            stderr = err.decode("utf-8", errors="replace")
+            violation = None
+            if process.returncode != 0 and (
+                "permission denied" in stderr.lower()
+                or "operation not permitted" in stderr.lower()
+                or "landlock" in stderr.lower()
+                or "eacces" in stderr.lower()
+            ):
+                violation = stderr.strip()
 
-                return ExecutionResult(
-                    exit_code=self._process.returncode or 0,
-                    stdout=stdout,
-                    stderr=stderr,
-                    timed_out=False,
-                    duration_ms=duration_ms,
-                    sandbox_violation=violation,
-                )
-            except asyncio.TimeoutError:
-                duration_ms = int((time.monotonic() - start) * 1000)
-                await self.stop()
-                return ExecutionResult(
-                    exit_code=-1,
-                    stdout="",
-                    stderr="Command timed out",
-                    timed_out=True,
-                    duration_ms=duration_ms,
-                )
-            except asyncio.CancelledError:
-                await self.stop()
-                raise
-            except Exception as e:
-                duration_ms = int((time.monotonic() - start) * 1000)
-                await self.stop()
-                return ExecutionResult(
-                    exit_code=-1,
-                    stdout="",
-                    stderr=str(e),
-                    duration_ms=duration_ms,
-                )
+            return ExecutionResult(
+                exit_code=process.returncode or 0,
+                stdout=stdout,
+                stderr=stderr,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                sandbox_violation=violation,
+            )
+        except asyncio.TimeoutError:
+            return ExecutionResult(
+                exit_code=-1,
+                stdout="",
+                stderr="Command timed out",
+                timed_out=True,
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+        except Exception as exc:
+            return ExecutionResult(
+                exit_code=-1,
+                stdout="",
+                stderr=str(exc),
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
         finally:
-            # Clean up the script file
-            try:
-                os.unlink(script_path)
-            except OSError:
-                pass
+            await run_sync_io(scratch.cleanup)
+
+    def _stop_process(self, process: asyncio.subprocess.Process) -> None:
+        if process in self._processes:
+            self._processes.remove(process)
+            _kill_group(process)
 
     async def stop(self) -> None:
-        """Kill any running subprocess."""
-        if self._process and self._process.returncode is None:
-            try:
-                os.killpg(os.getpgid(self._process.pid), signal.SIGKILL)
-            except (ProcessLookupError, OSError):
-                pass
+        """Kill all active command groups."""
+        for process in tuple(self._processes):
+            self._stop_process(process)
 
     async def __aenter__(self):
         return self
