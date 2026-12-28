@@ -41,6 +41,7 @@ class Plugin:
                 connect=provider.connect,
                 require_api_key=False,
                 is_local=True,
+                after_restore=provider.after_restore,
             ),
         )
         ctx.on_activate(provider.activate)

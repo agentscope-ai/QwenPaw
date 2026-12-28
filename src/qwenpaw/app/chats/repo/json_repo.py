@@ -14,10 +14,32 @@ from pathlib import Path
 
 from .base import BaseChatRepository
 from ..models import ChatsFile, session_storage_identity
-from ....utils.io_utils import read_json, run_sync_io, write_json_atomic
+from ..transcript_schema import is_pristine_database, validate_database
+from ...channels.schema import DEFAULT_CHANNEL
+from ....utils.io_utils import (
+    get_sync_path_lock,
+    read_json,
+    run_sync_io,
+    write_json_atomic,
+)
 from ....utils.sqlite_uri import sqlite_uri
 
 logger = logging.getLogger(__name__)
+
+DELETING_PREFIX = ".deleting-"
+
+
+def staged_storage_ids(directory: Path) -> set[str]:
+    """Identify pending transcript deletions without opening their files."""
+    # A failed directory scan must not look like an empty deletion set.
+    try:
+        return {
+            path.stem.removeprefix(DELETING_PREFIX)
+            for path in directory.iterdir()
+            if path.name.startswith(DELETING_PREFIX) and path.suffix == ".db"
+        }
+    except FileNotFoundError:
+        return set()
 
 
 class JsonChatRepository(BaseChatRepository):
@@ -48,6 +70,11 @@ class JsonChatRepository(BaseChatRepository):
 
     def _load_sync(self, *, verify_bindings: bool = False) -> ChatsFile:
         """Load and validate chat specs as one worker-thread operation."""
+        # Independent readers can also repair and publish the index.
+        with get_sync_path_lock(self._path):
+            return self._load_locked(verify_bindings)
+
+    def _load_locked(self, verify_bindings: bool) -> ChatsFile:
         if not self._path.exists():
             return ChatsFile(version=1, chats=[])
         raw = read_json(self._path)
@@ -59,7 +86,11 @@ class JsonChatRepository(BaseChatRepository):
                 chat
                 for chat in chats
                 if isinstance(chat, dict)
-                and (verify_bindings or not chat.get("storage_id"))
+                and (
+                    verify_bindings
+                    or not chat.get("storage_id")
+                    or "channel" not in chat
+                )
             ]
             if candidates:
                 recovered = self._recover_catalog_bindings(candidates)
@@ -86,11 +117,7 @@ class JsonChatRepository(BaseChatRepository):
                 )
                 shutil.copy2(self._path, backup)
                 logger.warning("Recovered chat identities; backup: %s", backup)
-            write_json_atomic(
-                self._path,
-                result.model_dump(mode="json"),
-                sort_keys=True,
-            )
+            self._save_sync(result)
         return result
 
     def _recover_catalog_bindings(self, chats: list) -> bool:
@@ -111,6 +138,8 @@ class JsonChatRepository(BaseChatRepository):
                     "FROM transcript_files",
                 )
             }
+        directory = self._path.parent / "transcripts"
+        staged = None
         changed = False
         for chat in chats:
             if not isinstance(chat, dict):
@@ -120,16 +149,44 @@ class JsonChatRepository(BaseChatRepository):
                 chat.get("user_id", ""),
                 chat.get("channel", ""),
             )
+            explicit = chat.get("storage_id")
+            owner = explicit or chat.get("id")
+            inferred = "channel" not in chat
+            if inferred:
+                default = (*identity[:2], DEFAULT_CHANNEL)
+                acp = bindings.get(identity)
+                console = bindings.get(default)
+                if acp and console and owner not in (acp, console):
+                    raise ValueError("ambiguous chat storage identity")
+                if not acp or (owner != acp and (console or explicit)):
+                    identity = default
             storage_id = bindings.get(identity)
-            current = chat.get("storage_id")
-            if not storage_id or current == storage_id:
+            if not storage_id or (not inferred and explicit == storage_id):
                 continue
-            directory = self._path.parent / "transcripts"
-            if current and (directory / (current + ".db")).exists():
+            if inferred:
+                chat["channel"] = identity[2]
+                changed = True
+            if staged is None:
+                staged = staged_storage_ids(directory)
+            if owner != storage_id and (
+                owner in staged
+                or (explicit and (directory / (explicit + ".db")).exists())
+            ):
                 raise ValueError(
                     "conflicting chat databases; recovery refused",
                 )
             path = directory / (storage_id + ".db")
+            try:
+                path.stat()
+            except FileNotFoundError:
+                if inferred and owner == storage_id:
+                    continue
+                # Only fill absent bindings for genuinely missing files.
+                # A staged deletion still owns its original database.
+                if not explicit and storage_id not in staged:
+                    chat["storage_id"] = storage_id
+                    changed = True
+                    continue
             with closing(
                 sqlite3.connect(
                     sqlite_uri(path.resolve(), "ro"),
@@ -140,6 +197,10 @@ class JsonChatRepository(BaseChatRepository):
                     "SELECT session_id, user_id, channel, storage_id "
                     "FROM transcript_sessions",
                 ).fetchall()
+                if not rows and inferred and owner == storage_id:
+                    validate_database(connection)
+                    if is_pristine_database(connection):
+                        continue
                 if (
                     len(rows) != 1
                     or session_storage_identity(*rows[0][:3]) != identity
@@ -175,11 +236,12 @@ class JsonChatRepository(BaseChatRepository):
 
     def _save_sync(self, chats_file: ChatsFile) -> None:
         """Serialize and atomically save chat specs in one worker thread."""
-        write_json_atomic(
-            self._path,
-            chats_file.model_dump(mode="json"),
-            sort_keys=True,
-        )
+        with get_sync_path_lock(self._path):
+            write_json_atomic(
+                self._path,
+                chats_file.model_dump(mode="json"),
+                sort_keys=True,
+            )
 
     async def save(self, chats_file: ChatsFile) -> None:
         """Atomically save chat specs without blocking the event loop.

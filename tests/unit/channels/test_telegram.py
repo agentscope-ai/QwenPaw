@@ -6,6 +6,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 from telegram import Update
+from qwenpaw.channel_protocol.errors import (
+    RPC_RESPONSE_OPEN_FAILED,
+    RpcError,
+)
 from qwenpaw.channel_protocol.targets import encode_reply_target
 from tests.channel_support.driver import bind, module
 from tests.channel_support.protocol import open_route, send
@@ -117,6 +121,8 @@ def update(
     ident=1,
     is_topic=True,
     is_forum=False,
+    text="hello",
+    entities=(),
 ):
     chat = {
         "id": -100 if chat_type != "private" else 42,
@@ -134,7 +140,8 @@ def update(
             "username": "human",
         },
         "chat": chat,
-        "text": "hello",
+        "text": text,
+        "entities": list(entities),
     }
     if topic:
         message["message_thread_id"] = topic
@@ -147,6 +154,41 @@ async def receive(value, **kwargs):
     driver, peer, _, app = value
     await app.handlers[0].callback(update(**kwargs), NS(bot=app.bot))
     return peer.batches[-1]["events"][0]
+
+
+async def test_addressed_group_command_only_reaches_its_recipient(telegram):
+    _, peer, _, app = telegram
+    body = " Compare @testbot with the original."
+    for index, (prefix, recipient) in enumerate(
+        [("", "otherbot"), ("", "TestBot"), ("@testbot ", "TestBot")],
+        1,
+    ):
+        token = f"/steer@{recipient}"
+        await app.handlers[0].callback(
+            update(
+                chat_type="supergroup",
+                ident=index,
+                text=prefix + token + body,
+                entities=[
+                    {
+                        "offset": len(prefix),
+                        "length": len(token),
+                        "type": "bot_command",
+                    },
+                    {
+                        "offset": len(prefix + token) + 9,
+                        "length": 8,
+                        "type": "mention",
+                    },
+                ],
+            ),
+            NS(bot=app.bot),
+        )
+    events = [event for batch in peer.batches for event in batch["events"]]
+    assert [event["content_parts"][0]["text"] for event in events] == [
+        "/steer" + body,
+        "/steer" + body,
+    ]
 
 
 @pytest.mark.parametrize(
@@ -244,12 +286,16 @@ async def test_open_reply_target_routes_to_chat_and_topic(
 
 async def test_open_reply_target_rejects_empty_topic_id(telegram):
     _, peer, identity, app = telegram
-    with pytest.raises(ValueError, match="^OUTBOUND_TARGET_UNKNOWN$"):
+    with pytest.raises(RpcError) as exc_info:
         await open_route(
             peer,
             identity,
-            encode_reply_target(user_id="42", session_id="telegram:-100:"),
+            encode_reply_target(user_id=f"42", session_id=f"telegram:-100:"),
         )
+    assert exc_info.value.code == RPC_RESPONSE_OPEN_FAILED
+    result = exc_info.value.data[f"result"]
+    assert result[f"reason_code"] == f"OUTBOUND_TARGET_UNKNOWN"
+    assert result[f"retryable"] is False
     assert not app.bot.calls
 
 

@@ -1,10 +1,6 @@
 # -*- coding: utf-8 -*-
 """Cross-workspace coordination services held by FastAPI lifespan.
 
-The AppServiceManager is the ONLY cross-workspace container, and it is
-*strictly* limited to three coordinators:
-
-* ``task_tracker``         — observability for streaming runs
 * ``tool_coordinator``     — HITL tool-call coordination
 * ``approval_coordinator`` — HITL approval coordination
 

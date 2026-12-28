@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from ...config.utils import get_config_path, load_config
 
 from ..driver_config_service import DriverConfigService
+from ..driver_connection import connection_error_code
 from .schemas import (
     MCPAccessPolicy,
     MCPAccessPrincipalOption,
@@ -89,6 +90,7 @@ _RESERVED_KEY_PREFIXES = (
     "access-principals/",
     "tools/",
     "toggle/",
+    "reconnect/",
     "oauth/",
     "policy/",
 )
@@ -131,6 +133,12 @@ class MCPConfigService:
             credential,
             oauth_credential,
         )
+        status, error = (
+            self._driver_config.connection_status(card.name)
+            if card.enabled
+            else ("disabled", None)
+        )
+        payload.update(connection_status=status, connection_error=error)
         if can_revoke:
             payload["oauth_status"] = {
                 **(payload["oauth_status"] or {}),
@@ -148,6 +156,17 @@ class MCPConfigService:
             ),
         )
 
+    async def reconnect(self, client_key: str) -> MCPClientInfo:
+        card = await self.load_card(client_key)
+        if not card.enabled:
+            raise HTTPException(409, "Enable the MCP client to reconnect")
+        if getattr(self._workspace, "driver_manager", None) is None:
+            raise HTTPException(503, "MCP runtime is not ready")
+        status, _ = self._driver_config.connection_status(client_key)
+        if status != "connecting":
+            await self._driver_config.reload_driver_best_effort(client_key)
+        return await self.build_info_from_card(card)
+
     async def list_tools(self, client_key: str) -> list[MCPToolInfo]:
         card = await self.load_card(client_key)
         if not card.enabled:
@@ -159,15 +178,18 @@ class MCPConfigService:
                 kind=MCP_TOOL_KIND,
                 request_context={},
             )
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.warning(
                 "Failed to list tools for MCP client '%s': %s",
                 client_key,
-                exc,
+                driver_error_diagnostic(exc),
             )
+            reason = connection_error_code(exc)
             raise HTTPException(
                 502,
-                detail=f"Failed to query tools from MCP server: {exc}",
+                detail=f"Failed to query MCP tools ({reason})",
             ) from exc
 
         # Disk card is source of truth; in-memory capability.enabled may lag.
@@ -699,6 +721,8 @@ def merge_update_with_existing(
     data.pop("key", None)
     data.pop("oauth_status", None)
     data.pop("access_summary", None)
+    data.pop("connection_status", None)
+    data.pop("connection_error", None)
     update_data = updates.model_dump(exclude_unset=True)
     data.update(
         {

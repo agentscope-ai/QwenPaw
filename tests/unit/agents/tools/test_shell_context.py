@@ -88,7 +88,8 @@ def test_shell_context_env_omits_empty_values(monkeypatch):
     assert get_shell_context_env() == {}
 
 
-def test_build_subprocess_env_injects_context_and_overrides_process_env(
+@pytest.mark.asyncio
+async def test_build_subprocess_env_injects_context_and_overrides_process_env(
     monkeypatch,
 ):
     for key in _CONTEXT_ENV_KEYS:
@@ -96,7 +97,7 @@ def test_build_subprocess_env_injects_context_and_overrides_process_env(
     monkeypatch.setenv("QWENPAW_USER_ID", "process-user")
     _set_context(user_id="turn-user")
 
-    env = _build_subprocess_env()
+    env = await _build_subprocess_env()
 
     assert env["QWENPAW_AGENT_ID"] == "agent-1"
     assert env["QWENPAW_SESSION_ID"] == "session-1"
@@ -105,14 +106,15 @@ def test_build_subprocess_env_injects_context_and_overrides_process_env(
     assert "PATH" in env
 
 
-def test_missing_context_values_are_not_added(monkeypatch):
+@pytest.mark.asyncio
+async def test_missing_context_values_are_not_added(monkeypatch):
     for key in _CONTEXT_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
     _set_context(agent_id="agent-1", session_id="session-1")
     set_current_user_id(None)
     set_current_channel(None)
 
-    env = _build_subprocess_env()
+    env = await _build_subprocess_env()
 
     assert env["QWENPAW_AGENT_ID"] == "agent-1"
     assert env["QWENPAW_SESSION_ID"] == "session-1"
@@ -204,7 +206,7 @@ async def test_concurrent_turns_keep_isolated_context_env():
             channel=channel,
         )
         await asyncio.sleep(0.01)
-        return _build_subprocess_env()
+        return await _build_subprocess_env()
 
     alice_env, bob_env = await asyncio.gather(
         capture("alice", "console"),

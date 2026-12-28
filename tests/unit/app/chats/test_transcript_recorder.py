@@ -250,6 +250,7 @@ async def test_write_failure_is_visible_without_false_terminal_state(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_prefix", [False, True])
 @pytest.mark.parametrize(
     ("status", "expected_ids"),
     [
@@ -267,6 +268,7 @@ async def test_regeneration_replaces_original_only_after_success(
     tmp_path: Path,
     status: RunStatus,
     expected_ids: list[str],
+    with_prefix: bool,
 ) -> None:
     store = TranscriptStore(tmp_path / "session.db")
     store.start_turn(
@@ -288,6 +290,21 @@ async def test_regeneration_replaces_original_only_after_success(
             content=[TextContent(text="old")],
         ).completed(),
     ]
+    if with_prefix:
+        prefix = [
+            Message(
+                id=key,
+                role=role,
+                content=[TextContent(text=key)],
+            ).completed()
+            for key, role in (
+                ("first", Role.USER),
+                ("partial", Role.ASSISTANT),
+                ("second", Role.USER),
+            )
+        ]
+        original_messages = prefix + original_messages
+        expected_ids = [m.id for m in prefix] + expected_ids
     for ordinal, message in enumerate(original_messages):
         store.upsert_message(
             session_id="session-1",
@@ -326,6 +343,13 @@ async def test_regeneration_replaces_original_only_after_success(
 
     await recorder.start()
     if status == RunStatus.Completed:
+        store.write_runtime_state(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            turn_id=recorder.turn_id,
+            state={"agent": {"state": {"context": []}}},
+        )
         await recorder.observe(assistant)
     await recorder.observe(AgentResponse(status=status))
     page = store.get_page(
@@ -340,4 +364,33 @@ async def test_regeneration_replaces_original_only_after_success(
     )
     assert page is not None
     assert [message.id for message in page.messages] == expected_ids
+    if with_prefix and status == RunStatus.Completed:
+        store.rebuild_projections()
+        assert (
+            store.get_user_message_page(
+                session_id="session-1",
+                user_id="user-1",
+                channel="console",
+            ).total
+            == 3
+        )
+        child = TranscriptStore(tmp_path / "child.db")
+        try:
+            child.fork_completed_turn_from(
+                source_path=store.path,
+                source_session_id="session-1",
+                source_chat_id="chat",
+                turn_id=recorder.turn_id,
+                target_session_id="child",
+                target_user_id="user-1",
+                target_channel="console",
+            )
+            fork = child.get_page(
+                session_id="child",
+                user_id="user-1",
+                channel="console",
+            )
+            assert [m.id for m in fork.messages] == expected_ids
+        finally:
+            child.close()
     store.close()

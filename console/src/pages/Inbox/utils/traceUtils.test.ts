@@ -40,7 +40,7 @@ const makeMessage = (overrides: Partial<PushMessage> = {}): PushMessage =>
 
 describe("buildContentFallbackTrace", () => {
   it("returns assistant text event when content exists", () => {
-    const msg = makeMessage({ content: "ping" });
+    const msg = makeMessage({ content: "⟦ping⟧" });
     const trace = buildContentFallbackTrace(msg);
     expect(trace.events).toHaveLength(1);
     const evt = trace.events[0];
@@ -50,7 +50,8 @@ describe("buildContentFallbackTrace", () => {
       evt.event as { content: Array<{ type: string; text: string }> }
     ).content[0];
     expect(block.type).toBe("text");
-    expect(block.text).toBe("ping");
+    expect(block.text).toBe(msg.content);
+    expect(buildTraceDisplayItems(trace.events)[0].traceText).toBe(msg.content);
   });
 
   it("returns empty events when content is empty", () => {
@@ -118,9 +119,9 @@ describe("isCollapsibleTraceEvent", () => {
 });
 
 describe("extractTraceText", () => {
-  it("preserves weather newlines while hiding the assistant's internal headline", () => {
+  it("preserves weather newlines in the projected trace", () => {
     const body = "☁️ **多云**\n🌡️ **气温：** 23℃\n💧 **湿度：** 78%";
-    const original = `${body}\n\n⟦ 杭州天气查询｜完成：天气查询成功 ⟧`;
+    const original = body;
     const event = {
       role: "assistant",
       content: [{ type: "text", text: original }],
@@ -129,10 +130,10 @@ describe("extractTraceText", () => {
     expect(event.content[0].text).toBe(original);
   });
 
-  it("hides trace entries containing only an internal headline", () => {
+  it("hides trace entries with empty projected text", () => {
     const event = {
       role: "assistant",
-      content: [{ type: "text", text: "⟦ 天气查询｜完成 ⟧" }],
+      content: [{ type: "text", text: "" }],
     };
     expect(buildTraceDisplayItems([{ at: 1, event }])).toEqual([]);
   });

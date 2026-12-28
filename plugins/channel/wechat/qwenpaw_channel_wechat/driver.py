@@ -106,7 +106,10 @@ class WeChatDriver(SharedResponseDriver):
             )
         )
         if not str(sender).strip():
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise WeChatDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
         return {
             "wechat_from_user_id": str(sender),
             "wechat_context_token": str(
@@ -119,12 +122,14 @@ class WeChatDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "wechat:reply:" + uuid.uuid4().hex
-        await self._persist_route(
-            handle,
-            self._target(params["to_handle"], params.get("meta") or {}),
-        )
-        return {"response_handle": handle}
+        handle = f"wechat:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        await self._persist_route(handle, route)
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         platform = self._require_connected()

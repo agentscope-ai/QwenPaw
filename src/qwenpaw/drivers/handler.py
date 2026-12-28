@@ -72,9 +72,7 @@ def _resolve_driver_execution_level(
     from ..security.tool_guard.execution_level import ToolExecutionLevel
 
     # Mail F1 exploration mode: force STRICT for every tool while active.
-    # Registered per-session by the activate_f1_exploration_mode tool
-    # (module-level registry — per-tool asyncio tasks isolate ContextVar
-    # writes); overrides session/agent approval_level (including OFF).
+    # Scoped to this mail wake, overriding approval_level (including OFF).
     from ..config.context import (
         get_current_session_id,
         is_f1_active_for_session,

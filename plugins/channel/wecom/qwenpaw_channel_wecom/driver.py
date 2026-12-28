@@ -113,9 +113,10 @@ class WeComDriver(SharedResponseDriver):
             if encoded
             else str(handle)
         )
-        chatid = str(
-            meta.get("wecom_chatid") or parse_chatid_from_handle(session),
-        )
+        chatid = meta.get("wecom_chatid")
+        if not chatid and encoded and meta.get("is_group") is False:
+            chatid = meta.get("conversation_id")
+        chatid = str(chatid or parse_chatid_from_handle(session))
         if not chatid or chatid == "unknown":
             logger.warning(f"WeCom outbound destination unavailable")
             raise WeComDeliveryError("OUTBOUND_TARGET_UNKNOWN")
@@ -145,11 +146,15 @@ class WeComDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "wecom:reply:" + uuid.uuid4().hex
-        route = self._target(params["to_handle"], params.get("meta") or {})
-        route["response_handle"] = handle
+        handle = f"wecom:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        route[f"response_handle"] = handle
         await self._persist_route(handle, route)
-        return {"response_handle": handle}
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         generation = self._connection_generation
@@ -383,10 +388,13 @@ class WeComDriver(SharedResponseDriver):
                         side_effect_possible=True,
                     )
                 final = operation == "stream.end"
+                text = params.accumulated_text
+                if final and not text:
+                    text = resource.get("text", "")
                 try:
                     await platform.update_stream(
                         resource,
-                        params.accumulated_text,
+                        text,
                         final=final,
                     )
                 except (WeComDeliveryError, asyncio.CancelledError) as exc:
@@ -406,7 +414,7 @@ class WeComDriver(SharedResponseDriver):
                         )
                     raise
                 resource.update(
-                    text=params.accumulated_text,
+                    text=text,
                     sequence=str(params.sequence),
                     final="true" if final else "false",
                 )

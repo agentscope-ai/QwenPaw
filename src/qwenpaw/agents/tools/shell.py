@@ -1442,13 +1442,13 @@ def resolve_shell_command_timeout(timeout: float = 60.0) -> float:
     return timeout
 
 
-def _build_subprocess_env() -> dict[str, str]:
+async def _build_subprocess_env() -> dict[str, str]:
     """Build the environment passed to shell subprocesses."""
     # Ensure the venv Python is on PATH for subprocesses.  User-level bins
     # (``~/.local/bin`` etc.) are added first so that daemon subprocesses can
     # locate user-installed CLIs — see ``_ensure_user_bins_on_path``.
     env = _ensure_user_bins_on_path(os.environ.copy())
-    env["PATH"] = shell_execution_path(env.get("PATH"))
+    env["PATH"] = await run_sync_io(shell_execution_path, env.get("PATH"))
     env.update(get_shell_context_env())
     return env
 
@@ -1569,7 +1569,7 @@ async def execute_shell_command(
     else:
         working_dir = get_tool_base_dir()
 
-    env = _build_subprocess_env()
+    env = await _build_subprocess_env()
 
     if sandbox_config is not None and not isinstance(
         sandbox_config,

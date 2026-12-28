@@ -86,8 +86,6 @@ async def get_agent_status(
             last_finish_at=None,
         )
 
-    # If enabled, get workspace and task tracker status
-    # get_agent_for_request will use the agent_id from request.path_params
     workspace = await get_agent_for_request(request)
-    status_dict = await workspace.task_tracker.get_global_status()
+    status_dict = await workspace.sessions.get_global_status()
     return AgentStatus(**status_dict)

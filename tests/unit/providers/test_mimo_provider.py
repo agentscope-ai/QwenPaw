@@ -53,12 +53,11 @@ def test_mimo_standard_provider_config() -> None:
 def test_mimo_models_list() -> None:
     """Verify MiMo model definitions."""
     expected = [
-        "mimo-v2.6-pro",
-        "mimo-v2.6-flash",
-        "mimo-v2.5-pro",
-        "mimo-v2.5",
+        f"mimo-v2.6-pro",
+        f"mimo-v2.6-flash",
+        f"mimo-v2.6-pro-ultraspeed",
     ]
-    assert [m.id for m in MIMO_TOKENPLAN_MODELS] == expected[:2]
+    assert [m.id for m in MIMO_TOKENPLAN_MODELS] == expected[:-1]
     assert [m.id for m in MIMO_MODELS] == expected
 
 
@@ -75,10 +74,9 @@ def test_mimo_models_limits() -> None:
 def test_mimo_models_attributes() -> None:
     """Verify MiMo model attributes (multimodal flags per official docs)."""
     expected = {
-        "mimo-v2.6-pro": (True, True, True, "documentation"),
-        "mimo-v2.6-flash": (True, True, True, "documentation"),
-        "mimo-v2.5-pro": (False, False, None, "documentation"),
-        "mimo-v2.5": (True, True, None, "documentation"),
+        f"mimo-v2.6-pro": (True, True, True, f"documentation"),
+        f"mimo-v2.6-flash": (True, True, True, f"documentation"),
+        f"mimo-v2.6-pro-ultraspeed": (True, True, True, f"documentation"),
     }
     assert {
         model.id: (
@@ -89,6 +87,7 @@ def test_mimo_models_attributes() -> None:
         )
         for model in MIMO_MODELS
     } == expected
+    expected.pop(f"mimo-v2.6-pro-ultraspeed")
     assert {
         model.id: (
             model.supports_image,
@@ -97,10 +96,7 @@ def test_mimo_models_attributes() -> None:
             model.probe_source,
         )
         for model in MIMO_TOKENPLAN_MODELS
-    } == {
-        "mimo-v2.6-pro": expected["mimo-v2.6-pro"],
-        "mimo-v2.6-flash": expected["mimo-v2.6-flash"],
-    }
+    } == expected
 
 
 @pytest.fixture
@@ -138,12 +134,15 @@ def test_mimo_has_expected_models(isolated_secret_dir) -> None:
 
     assert provider is not None
     assert provider_standard is not None
-    assert provider.has_model("mimo-v2.6-pro")
-    assert provider.has_model("mimo-v2.6-flash")
-    assert not provider.has_model("mimo-v2.5-pro")
-    assert not provider.has_model("mimo-v2.5")
-    assert provider_standard.has_model("mimo-v2.5-pro")
-    assert provider_standard.has_model("mimo-v2.5")
+    assert provider.has_model(f"mimo-v2.6-pro")
+    assert provider.has_model(f"mimo-v2.6-flash")
+    assert not provider.has_model(f"mimo-v2.6-pro-ultraspeed")
+    assert not provider.has_model(f"mimo-v2.5-pro")
+    assert not provider.has_model(f"mimo-v2.5")
+    assert provider_standard.has_model(f"mimo-v2.6-pro")
+    assert provider_standard.has_model(f"mimo-v2.6-pro-ultraspeed")
+    assert not provider_standard.has_model(f"mimo-v2.5-pro")
+    assert not provider_standard.has_model(f"mimo-v2.5")
 
 
 @pytest.mark.parametrize("explicit_model", [False, True])
@@ -174,7 +173,10 @@ def test_mimo_tokenplan_upgrade_preserves_active_selection(
         "old_model_configured": provider.has_model(old.id),
         "active_model": restored.get_active_model(),
     } == {
-        "defaults": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
+        "defaults": [
+            f"mimo-v2.6-pro",
+            f"mimo-v2.6-flash",
+        ],
         "extra_models": [old.id] if explicit_model else [],
         "old_model_configured": explicit_model,
         "active_model": slot,

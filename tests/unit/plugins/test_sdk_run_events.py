@@ -18,9 +18,9 @@ async def test_unobserved_stream_does_not_convert_or_classify_events(
     monkeypatch,
 ):
     convert = Mock(wraps=_events.chat_event)
-    classify = Mock(wraps=_events._stream_outcome)
+    classify = Mock(wraps=_events.stream_outcome)
     monkeypatch.setattr(_events, "chat_event", convert)
-    monkeypatch.setattr(_events, "_stream_outcome", classify)
+    monkeypatch.setattr(_events, "stream_outcome", classify)
     terminal = {"object": "response", "status": "completed"}
 
     @_events.observe_stream
