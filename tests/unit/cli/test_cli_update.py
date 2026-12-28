@@ -1228,6 +1228,7 @@ def test_uv_venv_rejects_old_bundled_pip_before_bootstrapping(
             "Unsupported bundled pip must not change or update packages",
         )
 
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(update_cmd, "require_pip", check)
     monkeypatch.setattr(update_cmd, "require_ensurepip", bundled)
     monkeypatch.setattr(update_cmd.subprocess, "run", unexpected)
@@ -1257,6 +1258,7 @@ def test_uv_venv_does_not_update_when_ensurepip_fails(
     def unexpected(*_args, **_kwargs):
         pytest.fail("Failed ensurepip must not start an update")
 
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(update_cmd, "require_pip", check)
     monkeypatch.setattr(update_cmd, "require_ensurepip", Mock())
     monkeypatch.setattr(update_cmd.subprocess, "run", bootstrap)
@@ -1359,6 +1361,7 @@ def test_update_worker_does_not_bootstrap_secondary_preparation(
     def unexpected(*_args, **_kwargs):
         pytest.fail("Unsafe preparation must not start an update")
 
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(update_cmd, "require_pip", check)
     monkeypatch.setattr(update_cmd, "require_ensurepip", unavailable)
     monkeypatch.setattr(update_cmd.subprocess, "run", unavailable)
