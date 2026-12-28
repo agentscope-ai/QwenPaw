@@ -1,7 +1,13 @@
 import { ModelPickerPopover } from "../../pages/Chat/ModelSelector/ModelPickerPopover";
 import { useEffect, useRef, useState } from "react";
 import { Spin, Tooltip } from "antd";
-import { ChevronDown, ArrowLeft, RotateCcw, Plug } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ArrowLeft,
+  RotateCcw,
+  Plug,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { ThinkingIndicator } from "./ThinkingIndicator";
@@ -192,10 +198,14 @@ export function SessionThinking({
     displayedValue.level === "inherit"
       ? view?.effective ?? displayedValue
       : displayedValue;
+  const isUnavailableOverride =
+    view?.model_source === "session" && !view?.model;
   const modelLabel =
     view?.model_name ||
     (view?.provider_id !== "hub-managed" ? view?.model : undefined) ||
-    t("modelSelector.selectModel");
+    (isUnavailableOverride
+      ? t("thinkingControl.modelUnavailable")
+      : t("modelSelector.selectModel"));
   const showPicker = choosing || !view?.model;
   return (
     <ModelPickerPopover
@@ -213,20 +223,51 @@ export function SessionThinking({
         <div className={showPicker ? styles.picker : styles.popover}>
           {showPicker ? (
             <>
-              {(view?.model || canReset) && (
-                <div className={styles.back}>
-                  {view?.model && (
-                    <button
-                      type="button"
-                      className={styles.iconButton}
-                      aria-label={t("common.back")}
-                      onClick={() => setChoosing(false)}
-                    >
-                      <ArrowLeft size={17} />
-                    </button>
-                  )}
-                  {resetModelButton}
+              {isUnavailableOverride ? (
+                <div className={styles.unavailableNotice} role="status">
+                  <div className={styles.unavailableHeader}>
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <div className={styles.unavailableText}>
+                      <div className={styles.unavailableTitle}>
+                        {t("thinkingControl.unavailableOverrideTitle")}
+                      </div>
+                      {view?.unavailable_model && (
+                        <div className={styles.unavailableModel}>
+                          {view.unavailable_model}
+                        </div>
+                      )}
+                      <div className={styles.unavailableReason}>
+                        {view?.unavailable_reason ||
+                          t("thinkingControl.unavailableOverrideHint")}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.unavailableReset}
+                    disabled={busy || saving || !canReset}
+                    onClick={() => void resetModel()}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    <span>{t("thinkingControl.resetModel")}</span>
+                  </button>
                 </div>
+              ) : (
+                (view?.model || canReset) && (
+                  <div className={styles.back}>
+                    {view?.model && (
+                      <button
+                        type="button"
+                        className={styles.iconButton}
+                        aria-label={t("common.back")}
+                        onClick={() => setChoosing(false)}
+                      >
+                        <ArrowLeft size={17} />
+                      </button>
+                    )}
+                    {resetModelButton}
+                  </div>
+                )
               )}
               <ModelSelector
                 embedded
@@ -266,17 +307,29 @@ export function SessionThinking({
     >
       <button
         type="button"
-        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
+        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""} ${
+          isUnavailableOverride ? styles.triggerWarning : ""
+        }`}
         aria-expanded={open}
         aria-label={t("thinkingControl.title")}
-        title={compact ? modelLabel : undefined}
+        title={
+          compact
+            ? modelLabel
+            : isUnavailableOverride
+            ? view?.unavailable_reason || modelLabel
+            : undefined
+        }
       >
         {view?.provider_id && (
           <ProviderIcon providerId={view.provider_id} size={16} />
         )}
-        {(!view?.provider_id || (view && !view.model)) && (
-          <Plug size={16} aria-hidden="true" />
+        {isUnavailableOverride && (
+          <AlertTriangle size={16} aria-hidden="true" />
         )}
+        {!isUnavailableOverride &&
+          (!view?.provider_id || (view && !view.model)) && (
+            <Plug size={16} aria-hidden="true" />
+          )}
         {!compact && (
           <>
             <span data-composer-collapse-content>{modelLabel}</span>

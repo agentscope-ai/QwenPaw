@@ -6691,6 +6691,9 @@
   "thinkingControl": {
     "default": "默认",
     "resetModel": "恢复默认模型",
+    "modelUnavailable": "模型不可用",
+    "unavailableOverrideTitle": "当前会话保存的模型不可用",
+    "unavailableOverrideHint": "请恢复默认模型或在下方选择其他可用模型以继续对话。",
     "title": "思考强度",
     "modelSettingHint": "设置该模型的默认思考强度。“默认”表示沿用模型或提供商配置；会话或智能体设置可以覆盖此处。保存后从后续请求开始生效。",
     "reset": "恢复默认设置",

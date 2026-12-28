@@ -513,3 +513,77 @@ it("reports a thinking load error for the current request", async () => {
     expect(messageError).toHaveBeenCalledWith("Error: Current request failed"),
   );
 });
+
+it("surfaces unavailable session overrides with an explicit reset action", async () => {
+  const unavailableView = {
+    model: null,
+    model_name: null,
+    provider_id: null,
+    model_key: "",
+    model_source: "session" as const,
+    unavailable_model: "baidu:deepseek-v4.1-flash",
+    unavailable_reason: "Provider 'baidu' is disabled",
+    control: { kind: "unknown" as const, efforts: [], supports_off: false },
+    value: { level: "inherit" as const },
+    effective: { level: "inherit" as const },
+    source: "model" as const,
+    reason: null,
+  };
+  vi.mocked(sessionThinkingApi.get).mockResolvedValueOnce(unavailableView);
+  vi.mocked(resetSessionModel).mockResolvedValue({ active_llm: null });
+  renderWithProviders(
+    <SessionThinking agentId="agent" sessionId="session" chatId="chat" />,
+  );
+
+  expect(
+    await screen.findByText("thinkingControl.modelUnavailable"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("thinkingControl.unavailableOverrideTitle"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("baidu:deepseek-v4.1-flash")).toBeInTheDocument();
+  expect(screen.getByText("Provider 'baidu' is disabled")).toBeInTheDocument();
+
+  vi.mocked(sessionThinkingApi.get).mockResolvedValue({
+    ...thinkingView,
+    model_source: "agent",
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "thinkingControl.resetModel" }),
+  );
+
+  await waitFor(() =>
+    expect(resetSessionModel).toHaveBeenCalledWith("agent", {
+      sessionId: "session",
+      chatId: "chat",
+    }),
+  );
+  expect(await screen.findAllByText("Qwen")).toHaveLength(2);
+});
+
+it("renders unavailable Hub overrides without leaking routing IDs", async () => {
+  vi.mocked(sessionThinkingApi.get).mockResolvedValueOnce({
+    model: null,
+    model_name: null,
+    provider_id: null,
+    model_key: "",
+    model_source: "session",
+    unavailable_model: null,
+    unavailable_reason: "Organization model is no longer available",
+    control: { kind: "unknown", efforts: [], supports_off: false },
+    value: { level: "inherit" },
+    effective: { level: "inherit" },
+    source: "model",
+    reason: null,
+  });
+  renderWithProviders(
+    <SessionThinking agentId="agent" sessionId="session" chatId="chat" />,
+  );
+
+  expect(
+    await screen.findByText("Organization model is no longer available"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "thinkingControl.resetModel" }),
+  ).toBeEnabled();
+});

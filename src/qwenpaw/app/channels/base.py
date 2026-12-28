@@ -47,6 +47,11 @@ from .renderer import ChannelDisplayConfig, MessageRenderer, RenderStyle
 from .schema import ChannelType
 from .access_control import get_access_control_store
 from ...config.utils import load_config
+from ...exceptions import (
+    ConfigurationException,
+    ModelNotFoundException,
+    ProviderError,
+)
 
 # Optional callback to enqueue payload (set by manager)
 EnqueueCallback = Optional[Callable[[Any], None]]
@@ -1400,7 +1405,14 @@ class BaseChannel(ABC):
                 raise
             await _guard(
                 f"consume_error",
-                self._on_consume_error(request, to_handle, f"Internal error"),
+                self._on_consume_error(
+                    request,
+                    to_handle,
+                    self._format_consume_exception(
+                        e,
+                        fallback=f"Internal error",
+                    ),
+                ),
             )
             raise
         finally:
@@ -2039,11 +2051,33 @@ class BaseChannel(ABC):
                 self._on_consume_error(
                     request,
                     to_handle,
-                    f"An error occurred while processing your request.",
+                    self._format_consume_exception(
+                        exc,
+                        fallback=(
+                            f"An error occurred while processing "
+                            f"your request."
+                        ),
+                    ),
                 ),
             )
         finally:
             await self._finish_response_cycle(session_id)
+
+    @staticmethod
+    def _format_consume_exception(
+        exc: Exception,
+        *,
+        fallback: str,
+    ) -> str:
+        """Surface actionable configuration/provider errors to IM channels."""
+        if isinstance(
+            exc,
+            (ProviderError, ModelNotFoundException, ConfigurationException),
+        ):
+            detail = (getattr(exc, f"message", None) or str(exc)).strip()
+            if detail:
+                return f"Error: {detail}"
+        return fallback
 
     def _get_response_error_message(self, last_response: Any) -> Optional[str]:
         """

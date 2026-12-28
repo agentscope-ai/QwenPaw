@@ -33,6 +33,8 @@ export interface ThinkingView {
   model_source?: "session" | "agent" | "global";
   provider_id?: string | null;
   model_key?: string;
+  unavailable_model?: string | null;
+  unavailable_reason?: string | null;
   effective_max_input_length?: number | null;
   model: string | null;
   model_name?: string | null;

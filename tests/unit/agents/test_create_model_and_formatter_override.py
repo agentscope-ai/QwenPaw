@@ -25,9 +25,16 @@ except ImportError:
 from qwenpaw.agents import model_factory
 from qwenpaw.config import config as config_module
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.exceptions import (
+    ModelNotFoundException,
+    ProviderError,
+    convert_model_exception,
+)
 from qwenpaw.providers import fallback_chat_model
 from qwenpaw.providers import hub_managed
 from qwenpaw.providers import provider as provider_module
+from qwenpaw.providers.model_info import ModelInfo
+from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.capping_formatter import _CappingOpenAIFormatter
 from qwenpaw.providers.dashscope_provider import DashScopeProvider
 from qwenpaw.providers.provider_manager import ProviderManager
@@ -1473,3 +1480,207 @@ def test_installs_extended_formatter_for_each_protocol(formatter_class):
     assert installed is model.formatter
     assert installed is not native_formatter
     assert isinstance(installed, formatter_class)
+
+
+@pytest.mark.asyncio
+async def test_session_override_disabled_provider_includes_recovery_hint(
+    monkeypatch,
+):
+    """Disabled saved session provider includes /model reset guidance."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    global_slot = ModelSlotConfig(
+        provider_id=f"global-provider",
+        model=f"global-model",
+    )
+    _patch_fallback_manager(monkeypatch, global_slot)
+    config = AgentProfileConfig(
+        id=f"agent-1",
+        name=f"Agent 1",
+        active_model=global_slot,
+    )
+    meta = {
+        f"runtime_context": {
+            f"model": {
+                f"provider_id": f"default-provider",
+                f"model": f"session-model",
+            },
+        },
+    }
+    resolved_config = await apply_chat_model_settings(config, meta)
+    with pytest.raises(ProviderError) as exc_info:
+        model_factory.create_model_and_formatter(
+            agent_id=f"agent-1",
+            agent_config=resolved_config,
+        )
+    msg = str(exc_info.value)
+    assert f"Provider 'default-provider' is disabled;" in msg
+    assert f"for agent 'agent-1'. Run /model reset" in msg
+    assert f"/model <provider>:<model>" in msg
+
+
+@pytest.mark.asyncio
+async def test_request_override_disabled_provider_omits_session_hint(
+    monkeypatch,
+):
+    """Explicit per-request override does not suggest /model reset."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    _patch_fallback_manager(
+        monkeypatch,
+        ModelSlotConfig(
+            provider_id=f"global-provider",
+            model=f"global-model",
+        ),
+    )
+    with pytest.raises(ProviderError) as exc_info:
+        model_factory.create_model_and_formatter(
+            agent_id=f"agent-1",
+            model_slot_override=f"default-provider:override-model",
+        )
+    assert f"/model reset" not in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_session_override_missing_provider_includes_recovery_hint(
+    monkeypatch,
+):
+    """Removed saved session provider includes /model reset guidance."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    manager = SimpleNamespace(
+        active_model=None,
+        get_provider=lambda _pid: None,
+        get_active_model=lambda: None,
+    )
+    monkeypatch.setattr(ProviderManager, f"get_instance", lambda: manager)
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(get_instance=lambda: manager),
+    )
+    config = AgentProfileConfig(id=f"agent-1", name=f"Agent 1")
+    meta = {
+        f"runtime_context": {
+            f"model": {
+                f"provider_id": f"removed-provider",
+                f"model": f"old-model",
+            },
+        },
+    }
+    resolved = await apply_chat_model_settings(config, meta)
+    with pytest.raises(ProviderError) as exc_info:
+        model_factory.create_model_and_formatter(
+            agent_id=f"agent-1",
+            agent_config=resolved,
+        )
+    msg = str(exc_info.value)
+    assert f"Provider 'removed-provider' not found." in msg
+    assert f"Run /model reset" in msg
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (f"model_id", f"expected_exc", f"expected_snippet"),
+    [
+        (f"deleted-model", ModelNotFoundException, f"not found"),
+        (f"decision-model", ProviderError, f"not a chat model"),
+    ],
+)
+async def test_session_override_invalid_model_includes_recovery_hint(
+    monkeypatch,
+    model_id,
+    expected_exc,
+    expected_snippet,
+):
+    """Removed or non-chat saved session models include /model reset hint."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    provider = OpenAIProvider(
+        id=f"demo",
+        name=f"Demo",
+        api_key=f"sk-test",
+        models=[
+            ModelInfo(
+                id=f"decision-model",
+                name=f"Decision",
+                model_type=f"decision",
+            ),
+            ModelInfo(id=f"chat-model", name=f"Chat"),
+        ],
+    )
+    manager = SimpleNamespace(
+        active_model=None,
+        get_provider=lambda pid: provider if pid == f"demo" else None,
+        get_active_model=lambda: None,
+    )
+    monkeypatch.setattr(ProviderManager, f"get_instance", lambda: manager)
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(get_instance=lambda: manager),
+    )
+    config = AgentProfileConfig(id=f"agent-1", name=f"Agent 1")
+    meta = {
+        f"runtime_context": {
+            f"model": {f"provider_id": f"demo", f"model": model_id},
+        },
+    }
+    resolved = await apply_chat_model_settings(config, meta)
+    with pytest.raises(expected_exc) as exc_info:
+        model_factory.create_model_and_formatter(
+            agent_id=f"agent-1",
+            agent_config=resolved,
+        )
+    msg = str(exc_info.value)
+    assert expected_snippet in msg
+    assert f"Run /model reset" in msg
+
+
+@pytest.mark.asyncio
+async def test_session_override_unavailable_hub_model_includes_recovery_hint(
+    monkeypatch,
+):
+    """Unavailable Hub saved session model includes /model reset hint."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setattr(
+        hub_managed,
+        f"directory",
+        lambda: {f"models": []},
+    )
+    config = AgentProfileConfig(id=f"agent-1", name=f"Agent 1")
+    meta = {
+        f"runtime_context": {
+            f"model": {
+                f"provider_id": hub_managed.PROVIDER_ID,
+                f"model": f"retired-org-model",
+            },
+        },
+    }
+    resolved = await apply_chat_model_settings(config, meta)
+    with pytest.raises(hub_managed.HubModelUnavailableError) as exc_info:
+        model_factory.create_model_and_formatter(
+            agent_id=f"agent-1",
+            agent_config=resolved,
+        )
+    msg = str(exc_info.value)
+    assert f"Organization model is no longer available" in msg
+    assert f"Run /model reset" in msg
+
+
+def test_convert_model_exception_preserves_provider_and_not_found_errors():
+    """ProviderError and ModelNotFoundException are not wrapped or cut."""
+    long_provider = f"custom-enterprise-provider-identifier-east"
+    long_agent = f"production-assistant-workspace-01"
+    raw = ProviderError(
+        message=(
+            f"Provider '{long_provider}' is disabled; choose another model "
+            f"for agent '{long_agent}'. Run /model reset to use the agent "
+            f"default, or /model <provider>:<model> to switch."
+        ),
+    )
+    assert len(raw.message) > 200
+    converted = convert_model_exception(raw)
+    assert converted is raw
+    assert converted.error_code == f"PROVIDER_ERROR"
+    assert converted.message == raw.message
+
+    missing = ModelNotFoundException(model_name=f"demo/deleted")
+    assert convert_model_exception(missing) is missing

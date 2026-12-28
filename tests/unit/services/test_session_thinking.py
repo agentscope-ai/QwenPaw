@@ -1103,3 +1103,125 @@ async def test_set_chat_model_returns_422_for_removed_hub_model(
             )
     assert failure.value.status_code == 422
     assert not (await manager.get_chat(chat.id)).meta.get(f"runtime_context")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (f"scenario", f"expected_model", f"expected_reason"),
+    [
+        (
+            f"disabled",
+            f"baidu:deepseek",
+            f"Provider 'baidu' is disabled",
+        ),
+        (
+            f"missing_provider",
+            f"missing:m1",
+            f"Provider 'missing' not found",
+        ),
+        (
+            f"missing_model",
+            f"openai:removed",
+            f"Model 'removed' is no longer available",
+        ),
+        (
+            f"decision_model",
+            f"openai:decider",
+            f"Model 'decider' is not a chat model",
+        ),
+    ],
+)
+async def test_thinking_view_reports_unavailable_session_override(
+    monkeypatch,
+    scenario,
+    expected_model,
+    expected_reason,
+):
+    """Stale session overrides report unavailable metadata for Console UI."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    providers = {
+        f"baidu": OpenAIProvider(
+            id=f"baidu",
+            name=f"Baidu",
+            enabled=False,
+            api_key=f"sk-test",
+            models=[ModelInfo(id=f"deepseek", name=f"DeepSeek")],
+        ),
+        f"openai": OpenAIProvider(
+            id=f"openai",
+            name=f"OpenAI",
+            enabled=True,
+            api_key=f"sk-test",
+            models=[
+                ModelInfo(
+                    id=f"decider",
+                    name=f"Decider",
+                    model_type=f"decision",
+                ),
+            ],
+        ),
+    }
+    manager_stub = SimpleNamespace(
+        active_model=None,
+        get_provider=providers.get,
+        get_active_model=lambda: None,
+        default_models={f"chat": None, f"decision": None},
+    )
+    provider_id, model_id = expected_model.split(f":", 1)
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        view = await thinking_view(
+            SimpleNamespace(agent_id=f"agent"),
+            model_override=ModelSlotConfig(
+                provider_id=provider_id,
+                model=model_id,
+            ),
+        )
+    assert view[f"provider_id"] is None
+    assert view[f"model"] is None
+    assert view[f"model_source"] == f"session"
+    assert view[f"unavailable_model"] == expected_model
+    assert view[f"unavailable_reason"] == expected_reason
+
+
+@pytest.mark.asyncio
+async def test_thinking_view_hides_hub_routing_id_when_session_model_gone(
+    monkeypatch,
+):
+    """Unavailable Hub session models report reason without routing UUID."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            return_value={f"models": []},
+        ),
+    ):
+        view = await thinking_view(
+            SimpleNamespace(agent_id=f"agent"),
+            model_override=ModelSlotConfig(
+                provider_id=f"hub-managed",
+                model=f"ddfc504d910c40d5afb25250933df0000",
+            ),
+        )
+    assert view[f"provider_id"] is None
+    assert view[f"model"] is None
+    assert view[f"model_source"] == f"session"
+    assert view[f"unavailable_model"] is None
+    assert view[f"unavailable_reason"] == (
+        f"Organization model is no longer available"
+    )

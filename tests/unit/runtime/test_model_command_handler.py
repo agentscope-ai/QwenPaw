@@ -1195,3 +1195,231 @@ class TestConversationOverrides:
         assert "request override" in result
         assert "`explicit`" in result
         assert "`selected`" not in result
+
+    @pytest.mark.parametrize(
+        (f"provider_kind", f"expected_reason"),
+        [
+            (f"disabled", f"disabled"),
+            (f"missing", f"not found"),
+            (f"deleted_model", f"not found"),
+            (f"decision_model", f"not a chat model"),
+        ],
+    )
+    async def test_show_current_model_flags_unavailable_session_override(
+        self,
+        handler,
+        context,
+        monkeypatch,
+        provider_kind,
+        expected_reason,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        if provider_kind == f"missing":
+            provider = None
+        elif provider_kind == f"disabled":
+            provider = OpenAIProvider(
+                id=f"openai",
+                name=f"OpenAI",
+                enabled=False,
+                api_key=f"sk-test",
+                models=[ModelInfo(id=f"selected", name=f"Selected")],
+            )
+        elif provider_kind == f"deleted_model":
+            provider = OpenAIProvider(
+                id=f"openai",
+                name=f"OpenAI",
+                enabled=True,
+                api_key=f"sk-test",
+                models=[ModelInfo(id=f"other", name=f"Other")],
+            )
+        else:
+            provider = OpenAIProvider(
+                id=f"openai",
+                name=f"OpenAI",
+                enabled=True,
+                api_key=f"sk-test",
+                models=[
+                    ModelInfo(
+                        id=f"selected",
+                        name=f"Selected",
+                        model_type=f"decision",
+                    ),
+                ],
+            )
+        manager = SimpleNamespace(
+            get_provider=lambda pid: provider if pid == f"openai" else None,
+        )
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=manager,
+        ):
+            result = await handler._show_current_model(context)
+        assert f"✓" not in result
+        assert f"Unavailable" in result
+        assert expected_reason in result.lower()
+        assert f"/model reset" in result
+
+    async def test_show_current_model_flags_unavailable_hub_session_override(
+        self,
+        handler,
+        context,
+        monkeypatch,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        context.workspace.chat_manager.get_chat = AsyncMock(
+            return_value=SimpleNamespace(
+                meta={
+                    f"runtime_context": {
+                        f"model": {
+                            f"provider_id": f"hub-managed",
+                            f"model": f"retired",
+                        },
+                    },
+                },
+            ),
+        )
+        with patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            return_value={f"models": []},
+        ):
+            result = await handler._show_current_model(context)
+        assert f"✓" not in result
+        assert f"Unavailable" in result
+        assert f"/model reset" in result
+
+    async def test_show_current_model_keeps_check_for_healthy_session_override(
+        self,
+        handler,
+        context,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        provider = OpenAIProvider(
+            id=f"openai",
+            name=f"OpenAI",
+            enabled=True,
+            api_key=f"sk-test",
+            models=[ModelInfo(id=f"selected", name=f"Selected")],
+        )
+        manager = SimpleNamespace(
+            get_provider=lambda pid: provider if pid == f"openai" else None,
+        )
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=manager,
+        ):
+            result = await handler._show_current_model(context)
+        assert f"Model: `selected` ✓" in result
+        assert f"Unavailable" not in result
+
+    async def test_reset_existing_chat_without_override_reports_already(
+        self,
+        handler,
+        tmp_path,
+    ):
+        manager = ChatManager(
+            repo=JsonChatRepository(tmp_path / f"chats.json"),
+        )
+        chat = await manager.get_or_create_chat(
+            f"feishu:room",
+            f"user1",
+            f"feishu",
+        )
+        ctx = _context(
+            active_model=ModelSlotConfig(provider_id=f"demo", model=f"def"),
+            raw_args=f"reset",
+        )
+        ctx.session_id = f"feishu:room"
+        ctx.payload = {f"channel": f"feishu", f"user_id": f"user1"}
+        ctx.workspace.chat_manager = manager
+        with (
+            patch.object(
+                manager,
+                f"set_session_model",
+                wraps=manager.set_session_model,
+            ) as set_mock,
+            patch.object(
+                ProviderManager,
+                f"get_instance",
+                return_value=SimpleNamespace(get_provider=lambda _pid: None),
+            ),
+        ):
+            result = await handler.handle(ctx)
+        assert f"already inherits" in result
+        set_mock.assert_not_awaited()
+        assert (await manager.get_chat(chat.id)).meta == {}
+
+    async def test_reset_subagent_echoes_default_not_parent_override(
+        self,
+        handler,
+        tmp_path,
+    ):
+        manager = ChatManager(
+            repo=JsonChatRepository(tmp_path / f"chats.json"),
+        )
+        parent = await manager.get_or_create_chat(
+            f"feishu:parent",
+            f"user1",
+            f"feishu",
+        )
+        await manager.set_session_model(
+            parent.id,
+            {f"provider_id": f"demo", f"model": f"parent-pinned"},
+        )
+        ctx = _context(
+            active_model=ModelSlotConfig(
+                provider_id=f"demo",
+                model=f"agent-default",
+            ),
+            raw_args=f"reset",
+        )
+        ctx.session_id = f"feishu:child"
+        ctx.payload = {
+            f"channel": f"feishu",
+            f"user_id": f"user1",
+            f"request_context": {
+                f"_spawn_subagent": True,
+                f"parent_session_id": f"feishu:parent",
+            },
+        }
+        ctx.workspace.chat_manager = manager
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=SimpleNamespace(get_provider=lambda _pid: None),
+        ):
+            result = await handler.handle(ctx)
+        assert f"`demo:agent-default`" in result
+        assert f"parent-pinned" not in result
+
+    async def test_list_models_deduplicates_extra_models(self, handler):
+        infos = [
+            TestListModels._provider_info(
+                models=(f"shared", f"base"),
+                extra_models=(f"shared", f"custom"),
+            ),
+        ]
+        manager = SimpleNamespace(
+            get_active_model=lambda: None,
+            list_provider_info=AsyncMock(return_value=infos),
+        )
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=manager,
+        ):
+            result = await handler._list_models(_context())
+        assert result.count(f"`shared`") == 1
+        assert f"`shared` *(user-added)*" in result
+        assert f"Total: 1 provider(s), 3 model(s)" in result
+
+    async def test_save_session_model_without_chat_manager_returns_failure(
+        self,
+        handler,
+    ):
+        ctx = _context(raw_args=f"reset")
+        result = await handler.handle(ctx)
+        assert f"Reset Failed" in result
