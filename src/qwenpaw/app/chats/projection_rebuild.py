@@ -13,6 +13,7 @@ from ...token_usage.turn_usage import TURN_USAGE_META_KEY
 from .context_revisions import read_revision_state, revision_retired
 from .transcript_blocks import (
     message_envelope,
+    supersede_messages,
     write_message_blocks,
     write_message_envelope,
 )
@@ -141,10 +142,12 @@ def _project_terminal(
         (session_id, turn_id),
     ).fetchone()
     if replaced is not None and replaced[0] is not None:
-        connection.execute(
-            "UPDATE transcript_messages SET superseded_at = ? "
-            "WHERE session_id = ? AND turn_id = ?",
-            (payload["finished_at"], session_id, replaced[0]),
+        supersede_messages(
+            connection,
+            session_id,
+            replaced[0],
+            turn_id,
+            payload["finished_at"],
         )
 
 

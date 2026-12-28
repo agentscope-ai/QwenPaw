@@ -1,13 +1,6 @@
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 import { extractClientMessageId } from "../../utils/clientMessageId";
-import {
-  projectTurnTimeline,
-  selectTurnSteerReceipts,
-  type SteerReceipt,
-  type SteerResponseMetadata,
-  type TimelineMessage,
-  type SteerContent,
-} from "./steerTimeline";
+import { projectTurnTimeline, type TimelineMessage } from "./steerTimeline";
 import type { HistoryUserMessage } from "./historyMessageWindowStore";
 
 export function activeUserAtScrollPosition(
@@ -26,15 +19,13 @@ export function activeUserAtScrollPosition(
 export type NavigationUser = HistoryUserMessage & {
   responseId?: string;
   after?: string;
-  receiptOnly?: boolean;
   restoreFrom?: HistoryUserMessage;
   ownerMessageId?: string;
-  historyReceipt?: boolean;
+  historyFollowUp?: boolean;
 };
 
 export function getNavigationUsers(
   messages: IAgentScopeRuntimeWebUIMessage[],
-  receiptsByScope: Record<string, SteerReceipt[]> = {},
 ): NavigationUser[] {
   return messages.flatMap((item, cardIndex): NavigationUser[] => {
     if (item.role !== "user") {
@@ -42,7 +33,11 @@ export function getNavigationUsers(
         (card) => card.code === "AgentScopeRuntimeResponseCard",
       )?.data as
         | {
-            metadata?: SteerResponseMetadata;
+            metadata?: {
+              turn_id?: string;
+              initial_user_message_id?: string;
+              qwenpaw_history?: boolean;
+            };
             output?: TimelineMessage[];
           }
         | undefined;
@@ -50,21 +45,15 @@ export function getNavigationUsers(
       const output = response.output || [];
       const metadata = response.metadata;
       const turnId = metadata?.turn_id || item.id;
-      const receipts = selectTurnSteerReceipts(
-        receiptsByScope[metadata?.steer_scope || ""] || [],
-        turnId,
-        metadata,
-        output,
-      );
       const request = messages[cardIndex - 1];
       const initial =
         metadata?.initial_user_message_id ??
         (request?.role === "user" ? request.id : undefined);
-      // A receipt can follow another unindexed receipt. Keep its display
-      // predecessor separate from the last durable user owning this segment.
+      // A follow-up can precede its index entry. Keep its display
+      // predecessor separate from the first user owning this segment.
       let owner = initial;
       let previous: string | undefined;
-      return projectTurnTimeline(output, receipts, turnId).flatMap(
+      return projectTurnTimeline(output, turnId).flatMap(
         (row): NavigationUser[] => {
           if (row.kind === "assistant") {
             const id = row.messages[0]?.metadata?.after_user_message_id;
@@ -72,22 +61,23 @@ export function getNavigationUsers(
             return [];
           }
           if (!row.content?.length) return [];
-          const receiptOnly = !row.messages.length && row.status !== "syncing";
           const after = previous ?? owner;
           previous = row.messageId || row.key;
-          if (!receiptOnly) owner = previous;
           return [
             {
               messageId: previous,
               clientMessageId: row.key,
               responseId: item.id,
               after,
-              receiptOnly,
-              ...(receiptOnly && owner ? { ownerMessageId: owner } : {}),
-              ...(receiptOnly && metadata?.qwenpaw_history
-                ? { historyReceipt: true }
-                : {}),
-              preview: ((row.content || []) as SteerContent)
+              ...(owner ? { ownerMessageId: owner } : {}),
+              ...(metadata?.qwenpaw_history ? { historyFollowUp: true } : {}),
+              preview: (
+                (row.content || []) as Array<{
+                  text?: string;
+                  file_name?: string;
+                  filename?: string;
+                }>
+              )
                 .map((c) => c.text || c.file_name || c.filename || "")
                 .join(" ")
                 .slice(0, 160),
@@ -201,7 +191,7 @@ export function navigationDirectory(
     const isLive = live.has(item.messageId) || live.has(item.clientMessageId);
     let position = items.length;
     if (previous >= 0) position = previous + 1;
-    else if (!isLive && !item.receiptOnly) {
+    else if (!isLive && !item.responseId) {
       // Missing indexed history belongs before the loaded suffix.
       position = persisted.length ? items.indexOf(persisted[0]) : items.length;
     } else if (Number.isFinite(time)) {
@@ -222,7 +212,7 @@ export function navigationDirectory(
       item.responseId && restoreFrom ? { ...item, restoreFrom } : item,
     );
     if (
-      item.receiptOnly ||
+      item.responseId ||
       (isLive &&
         (!Number.isFinite(newest) || !Number.isFinite(time) || time >= newest))
     )
@@ -240,7 +230,7 @@ export function navigationDirectory(
     direction: -1 | 1,
     hasOlder: boolean,
   ): HistoryUserMessage | "loadOlder" | undefined => {
-    // A failed receipt has no server row. Fetch only if the requested step
+    // A follow-up may not have an index entry yet. Fetch only if the requested step
     // reaches beyond the contiguous part of the loaded directory.
     if (
       hasOlder &&

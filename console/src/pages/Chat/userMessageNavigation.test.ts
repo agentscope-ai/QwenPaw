@@ -121,51 +121,40 @@ describe("Chat user directory", () => {
   });
 });
 
-it("uses the bubble projection for submitting, accepted and applied steers", () => {
-  const receipt = {
-    turn_id: "turn",
-    client_message_id: "client",
-    user_message_id: "",
-    append_seq: 1,
-    revision: 0,
-    status: "submitting",
-    created_at: 1700000000,
+it("uses the bubble projection for an unindexed follow-up", () => {
+  const followUp = {
+    id: "client",
+    role: "user",
     content: [{ type: "text", text: "correction" }],
-  };
-  const response = {
-    metadata: { turn_id: "turn", steer_scope: "scope" },
-    output: [] as Array<{
-      id: string;
-      role: string;
-      content: typeof receipt.content;
-      metadata: {
-        input_kind: string;
-        client_message_id: string;
-        timestamp: number;
-      };
-    }>,
+    metadata: {
+      input_kind: "steer",
+      client_message_id: "client",
+      timestamp: 1700000000,
+    },
   };
   const messages = [
     {
       id: "response",
       role: "assistant",
-      cards: [{ code: "AgentScopeRuntimeResponseCard", data: response }],
+      cards: [
+        {
+          code: "AgentScopeRuntimeResponseCard",
+          data: { metadata: { turn_id: "turn" }, output: [followUp] },
+        },
+      ],
     },
   ] as IAgentScopeRuntimeWebUIMessage[];
-  const pending = getNavigationUsers(messages, { scope: [receipt] });
-  expect(pending).toHaveLength(1);
+  const pending = getNavigationUsers(messages);
   expect(pending[0].messageId).toBe("client");
-  const accepted = {
-    ...receipt,
-    user_message_id: "server",
-    revision: 1,
-    status: "accepted",
-  };
-  const acceptedUsers = getNavigationUsers(messages, { scope: [accepted] });
-  expect(acceptedUsers[0].messageId).toBe("server");
+  followUp.id = "server";
+  const acceptedUsers = getNavigationUsers(messages);
+  expect(acceptedUsers[0]).toMatchObject({
+    messageId: "server",
+    createdAt: new Date(1700000000000).toISOString(),
+  });
   const latest = navigationDirectory(
     [entry("u-50"), entry("u-99")],
-    getNavigationUsers(messages, { scope: [accepted] }),
+    getNavigationUsers(messages),
     acceptedUsers,
   );
   expect(latest.items.map((item) => item.messageId)).toEqual([
@@ -179,86 +168,38 @@ it("uses the bubble projection for submitting, accepted and applied steers", () 
   expect(latest.adjacent(latest.indexOf("server"), 1, true)).toBeUndefined();
   expect(latest.extraCount).toBe(1);
   expect(mergeNavigationUsers(acceptedUsers, pending)).toEqual(acceptedUsers);
-  response.output = [
-    {
-      id: "server",
-      role: "user",
-      content: receipt.content,
-      metadata: {
-        input_kind: "steer",
-        client_message_id: "client",
-        timestamp: receipt.created_at,
-      },
-    },
-  ];
-  expect(
-    getNavigationUsers(messages, {
-      scope: [{ ...accepted, revision: 2, status: "applied" }],
-    }),
-  ).toEqual([{ ...acceptedUsers[0], receiptOnly: false }]);
 });
 
-it("keeps receipts scoped to the response turn and owning history fragment", () => {
-  const receipt = {
-    turn_id: "turn",
-    client_message_id: "c",
-    user_message_id: "s",
-    append_seq: 1,
-    revision: 1,
-    status: "accepted",
-    content: [{ type: "text", text: "fix" }],
-  };
-  const metadata = {
-    turn_id: "turn",
-    steer_scope: "scope",
-    qwenpaw_history: false,
-    steer_receipts_loaded: false,
-    steer_receipts: [receipt],
-  };
-  const messages = [
-    {
-      id: "response",
-      role: "assistant",
-      cards: [
-        {
-          code: "AgentScopeRuntimeResponseCard",
-          data: { metadata, output: [] },
-        },
-      ],
-    },
-  ] as IAgentScopeRuntimeWebUIMessage[];
-  const receipts = {
-    scope: [
-      receipt,
-      { ...receipt, turn_id: "other", user_message_id: "other" },
-    ],
-    unrelated: [{ ...receipt, user_message_id: "unrelated" }],
-  };
-  expect(
-    getNavigationUsers(messages, receipts).map((r) => r.messageId),
-  ).toEqual(["s"]);
-  metadata.qwenpaw_history = true;
-  expect(getNavigationUsers(messages, receipts)).toEqual([]);
-  metadata.steer_receipts_loaded = true;
-  expect(
-    getNavigationUsers(messages, receipts).map((r) => r.messageId),
-  ).toEqual(["s"]);
-});
-
-it("steps both ways through consecutive failed receipts in turn order without dates", () => {
+it("steps both ways through consecutive follow-ups in turn order without dates", () => {
   const a = entry("a"),
     b = entry("b");
-  const f = { ...entry("failed"), receiptOnly: true, after: "a" };
-  const g = { ...entry("retry"), receiptOnly: true, after: "failed" };
+  const f = {
+    ...entry("first"),
+    anchor: "",
+    responseId: "response",
+    after: "a",
+  };
+  const g = {
+    ...entry("second"),
+    anchor: "",
+    responseId: "response",
+    after: "first",
+  };
   const model = navigationDirectory([a, b], [a, f, g, b], [f, g]);
   expect(model.extraCount).toBe(2);
+  const first = { ...f, restoreFrom: a };
+  const second = { ...g, restoreFrom: a };
   for (const [left, right] of [
-    [a, f],
-    [f, g],
-    [g, b],
+    [a, first],
+    [first, second],
+    [second, b],
   ]) {
-    expect(model.adjacent(model.indexOf(left.messageId), 1, true)).toBe(right);
-    expect(model.adjacent(model.indexOf(right.messageId), -1, true)).toBe(left);
+    expect(model.adjacent(model.indexOf(left.messageId), 1, true)).toEqual(
+      right,
+    );
+    expect(model.adjacent(model.indexOf(right.messageId), -1, true)).toEqual(
+      left,
+    );
   }
   expect(model.adjacent(0, -1, true)).toBe("loadOlder");
   expect(model.adjacent(0, -1, false)).toBeUndefined();
@@ -275,13 +216,13 @@ it("keeps undated history outside the loaded suffix in both directions", () => {
   expect(model.adjacent(model.indexOf("50"), -1, true)).toBe("loadOlder");
 });
 
-it("preserves server order and compares receipt times across UTC offsets", () => {
+it("preserves server order and compares follow-up times across UTC offsets", () => {
   const a = { ...entry("a"), createdAt: "2026-12-16T09:00:00+08:00" };
   const b = { ...entry("b"), createdAt: "2026-12-16T02:00:00Z" };
   const f = {
     ...entry("f"),
     createdAt: "2026-12-16T01:30:00.500Z",
-    receiptOnly: true,
+    responseId: "response",
   };
   expect(navigationDirectory([a, b], [f], []).items).toEqual([a, f, b]);
   expect(navigationDirectory([b, a], [], []).items).toEqual([b, a]);

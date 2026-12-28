@@ -27,6 +27,7 @@ interface DraftEditor {
 export interface DraftScope {
   storageKey: string;
   visit: number;
+  draftId?: string;
   handoffKey?: string;
   lastSaved?: string | null;
 }
@@ -253,14 +254,14 @@ export function usePendingDrafts(
     (
       snapshot: {
         originalContent: string;
-        submitScope: number;
+        submitScope: DraftScope;
         mentionsRevision: number;
       },
       files: Files = [],
     ) => {
       const editor = draftEditorRef.current;
       const visit = scope.current.visit;
-      if (!editor || snapshot.submitScope !== visit) return;
+      if (!editor || snapshot.submitScope.visit !== visit) return;
       const key = currentKey(scope.current);
       invalidate(key);
       const value = snapshot.originalContent;
@@ -286,6 +287,7 @@ export function usePendingDrafts(
         failed: false,
       };
       attempts.current.add(draft);
+      scope.current = { ...scope.current, draftId: undefined };
       editor.resetPrompt();
       editor.setContent("");
       if (files.length) editor.setFileList(remaining);

@@ -62,10 +62,6 @@ function loadSdkSubmitGuard(id: string) {
     .replace(
       editor,
       `${editor}
-  var syncFiles = senderOptions?.onDraftFilesChange;
-  useLayoutEffect(function () {
-    syncFiles?.(getFileList().filter(isSubmittableAttachment));
-  }, [fileList, getFileList, syncFiles]);
   var editorRef = senderOptions?.draftEditorRef;
   useLayoutEffect(function () {
     if (!editorRef) return;
@@ -120,12 +116,20 @@ ${cleanup}`,
     )
     .replace(
       clear,
-      `    var sameVisit = snapshot.submitScope === senderOptions?.getSubmitScope?.();
-    var restored = snapshot.draftEpoch === draftRef.current.epoch &&
-      snapshot.originalContent === draftRef.current.text &&
-      snapshot.mentionsRevision === mentionControllerRef.current.getRevision();
-    if (sameVisit && (cleanup.clearContent || restored)) {
-      senderOptions?.onDraftConsumed?.(snapshot.originalContent);`,
+      `    var currentScope = senderOptions?.getSubmitScope?.();
+    var sameVisit = snapshot.submitScope?.visit === currentScope?.visit;
+    var sameDraft = snapshot.submitScope?.draftId
+      ? snapshot.submitScope.draftId === currentScope?.draftId &&
+        snapshot.submitScope.storageKey === currentScope.storageKey
+      : sameVisit && snapshot.draftEpoch === draftRef.current.epoch;
+    var clearDraft = (sameVisit && cleanup.clearContent) ||
+      (sameDraft && snapshot.originalContent === draftRef.current.text &&
+        snapshot.mentionsRevision === mentionControllerRef.current.getRevision());
+    if (!sameVisit || clearDraft) {
+      senderOptions?.onDraftConsumed?.(snapshot.originalContent, snapshot.submitScope);
+    }
+    if (!sameVisit && !clearDraft) return;
+    if (clearDraft) {`,
     )
     .replace(enqueue, "  var enqueuePreparedInput = useCallback(")
     .replace(submit, "  var submitPreparedInput = useCallback(")
@@ -136,9 +140,9 @@ ${cleanup}`,
     // ahooks getContent reflects the last render. Synchronous repeated clicks
     // must not send the previous render after we have cleared the editor.
     if (draftRef.current.text !== getContent()) return;
+    var scope = senderOptions?.getSubmitScope?.();
     var key = JSON.stringify([
-      senderOptions?.getSubmitScope?.(),
-      draftRef.current.epoch,
+      scope?.draftId ?? [scope?.visit, draftRef.current.epoch],
       getContent(),
       mentionControllerRef.current.getRevision(),
       getFileList().map(function (file) { return file.uid; })
@@ -166,7 +170,7 @@ ${keyDown}`,
 
 export const chatSubmitGuardPlugin: Plugin = {
   // Vite uses the plugin name in its dependency optimizer cache key.
-  name: "qwenpaw-chat-submit-guard-v7",
+  name: "qwenpaw-chat-submit-guard-v8",
   enforce: "pre",
   load: loadSdkSubmitGuard,
 };

@@ -157,6 +157,44 @@ class Plugin:
                         "cancel-observed.json", target.cancelled
                     )
 
+        entered = asyncio.Event()
+
+        @app.route("/probe")
+        async def probe(ctx, request):
+            query = ChatRequest("/scopewait", session_id="retained")
+            direct = asyncio.create_task(ctx.chat(query))
+            try:
+                await entered.wait()
+                chat, = [item for item in await ctx.sessions()
+                         if item.session_id.endswith("retained")]
+                status = await ctx.task(chat.id)
+                accepted = await ctx.start_task(query)
+                subscription = ctx.task_stream(chat.id)
+                assert await anext(subscription) == accepted
+                result = await ctx.cancel_task(chat.id)
+                after = await ctx.task(chat.id)
+                assert not direct.done()
+                await ctx.start_task(
+                    ChatRequest("/scopeprobe", session_id="retained")
+                )
+                direct.cancel()
+                await asyncio.gather(direct, return_exceptions=True)
+                async for latest in ctx.task_stream(chat.id):
+                    if latest.status != "running":
+                        break
+                assert await anext(subscription) == after
+                await subscription.aclose()
+            finally:
+                (Path(plugin.config.get("directory")) / "release").touch()
+                await asyncio.gather(direct, return_exceptions=True)
+            return {
+                "status": status.status,
+                "accepted": accepted.status,
+                "after": after.status,
+                "stop": result.requested,
+                "text": latest.result,
+            }
+
         @app.route("/task", methods=("POST",))
         async def start_task(ctx, request):
             task = await ctx.start_task(
@@ -182,6 +220,7 @@ class Plugin:
             )
 
         async def wait(call, args):
+            entered.set()
             while not (
                 Path(plugin.config.get("directory")) / "release"
             ).exists():
@@ -310,8 +349,13 @@ async def test_explicit_background_delegation_and_started_task_survive_request(
             user_id="alice",
         )
         assert started.status == 200
-        path = "/api/workspace-probe/task/" + started.json()["id"]
+        chat_id = started.json()["id"]
+        path = "/api/workspace-probe/task/" + chat_id
+        workspace = await host._workspace("test")
         try:
+            run = workspace.sessions.active_run(chat_id)
+            assert run is not None
+            result = run.background_results.start(run.run_id, "tool-1", "work")
             assert (await host.request("GET", path, user_id="alice")).json()[
                 "status"
             ] == "running"
@@ -328,8 +372,33 @@ async def test_explicit_background_delegation_and_started_task_survive_request(
                         break
                     await asyncio.sleep(0.01)
             assert status == "completed"
+            assert await workspace.sessions.wait_all_done(WAIT_TIMEOUT)
+            assert run.outcome == "completed"
+            assert result.notify_followup
         finally:
             (tmp_path / "release").touch()
+
+
+async def test_app_task_controls_do_not_claim_a_direct_chat(tmp_path):
+    from qwenpaw.plugins.testing import PluginTestHost
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        await setup(host, tmp_path)
+
+        async with asyncio.timeout(WAIT_TIMEOUT):
+            response = await host.request(
+                "GET",
+                "/api/workspace-probe/probe",
+                user_id="alice",
+            )
+        assert response.status == 200
+        assert response.json() == {
+            "status": "idle",
+            "accepted": "running",
+            "after": "cancelled",
+            "stop": True,
+            "text": "scoped-reply",
+        }
 
 
 async def test_request_cancellation_finishes_delegated_resources(tmp_path):

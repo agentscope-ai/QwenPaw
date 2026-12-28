@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { useChatAnywhereInput } from "@agentscope-ai/chat";
 
 const CHAT_LAYOUT_CLASS_SUFFIX = "-chat-anywhere-layout";
 const SENDER_ACTION_CLASS_SUFFIX = "-sender-actions-btn";
@@ -81,9 +82,12 @@ function labelSdkComposerActions(
 
     if (findAncestorByClassToken(button, SENDER_ACTIONS_CLASS_SUFFIX)) {
       button.setAttribute(COMPOSER_SUBMIT_ATTRIBUTE, "true");
-      // A busy sender can still show Send for a steer (including files only).
-      const stop = hasClassToken(button, "-sender-actions-btn-loading-button");
-      button.setAttribute("aria-label", stop ? labels.stop : labels.send);
+      button.setAttribute(
+        "aria-label",
+        hasClassToken(button, "-sender-actions-btn-loading-button")
+          ? labels.stop
+          : labels.send,
+      );
     }
   }
 }
@@ -91,6 +95,7 @@ function labelSdkComposerActions(
 export default function ComposerAccessibilityLabels() {
   const { t } = useTranslation();
   const markerRef = useRef<HTMLSpanElement>(null);
+  const loading = useChatAnywhereInput((value) => value.loading);
 
   useLayoutEffect(() => {
     const marker = markerRef.current;
@@ -112,7 +117,7 @@ export default function ComposerAccessibilityLabels() {
     });
     observer.observe(layout, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [t]);
+  }, [loading, t]);
 
   return <span ref={markerRef} hidden />;
 }

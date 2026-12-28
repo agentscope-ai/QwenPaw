@@ -104,9 +104,9 @@ class SessionSaveHook(LifecycleHook):
             user_id = getattr(request, "user_id", "") or ctx.session_id
             channel = getattr(request, "channel", "") or ""
 
-            from ...token_usage.model_wrapper import has_isolated_turn_usage
+            from ...runtime.turn_context import save_usage_with_history
 
-            if has_isolated_turn_usage():
+            if save_usage_with_history():
                 from ...token_usage.turn_usage import attach_turn_usage
 
                 await attach_turn_usage(

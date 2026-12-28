@@ -7,10 +7,9 @@ bootstrap logic that previously drifted independently.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from ..workspace.workspace import Workspace
+from ...tool_calls import ToolCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +25,7 @@ class WorkspaceBootstrapFactory:
 
     @staticmethod
     def build_bootstrap_kwargs(
-        app_services: Any | None = None,  # pylint: disable=unused-argument
-        *,
-        extra_hook_clses: list[type] | None = None,
+        tool_coordinator: ToolCoordinator,
         extra_command_specs: list[Any] | None = None,
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
@@ -91,7 +88,7 @@ class WorkspaceBootstrapFactory:
                 CheckpointQueryGateHook,
             )
 
-            hook_clses: list[type] = [
+            kwargs["builtin_hook_clses"] = [
                 CronContextHook,
                 CronMemoryIsolateHook,
                 CronMemoryRestoreHook,
@@ -109,9 +106,6 @@ class WorkspaceBootstrapFactory:
                 CheckpointAutoSnapshotHook,
                 MailF1CleanupHook,
             ]
-            if extra_hook_clses:
-                hook_clses.extend(extra_hook_clses)
-            kwargs["builtin_hook_clses"] = hook_clses
         except Exception:
             logger.warning(
                 "Bootstrap: builtin_hook_clses unavailable",
@@ -156,11 +150,20 @@ class WorkspaceBootstrapFactory:
         except Exception:
             logger.debug("Modes not available", exc_info=True)
 
-        # --- Extra command specs (caller-supplied) -----------------------
-
         if extra_command_specs:
             kwargs.setdefault("builtin_command_specs", []).extend(
                 extra_command_specs,
             )
+
+        try:
+            from ..app_services._builtin_tool_commands import (
+                build_tool_command_specs,
+            )
+
+            kwargs.setdefault("builtin_command_specs", []).extend(
+                build_tool_command_specs(tool_coordinator),
+            )
+        except Exception:
+            logger.debug("HITL tool commands unavailable", exc_info=True)
 
         return kwargs

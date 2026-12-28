@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Folded reconnect replay storage for ``TaskTracker``.
+"""Folded storage for reconnecting to a session's output stream.
 
-``TaskTracker`` retains every SSE event of a run so a reconnecting
-console can replay what it missed. Retaining them verbatim keeps every
-full tool result snapshot the envelope re-emits, so one long run holds
-hundreds of near-identical copies of the same bytes.
+The console replays a run's events after reconnecting. A long stream
+can include hundreds of near-identical snapshots of a tool result.
 
 :class:`ReplayStore` retains only what survives the reduction the
 frontend already performs, keyed the way the SDK response builder keys
@@ -74,7 +72,7 @@ _RESPONSE_PROBE_WINDOW = 2048
 
 # Merging is the only path that parses, so it is the only one that needs
 # a bound. The largest events of a run are the multi-megabyte
-# ``response`` snapshots, and parsing one inside the tracker lock would
+# ``response`` snapshots, and parsing one on the event loop would
 # stall every concurrent reconnect; a delta above the cap is retained
 # verbatim instead, which is always safe (spec C7).
 _MERGE_PAYLOAD_LIMIT = 1 << 20
@@ -178,7 +176,7 @@ def _head(sse: str) -> Optional[str]:
     there is nothing to classify and it must be retained verbatim. The
     window is a bounded slice: taking the whole payload first would copy
     the multi-megabyte ``response`` snapshots this module exists to stop
-    the tracker from re-reading.
+    the event loop from re-reading.
     """
     if not sse.startswith(_SSE_PREFIX) or not sse.endswith(_SSE_SUFFIX):
         return None
@@ -325,9 +323,8 @@ def _extend(slot: _MergeSlot, sse: str) -> bool:
 class ReplayStore:
     """Reconnect replay buffer folded by the frontend's reduction.
 
-    Every method must be called under the tracker lock. ``replay()`` is
-    lazy, so appending while a caller iterates would mutate the slots it
-    is still rendering.
+    The run event loop owns this store. Consume the lazy replay iterator
+    before yielding so a concurrent publish cannot mutate its slots.
     """
 
     def __init__(
@@ -572,7 +569,7 @@ class ReplayStore:
         self.recovery_unavailable = True
 
     def capture(self) -> ReplayPrefix | None:
-        """Freeze the bounded replay state while the tracker lock is held."""
+        """Freeze the replay prefix before the subscriber yields to the producer."""
         if self._state is None or not self.has_evicted:
             return None
         header = {

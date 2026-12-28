@@ -1,4 +1,3 @@
-import { STEER_SUBMIT_QUEUE } from "./chatFeatures";
 import {
   captureResumedTurn,
   captureLiveTurn,
@@ -414,7 +413,9 @@ function mountHost(
         },
         sender: {
           suggestions: composer?.suggestions,
-          queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
+          queue: borrowQueueEntry
+            ? { enable: true, getQueueKey: () => "", maxSize: 0 }
+            : false,
           beforeSubmit: async (_data, stage?: StageDraft) => {
             stage?.();
             return beforeSubmit ? beforeSubmit(currentSessionId) : true;
@@ -496,7 +497,6 @@ it.each(
   "disconnected SDK writer accepts authoritative $status zeroEvents=$zeroEvents",
   async ({ status, zeroEvents }) => {
     const visit = {};
-    let host: ReturnType<typeof mountHost>;
     let closeEmpty!: () => void;
     if (zeroEvents)
       fixture.transport.mockImplementation(async (data) => {
@@ -517,7 +517,7 @@ it.each(
           { headers: { "Content-Type": "text/event-stream" } },
         );
       });
-    host = mountHost(fixture);
+    const host = mountHost(fixture);
     await waitFor(() =>
       expect(host.loaded).toContainEqual({ id: A, generating: false }),
     );
@@ -1878,7 +1878,53 @@ describe("composer cleanup on direct submission", () => {
     expect(localStorage.getItem(getDraftStorageKey(AGENT, A))).toBeNull();
   });
 
-  it("deduplicates repeated Enter and preserves another tab's newer draft", async () => {
+  it.each(["away", "returned", "retyped"])(
+    "cleans only the submitted draft after navigation (%s)",
+    async (mode) => {
+      const response = deferred();
+      gates.push(response);
+      fixture.records.push(record(B));
+      const transport = fixture.transport.getMockImplementation()!;
+      fixture.transport.mockImplementationOnce(async (data) => {
+        await response.promise;
+        return transport(data);
+      });
+      const host = mountHost(fixture, undefined, true, false, false, {});
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "same text" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+      if (mode === "retyped") {
+        fireEvent.input(input, { target: { value: "" } });
+        fireEvent.input(input, { target: { value: "same text" } });
+      }
+      const open = async (chat: string) => {
+        await act(() => host.current().navigate(`/chat/${chat}`));
+        await waitFor(() => expect(host.adapter.isReady(chat)).toBe(true));
+      };
+      await open(B);
+      fireEvent.input(input, { target: { value: "same text" } });
+      if (mode === "returned") await open(A);
+      await act(async () => response.resolve());
+      await waitFor(() => expect(fixture.streams).toHaveLength(1));
+      expect(localStorage.getItem(getDraftStorageKey(AGENT, B))).toContain(
+        "same text",
+      );
+      if (mode !== "returned") {
+        expect(input).toHaveValue("same text");
+        await open(A);
+      }
+      const saved = localStorage.getItem(getDraftStorageKey(AGENT, A));
+      if (mode === "retyped") expect(saved).toContain("same text");
+      else expect(saved).toBeNull();
+      expect(screen.getByRole("textbox")).toHaveValue(
+        mode === "retyped" ? "same text" : "",
+      );
+    },
+  );
+
+  it("deduplicates restored text and preserves another tab's newer draft", async () => {
     const gate = deferred();
     gates.push(gate);
     const beforeSubmit = vi.fn(async () => {
@@ -2145,7 +2191,7 @@ describe("published SDK cancellation with CoPaw adapter", () => {
   );
 });
 
-it("borrows the queue entry without storing, restoring or draining queued inputs", async () => {
+it("leaves previous SDK queue entries untouched while sending attachments", async () => {
   const stored = JSON.stringify(
     enqueueInputQueueState(
       createEmptyInputQueueState(),
@@ -2158,11 +2204,11 @@ it("borrows the queue entry without storing, restoring or draining queued inputs
     getInputQueueStorageKey(`default::${A}`),
   ];
   keys.forEach((key) => localStorage.setItem(key, stored));
-  const host = mountHost(fixture, undefined, false, false, true);
+  const host = mountHost(fixture);
   await waitFor(() =>
     expect(host.loaded).toContainEqual({ id: A, generating: false }),
   );
-  expect(host.current().controller.inputQueueEnabled).toBe(true);
+  expect(host.current().controller.inputQueueEnabled).toBe(false);
   expect(host.current().controller.inputQueue).toEqual([]);
   await act(async () => {
     const result = await host
