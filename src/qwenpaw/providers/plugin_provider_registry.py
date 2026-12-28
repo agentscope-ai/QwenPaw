@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from .model_cooldown import clear_provider_cooldowns
 from .provider import Provider, ProviderInfo
 
 logger = logging.getLogger(__name__)
@@ -45,9 +46,10 @@ class PluginProviderRegistry:
                 provider_id,
             )
             return False
-        del self._manager.plugin_providers[provider_key]
+        registration = self._manager.plugin_providers.pop(provider_key)
         bump_revision = getattr(self._manager, "_bump_provider_revision")
         bump_revision(provider_key)
+        clear_provider_cooldowns(registration[f"info"].id)
         logger.info(
             f"Unregistered plugin provider '{provider_id}' from memory",
         )

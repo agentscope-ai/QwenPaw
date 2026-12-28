@@ -677,10 +677,11 @@ class ProviderManager(
         provider_id = self._normalize_provider_id(provider_id)
         if provider_id in self.custom_providers:
             self._bump_provider_revision(provider_id)
-            del self.custom_providers[provider_id]
+            removed = self.custom_providers.pop(provider_id)
             provider_path = self._provider_config_path(provider_id)
             if provider_path.exists():
                 os.remove(provider_path)
+            clear_provider_cooldowns(removed.id)
             return True
         return False
 
@@ -701,7 +702,8 @@ class ProviderManager(
                 )
                 await run_sync_io(provider_path.unlink, missing_ok=True)
                 self._bump_provider_revision(provider_id)
-                del self.custom_providers[provider_id]
+                removed = self.custom_providers.pop(provider_id)
+                clear_provider_cooldowns(removed.id)
                 await self.clear_invalid_default_models(provider_id, None)
                 return True
 

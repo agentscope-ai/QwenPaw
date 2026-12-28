@@ -838,6 +838,12 @@ async def test_custom_delete_failure_preserves_memory_and_disk(
         api_key="sk-remove",
     )
     await manager.add_custom_provider(custom)
+    key = f"{custom.id}:m1"
+    model_cooldown.record_model_failure(
+        key,
+        ConnectionError(f"gateway down"),
+        CooldownPolicy(),
+    )
     path = manager.custom_path / "custom-delete-failure.json"
     original_unlink = type(path).unlink
 
@@ -852,6 +858,7 @@ async def test_custom_delete_failure_preserves_memory_and_disk(
         await manager.remove_custom_provider_async("custom-delete-failure")
     assert manager.get_provider("custom-delete-failure") is not None
     assert path.exists() is True
+    assert model_cooldown.is_on_cooldown(key)
 
 
 async def test_active_model_clear_failure_preserves_memory_and_disk(
@@ -4665,3 +4672,51 @@ async def test_provider_connection_update_clears_only_that_providers_cooldown(
         )
     assert model_cooldown.is_on_cooldown(f"MixedGateway:m1") is False
     assert model_cooldown.is_on_cooldown(f"openai:gpt-4o") is True
+
+
+@pytest.mark.parametrize(f"removal", [f"sync", f"async", f"plugin"])
+async def test_provider_removal_clears_only_its_cooldown(
+    isolated_secret_dir,
+    removal: str,
+) -> None:
+    """Reusing a provider ID must not inherit the old connection's cooldown."""
+    manager = ProviderManager()
+    provider_id = f"MixedGateway"
+
+    async def register(url: str) -> None:
+        if removal == f"plugin":
+            await manager.register_plugin_provider_async(
+                provider_id,
+                OpenAIProvider,
+                f"Gateway",
+                url,
+                metadata={},
+            )
+        else:
+            await manager.add_custom_provider(
+                OpenAIProvider(id=provider_id, name=f"Gateway", base_url=url),
+            )
+
+    await register(f"https://old.example/v1")
+    key = f"{provider_id}:m1"
+    other = f"openai:gpt-4o"
+    for candidate in (key, other):
+        model_cooldown.record_model_failure(
+            candidate,
+            ConnectionError(f"gateway down"),
+            CooldownPolicy(),
+        )
+    assert model_cooldown.is_on_cooldown(key)
+
+    if removal == f"plugin":
+        assert manager.unregister_plugin_provider(provider_id)
+    elif removal == f"sync":
+        assert manager.remove_custom_provider(provider_id)
+    else:
+        assert await manager.remove_custom_provider_async(provider_id)
+
+    assert not model_cooldown.is_on_cooldown(key)
+    await register(f"https://new.example/v1")
+    assert manager.get_provider(provider_id).id == provider_id
+    assert not model_cooldown.is_on_cooldown(key)
+    assert model_cooldown.is_on_cooldown(other)
