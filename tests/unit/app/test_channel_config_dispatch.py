@@ -20,7 +20,8 @@ from qwenpaw.app.channels.config_apply import (
 from qwenpaw.app.channels.manager import ChannelManager
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.routers import config as config_router
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.config.config import (
     AgentProfileConfig,
     ChannelConfig,
@@ -112,14 +113,14 @@ def _mock_workspace(
     ws._config = profile
     ws.config = profile
     ws.channel_manager = manager
-    ws.task_tracker = TaskTracker()
+    ws.sessions = SessionRegistry()
     ws.workspace_dir = workspace_dir
     ws.start = AsyncMock()
     ws.stop = AsyncMock()
     ws.start_history_retention = AsyncMock()
     ws.cancel_active_requests = AsyncMock()
     ws.set_manager = MagicMock()
-    ws.set_task_tracker = MagicMock()
+    ws.set_sessions = MagicMock()
     ws.set_reusable_components = AsyncMock()
     ws.driver_manager = None
     ws._service_manager.services.get.return_value = None
@@ -882,12 +883,9 @@ async def test_reload_during_channel_login_keeps_the_settled_account(
     reload_task = None
     try:
         if busy:
-            await env.ws.task_tracker.attach_or_start(
+            assert env.ws.sessions.start_if_idle(
                 "reply",
-                None,
-                reply,
-                owner=env.ws,
-                channel_id="console",
+                RunRequest(None, reply, owner=env.ws, channel_id="console"),
             )
         env.disk_state["profile"] = _agent_profile(qq_app_id="v2")
         await env.mgr.apply_agent_config_change("agent")

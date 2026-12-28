@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { accessMode } from "./mode";
 import { getApiToken } from "../../api/config";
 import { platformAccessApi, type PlatformConnection } from "./api";
 
@@ -25,11 +26,17 @@ export const usePlatformAccess = create<PlatformAccessState>((set) => ({
         if (getApiToken() === token) set({ connection });
         return connection;
       })
+      .catch((error) => {
+        if (accessMode === "hosted" && getApiToken() === token)
+          set({ connection: null });
+        throw error;
+      })
       .finally(() => {
         if (pending?.promise === promise) pending = null;
       });
     pending = { token, promise };
     return promise;
   },
-  open: (panel) => set({ panel }),
+  open: (panel) =>
+    set({ panel: panel && accessMode === "hosted" ? "mobile" : panel }),
 }));

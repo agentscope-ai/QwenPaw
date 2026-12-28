@@ -167,9 +167,9 @@ def test_atomic_shard_update_and_new_template_lookup(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     f"model_id,protocol",
     [
-        (f"union-alpha", f"anthropic"),
-        (f"muse-spark-1.3-contributor-free", f"responses"),
-        (f"mimo-v2.5-free", f"chat"),
+        (f"claude-fable-5-2", f"anthropic"),
+        (f"gpt-6.2-sol", f"responses"),
+        (f"mimo-v2.6-flash-free", f"chat"),
     ],
 )
 def test_opencode_uses_native_protocol_without_losing_session(

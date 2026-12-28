@@ -5,19 +5,127 @@
   "remote_id": "alibaba-cn",
   "template_owner": true,
   "default_model_ids": [
+    "qwen4-max",
+    "qwen4-35b-a3b",
     "qwen3.8-max",
+    "qwen3.8-flash",
+    "qwen3.8-omni-flash",
     "qwen3.7-max",
     "qwen3.7-plus",
-    "qwen3.6-plus",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4-pro",
-    "glm-5.2"
+    "glm-5.4",
+    "kimi-k3.1-pro",
+    "kimi/kimi-k3.1-pro-highspeed",
+    "MiniMax/MiniMax-M4",
+    "MiniMax/MiniMax-M3.1-Flash",
+    "stepfun/step-5",
+    "antdigital/ling-3.2-air"
   ],
   "models": [
     {
-      "id": "qwen3.8-max",
-      "name": "Qwen3.8 Max",
+      "id": "qwen4-max",
+      "name": "Qwen4 Max",
       "supports_image": true,
-      "supports_video": false,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "is_recommended": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
+      "generate_kwargs": {},
+      "relay_reasoning": false,
+      "thinking_enabled": true,
+      "thinking_param_style": "effort",
+      "reasoning_effort_options": [
+        "low",
+        "high",
+        "xhigh"
+      ],
+      "max_output_length": 262144,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-11-16",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Thinking mode limits (983,616 max input / 262,144 max output within 1,000,000 context window); non-thinking mode is 991,808 / 131,072."
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "supports_image": true,
+      "supports_video": true,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
@@ -26,6 +134,82 @@
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": false,
+      "thinking_enabled": true,
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-12-04",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-21",
+          "note": "Official doc declares 1,000,000 context window and approximate mode-dependent bounds (991K/128K non-thinking, 983K/256K thinking) without exact integer limits; input_token_limit and max_output_length are left unknown."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Official doc declares approximate 991K (non-thinking) / 983K (thinking) without an exact integer token limit."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Official doc declares approximate 128K (non-thinking) / 256K (thinking) without an exact integer token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "qwen3.8-max",
+      "name": "Qwen3.8 Max",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": false,
       "thinking_enabled": true,
@@ -45,12 +229,204 @@
       },
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
+          "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-23",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "qwen3.8-flash",
+      "name": "Qwen3.8 Flash",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
+      "generate_kwargs": {},
+      "relay_reasoning": false,
+      "thinking_enabled": true,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-08-26",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22",
+          "note": "Thinking mode max input is 983,616 (non-thinking 991,808) within 1,000,000 context window; max output is 131,072."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
+          "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        }
+      },
+      "thinking_control": {
+        "kind": "budget",
+        "budget_min": 1,
+        "budget_max": 262144,
+        "budget_default": 131072,
+        "supports_off": true,
+        "wire": "compat_budget"
+      }
+    },
+    {
+      "id": "qwen3.8-omni-flash",
+      "name": "Qwen3.8 Omni Flash",
+      "max_input_length": 1000000,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": true,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-09-17",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22",
+          "note": "Thinking mode max input is 983,616 (non-thinking 991,808) within 1,000,000 context window; max output is 131,072."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22",
+          "note": "Conservative thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+          "updated_at": "2026-12-22"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -61,17 +437,19 @@
       "supports_video": false,
       "probe_source": "documentation",
       "is_free": false,
-      "is_recommended": true,
+      "is_recommended": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": false,
       "thinking_enabled": true,
-      "max_output_length": 65536,
+      "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
@@ -80,17 +458,54 @@
       "thinking_control": {
         "kind": "budget",
         "budget_min": 1,
-        "budget_max": 32768,
+        "budget_max": 262144,
         "supports_off": true,
         "wire": "compat_budget"
       },
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-23",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -107,10 +522,12 @@
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": false,
       "thinking_enabled": true,
-      "max_output_length": 64000,
+      "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
@@ -119,19 +536,753 @@
       "thinking_control": {
         "kind": "budget",
         "budget_min": 1,
-        "budget_max": 32768,
+        "budget_max": 262144,
         "supports_off": true,
         "wire": "compat_budget"
       },
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-23",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
         }
       }
+    },
+    {
+      "id": "deepseek-v4.1-flash-1214",
+      "name": "DeepSeek V4.1 Flash 1214",
+      "supports_image": true,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": false,
+      "thinking_enabled": true,
+      "thinking_param_style": "effort",
+      "reasoning_effort_options": [
+        "low",
+        "high",
+        "max"
+      ],
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-12-14",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
+          "updated_at": "2026-12-21"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "name": "DeepSeek-V4 Pro",
+      "supports_image": false,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": false,
+      "thinking_enabled": true,
+      "thinking_param_style": "effort",
+      "reasoning_effort_options": [
+        "high",
+        "max"
+      ],
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-04-24",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "high",
+          "max"
+        ],
+        "supports_off": true
+      },
+      "capability_provenance": {
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "glm-5.4",
+      "name": "GLM-5.4",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1048576,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": false,
+      "thinking_enabled": true,
+      "thinking_param_style": "effort",
+      "reasoning_effort_options": [
+        "low",
+        "high",
+        "max"
+      ],
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-11-23",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "supports_off": false,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-21"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-21"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-21"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro",
+      "supports_image": true,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1048576,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": false,
+      "thinking_enabled": true,
+      "thinking_param_style": "effort",
+      "reasoning_effort_options": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-10-23",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-21"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-21"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-21"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-21",
+          "note": "DashScope kimi-k3.1-pro doc declares text and image input only (video unsupported)."
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-dashscope",
+          "updated_at": "2026-12-23",
+          "note": "DashScope kimi-k3.1-pro accepts low, medium, high and max (default). Set enable_thinking=false to disable thinking."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "kimi/kimi-k3.1-pro-highspeed",
+      "name": "Kimi K3.1 Pro Highspeed",
+      "max_input_length": 1048576,
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-10-23",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "relay_reasoning": false,
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "max"
+        ],
+        "supports_off": false,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-api-by-moonshot-ai",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "MiniMax/MiniMax-M4",
+      "name": "MiniMax-M4",
+      "max_input_length": 1048576,
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-12-03",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-21"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun DashScope MiniMax-M4 spec page declares context length (1,048,576) without specifying a channel max output limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "MiniMax/MiniMax-M3.1-Flash",
+      "name": "MiniMax-M3.1-Flash",
+      "max_input_length": 1000000,
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-10-19",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-21"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun DashScope MiniMax-M3.1-Flash spec page declares context window (1,000,000) without specifying a channel max output limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      }
+    },
+    {
+      "id": "stepfun/step-5",
+      "name": "Step 5",
+      "max_input_length": 1048576,
+      "max_output_length": 65536,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-12-01",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "antdigital/ling-3.2-air",
+      "name": "Ling 3.2 Air",
+      "max_input_length": 1048576,
+      "max_output_length": 262144,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-11-24",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "qwen3.6-plus",
@@ -166,52 +1317,6 @@
         "thinking_control": {
           "source": "catalog",
           "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking"
-        },
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "deepseek-v4-pro",
-      "name": "DeepSeek-V4 Pro",
-      "supports_image": false,
-      "supports_video": false,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1000000,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": false,
-      "thinking_enabled": true,
-      "thinking_param_style": "effort",
-      "reasoning_effort_options": [
-        "high",
-        "max"
-      ],
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-04-24",
-      "thinking_control": {
-        "kind": "effort",
-        "efforts": [
-          "high",
-          "max"
-        ],
-        "supports_off": true
-      },
-      "capability_provenance": {
-        "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -1093,49 +2198,6 @@
       }
     },
     {
-      "id": "kimi-k3",
-      "name": "kimi-k3",
-      "max_input_length": 1048576,
-      "max_output_length": 1048576,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-07-16",
-      "billing": "paid",
-      "is_free": false,
-      "billing_source": "catalog",
-      "capability_provenance": {
-        "billing": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
-          "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        },
-        "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
-        }
-      },
-      "thinking_control": {
-        "kind": "effort",
-        "efforts": [
-          "low",
-          "high",
-          "max"
-        ],
-        "supports_off": true
-      },
-      "thinking_param_style": "effort",
-      "reasoning_effort_options": [
-        "low",
-        "high",
-        "max"
-      ]
-    },
-    {
       "id": "qwen2-5-vl-72b-instruct",
       "name": "qwen2-5-vl-72b-instruct",
       "max_input_length": 131072,
@@ -1357,42 +2419,6 @@
       }
     },
     {
-      "id": "qwen3.8-flash",
-      "name": "qwen3.8-flash",
-      "max_input_length": 1000000,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": true,
-      "released_at": "2026-08-26",
-      "billing": "paid",
-      "is_free": false,
-      "billing_source": "catalog",
-      "capability_provenance": {
-        "billing": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
-          "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        },
-        "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
-        }
-      },
-      "thinking_control": {
-        "kind": "budget",
-        "budget_min": 1,
-        "budget_max": 262144,
-        "budget_default": 131072,
-        "supports_off": true,
-        "wire": "compat_budget"
-      }
-    },
-    {
       "id": "qwen2-5-14b-instruct",
       "name": "qwen2-5-14b-instruct",
       "max_input_length": 131072,
@@ -1438,29 +2464,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2024-01",
-      "billing": "paid",
-      "is_free": false,
-      "billing_source": "catalog",
-      "capability_provenance": {
-        "billing": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
-          "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "qwen3.6-max-preview",
-      "name": "qwen3.6-max-preview",
-      "max_input_length": 245800,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-04-20",
       "billing": "paid",
       "is_free": false,
       "billing_source": "catalog",
@@ -2137,11 +3140,63 @@
       ],
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-21"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-21"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "max_input_length": 1000000,
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
     },
     {
       "id": "deepseek-v4-flash-0731",
@@ -2163,11 +3218,46 @@
       ],
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/tpm-reservation-long-input",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/newly-released-models",
+          "updated_at": "2026-12-24",
+          "note": "The August 1 launch entry lists a one-million-token context for deepseek-v4-flash-0731."
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "max_input_length": 1000000,
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog",
+      "supports_tool_calling": true,
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
     },
     {
       "id": "deepseek-v4.1-flash",
@@ -2189,20 +3279,581 @@
       ],
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "max_input_length": 1000000,
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
+    },
+    {
+      "id": "MiniMax/MiniMax-M3",
+      "name": "MiniMax-M3",
+      "max_input_length": 1048576,
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-06-01",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-22",
+          "note": "Aliyun Model Studio minimax-m3 spec page marks max output length as unspecified (—)."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "ZHIPU/GLM-5.4",
+      "name": "GLM-5.4",
+      "max_input_length": 1048576,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-11-23",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "ZHIPU/GLM-5.3",
+      "name": "GLM-5.3",
+      "max_input_length": 1048576,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": false,
+      "supports_audio": false,
+      "supports_video": false,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-08-14",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "ZHIPU/GLM-5.3-Flash",
+      "name": "GLM-5.3-Flash",
+      "max_input_length": 1048576,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-08-26",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "ZHIPU/GLM-5.3-FlashX",
+      "name": "GLM-5.3-FlashX",
+      "max_input_length": 1048576,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-09-18",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "kimi/kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro",
+      "max_input_length": 1048576,
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-10-23",
+      "probe_source": "documentation",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "max"
+        ],
+        "supports_off": false,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-api-by-moonshot-ai",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "vanchin/deepseek-v4.1-flash-1214",
+      "name": "vanchin/deepseek-v4.1-flash-1214",
+      "max_input_length": 1048576,
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-12-14",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
+    },
+    {
+      "id": "kimi-k3.1-pro-prime",
+      "name": "Kimi K3.1 Pro Prime",
+      "max_input_length": 1048576,
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "relay_reasoning": false,
+      "released_at": "2026-11-19",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/newly-released-models",
+          "updated_at": "2026-12-24",
+          "note": "DashScope states that Prime has the same capabilities and limits as kimi-k3.1-pro."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     }
   ],
   "template_families": [
+    "qwen4",
     "qwen",
     "qwen3.6",
     "qwq",
     "qvq"
   ],
   "template_model_ids": [
+    "qwen3.8-omni-flash",
+    "qwen4-35b-a3b",
+    "qwen4-max",
     "qwen3.7-max",
     "qwen2-5-72b-instruct",
     "deepseek-r1-distill-qwen-7b",
@@ -2249,7 +3900,6 @@
     "qwen2-5-14b-instruct",
     "qwen-math-turbo",
     "qwen-plus-character",
-    "qwen3.6-max-preview",
     "qwen3.8-max",
     "qwen3-8b",
     "qwen3-235b-a22b",

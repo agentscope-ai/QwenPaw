@@ -307,8 +307,22 @@ async def test_policy_controls_actual_runtime_delivery(
             assert provider.storage.read_json("cancelled.json") is True
             assert not alive(pid)
             sent = json.loads((storage / "sent.json").read_text())
-            assert sent[:-1] == before and "Task Stopped" in sent[-1]
-            assert "policy_echo" not in sent[-1]
+            if before:
+                assert sent[:-1] == before
+            else:
+                assert len(sent) == 2
+            call, result = "🔧 **policy_echo**", "✅ **policy_echo**"
+            facts = "\n".join(sent[:-1])
+            assert all(call in text or result in text for text in sent[:-1])
+            assert facts.count(call) == facts.count(result) == 1
+            assert facts.count("tool-result") == 1
+            assert (
+                facts.index(call)
+                < facts.index(result)
+                < facts.index("tool-result")
+            )
+            assert "当前任务已停止。" not in facts
+            assert sent[-1] == "当前任务已停止。"
             assert all("part-" not in text for text in sent)
             assert provider.storage.read_json("calls.json") == 2
             events = json.loads((storage / "runs.json").read_text())
@@ -369,7 +383,7 @@ async def test_policy_controls_actual_runtime_delivery(
                     < sent[0].index("part-2")
                 )
             else:
-                assert outcome == f"failed", session
+                assert outcome == "failed", session
                 assert calls == 2, session
                 assert sent.count(sent[0]) == 1
                 if failure == f"unknown":

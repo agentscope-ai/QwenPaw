@@ -3,6 +3,7 @@ import { getApiUrl } from "../config";
 import { buildAuthHeaders } from "../authHeaders";
 
 export interface ToolCallInfo {
+  run_id?: string | null;
   tool_call_id: string;
   tool_name: string;
   session_id?: string;
@@ -42,8 +43,24 @@ export interface ToolCallOutput {
 
 const BASE = "/tool-calls";
 
-export function toolCallStreamUrl(sid: string, tcid: string): string {
-  return getApiUrl(`${BASE}/${sid}/${tcid}/stream`);
+function callPath(
+  sid: string,
+  tcid: string,
+  suffix: string,
+  runId?: string,
+): string {
+  const path = `${BASE}/${encodeURIComponent(sid)}/${encodeURIComponent(
+    tcid,
+  )}${suffix}`;
+  return runId ? `${path}?run_id=${encodeURIComponent(runId)}` : path;
+}
+
+export function toolCallStreamUrl(
+  sid: string,
+  tcid: string,
+  runId?: string,
+): string {
+  return getApiUrl(callPath(sid, tcid, "/stream", runId));
 }
 
 /** Extract plain text from getOutput content blocks. */
@@ -77,9 +94,10 @@ export function subscribeToolCallStream(
     onDone: () => void;
     onError: (err: unknown) => void;
   },
+  runId?: string,
 ): () => void {
   const controller = new AbortController();
-  const url = toolCallStreamUrl(sid, tcid);
+  const url = toolCallStreamUrl(sid, tcid, runId);
 
   (async () => {
     try {
@@ -130,34 +148,35 @@ export function subscribeToolCallStream(
 }
 
 export const toolCallsApi = {
-  list: (sid: string) => request<ToolCallListResponse>(`${BASE}/${sid}`),
+  list: (sid: string) =>
+    request<ToolCallListResponse>(`${BASE}/${encodeURIComponent(sid)}`),
 
-  getInfo: (sid: string, tcid: string) =>
-    request<ToolCallInfo>(`${BASE}/${sid}/${tcid}`),
+  getInfo: (sid: string, tcid: string, runId?: string) =>
+    request<ToolCallInfo>(callPath(sid, tcid, "", runId)),
 
-  getOutput: (sid: string, tcid: string) =>
-    request<ToolCallOutput>(`${BASE}/${sid}/${tcid}/output`),
+  getOutput: (sid: string, tcid: string, runId?: string) =>
+    request<ToolCallOutput>(callPath(sid, tcid, "/output", runId)),
 
-  offload: (sid: string, tcid: string) =>
-    request(`${BASE}/${sid}/${tcid}/offload`, { method: "POST" }),
+  offload: (sid: string, tcid: string, runId?: string) =>
+    request(callPath(sid, tcid, "/offload", runId), { method: "POST" }),
 
-  cancel: (sid: string, tcid: string) =>
-    request(`${BASE}/${sid}/${tcid}/cancel`, { method: "POST" }),
+  cancel: (sid: string, tcid: string, runId?: string) =>
+    request(callPath(sid, tcid, "/cancel", runId), { method: "POST" }),
 
-  preventOffload: (sid: string, tcid: string) =>
-    request<ExtendResult>(`${BASE}/${sid}/${tcid}/extend-deadline`, {
+  preventOffload: (sid: string, tcid: string, runId?: string) =>
+    request<ExtendResult>(callPath(sid, tcid, "/extend-deadline", runId), {
       method: "POST",
       body: JSON.stringify({ target: "offload", no_deadline: true }),
     }),
 
-  extendOffload: (sid: string, tcid: string, seconds = 30) =>
-    request<ExtendResult>(`${BASE}/${sid}/${tcid}/extend-deadline`, {
+  extendOffload: (sid: string, tcid: string, seconds = 30, runId?: string) =>
+    request<ExtendResult>(callPath(sid, tcid, "/extend-deadline", runId), {
       method: "POST",
       body: JSON.stringify({ target: "offload", seconds }),
     }),
 
-  extendKill: (sid: string, tcid: string, seconds = 30) =>
-    request<ExtendResult>(`${BASE}/${sid}/${tcid}/extend-deadline`, {
+  extendKill: (sid: string, tcid: string, seconds = 30, runId?: string) =>
+    request<ExtendResult>(callPath(sid, tcid, "/extend-deadline", runId), {
       method: "POST",
       body: JSON.stringify({ target: "kill", seconds }),
     }),

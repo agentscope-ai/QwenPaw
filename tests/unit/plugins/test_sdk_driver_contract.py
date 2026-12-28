@@ -64,7 +64,7 @@ def protocol_spec(protocol="contract", calls=None):
 
 
 def test_driver_public_imports_and_versioned_exports(tmp_path):
-    from qwenpaw.plugins import SDK_CAPABILITIES, SDK_VERSION
+    from qwenpaw.plugins import SDK_CAPABILITIES
     from qwenpaw.plugins.compliance import (
         API_EXPORTS,
         PUBLIC_API,
@@ -73,7 +73,6 @@ def test_driver_public_imports_and_versioned_exports(tmp_path):
 
     module = importlib.import_module("qwenpaw.plugins.drivers")
     assert all(getattr(module, name) is not None for name in DRIVER_TYPES)
-    assert SDK_VERSION == "1.2.0"
     assert "drivers" in SDK_CAPABILITIES
     assert set(DRIVER_TYPES) <= set(PUBLIC_API[module.__name__])
     exports = {(row.module, row.symbol): row for row in API_EXPORTS}

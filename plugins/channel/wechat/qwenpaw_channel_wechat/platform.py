@@ -28,6 +28,11 @@ from .messages import WeChatMessageParser
 
 logger = logging.getLogger(__name__)
 
+_REAUTH_HINT = (
+    f" (session expired or invalidated, please re-scan the QR code "
+    f"in WeChat channel settings to re-authenticate)"
+)
+
 
 class WeChatPlatform:
     def __init__(self, config, on_message, on_state, on_auth_required=None):
@@ -191,23 +196,59 @@ class WeChatPlatform:
         logger.info(f"WeChat channel stopped")
 
     async def _poll(self):
-        cursor, failures = "", 0
+        cursor = f""
+        failures = api_failures = stale_failures = 0
+        disconnected = False
         while not self._stopping:
             try:
                 data = await self._poll_client.getupdates(cursor)
-                failures = 0
-                if data.get("get_updates_buf") is not None:
-                    cursor = data["get_updates_buf"]
-                messages = data.get("msgs") or []
+                if not isinstance(data, dict):
+                    raise ValueError(f"Invalid getupdates response")
                 ret, errcode = response_codes(data)
-                if ret not in (None, 0, -1) or errcode not in (None, 0):
-                    logger.warning(
-                        f"WeChat getupdates failed: "
-                        f"ret={ret} errcode={errcode}",
-                    )
-                elif ret == -1 and not messages:
-                    logger.debug(f"WeChat getupdates timed out (ret=-1)")
-                for message in messages:
+                # Only absent codes may be ignored, not malformed values.
+                if (f"ret" in data and ret != 0) or (
+                    f"errcode" in data and errcode != 0
+                ):
+                    failures = 0
+                    stale = -14 in (ret, errcode)
+                    stale_failures = stale_failures + 1 if stale else 0
+                    if stale_failures >= 2 and not disconnected:
+                        for entry in self._typing_users.values():
+                            entry[f"task"].cancel()
+                        self._typing_users.clear()
+                        self._typing.clear()
+                        self._tickets.clear()
+                        await self._on_state(f"disconnected")
+                        disconnected = True
+                    if stale:
+                        api_failures = 0
+                        delay = 10
+                    else:
+                        delay = min(3 * 2 ** min(api_failures, 5), 90)
+                        api_failures += 1
+                    if disconnected and (stale or ret == -1):
+                        delay = 3600
+                    count = stale_failures or api_failures
+                    if stale or count == 1 or count % 10 == 0:
+                        hint = _REAUTH_HINT if stale else f""
+                        logger.warning(
+                            f"WeChat getupdates failed: "
+                            f"ret={ret} errcode={errcode}{hint} "
+                            f"consecutive={count} retrying in {delay}s",
+                        )
+                    await asyncio.sleep(delay)
+                    continue
+
+                if disconnected:
+                    await self._on_state(f"connected")
+                    disconnected = False
+                if failures or api_failures or stale_failures:
+                    logger.info(f"WeChat getupdates recovered")
+                failures = api_failures = stale_failures = 0
+                new_cursor = data.get(f"get_updates_buf")
+                if isinstance(new_cursor, str) and new_cursor:
+                    cursor = new_cursor
+                for message in data.get(f"msgs") or []:
                     if self._stopping:
                         return
                     try:
@@ -217,11 +258,10 @@ class WeChatPlatform:
                             f"WeChat inbound message failed "
                             f"({type(exc).__name__})",
                         )
-                if data.get("ret", -1) not in (0, -1) and not messages:
-                    await asyncio.sleep(3)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                api_failures = stale_failures = 0
                 delay = min(5 * 2 ** min(failures, 5), 120)
                 logger.warning(
                     f"WeChat polling failed ({type(exc).__name__}); "
@@ -332,13 +372,18 @@ class WeChatPlatform:
                     f"WeChat getconfig response: ret={ret} errcode={errcode} "
                     f"has_ticket={bool(ticket)}",
                 )
+                if rejected:
+                    return
                 if ticket:
                     self._tickets[user] = (ticket, time.monotonic() + 86400)
             if ticket:
-                self._typing_users[user]["ticket"] = ticket
+                entry = self._typing_users[user]
+                entry[f"ticket"] = ticket
                 logger.debug(f"WeChat typing refresh started")
                 while not self._stopping:
-                    await self._client.sendtyping(user, ticket, status=1)
+                    if not await self._send_typing(user, ticket, status=1):
+                        entry[f"ticket"] = f""
+                        return
                     await asyncio.sleep(5)
         except asyncio.CancelledError:
             raise
@@ -347,26 +392,41 @@ class WeChatPlatform:
                 f"WeChat typing indicator failed ({type(exc).__name__})",
             )
 
+    async def _send_typing(self, user, ticket, status):
+        data = await self._client.sendtyping(user, ticket, status=status)
+        ret, errcode = response_codes(data)
+        if ret not in (None, 0) or errcode not in (None, 0):
+            cached = self._tickets.get(user)
+            if cached and cached[0] == ticket:
+                del self._tickets[user]
+            return False
+        return True
+
     async def finish_response(self, handle):
-        user = self._typing.get(handle)
+        user = self._typing.pop(handle, None)
         if user is None:
             return
         entry = self._typing_users[user]
-        if entry["handles"] == {handle}:
-            task = entry["task"]
-            if not task.done():
-                task.cancel()
+        entry[f"handles"].discard(handle)
+        if entry[f"handles"]:
+            return
+        # Release local state before best-effort network cleanup.
+        del self._typing_users[user]
+        task = entry[f"task"]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if (
+            entry[f"ticket"]
+            and self._client is not None
+            and user not in self._typing_users
+        ):
             try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            if entry["ticket"] and self._client is not None:
-                await self._client.sendtyping(user, entry["ticket"], status=2)
-                logger.debug(f"WeChat typing refresh stopped")
-            del self._typing_users[user]
-        else:
-            entry["handles"].discard(handle)
-        del self._typing[handle]
+                if await self._send_typing(user, entry[f"ticket"], status=2):
+                    logger.debug(f"WeChat typing refresh stopped")
+            except Exception as exc:
+                logger.warning(
+                    f"WeChat typing stop failed ({type(exc).__name__})",
+                )
 
     @asynccontextmanager
     async def _local_media(self, value, filename_hint=None):
@@ -525,8 +585,10 @@ class WeChatPlatform:
             )
         ret, errcode = response_codes(response)
         if ret not in (None, 0) or errcode not in (None, 0):
+            hint = _REAUTH_HINT if -14 in (ret, errcode) else f""
             logger.warning(
-                f"WeChat {kind} send failed: ret={ret} errcode={errcode}",
+                f"WeChat {kind} send failed: ret={ret} errcode={errcode}"
+                f"{hint}",
             )
         if ret == -2:
             raise WeChatDeliveryError(

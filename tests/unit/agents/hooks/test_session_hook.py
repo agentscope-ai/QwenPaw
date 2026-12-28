@@ -154,7 +154,7 @@ async def test_scheduled_usage_is_in_the_initial_session_save(monkeypatch):
     from agentscope.message import Msg
 
     from qwenpaw.token_usage import turn_usage
-    from qwenpaw.token_usage.model_wrapper import isolated_turn_usage
+    from qwenpaw.runtime.turn_context import turn_usage_for
 
     session = _FakeSession()
     ctx = _ctx(session, ephemeral=False)
@@ -184,7 +184,7 @@ async def test_scheduled_usage_is_in_the_initial_session_save(monkeypatch):
         no_context_estimate,
     )
 
-    with isolated_turn_usage():
+    with turn_usage_for(ctx.request, scheduled=True):
         await SessionSaveHook().run(ctx)
 
     saved = session.saved_payload["state"]["context"][0]

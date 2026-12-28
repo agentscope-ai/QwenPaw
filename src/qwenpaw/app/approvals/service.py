@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...constant import TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS
 from ...security.tool_guard.approval import ApprovalDecision, ApprovalScope
+from ...utils.io_utils import run_async_to_completion
 from .models import ApprovalRequestSummary
 from ...plugins._events import approval_changed as _sdk_approval_changed
 
@@ -96,6 +97,30 @@ class PendingApproval:
     # treated as EXACT by the governance consumer. Only meaningful when the
     # decision is APPROVED.
     scope: ApprovalScope | None = None
+
+    # Spawned agents run under their own user and channel. Only the
+    # originating chat may withdraw their approvals as a group.
+    root_actor: tuple[str, str] | None = None
+    root_run_id: str | None = None
+
+    @property
+    def tool_call_key(self) -> tuple[str, ...] | None:
+        call = self.extra.get("tool_call")
+        if (
+            not self.session_id
+            or not isinstance(call, dict)
+            or not call.get("id")
+        ):
+            return None
+        return (
+            self.owner_agent_id,
+            self.root_session_id,
+            self.agent_id,
+            self.session_id,
+            self.channel,
+            self.user_id,
+            call["id"],
+        )
 
 
 def _is_spawn_child_approval(pending: PendingApproval) -> bool:
@@ -222,10 +247,7 @@ class ApprovalService:
             identity_policy=identity_policy,
         )
 
-        async with self._lock:
-            self._pending[request_id] = pending
-            self._gc_pending_locked()
-            _sdk_approval_changed(pending)
+        await self._register(pending)
 
         logger.info(
             "Approval pending created: request_id=%s agent_id=%s tool=%s "
@@ -294,10 +316,7 @@ class ApprovalService:
             extra=merged_extra,
             identity_policy=identity_policy,
         )
-        async with self._lock:
-            self._pending[request_id] = pending
-            self._gc_pending_locked()
-            _sdk_approval_changed(pending)
+        await self._register(pending)
         logger.info(
             "Generic approval pending created: request_id=%s agent_id=%s "
             "name=%s source=%s session=%s root=%s",
@@ -517,6 +536,35 @@ class ApprovalService:
             ]
             return sorted(result, key=lambda p: p.created_at)
 
+    async def wait_for_owned_approval(
+        self,
+        pending: PendingApproval,
+    ) -> ApprovalDecision:
+        """Withdraw this operation's prompt if its requester is cancelled.
+
+        Only the creating operation owns the prompt. Observers may disconnect
+        independently while waiting via wait_for_approval.
+        """
+        try:
+            return await self.wait_for_approval(
+                pending,
+                pending.timeout_seconds,
+            )
+        except asyncio.CancelledError:
+            await run_async_to_completion(
+                self.cancel_request(
+                    pending.request_id,
+                    actor=ApprovalActor(
+                        pending.session_id,
+                        pending.root_session_id,
+                        pending.user_id,
+                        pending.channel,
+                        pending.agent_id,
+                    ),
+                ),
+            )
+            raise
+
     async def wait_for_approval(
         self,
         request_id: str | PendingApproval,
@@ -567,48 +615,36 @@ class ApprovalService:
 
         return decision
 
-    async def cancel_stale_pending_for_tool_call(
-        self,
-        session_id: str,
-        tool_call_id: str,
-    ) -> int:
-        """Cancel pending approvals whose stored tool_call id matches.
+    async def _register(self, pending: PendingApproval) -> None:
+        """Replace replayed approvals atomically within one task tree."""
+        from ..agent_context import get_current_approval_route
 
-        When a tool call is replayed (e.g. after approval triggers
-        sibling replay), the guard may create a *new* pending for the
-        same logical tool call.  This method cancels the old pending
-        first so orphaned records don't accumulate.
-
-        Returns the number of records cancelled.
-        """
-        now = time.time()
-        cancelled = 0
+        route = get_current_approval_route() or {}
+        if route.get("root_session_id") == pending.root_session_id:
+            pending.root_run_id = route.get("root_run_id")
+            if _is_spawn_child_approval(pending):
+                pending.root_actor = (
+                    route.get("user_id") or "",
+                    route.get("channel") or "",
+                )
+        key = pending.tool_call_key
         async with self._lock:
-            to_cancel = [
-                k
-                for k, p in self._pending.items()
-                if p.session_id == session_id
-                and p.status == "pending"
-                and isinstance(p.extra.get("tool_call"), dict)
-                and p.extra["tool_call"].get("id") == tool_call_id
-            ]
-            for k in to_cancel:
-                pending = self._pending.pop(k)
-                if not pending.future.done():
-                    pending.future.set_result(ApprovalDecision.TIMEOUT)
-                pending.status = "superseded"
-                pending.resolved_at = now
-                _sdk_approval_changed(pending)
-                cancelled += 1
-        if cancelled:
-            logger.info(
-                "Tool guard: cancelled %d stale pending approval(s) "
-                "for tool_call %s (session %s)",
-                cancelled,
-                tool_call_id,
-                session_id[:8],
-            )
-        return cancelled
+            if key is not None:
+                stale = [
+                    p
+                    for p in self._pending.values()
+                    if p.status == "pending" and p.tool_call_key == key
+                ]
+                for old in stale:
+                    self._pending.pop(old.request_id)
+                    if not old.future.done():
+                        old.future.set_result(ApprovalDecision.TIMEOUT)
+                    old.status = "superseded"
+                    old.resolved_at = time.time()
+                    _sdk_approval_changed(old)
+            self._pending[pending.request_id] = pending
+            self._gc_pending_locked()
+            _sdk_approval_changed(pending)
 
     async def cancel_request(
         self,
@@ -637,18 +673,33 @@ class ApprovalService:
         self,
         root_session_id: str,
     ) -> int:
-        """Cancel all pending approvals for root session and its children.
+        """Legacy entry point wrapped by installed desktop Pet plugins."""
+        return await self.cancel_pending_for_owner(root_session_id, None)
 
-        Called when user stops/cancels a task (e.g., /stop command or
-        SSE disconnect). Auto-denies all pending approvals to unblock
-        waiting tasks.
+    async def cancel_pending_for_owner(
+        self,
+        root_session_id: str,
+        owner_agent_id: str | None,
+        user_id: str | None = None,
+        channel: str | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
+    ) -> int:
+        """A parent stops its tree. A child can only stop its own prompts."""
 
-        Args:
-            root_session_id: Root session ID
+        def matches(p):
+            if session_id and session_id != root_session_id:
+                if p.session_id != session_id:
+                    return False
+                user, source = p.user_id, p.channel
+            else:
+                if run_id and p.root_run_id and run_id != p.root_run_id:
+                    return False
+                user, source = p.root_actor or (p.user_id, p.channel)
+            return (user_id is None or user == user_id) and (
+                channel is None or source == channel
+            )
 
-        Returns:
-            Number of approvals cancelled
-        """
         now = time.time()
         cancelled = 0
         async with self._lock:
@@ -656,6 +707,11 @@ class ApprovalService:
                 k
                 for k, p in self._pending.items()
                 if p.root_session_id == root_session_id
+                and (
+                    owner_agent_id is None
+                    or p.owner_agent_id == owner_agent_id
+                )
+                and matches(p)
                 and p.status == "pending"
             ]
             for k in to_cancel:

@@ -312,7 +312,10 @@ _MEMBER_VERSIONS = {
         ("route.body", "1.2.0"),
         ("route.max_body_bytes", "1.2.0"),
     ),
-    "qwenpaw.plugins.apps.AppContext": (("conversations", "1.2.0"),),
+    "qwenpaw.plugins.apps.AppContext": (
+        ("conversations", "1.2.0"),
+        ("inject", "1.3.0"),
+    ),
     "qwenpaw.plugins.events.ChatEvent": (("to_dict", "1.2.0"),),
     "qwenpaw.plugins.storage.PluginStorage": (
         ("path", "1.2.0"),
@@ -484,7 +487,7 @@ class CheckReport:
     runtime_checked: bool = False
     package_hash: str = ""
     sdk_version: str = SDK_VERSION
-    rules_version: str = "1.2.0"
+    rules_version: str = "1.3.0"
     checked_at: str = ""
     plugin_id: str = ""
     declared_sdk_version: str = ""

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.fernet import InvalidToken
 
@@ -21,7 +21,7 @@ from .platform_client import PlatformSession, RegisteredNode
 
 
 class RelayNodeStateError(ValueError):
-    """The saved binding could not be read or decrypted."""
+    """The local binding could not be read, decrypted, or saved."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +37,7 @@ class RelayNodeState:
     account_name: str | None = None
     session: PlatformSession | None = None
     runtime_id: str | None = None
+    recovery_node_id: str | None = None
 
     @property
     def key_pair(self) -> RelayKeyPair:
@@ -84,6 +85,9 @@ class RelayNodeStore:
         if not isinstance(payload, Mapping):
             raise ValueError("Relay node state must be a JSON object")
         registered = payload.get("registered_node")
+        recovery_id = _optional_string(payload, "recovery_node_id")
+        if registered is not None and recovery_id is not None:
+            raise ValueError("Conflicting Platform bindings")
         session = payload.get("session")
         if any(
             item is not None and not isinstance(item, Mapping)
@@ -105,6 +109,9 @@ class RelayNodeStore:
             account_id=_optional_string(payload, "account_id"),
             account_name=_optional_string(payload, "account_name"),
             runtime_id=_optional_string(payload, "runtime_id"),
+            recovery_node_id=(
+                str(UUID(recovery_id)) if recovery_id is not None else None
+            ),
             session=(
                 PlatformSession(
                     user_id=_string(session, "user_id"),
@@ -146,7 +153,13 @@ class RelayNodeStore:
 
     async def save_async(self, state: RelayNodeState) -> None:
         """Finish writing before the caller releases the mutation lock."""
-        await run_sync_io(self.save, state)
+        try:
+            await run_sync_io(self.save, state)
+        except OSError as exc:
+            raise RelayNodeStateError(
+                "Could not save local Platform state. Check file permissions "
+                "and retry in QwenPaw before restarting.",
+            ) from exc
 
     def save(self, state: RelayNodeState) -> None:
         """Encrypt credentials and atomically replace the state file."""
@@ -176,6 +189,7 @@ class RelayNodeStore:
                     ),
                 ),
                 "registered_node": registered,
+                "recovery_node_id": state.recovery_node_id,
                 "account_id": state.account_id,
                 "account_name": state.account_name,
                 "session": session,
@@ -184,6 +198,7 @@ class RelayNodeStore:
             indent=2,
             sort_keys=True,
             new_file_mode=0o600,
+            retry_windows_replace=True,
         )
 
     @staticmethod
