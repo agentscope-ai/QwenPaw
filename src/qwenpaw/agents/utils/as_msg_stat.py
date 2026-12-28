@@ -67,10 +67,12 @@ class AsBlockStat(BaseModel):
         Returns:
             Formatted string representation of the block.
         """
-        if self.block_type == "text":
+        if self.block_type in ("text", "hint"):
             if not self.text:
                 return ""
-            return f"[text]: {self._truncate(self.text, max_length)}"
+            return (
+                f"[{self.block_type}]: {self._truncate(self.text, max_length)}"
+            )
         if self.block_type == "thinking":
             if not include_thinking or not self.text:
                 return ""

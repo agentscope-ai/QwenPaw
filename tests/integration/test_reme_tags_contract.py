@@ -7,7 +7,7 @@ import pytest
 
 from qwenpaw.agents.memory.reme_config import get_reme_app_config
 from qwenpaw.agents.memory.reme_light_memory_manager import (
-    _load_validated_reme_app,
+    _create_reme_app,
 )
 from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.agents.memory.reme_tags import list_tag_files
@@ -63,7 +63,7 @@ async def test_tagged_memory_is_discoverable_and_filterable(
 
     monkeypatch.setattr(AutoMemoryStep, "execute", write_memory)
     monkeypatch.setattr(AutoTagStep, "_process_target", generate_tags)
-    app = _load_validated_reme_app()(**cfg)
+    app = _create_reme_app(cfg)
     try:
         await app.start()
         plain = await app.run_job("auto_memory", messages=[])

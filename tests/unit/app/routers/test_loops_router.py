@@ -146,7 +146,7 @@ def test_loop_status_reports_chat_execution_phase(
     workspace.chat_manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=chat),
     )
-    workspace.task_tracker = SimpleNamespace(
+    workspace.sessions = SimpleNamespace(
         get_status=AsyncMock(return_value=run_status),
     )
     workspace.session = SimpleNamespace(
@@ -196,7 +196,7 @@ def test_loop_status_restores_stage_one_mission(client, workspace) -> None:
     workspace.chat_manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=chat),
     )
-    workspace.task_tracker = SimpleNamespace(
+    workspace.sessions = SimpleNamespace(
         get_status=AsyncMock(return_value="idle"),
     )
     workspace.session = SimpleNamespace(

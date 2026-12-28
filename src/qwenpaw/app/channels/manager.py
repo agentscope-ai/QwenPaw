@@ -38,6 +38,7 @@ from .config_apply import (
     canonicalize_channels_map,
     classify_channel_change,
 )
+from .input_capacity import IngressItem, receiving_batch
 from .renderer import ChannelDisplayConfig
 from .isolated_proxy import IsolatedChannelProxy
 from .command_registry import CommandRegistry
@@ -45,6 +46,8 @@ from .registry import get_channel_registry
 from .unified_queue_manager import EnqueueResult, UnifiedQueueManager
 from .wechat_auth_custody import release_wechat_auth, reserve_wechat_auth
 from ...config import get_available_channels
+from ...runtime.session_input import InputReceipt
+from ...tool_calls import CancelReason
 
 if TYPE_CHECKING:
     from ...config.config import Config
@@ -563,48 +566,34 @@ def instantiate_channel(
     return ch_cls.from_config(**filtered_kwargs)
 
 
-def _acl_identity_of(payload: Any) -> str:
-    """Return the ACL identity a payload would be judged by.
-
-    Mirrors the preference order in ``BaseChannel._access_control_gate``
-    so grouping and gating never disagree.
-    """
-    if isinstance(payload, dict):
-        return str(
-            payload.get("acl_sender_id") or payload.get("sender_id") or "",
-        )
-    return str(
-        getattr(payload, "acl_sender_id", "")
-        or getattr(payload, "user_id", "")
-        or "",
-    )
-
-
-def _split_batch_by_acl_identity(batch: List[Any]) -> List[List[Any]]:
-    """Split a drained batch into runs that share one ACL identity.
-
-    A shared-session group chat (``share_session_in_group=True``) routes
-    every member to the same queue key, so a drained batch can hold
-    messages from different senders. Merging those would concatenate all
-    senders' content while keeping only the first sender's
-    ``acl_sender_id``, letting one member's message be judged by another
-    member's access-control decision. Grouping first keeps the original
-    intent (merge one sender's rapid-fire messages) without ever merging
-    across senders. Arrival order is preserved.
-    """
+def _split_batch(channel: BaseChannel, batch: List[Any]) -> List[List[Any]]:
+    """Merge pending uploads with their caption and admit each command separately."""
     groups: List[List[Any]] = []
-    current_identity: Optional[str] = None
+    current_identity = None
     for payload in batch:
-        identity = _acl_identity_of(payload)
-        if groups and identity == current_identity:
+        if (
+            channel._extract_query_from_payload(payload)
+            .lstrip()
+            .startswith("/")
+        ):
+            groups.append([payload])
+            current_identity = None
+            continue
+        identity = channel._message_debounce_key(payload)
+        if identity == current_identity:
             groups[-1].append(payload)
         else:
             groups.append([payload])
-            current_identity = identity
+        current_identity = (
+            identity if channel._waits_for_caption(payload) else None
+        )
     return groups
 
 
-async def _process_batch(ch: BaseChannel, batch: List[Any]) -> None:
+async def _process_batch(
+    ch: BaseChannel,
+    batch: List[Any],
+) -> InputReceipt | None:
     """Merge if needed and process one payload (native or request)."""
     if ch.channel == "dingtalk" and batch and ch._is_native_payload(batch[0]):
         first = batch[0] if isinstance(batch[0], dict) else {}
@@ -613,27 +602,27 @@ async def _process_batch(ch: BaseChannel, batch: List[Any]) -> None:
             len(batch),
             bool(first.get("session_webhook")),
         )
-    if len(batch) > 1 and ch._is_native_payload(batch[0]):
+    if ch._is_native_payload(batch[0]):
+        batch = await ch._prepare_native_batch(batch)
+        if not batch:
+            return None
+        if len(batch) == 1:
+            return await ch._consume_one_request(batch[0])
         merged = ch.merge_native_items(batch)
         if ch.channel == "dingtalk" and isinstance(merged, dict):
             logger.info(
                 "manager _process_batch dingtalk merged: has_sw=%s",
                 bool(merged.get("session_webhook")),
             )
-        await ch._consume_one_request(merged)
-    elif len(batch) > 1:
+        return await ch._consume_one_request(merged)
+    if len(batch) > 1:
         merged = ch.merge_requests(batch)
         if merged is not None:
-            await ch._consume_one_request(merged)
-        else:
-            await ch.consume_one(batch[0])
-    elif ch._is_native_payload(batch[0]):
-        await ch._consume_one_request(batch[0])
-    else:
-        await ch.consume_one(batch[0])
+            return await ch._consume_one_request(merged)
+    return await ch.consume_one(batch[0])
 
 
-async def _process_owned_batch(default_channel, batch):
+async def _process_owned_batch(default_channel, batch, queue):
     """Keep queued process messages on their original owner and generation."""
 
     def owner(item):
@@ -643,8 +632,24 @@ async def _process_owned_batch(default_channel, batch):
             else (default_channel, None, None)
         )
 
+    arrivals = {}
+    payloads = []
+    for item in batch:
+        if isinstance(item, IngressItem):
+            value = item.payload
+            raw = (
+                value.payload
+                if isinstance(value, OwnedQueuePayload)
+                else value
+            )
+            arrivals[id(raw)] = item.received_at
+            payloads.append(value)
+        else:
+            payloads.append(item)
+
+    processed = 0
     for (bound_channel, instance_id, generation), items in groupby(
-        batch,
+        payloads,
         key=owner,
     ):
         values = list(items)
@@ -659,21 +664,52 @@ async def _process_owned_batch(default_channel, batch):
                 )
                 continue
             values = [item.payload for item in values]
-        for group in _split_batch_by_acl_identity(values):
-            await _process_batch(bound_channel, group)
+        route = getattr(bound_channel, "_input_route", None)
+        for group in _split_batch(bound_channel, values):
+            session_bound = (
+                queue is not None
+                and route is not None
+                and any(route(item) == "session" for item in group)
+            )
+            release_slot = None
+            if session_bound:
+                release_slot = queue.transfer_batch(len(group))
+            elif queue is not None:
+                queue.release_batch(len(group))
+            try:
+                with receiving_batch(
+                    arrivals.get(id(group[-1])),
+                    release_slot,
+                ):
+                    await _process_batch(bound_channel, group)
+            except (Exception, asyncio.CancelledError) as exc:
+                # A child callback may be cancelled independently of this batch.
+                if isinstance(exc, asyncio.CancelledError) and (
+                    asyncio.current_task().cancelling()
+                ):
+                    raise
+                logger.error(
+                    "Channel input failed: channel=%s (%s)",
+                    bound_channel.channel,
+                    type(exc).__name__,
+                )
+            else:
+                processed += len(group)
+    return processed
 
 
-async def _complete_queue_batch(channel, batch):
+async def _complete_queue_batch(channel, batch, queue):
     # Plugin invocation ownership belongs to this request, never to the
     # long-lived queue consumer. Its cancellation must leave that consumer
     # available for the next batch.
-    execution = asyncio.create_task(_process_owned_batch(channel, batch))
+    execution = asyncio.create_task(
+        _process_owned_batch(channel, batch, queue),
+    )
     try:
-        await asyncio.shield(execution)
-        return True
+        return await asyncio.shield(execution)
     except asyncio.CancelledError:
         if not asyncio.current_task().cancelling():
-            return False
+            return None
         # Cancelling the consumer still owns cancellation and cleanup of its
         # request. Repeated cancellation must not interrupt that cleanup.
         if not execution.done() and not execution.cancelling():
@@ -1089,35 +1125,66 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 return EnqueueResult(False, "CHANNEL_STOPPING", True)
             return None
 
-        query = channel._extract_query_from_payload(payload)
-        return await queue_manager.admit(
-            channel.channel,
-            self._extract_session_id(channel, payload),
-            self._command_registry.get_priority_level(query),
-            OwnedQueuePayload(
-                channel,
-                identity.instance_id,
-                identity.generation,
-                payload,
-            ),
-            timeout=timeout,
-            admission_guard=guard,
+        priority = channel.input_priority(payload, self._command_registry)
+        owned = OwnedQueuePayload(
+            channel,
+            identity.instance_id,
+            identity.generation,
+            payload,
         )
+        try:
+            item = IngressItem.reserve(payload, priority < 20)
+        except (OverflowError, ValueError) as exc:
+            return EnqueueResult(
+                False,
+                str(exc),
+                isinstance(exc, OverflowError),
+            )
+        item.payload = owned
+        result = None
+        try:
+            result = await queue_manager.admit(
+                channel.channel,
+                self._extract_session_id(channel, payload),
+                priority,
+                item,
+                timeout=timeout,
+                admission_guard=guard,
+            )
+            return result
+        finally:
+            if result is None or not result.accepted:
+                item.charge.release()
 
     def _make_enqueue_cb(
         self,
         channel_id: str,
         owner=None,
     ) -> Callable[[Any], None]:
-        """Return a callback that enqueues payload for the given channel."""
-
-        def dispatch(payload):
-            if owner is None or self._find_channel(channel_id) is owner:
-                self._enqueue_one(channel_id, payload)
+        """Bound SDK callbacks before scheduling work on the event loop."""
 
         def cb(payload: Any) -> None:
-            if self._loop is not None:
-                self._loop.call_soon_threadsafe(dispatch, payload)
+            loop = self._loop
+            channel = owner or self._find_channel(channel_id)
+            if loop is None or channel is None:
+                return
+            priority = channel.input_priority(payload, self._command_registry)
+            item = (
+                IngressItem.reserve(payload, priority < 20)
+                if channel_id != "console"
+                else payload
+            )
+            try:
+                loop.call_soon_threadsafe(
+                    self._enqueue_one,
+                    channel,
+                    priority,
+                    item,
+                )
+            except BaseException:
+                if isinstance(item, IngressItem):
+                    item.charge.release()
+                raise
 
         return cb
 
@@ -1153,122 +1220,58 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         # Use channel's debounce key (delegates to resolve_session_id)
         return ch.get_debounce_key(payload)
 
-    def _enqueue_one(self, channel_id: str, payload: Any) -> None:
-        """Run on event loop: classify priority and route to queue manager.
+    def _enqueue_one(self, channel, priority, item):
+        """Transfer a producer's input to the queue or release it on rejection."""
+        channel_id = channel.channel
+        manager = self._queue_manager
 
-        Note:
-            This is the new routing layer using UnifiedQueueManager
-        """
-        if channel_id in self._paused_channels or self._stopping:
+        def release():
+            if isinstance(item, IngressItem):
+                item.charge.release()
+
+        if (
+            manager is None
+            or self._stopping
+            or channel_id in self._paused_channels
+            or self._find_channel(channel_id) is not channel
+        ):
+            release()
             return
-        if self._queue_manager is None:
-            logger.warning(
-                "enqueue: queue_manager not initialized for channel=%s",
+
+        async def admit():
+            payload = item.payload if isinstance(item, IngressItem) else item
+            return await manager.admit(
                 channel_id,
+                self._extract_session_id(channel, payload),
+                priority,
+                item,
             )
-            return
 
-        # Get channel instance
-        ch = next(
-            (c for c in self.channels if c.channel == channel_id),
-            None,
-        )
-        if not ch:
-            logger.warning(
-                "enqueue: channel not found: channel_id=%s",
-                channel_id,
-            )
-            return
-
-        # Extract query text for priority classification
-        query = ch._extract_query_from_payload(payload)
-
-        # Get priority level
-        priority_level = self._command_registry.get_priority_level(query)
-
-        # Extract normalized session_id
-        session_id = self._extract_session_id(ch, payload)
-
-        # Route to unified queue manager with per-channel task tracking
-        task = asyncio.create_task(
-            self._enqueue_with_timeout(
-                channel_id,
-                session_id,
-                priority_level,
-                payload,
-                query,
-            ),
-        )
+        task = asyncio.create_task(admit())
         bucket = self._enqueue_tasks_by_channel.setdefault(channel_id, set())
         bucket.add(task)
 
-        def _discard_enqueue(done_task: asyncio.Task) -> None:
-            tasks = self._enqueue_tasks_by_channel.get(channel_id)
-            if tasks is not None:
-                tasks.discard(done_task)
-                if not tasks:
-                    self._enqueue_tasks_by_channel.pop(channel_id, None)
-
-        task.add_done_callback(_discard_enqueue)
-
-    async def _enqueue_with_timeout(
-        self,
-        channel_id: str,
-        session_id: str,
-        priority_level: int,
-        payload: Any,
-        query: str,
-    ) -> None:
-        """Enqueue with timeout protection to prevent unbounded blocking.
-
-        Args:
-            channel_id: Channel identifier
-            session_id: Normalized session ID
-            priority_level: Priority level
-            payload: Message payload
-            query: Extracted query text for logging
-        """
-        try:
-            await asyncio.wait_for(
-                self._queue_manager.enqueue(
+        def finished(done):
+            bucket.discard(done)
+            if not bucket:
+                self._enqueue_tasks_by_channel.pop(channel_id, None)
+            if done.cancelled():
+                release()
+            elif done.exception() or not done.result().accepted:
+                release()
+                logger.warning(
+                    "Channel input not admitted: %s (%s)",
                     channel_id,
-                    session_id,
-                    priority_level,
-                    payload,
-                ),
-                timeout=30.0,
-            )
-            logger.debug(
-                f"Enqueued: channel={channel_id} "
-                f"priority={priority_level} "
-                f"query_chars={len(query) if query else 0}",
-            )
-        except asyncio.TimeoutError:
-            pass
-        except asyncio.CancelledError:
-            logger.debug(
-                f"Enqueue cancelled: channel={channel_id} "
-                f"priority={priority_level}",
-            )
-            raise
-        except Exception as e:
-            logger.error(
-                f"Enqueue failed: channel={channel_id} "
-                f"priority={priority_level} ({type(e).__name__})",
-            )
+                    type(done.exception()).__name__
+                    if done.exception()
+                    else done.result().reason_code,
+                )
+
+        task.add_done_callback(finished)
 
     def enqueue(self, channel_id: str, payload: Any) -> None:
-        """Enqueue a payload for the channel. Thread-safe (e.g. from sync
-        WebSocket or polling thread). Call after start_all().
-        """
-        if self._loop is None:
-            logger.warning("enqueue: loop not set for channel=%s", channel_id)
-            return
-        self._loop.call_soon_threadsafe(
-            self._enqueue_one,
-            channel_id,
-            payload,
-        )
+        """Submit from a synchronous channel thread."""
+        self._make_enqueue_cb(channel_id)(payload)
 
     async def _consume_queue(
         self,
@@ -1297,10 +1300,18 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
 
         while True:
             batch = []
+            session_queue = None
             try:
-                # Get first payload
-                payload = await queue.get()
-                batch.append(payload)
+                first = await queue.get()
+                batch.append(first)
+                payload = (
+                    first.payload if isinstance(first, IngressItem) else first
+                )
+                first = None
+                if self._workspace is not None and channel_id != "console":
+                    # Claim before channel lookup can yield to an admission.
+                    session_queue = queue
+                    session_queue.hold_batch(1)
 
                 # Re-fetch channel each iteration so replace_channel()
                 # swaps are picked up automatically.
@@ -1333,15 +1344,21 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 # We still drain to merge rapid-fire messages (e.g. images)
                 while True:
                     try:
-                        next_payload = queue.get_nowait()
-                        batch.append(next_payload)
+                        batch.append(queue.get_nowait())
                     except asyncio.QueueEmpty:
                         break
 
                 # Process batch (with merge logic). A shared-session
                 # group chat can put several senders in one queue key, so
                 # never merge across ACL identities.
-                if not await _complete_queue_batch(ch, batch):
+                if session_queue is not None:
+                    session_queue.hold_batch(len(batch))
+                processed = await _complete_queue_batch(
+                    ch,
+                    batch,
+                    session_queue,
+                )
+                if processed is None:
                     logger.debug(
                         f"Cancelled queue batch: channel={channel_id} "
                         f"priority={priority_level} batch_size={len(batch)}",
@@ -1354,12 +1371,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                         channel_id,
                         session_id,
                         priority_level,
-                        count=len(batch),
+                        count=processed,
                     )
 
                 logger.debug(
                     f"Processed batch: channel={channel_id} "
-                    f"priority={priority_level} "
+                    f"priority={priority_level} processed={processed} "
                     f"batch_size={len(batch)}",
                 )
 
@@ -1377,8 +1394,15 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             finally:
                 # Start custody at the first get, including channel lookup
                 # and retries before batch execution can begin.
-                for _ in batch:
+                if session_queue is not None:
+                    session_queue.hold_batch(0)
+                for item in batch:
                     queue.task_done()
+                    if isinstance(item, IngressItem):
+                        item.charge.release()
+                item = None
+                payload = None
+                batch.clear()
 
     async def start_all(self) -> None:
         """Prepare queues, then connect owned channels in background."""
@@ -1545,21 +1569,22 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         ):
             self._log_drain_timeout(key, "queue")
             return False
-        tracker = getattr(self._workspace, "task_tracker", None)
-        if tracker is not None:
-            tasks = await tracker.snapshot_active_tasks(
+        sessions = getattr(self._workspace, "sessions", None)
+        if sessions is not None:
+            tasks = await sessions.snapshot_active_tasks(
                 owner=self._workspace,
                 channel_id=key,
                 channel_handoff=channel_handoff,
+                drain=True,
             )
-            completed = await tracker.wait_tasks_done(
+            completed = await sessions.wait_tasks_done(
                 list(tasks.values()),
                 timeout=max(0, deadline - asyncio.get_running_loop().time()),
             )
             if not completed:
                 self._log_drain_timeout(
                     key,
-                    "tracker",
+                    "sessions",
                     sum(not task.done() for task in tasks.values()),
                 )
             return completed
@@ -2263,7 +2288,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         """Set workspace and inject to all channels.
 
         Args:
-            workspace: Workspace instance with task_tracker and chat_manager
+            workspace: Workspace instance with sessions and chat_manager
         """
         self._workspace = workspace
         for ch in self.channels:
@@ -2583,9 +2608,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             and self._queue_manager.has_pending_for_channel(key)
         ):
             return True
-        tracker = getattr(self._workspace, "task_tracker", None)
-        if tracker is not None:
-            tasks = await tracker.snapshot_active_tasks(
+        sessions = getattr(self._workspace, "sessions", None)
+        if sessions is not None:
+            tasks = await sessions.snapshot_active_tasks(
                 owner=self._workspace,
                 channel_id=key,
                 channel_handoff=channel_handoff,
@@ -2906,20 +2931,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         if prelim:
             await asyncio.wait(prelim, timeout=1.0)
 
-        # Snapshot and cancel non-handoff-safe TaskTracker runs for *key*.
-        tracker_tasks: list[asyncio.Future] = []
-        tracker = getattr(self._workspace, "task_tracker", None)
-        if tracker is not None:
-            active_map = await tracker.snapshot_active_tasks(
-                owner=self._workspace,
-                channel_id=key,
-                channel_handoff=True,
-            )
-            tracker_tasks = list(active_map.values())
-            for task in tracker_tasks:
-                if not task.done() and not task.cancelling():
-                    task.cancel()
-
         # Drain queued items and cancel queue consumers for *key*.
         queue_interrupted = 0
         queue_settled = True
@@ -2932,18 +2943,29 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 grace_timeout=CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT,
             )
 
-        tracker_settled = True
-        if tracker_tasks:
-            _, pending_tracker = await asyncio.wait(
-                tracker_tasks,
+        # Stop producers after ingress closes so a final admission cannot
+        # escape the snapshot. Session owners also retire tools and successors.
+        sessions = getattr(self._workspace, "sessions", None)
+        barriers = set()
+        if sessions is not None:
+            barriers = await sessions.begin_owned_stop(
+                self._workspace,
+                CancelReason.SHUTDOWN,
+                channel_id=key,
+            )
+
+        sessions_settled = True
+        if barriers:
+            _, pending_sessions = await asyncio.wait(
+                barriers,
                 timeout=CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT,
             )
-            tracker_settled = not pending_tracker
+            sessions_settled = not pending_sessions
 
         # If tasks remain blocked (e.g. shielded RPC inside _response_scope),
         # stop the worker transport so hanging RPC calls fail fast and allow
         # stream_query settlement to finish.
-        if (not queue_settled or not tracker_settled) and isinstance(
+        if (not queue_settled or not sessions_settled) and isinstance(
             old,
             IsolatedChannelProxy,
         ):
@@ -2960,13 +2982,13 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     grace_timeout=CHANNEL_FORCE_POST_STOP_TIMEOUT,
                 )
                 queue_interrupted = max(queue_interrupted, extra_q)
-            if tracker_tasks:
+            if barriers:
                 await asyncio.wait(
-                    tracker_tasks,
+                    barriers,
                     timeout=CHANNEL_FORCE_POST_STOP_TIMEOUT,
                 )
 
-        interrupted = max(queue_interrupted, len(tracker_tasks))
+        interrupted = max(queue_interrupted, len(barriers))
         logger.warning(
             f"Channel {key} drain deadline expired: "
             f"interrupted={interrupted} queue_settled={queue_settled}",

@@ -3550,6 +3550,8 @@
     "description": "私はあなたの質問をサポートするAIアシスタントです。",
     "prompt1": "新しい旅を始めましょう！",
     "prompt2": "あなたのスキルを教えてください。",
+    "privateReplyFailed": "個人チャットに送信できませんでした。",
+    "privateReplyUnknown": "送信を確認できません。個人チャットをご確認ください。",
     "inputPlaceholder": "\"↑↓\"でメッセージ移動 · \"/\"でクイックコマンド",
     "composer": {
       "attach": "ファイルを添付",
@@ -3659,12 +3661,12 @@
       "edit": "編集",
       "retry": "再試行",
       "skip": "スキップ",
-      "interruptAndSend": "中断して送信",
+      "sendNow": "今すぐ送信",
+      "interruptAndSend": "応答中の場合は停止して、今すぐ送信",
       "delete": "削除",
       "file": "ファイル",
       "noChatWarning": "キューを使用する前に、まずメッセージを送信して会話を作成してください",
-      "queueFull": "キューが満杯です（最大 {{max}} 件）。メッセージを送信または削除してください",
-      "otherTabOwner": "This tab queues only; sending is handled by another tab"
+      "queueFull": "キューが満杯です（最大 {{max}} 件）。メッセージを送信または削除してください"
     },
     "group": {
       "pinned": "ピン留め",

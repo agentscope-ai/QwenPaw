@@ -243,10 +243,8 @@ describe("response rendering continuity", () => {
       output,
       metadata: {
         turn_id: "continuity-turn",
-        steer_scope: "continuity-scope",
         initial_user_message_id: "u1",
         qwenpaw_history: history,
-        steer_receipts_loaded: true,
       },
     };
   }
@@ -362,46 +360,42 @@ describe("merged host bubbles behavior", () => {
     expect(view.queryByText("bounded-reason-199")).toBeNull();
   });
 
-  it.each(["⟦ internal summary ⟧", "<!-- ⟦ internal summary ⟧ -->"])(
-    "hides historical headline %s without mutating stored content",
-    (headline) => {
-      vi.stubGlobal("IntersectionObserver", undefined);
-      const original = `Visible reply\n\n${headline}`;
-      const content = [{ type: "text" as const, text: original }];
-      const markdown = vi
-        .spyOn(assistantMarkdown, "AssistantMarkdown")
-        .mockImplementation(({ content: text }) => <span>{text}</span>);
-      try {
-        setAssistantMessageDisplayPreference("expanded");
-        render(
-          provider(
-            <HostResponseCard
-              id="headline-history"
-              data={{
-                id: "response",
-                status: AgentScopeRuntimeRunStatus.Completed,
-                output: [
-                  {
-                    id: "reply",
-                    role: "assistant",
-                    type: AgentScopeRuntimeMessageType.MESSAGE,
-                    status: AgentScopeRuntimeRunStatus.Completed,
-                    metadata: { qwenpaw_history: true },
-                    content,
-                  },
-                ],
-              }}
-            />,
-          ),
-        );
-        expect(screen.getByText("Visible reply")).toBeInTheDocument();
-        expect(screen.queryByText(/internal summary/)).toBeNull();
-        expect(content[0].text).toBe(original);
-      } finally {
-        markdown.mockRestore();
-      }
-    },
-  );
+  it("renders projected history literally without mutating its blocks", () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const original = "⟦ example in a history fragment ⟧";
+    const content = [{ type: "text" as const, text: original }];
+    const markdown = vi
+      .spyOn(assistantMarkdown, "AssistantMarkdown")
+      .mockImplementation(({ content: text }) => <span>{text}</span>);
+    try {
+      setAssistantMessageDisplayPreference("expanded");
+      render(
+        provider(
+          <HostResponseCard
+            id="headline-history"
+            data={{
+              id: "response",
+              status: AgentScopeRuntimeRunStatus.Completed,
+              output: [
+                {
+                  id: "reply",
+                  role: "assistant",
+                  type: AgentScopeRuntimeMessageType.MESSAGE,
+                  status: AgentScopeRuntimeRunStatus.Completed,
+                  metadata: { qwenpaw_history: true },
+                  content,
+                },
+              ],
+            }}
+          />,
+        ),
+      );
+      expect(screen.getByText(original)).toBeInTheDocument();
+      expect(content[0].text).toBe(original);
+    } finally {
+      markdown.mockRestore();
+    }
+  });
 
   it("retains the same step group and expansion key when history prepends reasoning", () => {
     setAssistantMessageDisplayPreference("result-collapsed");
@@ -845,8 +839,7 @@ it.each([false, true])(
   },
 );
 
-it("keeps streaming content and all attachment previews through steer receipt states", async () => {
-  const { useSteerStore } = await import("../../stores/steerStore");
+it("keeps streaming content and all attachment previews when a steer is applied", () => {
   vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
     ({ content }) => <span>{content}</span>,
   );
@@ -856,7 +849,6 @@ it("keeps streaming content and all attachment previews through steer receipt st
     status: "in_progress",
     metadata: {
       turn_id: "t-stable",
-      steer_scope: "scope-stable",
       initial_user_message_id: "u1",
     },
     output: [
@@ -915,76 +907,35 @@ it("keeps streaming content and all attachment previews through steer receipt st
   expect(previousLinks.map((a) => a.getAttribute("href"))).toEqual(
     expectedUrls,
   );
-  let steerNode: HTMLElement | undefined;
-  for (const [revision, status] of [
-    "submitting",
-    "unknown",
-    "accepted",
-    "applied",
-    "sync_failed",
-    "failed",
-  ].entries()) {
-    act(() =>
-      useSteerStore.getState().merge("scope-stable", [
-        {
-          turn_id: "t-stable",
-          client_message_id: "c",
-          user_message_id:
-            status === "submitting" || status === "unknown" ? "" : "s1",
-          content,
-          status,
-          revision,
-          append_seq: 1,
-        },
-      ]),
-    );
-    const row = view.getByLabelText("chat.steer.user");
-    if (steerNode) expect(row).toBe(steerNode);
-    steerNode = row;
-    for (const delta of ["first delta", "second delta"]) {
-      view.rerender(
-        chat(
-          <HostResponseCard
-            id="t-stable"
-            data={
-              {
-                ...data,
-                output: [
-                  {
-                    ...data.output[0],
-                    content: [{ type: "text", text: delta }],
-                  },
-                ],
-              } as never
-            }
-          />,
-        ),
-      );
-      expect(view.getByLabelText("chat.steer.user")).toBe(row);
-      expect(view.getByText(delta)).toBe(original);
-    }
-    view.rerender(
-      chat(<HostResponseCard id="t-stable" data={data as never} />),
-    );
-    expect(
-      Array.from(row.querySelectorAll("a"), (a) => a.getAttribute("href")),
-    ).toEqual(expectedUrls);
-    const currentLinks = Array.from(
-      view.getByTestId("previous-user").querySelectorAll("a"),
-    );
-    expect(currentLinks.map((a) => a.getAttribute("href"))).toEqual(
-      expectedUrls,
-    );
-    currentLinks.forEach((link, index) =>
-      expect(link).toBe(previousLinks[index]),
-    );
-    expect(content).toEqual(originalContent);
-    expect(
-      useSteerStore.getState().receipts["scope-stable"][0].content,
-    ).toEqual(originalContent);
-    expect(view.getByText("original running text")).toBe(original);
-  }
-  expect(view.getByText("original running text")).toBe(original);
+  const applied = {
+    ...data,
+    output: [
+      ...data.output,
+      {
+        id: "s1",
+        role: "user",
+        type: "message",
+        status: "completed",
+        content,
+        metadata: { client_message_id: "c", input_kind: "steer" },
+      },
+    ],
+  };
+  view.rerender(
+    chat(<HostResponseCard id="t-stable" data={applied as never} />),
+  );
+  const row = view.getByLabelText("chat.steer.user");
+  expect(
+    Array.from(row.querySelectorAll("a"), (a) => a.getAttribute("href")),
+  ).toEqual(expectedUrls);
+  const currentLinks = Array.from(
+    view.getByTestId("previous-user").querySelectorAll("a"),
+  );
+  expect(currentLinks.map((a) => a.getAttribute("href"))).toEqual(expectedUrls);
+  currentLinks.forEach((link, index) =>
+    expect(link).toBe(previousLinks[index]),
+  );
+  expect(content).toEqual(originalContent);
   expect(view.getByLabelText("chat.steer.user").textContent).toContain(
     "fix next step",
   );
@@ -993,7 +944,13 @@ it("keeps streaming content and all attachment previews through steer receipt st
     chat(
       <HostResponseCard
         id="t-stable"
-        data={{ ...data, status: "canceled" } as never}
+        data={
+          {
+            ...applied,
+            status: "canceled",
+            metadata: { ...applied.metadata, cancel_reason: "send_now" },
+          } as never
+        }
       />,
     ),
   );
@@ -1011,9 +968,13 @@ it("keeps streaming content and all attachment previews through steer receipt st
         id="t-stable"
         data={
           {
-            ...data,
+            ...applied,
             status: "canceled",
-            metadata: { ...data.metadata, qwenpaw_history: true },
+            metadata: {
+              ...applied.metadata,
+              cancel_reason: "send_now",
+              qwenpaw_history: true,
+            },
           } as never
         }
       />,
@@ -1021,6 +982,9 @@ it("keeps streaming content and all attachment previews through steer receipt st
   );
   expect(view.queryByText("interrupted")).toBeNull();
   expect(view.getByText("original running text")).toBeInTheDocument();
+  expect(view.getByLabelText("chat.steer.user")).toHaveTextContent(
+    "fix next step",
+  );
   expect(view.getAllByTestId("response-actions")).toHaveLength(1);
   act(() => setAssistantMessageDisplayPreference("result-collapsed"));
   view.rerender(
@@ -1059,7 +1023,6 @@ it.each([false, true])(
       status: "in_progress",
       metadata: {
         turn_id: "early-turn",
-        steer_scope: "early-scope",
         initial_user_message_id: "user1",
       },
       output: [],
@@ -1139,67 +1102,22 @@ it.each([false, true])(
     expect(view.queryByText("loading")).toBeNull();
     expect(view.getAllByText("interrupted")).toHaveLength(1);
     expect(view.queryByTestId("response-actions")).toBeNull();
-    expect(user.parentElement?.firstElementChild).toBe(user);
-    const { useSteerStore } = await import("../../stores/steerStore");
-    const retry = vi.fn();
-    const pageReceipt = {
-      turn_id: "early-turn",
-      client_message_id: "failed-input",
-      user_message_id: "failed-user",
-      append_seq: 1,
-      revision: 2,
-      status: "failed",
-      reason: "cancelled",
-      content: [
-        { type: "text", text: "retained failed attachment" },
-        {
-          type: "file",
-          file_url: "/media/probe.txt",
-          file_name: "probe.txt",
-        },
-      ],
-    };
-    useSteerStore.setState({
-      receipts: {},
-      retry: { "empty-history-scope": retry },
-    });
-    await act(async () =>
-      view.rerender(
-        provider(
-          <HostResponseCard
-            id="early"
-            data={
-              {
-                ...data,
-                status: "canceled",
-                output: [],
-                metadata: {
-                  turn_id: "early-turn",
-                  steer_scope: "empty-history-scope",
-                  can_fork: true,
-                  fork_capability_status: "canceled",
-                  steer_receipts_loaded: true,
-                  steer_receipts: [pageReceipt],
-                  qwenpaw_history: true,
-                },
-              } as never
-            }
-          />,
-          true,
-        ),
+    view.rerender(
+      provider(
+        <HostResponseCard
+          id="early"
+          data={
+            {
+              ...data,
+              status: "canceled",
+              output,
+              metadata: { ...data.metadata, cancel_reason: "send_now" },
+            } as never
+          }
+        />,
       ),
     );
-    expect(view.queryByRole("button", { name: "fork-action" })).toBeNull();
-    expect(retry).not.toHaveBeenCalled();
-    expect(view.getByLabelText("chat.steer.user").textContent).toContain(
-      "retained failed attachment",
-    );
-    expect(view.getByRole("link", { name: "probe.txt" })).toHaveAttribute(
-      "href",
-      getApiUrl("/files/preview/media/probe.txt"),
-    );
-    expect(view.getAllByText("interrupted")).toHaveLength(1);
-    expect(view.queryByTestId("response-actions")).toBeNull();
-    act(() => useSteerStore.setState({ receipts: {}, retry: {} }));
+    expect(view.queryByText("interrupted")).toBeNull();
+    expect(user.parentElement?.firstElementChild).toBe(user);
   },
 );

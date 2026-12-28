@@ -10,7 +10,7 @@ from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
 from agentscope.model._model_usage import ChatUsage
 
-from ..runtime.turn_context import current_acp_turn_token_counts
+from ..runtime.turn_context import current_turn_usage
 from ..utils.model_response import safe_attr
 from .buffer import _UsageEvent
 from .counter import record_session_tokens
@@ -58,44 +58,6 @@ _CACHE_USAGE_MODEL_MODULES = (
     "agentscope.model._openai_response",
     "agentscope.model._xai",
 )
-
-
-_scoped_usage: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
-    "scoped_turn_usage",
-    default=None,
-)
-
-
-@contextmanager
-def capture_turn_token_counts() -> Iterator[dict[str, int]]:
-    """Count model usage independently of the streamed usage snapshots."""
-    counts = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cached_read_tokens": 0,
-        "cached_write_tokens": 0,
-    }
-    token = current_acp_turn_token_counts.set(counts)
-    try:
-        yield counts
-    finally:
-        current_acp_turn_token_counts.reset(token)
-
-
-def has_isolated_turn_usage() -> bool:
-    return _scoped_usage.get() is not None
-
-
-@contextmanager
-def isolated_turn_usage() -> Iterator[None]:
-    """Keep staged usage private to one background run."""
-    usage: dict[str, dict[str, Any]] = {}
-    token = _scoped_usage.set(usage)
-    try:
-        yield
-    finally:
-        usage.clear()
-        _scoped_usage.reset(token)
 
 
 def _cache_usage_modules(model: Any) -> set[str]:
@@ -286,7 +248,8 @@ class TokenRecordingModelWrapper(ChatModelBase):
             cache_read,
             cache_write,
         )
-        counts = current_acp_turn_token_counts.get()
+        turn_usage = current_turn_usage.get()
+        counts = turn_usage.token_counts if turn_usage else None
         if counts is not None:
             counts["input_tokens"] += (
                 full_prompt_tokens - cache_read - cache_write
@@ -322,8 +285,8 @@ class TokenRecordingModelWrapper(ChatModelBase):
 
     @classmethod
     def _usage_buffer(cls) -> dict[str, dict[str, Any]]:
-        scoped = _scoped_usage.get()
-        return cls._usage_by_session if scoped is None else scoped
+        scoped = current_turn_usage.get()
+        return cls._usage_by_session if scoped is None else scoped.snapshots
 
     @classmethod
     def peek_usage_for_session(cls, session_id: str) -> dict[str, Any] | None:

@@ -90,7 +90,7 @@ def _make_request() -> AgentRequest:
         ),
     ],
 )
-async def test_stream_with_tracker_surfaces_actionable_errors_only(
+async def test_stream_one_surfaces_actionable_errors_only(
     exc,
     expected,
 ):
@@ -117,10 +117,7 @@ async def test_stream_with_tracker_surfaces_actionable_errors_only(
     channel._on_consume_error = capture_error
 
     with pytest.raises(type(exc)):
-        _ = [
-            item
-            async for item in channel._stream_with_tracker(_make_request())
-        ]
+        _ = [item async for item in channel.stream_one(_make_request())]
 
     assert sent_errors == [expected]
     assert all(f"[dump:" not in text for text in sent_errors)

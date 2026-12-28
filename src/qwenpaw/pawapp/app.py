@@ -203,8 +203,7 @@ def _build_capability_router(  # pylint: disable=too-many-statements
                 )
                 yield f"data: {encoded}\n\n"
             finally:
-                if managed_stream:
-                    await source.aclose()
+                await source.aclose()
 
         return StreamingResponse(
             events(),

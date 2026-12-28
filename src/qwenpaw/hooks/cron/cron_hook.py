@@ -93,9 +93,9 @@ class CronMemoryRestoreHook(LifecycleHook):
     priority = 80
 
     async def run(self, ctx: HookContext) -> HookResult:
-        from ...token_usage.model_wrapper import has_isolated_turn_usage
+        from ...runtime.turn_context import save_usage_with_history
 
-        if not has_isolated_turn_usage():
+        if not save_usage_with_history():
             restore_cron_context(ctx)
         return HookResult()
 

@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import pytest
 
 from qwenpaw.runtime.executor import AgentExecutor
-from qwenpaw.runtime.steer import SteerOutput
 from qwenpaw.runtime.heartbeat import (
     _iter_with_heartbeat,
     _HEARTBEAT_TICK,
@@ -114,7 +113,7 @@ async def test_executor_close_releases_suspended_source_without_gc():
 
     async def source():
         try:
-            yield SteerOutput("boundary")
+            yield "boundary"
             pytest.fail("closing must not request another model step")
         finally:
             closed.set()
@@ -122,7 +121,14 @@ async def test_executor_close_releases_suspended_source_without_gc():
     # Keep a strong reference so garbage collection cannot close the source.
     raw = source()
     agent = SimpleNamespace(reply_stream=lambda **kwargs: raw)
-    stream = AgentExecutor(agent, None).run([])
+
+    async def translate(event):
+        yield event
+
+    stream = AgentExecutor(
+        agent,
+        SimpleNamespace(translate_event=translate),
+    ).run([])
     try:
         assert await anext(stream) == "boundary"
         await stream.aclose()
@@ -141,15 +147,17 @@ async def test_executor_cleanup_preserves_primary_failure(failure):
 
         async def __anext__(self):
             if failure == "close":
-                return SteerOutput("boundary")
+                return "boundary"
             return SimpleNamespace(type="test")
 
         async def aclose(self):
             raise RuntimeError("cleanup failure")
 
     async def translate(event):
-        raise LookupError("primary failure")
-        yield
+        if event == "boundary":
+            yield event
+        else:
+            raise LookupError("primary failure")
 
     raw = Source()
     agent = SimpleNamespace(reply_stream=lambda **kwargs: raw)

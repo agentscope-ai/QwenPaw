@@ -248,7 +248,7 @@ async def test_independent_cron_estimates_only_current_turn(
     monkeypatch,
 ):
     from qwenpaw.config import config
-    from qwenpaw.token_usage.model_wrapper import isolated_turn_usage
+    from qwenpaw.runtime.turn_context import turn_usage_for
     from qwenpaw.token_usage.turn_usage import TURN_USAGE_META_KEY
 
     monkeypatch.setattr(config, "load_agent_config", lambda _agent_id: None)
@@ -269,7 +269,7 @@ async def test_independent_cron_estimates_only_current_turn(
     )
 
     for _ in range(2):
-        with isolated_turn_usage():
+        with turn_usage_for(ctx.request, scheduled=True):
             await CronContextHook().run(ctx)
             await CronMemoryIsolateHook().run(ctx)
             agent.state.context.extend(
