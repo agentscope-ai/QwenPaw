@@ -2071,6 +2071,42 @@ describe("durable transcript pagination", () => {
       await sessionApi.getSession(chatId);
     });
 
+    it("evicts inactive history windows after sends across chats", async () => {
+      const ids = Array.from(
+        { length: 10 },
+        (_, i) => `33333333-3333-4333-8333-33333333334${i}`,
+      );
+      vi.mocked(api.listChats).mockResolvedValue(
+        [chatId, ...ids].map((id) => createdChat(id)),
+      );
+      await sessionApi.getSessionList();
+      sessionApi.invalidateConvertedCache(chatId, true);
+      for (const id of ids) {
+        await sessionApi.getSession(id);
+        sessionApi.invalidateConvertedCache(id, true);
+      }
+
+      expect(sessionApi.showLatestHistory(chatId)).toBeNull();
+      expect(sessionApi.showLatestHistory(ids[9])).toHaveLength(1);
+    });
+
+    it("keeps the selected chat's window during background refreshes", async () => {
+      const ids = Array.from(
+        { length: 11 },
+        (_, i) => `44444444-4444-4444-8444-4444444444${10 + i}`,
+      );
+      vi.mocked(api.listChats).mockResolvedValue(
+        [chatId, ...ids].map((id) => createdChat(id)),
+      );
+      await sessionApi.getSessionList();
+      sessionApi.invalidateConvertedCache(chatId, true);
+      for (const id of ids) await sessionApi.refreshSession(id);
+
+      expect(sessionApi.showLatestHistory(chatId)).toHaveLength(1);
+      expect(sessionApi.showLatestHistory(ids[0])).toBeNull();
+      expect(sessionApi.showLatestHistory(ids[10])).toHaveLength(1);
+    });
+
     it("keeps paging from the loaded range across repeated sends", async () => {
       const getMessages = vi.spyOn(api, "getChatMessages").mockResolvedValue({
         messages: [msg({ id: "old-user", content: "old" })],
