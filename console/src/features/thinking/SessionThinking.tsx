@@ -279,12 +279,7 @@ export function SessionThinking({
         )}
         {!compact && (
           <>
-            <span
-              className={styles.triggerLabel}
-              data-composer-collapse-content
-            >
-              {modelLabel}
-            </span>
+            <span data-composer-collapse-content>{modelLabel}</span>
             {view?.model && display.level !== "inherit" && (
               <span data-composer-collapse-content>
                 <ThinkingIndicator control={view.control} value={display} />

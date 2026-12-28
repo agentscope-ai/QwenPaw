@@ -48,36 +48,25 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
 
   if (imageUrl && !imageFailed) {
     return (
-      <span
-        className={styles.providerIconFrame}
+      <img
+        src={imageUrl}
+        alt={decorative ? "" : providerId}
+        aria-hidden={decorative || undefined}
+        className={styles.providerIcon}
+        data-provider-id={providerId}
+        width={size}
+        height={size}
+        loading={loading}
+        decoding="async"
         style={{
           width: size,
           height: size,
+          borderRadius,
+          objectFit: "contain",
           flexShrink: 0,
         }}
-      >
-        <img
-          src={imageUrl}
-          alt={decorative ? "" : providerId}
-          aria-hidden={decorative || undefined}
-          className={styles.providerIcon}
-          data-provider-id={providerId}
-          width={size}
-          height={size}
-          loading={loading}
-          decoding="async"
-          style={{
-            width: size,
-            height: size,
-            borderRadius,
-            objectFit: "contain",
-            objectPosition: "center",
-            display: "block",
-            flexShrink: 0,
-          }}
-          onError={() => setImageFailed(true)}
-        />
-      </span>
+        onError={() => setImageFailed(true)}
+      />
     );
   }
 
