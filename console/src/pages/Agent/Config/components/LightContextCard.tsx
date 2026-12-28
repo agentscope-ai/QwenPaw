@@ -1,14 +1,8 @@
-import { ContextBudgetOverview } from "./RuntimeVisuals";
-import { NumberStepper as InputNumber } from "@/components/interaction/NumberStepper";
+import { NumberStepper } from "@/components/interaction/NumberStepper";
+import { LimitInput } from "./LimitInput";
+import { ContextBudgetOverview, RatioControl } from "./RuntimeVisuals";
 import { SettingsField } from "@/components/interaction/SettingsField";
-import {
-  Form,
-  Card,
-  Switch,
-  Input,
-  Collapse,
-  Select,
-} from "@agentscope-ai/design";
+import { Form, Switch, Input, Collapse, Select } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import { SliderWithValue } from "./SliderWithValue";
 import {
@@ -27,9 +21,37 @@ interface LightContextCardProps {
 // storage warning. 0 (keep forever) warns separately.
 const HISTORY_RETENTION_LARGE_WARN_DAYS = 30;
 
+function StrategySwitch({ name, label }: { name: string; label: string }) {
+  return (
+    <div
+      className={styles.strategySwitch}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <SettingsField
+        name={["light_context_config", name, "enabled"]}
+        valuePropName="checked"
+        label={label}
+        initialValue={name === "decision_compact_config" ? false : undefined}
+      >
+        <Switch aria-label={label} />
+      </SettingsField>
+    </div>
+  );
+}
+// Match ContextCompactConfig without writing a default into the draft.
+const effectiveCompact = (enabled?: boolean | null) => enabled ?? true;
+
 export function LightContextCard({ maxInputLength }: LightContextCardProps) {
   const { t } = useTranslation();
 
+  const autoCompact = effectiveCompact(
+    Form.useWatch([
+      "light_context_config",
+      "context_compact_config",
+      "enabled",
+    ]),
+  );
   const compactThresholdRatio = Form.useWatch([
     "light_context_config",
     "context_compact_config",
@@ -80,334 +102,373 @@ export function LightContextCard({ maxInputLength }: LightContextCardProps) {
   );
 
   return (
-    <Card className={styles.formCard}>
-      <SettingsField
-        label={t("agentConfig.contextCompactEnabled")}
-        name={["light_context_config", "context_compact_config", "enabled"]}
-        valuePropName="checked"
-        tooltip={t("agentConfig.contextCompactEnabledTooltip")}
-      >
-        <Switch />
-      </SettingsField>
-
-      <ContextBudgetOverview
-        capacity={maxInputLength}
-        trigger={compactThreshold}
-        retained={reserveThreshold}
-      />
-      <SettingsField
-        label={t("agentConfig.contextCompactRatio")}
-        name={[
-          "light_context_config",
-          "context_compact_config",
-          "compact_threshold_ratio",
-        ]}
-        rules={[
-          {
-            required: true,
-            message: t("agentConfig.contextCompactRatioRequired"),
-          },
-        ]}
-        tooltip={t("agentConfig.contextCompactRatioTooltip")}
-      >
-        <SliderWithValue
-          min={0.1}
-          max={0.9}
-          step={0.01}
-          marks={{ 0.1: "0.1", 0.5: "0.5", 0.9: "0.9" }}
-        />
-      </SettingsField>
-
-      <SettingsField
-        label={t("agentConfig.contextCompactReserveRatio")}
-        name={[
-          "light_context_config",
-          "context_compact_config",
-          "reserve_threshold_ratio",
-        ]}
-        rules={[
-          {
-            required: true,
-            message: t("agentConfig.contextCompactReserveRatioRequired"),
-          },
-        ]}
-        tooltip={t("agentConfig.contextCompactReserveRatioTooltip")}
-      >
-        <SliderWithValue
-          min={0.01}
-          max={0.3}
-          step={0.01}
-          marks={{ 0.01: "0.01", 0.15: "0.15", 0.3: "0.3" }}
-        />
-      </SettingsField>
-
-      {isScrollStrategy && (
-        <SettingsField
-          label={t("agentConfig.historyRetentionDays")}
-          name={[
-            "light_context_config",
-            "scroll_config",
-            "history_retention_days",
-          ]}
-          rules={[
-            {
-              required: true,
-              message: t("agentConfig.historyRetentionDaysRequired"),
-            },
-          ]}
-          tooltip={t("agentConfig.historyRetentionDaysTooltip")}
-          extra={
-            historyRetentionWarning ? (
-              <span style={{ color: "var(--app-warning-text)" }}>
-                {historyRetentionWarning}
-              </span>
-            ) : undefined
-          }
-        >
-          <InputNumber
-            min={0}
-            step={1}
-            precision={0}
-            style={{ width: "100%" }}
-          />
-        </SettingsField>
-      )}
-
-      <Collapse
-        className={styles.contextSections}
-        ghost
-        items={[
-          {
-            key: "toolResultPruning",
-            label: t("agentConfig.toolResultPruningCollapseLabel"),
-            forceRender: true,
-            children: (
+    <div className={styles.workspace}>
+      <section>
+        <h2>{t("runtimeDesign.budgetTitle")}</h2>
+        <div className={styles.runtimeRows}>
+          <SettingsField
+            label={
               <>
-                <SettingsField
-                  label={t("agentConfig.toolResultCompactEnabled")}
-                  name={[
-                    "light_context_config",
-                    "tool_result_pruning_config",
-                    "enabled",
-                  ]}
-                  valuePropName="checked"
-                  tooltip={t("agentConfig.toolResultCompactEnabledTooltip")}
-                >
-                  <Switch />
-                </SettingsField>
-
-                {showTieredToolResultSettings && (
-                  <>
-                    <SettingsField
-                      label={t("agentConfig.toolResultCompactRecentN")}
-                      name={[
-                        "light_context_config",
-                        "tool_result_pruning_config",
-                        "pruning_recent_n",
-                      ]}
-                      rules={[
-                        {
-                          required: true,
-                          message: t(
-                            "agentConfig.toolResultCompactRecentNRequired",
-                          ),
-                        },
-                      ]}
-                      tooltip={t("agentConfig.toolResultCompactRecentNTooltip")}
-                    >
-                      <SliderWithValue
-                        min={1}
-                        max={10}
-                        step={1}
-                        marks={{ 1: "1", 5: "5", 10: "10" }}
-                      />
-                    </SettingsField>
-
-                    <SettingsField
-                      label={t("agentConfig.toolResultCompactOldThreshold")}
-                      name={[
-                        "light_context_config",
-                        "tool_result_pruning_config",
-                        "pruning_old_msg_max_bytes",
-                      ]}
-                      rules={[
-                        {
-                          required: true,
-                          message: t(
-                            "agentConfig.toolResultCompactOldThresholdRequired",
-                          ),
-                        },
-                      ]}
-                      tooltip={t(
-                        "agentConfig.toolResultCompactOldThresholdTooltip",
-                      )}
-                    >
-                      <Input
-                        placeholder={t(
-                          "agentConfig.toolResultCompactOldThresholdPlaceholder",
-                        )}
-                      />
-                    </SettingsField>
-                  </>
+                <span>{t("agentConfig.contextCompactEnabled")}</span>
+                {!autoCompact && (
+                  <span className={styles.dependentNames}>
+                    {[
+                      "contextCompactRatio",
+                      "contextCompactReserveRatio",
+                      "decisionCompactLabel",
+                      "decisionCompactEnabled",
+                    ].map((key) => (
+                      <span key={key}>{t("agentConfig." + key)}</span>
+                    ))}
+                  </span>
                 )}
+              </>
+            }
+            name={["light_context_config", "context_compact_config", "enabled"]}
+            getValueProps={(value) => ({ checked: effectiveCompact(value) })}
+            valuePropName="checked"
+          >
+            <Switch aria-label={t("agentConfig.contextCompactEnabled")} />
+          </SettingsField>
 
-                <SettingsField
-                  label={t("agentConfig.toolResultCompactRecentThreshold")}
-                  name={[
-                    "light_context_config",
-                    "tool_result_pruning_config",
-                    "pruning_recent_msg_max_bytes",
-                  ]}
-                  rules={[
-                    {
-                      required: true,
-                      message: t(
-                        "agentConfig.toolResultCompactRecentThresholdRequired",
-                      ),
-                    },
-                  ]}
-                  tooltip={t(
-                    "agentConfig.toolResultCompactRecentThresholdTooltip",
-                  )}
-                >
-                  <Input
-                    placeholder={t(
-                      "agentConfig.toolResultCompactRecentThresholdPlaceholder",
+          {autoCompact && (
+            <>
+              <ContextBudgetOverview
+                capacity={maxInputLength}
+                trigger={compactThreshold}
+                retained={reserveThreshold}
+              />
+              <SettingsField
+                label={<span>{t("agentConfig.contextCompactRatio")}</span>}
+                name={[
+                  "light_context_config",
+                  "context_compact_config",
+                  "compact_threshold_ratio",
+                ]}
+                rules={[
+                  {
+                    required: true,
+                    message: t("agentConfig.contextCompactRatioRequired"),
+                  },
+                ]}
+              >
+                <RatioControl
+                  min={10}
+                  max={90}
+                  label={t("agentConfig.contextCompactRatio")}
+                />
+              </SettingsField>
+
+              <SettingsField
+                label={t("agentConfig.contextCompactReserveRatio")}
+                name={[
+                  "light_context_config",
+                  "context_compact_config",
+                  "reserve_threshold_ratio",
+                ]}
+                rules={[
+                  {
+                    required: true,
+                    message: t(
+                      "agentConfig.contextCompactReserveRatioRequired",
+                    ),
+                  },
+                ]}
+                tooltip={t("agentConfig.contextCompactReserveRatioTooltip")}
+              >
+                <RatioControl
+                  min={1}
+                  max={30}
+                  label={t("agentConfig.contextCompactReserveRatio")}
+                />
+              </SettingsField>
+            </>
+          )}
+        </div>
+      </section>
+      <section>
+        <h2>{t("runtimeDesign.compression")}</h2>
+        <div className={styles.runtimeRows}>
+          <Collapse
+            expandIconPosition="start"
+            className={styles.contextSections}
+            ghost
+            items={[
+              {
+                key: "toolResultPruning",
+                label: t("agentConfig.toolResultPruningCollapseLabel"),
+                extra: (
+                  <StrategySwitch
+                    name="tool_result_pruning_config"
+                    label={t("agentConfig.toolResultCompactEnabled")}
+                  />
+                ),
+                forceRender: true,
+                children: (
+                  <>
+                    {showTieredToolResultSettings && (
+                      <>
+                        <SettingsField
+                          label={
+                            <span>
+                              {t("agentConfig.toolResultCompactRecentN")}
+                            </span>
+                          }
+                          name={[
+                            "light_context_config",
+                            "tool_result_pruning_config",
+                            "pruning_recent_n",
+                          ]}
+                          rules={[
+                            {
+                              required: true,
+                              message: t(
+                                "agentConfig.toolResultCompactRecentNRequired",
+                              ),
+                            },
+                          ]}
+                        >
+                          <SliderWithValue
+                            label={t("agentConfig.toolResultCompactRecentN")}
+                            min={1}
+                            max={10}
+                            step={1}
+                            marks={{ 1: "1", 5: "5", 10: "10" }}
+                          />
+                        </SettingsField>
+
+                        <SettingsField
+                          label={
+                            <span>
+                              {t("agentConfig.toolResultCompactOldThreshold")}
+                            </span>
+                          }
+                          name={[
+                            "light_context_config",
+                            "tool_result_pruning_config",
+                            "pruning_old_msg_max_bytes",
+                          ]}
+                          rules={[
+                            {
+                              required: true,
+                              message: t(
+                                "agentConfig.toolResultCompactOldThresholdRequired",
+                              ),
+                            },
+                          ]}
+                        >
+                          <NumberStepper
+                            min={100}
+                            precision={0}
+                            aria-label={t(
+                              "agentConfig.toolResultCompactOldThreshold",
+                            )}
+                            placeholder={t(
+                              "agentConfig.toolResultCompactOldThresholdPlaceholder",
+                            )}
+                          />
+                        </SettingsField>
+                      </>
                     )}
-                  />
-                </SettingsField>
 
-                <SettingsField
-                  label={t("agentConfig.toolResultCompactRetentionDays")}
-                  name={[
-                    "light_context_config",
-                    "tool_result_pruning_config",
-                    "offload_retention_days",
-                  ]}
-                  rules={[
-                    {
-                      required: true,
-                      message: t(
-                        "agentConfig.toolResultCompactRetentionDaysRequired",
-                      ),
-                    },
-                  ]}
-                  tooltip={t(
-                    "agentConfig.toolResultCompactRetentionDaysTooltip",
-                  )}
-                >
-                  <SliderWithValue
-                    min={1}
-                    max={365}
-                    step={1}
-                    marks={{ 1: "1", 30: "30", 365: "365" }}
-                  />
-                </SettingsField>
-
-                {showTieredToolResultSettings && (
-                  <>
                     <SettingsField
-                      label={t("agentConfig.exemptFileExtensions")}
+                      label={
+                        <span>
+                          {t("agentConfig.toolResultCompactRecentThreshold")}
+                        </span>
+                      }
                       name={[
                         "light_context_config",
                         "tool_result_pruning_config",
-                        "exempt_file_extensions",
+                        "pruning_recent_msg_max_bytes",
                       ]}
-                      tooltip={t("agentConfig.exemptFileExtensionsTooltip")}
+                      rules={[
+                        {
+                          required: true,
+                          message: t(
+                            "agentConfig.toolResultCompactRecentThresholdRequired",
+                          ),
+                        },
+                      ]}
                     >
-                      <Select
-                        mode="tags"
-                        placeholder={t(
-                          "agentConfig.exemptFileExtensionsPlaceholder",
+                      <NumberStepper
+                        min={1000}
+                        precision={0}
+                        aria-label={t(
+                          "agentConfig.toolResultCompactRecentThreshold",
                         )}
-                        tokenSeparators={[",", " "]}
-                        style={{ width: "100%" }}
+                        placeholder={t(
+                          "agentConfig.toolResultCompactRecentThresholdPlaceholder",
+                        )}
                       />
                     </SettingsField>
 
                     <SettingsField
-                      label={t("agentConfig.exemptToolNames")}
+                      label={
+                        <span>
+                          {t("agentConfig.toolResultCompactRetentionDays")}
+                        </span>
+                      }
                       name={[
                         "light_context_config",
                         "tool_result_pruning_config",
-                        "exempt_tool_names",
+                        "offload_retention_days",
                       ]}
-                      tooltip={t("agentConfig.exemptToolNamesTooltip")}
+                      rules={[
+                        {
+                          required: true,
+                          message: t(
+                            "agentConfig.toolResultCompactRetentionDaysRequired",
+                          ),
+                        },
+                      ]}
                     >
-                      <Select
-                        mode="tags"
-                        placeholder={t(
-                          "agentConfig.exemptToolNamesPlaceholder",
-                        )}
-                        tokenSeparators={[",", " "]}
-                        style={{ width: "100%" }}
+                      <LimitInput
+                        kind="files"
+                        label={t("agentConfig.toolResultCompactRetentionDays")}
                       />
                     </SettingsField>
+
+                    {showTieredToolResultSettings && (
+                      <>
+                        <SettingsField
+                          label={t("agentConfig.exemptFileExtensions")}
+                          name={[
+                            "light_context_config",
+                            "tool_result_pruning_config",
+                            "exempt_file_extensions",
+                          ]}
+                        >
+                          <Select
+                            mode="tags"
+                            placeholder={t(
+                              "agentConfig.exemptFileExtensionsPlaceholder",
+                            )}
+                            tokenSeparators={[",", " "]}
+                            style={{ width: "100%" }}
+                          />
+                        </SettingsField>
+
+                        <SettingsField
+                          label={t("agentConfig.exemptToolNames")}
+                          name={[
+                            "light_context_config",
+                            "tool_result_pruning_config",
+                            "exempt_tool_names",
+                          ]}
+                        >
+                          <Select
+                            mode="tags"
+                            placeholder={t(
+                              "agentConfig.exemptToolNamesPlaceholder",
+                            )}
+                            tokenSeparators={[",", " "]}
+                            style={{ width: "100%" }}
+                          />
+                        </SettingsField>
+                      </>
+                    )}
                   </>
-                )}
-              </>
-            ),
-          },
-          {
-            key: "decisionCompact",
-            label: t("agentConfig.decisionCompactLabel"),
-            forceRender: true,
-            children: <DecisionCompactSettings />,
-          },
-          {
-            key: "visualCompact",
-            label: t("agentConfig.visualCompactCollapseLabel"),
-            forceRender: true,
-            children: <VisualCompactSettings />,
-          },
-        ]}
-      />
-      <Collapse
-        className={styles.contextSections}
-        ghost
-        items={[
-          {
-            key: "estimation",
-            label: t("agentConfig.tokenCountEstimateDivisor"),
-            forceRender: true,
-            children: (
-              <>
-                <SettingsField
-                  label={t("agentConfig.dialogPath")}
-                  name={["light_context_config", "dialog_path"]}
-                  tooltip={t("agentConfig.dialogPathTooltip")}
-                >
-                  <Input placeholder={t("agentConfig.dialogPathPlaceholder")} />
-                </SettingsField>
-
-                <SettingsField
-                  label={t("agentConfig.tokenCountEstimateDivisor")}
-                  name={[
-                    "light_context_config",
-                    "token_count_estimate_divisor",
-                  ]}
-                  rules={[
+                ),
+              },
+              ...(autoCompact
+                ? [
                     {
-                      required: true,
-                      message: t(
-                        "agentConfig.tokenCountEstimateDivisorRequired",
+                      key: "decisionCompact",
+                      label: t("agentConfig.decisionCompactLabel"),
+                      extra: (
+                        <StrategySwitch
+                          name="decision_compact_config"
+                          label={t("agentConfig.decisionCompactEnabled")}
+                        />
                       ),
+                      forceRender: true,
+                      children: <DecisionCompactSettings externalSwitch />,
                     },
-                  ]}
-                  tooltip={t("agentConfig.tokenCountEstimateDivisorTooltip")}
-                >
-                  <SliderWithValue
-                    min={2}
-                    max={5}
-                    step={0.25}
-                    marks={{ 2: "2", 3: "3", 4: "4", 5: "5" }}
+                  ]
+                : []),
+              {
+                key: "visualCompact",
+                label: t("agentConfig.visualCompactCollapseLabel"),
+                extra: (
+                  <StrategySwitch
+                    name="visual_compact_config"
+                    label={t("agentConfig.visualCompactEnabled")}
                   />
-                </SettingsField>
-              </>
-            ),
-          },
-        ]}
-      />
-    </Card>
+                ),
+                forceRender: true,
+                children: <VisualCompactSettings externalSwitch />,
+              },
+            ]}
+          />
+        </div>
+      </section>
+      <section>
+        <h2>{t("runtimeDesign.storageAndEstimation")}</h2>
+        <div className={styles.runtimeRows}>
+          {isScrollStrategy && (
+            <SettingsField
+              label={<span>{t("agentConfig.historyRetentionDays")}</span>}
+              name={[
+                "light_context_config",
+                "scroll_config",
+                "history_retention_days",
+              ]}
+              rules={[
+                {
+                  required: true,
+                  message: t("agentConfig.historyRetentionDaysRequired"),
+                },
+                {
+                  type: "integer",
+                  min: 0,
+                  message: t("runtimeDesign.integer"),
+                },
+              ]}
+              extra={
+                historyRetentionWarning ? (
+                  <span style={{ color: "var(--app-warning-text)" }}>
+                    {historyRetentionWarning}
+                  </span>
+                ) : undefined
+              }
+            >
+              <LimitInput
+                kind="days"
+                label={t("agentConfig.historyRetentionDays")}
+              />
+            </SettingsField>
+          )}
+          <SettingsField
+            label={t("agentConfig.dialogPath")}
+            name={["light_context_config", "dialog_path"]}
+          >
+            <Input
+              className={styles.runtimeTextField}
+              placeholder={t("agentConfig.dialogPathPlaceholder")}
+            />
+          </SettingsField>
+
+          <SettingsField
+            label={t("agentConfig.tokenCountEstimateDivisor")}
+            name={["light_context_config", "token_count_estimate_divisor"]}
+            rules={[
+              {
+                required: true,
+                message: t("agentConfig.tokenCountEstimateDivisorRequired"),
+              },
+            ]}
+            tooltip={t("agentConfig.tokenCountEstimateDivisorTooltip")}
+          >
+            <NumberStepper
+              aria-label={t("agentConfig.tokenCountEstimateDivisor")}
+              min={2}
+              max={5}
+              step={0.25}
+            />
+          </SettingsField>
+        </div>
+      </section>
+    </div>
   );
 }

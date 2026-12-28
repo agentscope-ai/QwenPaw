@@ -1,6 +1,8 @@
+import actionPaint from "@/styles/primaryAction.module.less";
 import { DeleteAction } from "@/components/interaction/DeleteAction";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Modal } from "@agentscope-ai/design";
+import { Tooltip } from "antd";
 import InlineHelp from "@/components/InlineHelp";
 import {
   Eye,
@@ -10,7 +12,7 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Zap,
+  X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -27,7 +29,61 @@ type EditorState = {
   key: string;
   value: string;
   isNew: boolean;
-} | null;
+};
+
+function VariableKey({ name }: { name: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => {
+      const compact = getComputedStyle(node).textOverflow === "ellipsis";
+      if (!compact) setExpanded(false);
+      if (!expanded || !compact)
+        setOverflow(compact && node.scrollWidth > node.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [name, expanded]);
+
+  return (
+    <code
+      ref={ref}
+      className={styles.variableKey}
+      role={overflow ? "button" : undefined}
+      tabIndex={overflow ? 0 : undefined}
+      aria-expanded={overflow ? expanded : undefined}
+      onClick={overflow ? () => setExpanded(!expanded) : undefined}
+      onKeyDown={
+        overflow
+          ? (event) => {
+              if (event.key === "Escape" && expanded) {
+                event.stopPropagation();
+                setExpanded(false);
+              } else if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                setExpanded(!expanded);
+              }
+            }
+          : undefined
+      }
+    >
+      {expanded
+        ? name.split(/(?<=_)/).map((part, index) => (
+            <span key={index}>
+              {index > 0 && <wbr />}
+              {part}
+            </span>
+          ))
+        : name}
+    </code>
+  );
+}
 
 function SourceBadge({ source }: { source: EnvSpec["source"] }) {
   const { t } = useTranslation();
@@ -38,10 +94,32 @@ function SourceBadge({ source }: { source: EnvSpec["source"] }) {
   );
 }
 
+function VariableAction({
+  variable,
+  label,
+  ...props
+}: React.ComponentPropsWithoutRef<"button"> & {
+  variable: string;
+  label: string;
+}) {
+  return (
+    <Tooltip title={label} trigger={["hover", "focus"]}>
+      <button
+        {...props}
+        type="button"
+        className={styles.iconButton}
+        aria-label={`${label} · ${variable}`}
+      />
+    </Tooltip>
+  );
+}
+
 function ValueText({
+  name,
   value,
   secret = false,
 }: {
+  name: string;
   value: string;
   secret?: boolean;
 }) {
@@ -49,7 +127,7 @@ function ValueText({
   const [visible, setVisible] = useState(false);
   return (
     <div className={styles.valueText}>
-      <code>
+      <code className={secret && value && !visible ? styles.mask : undefined}>
         {value === ""
           ? t("environments.emptyValue")
           : secret && !visible
@@ -57,16 +135,15 @@ function ValueText({
           : value}
       </code>
       {secret && value !== "" && (
-        <button
-          type="button"
-          className={styles.iconButton}
+        <VariableAction
           onClick={() => setVisible((current) => !current)}
-          aria-label={
+          label={
             visible ? t("environments.hideValue") : t("environments.showValue")
           }
+          variable={name}
         >
           {visible ? <EyeOff size={16} /> : <Eye size={16} />}
-        </button>
+        </VariableAction>
       )}
     </div>
   );
@@ -77,11 +154,42 @@ function EnvironmentsPage() {
   const { message } = useAppMessage();
   const { envVars, catalog, loading, error, fetchAll } = useEnvVars();
   const [query, setQuery] = useState("");
-  const [editor, setEditor] = useState<EditorState>(null);
+  const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saved" | "failed">(
+    "idle",
+  );
+  const valueInput = useRef<React.ElementRef<typeof Input>>(null);
+  // Restore focus after both the editor's exit animation and the list reload.
+  const [editorNode, setEditorNode] = useState<HTMLDivElement | null>(null);
+  const page = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<{ key?: string; scroll: number } | null>(null);
+  const refresh = (key?: string) => {
+    returnTo.current = { key, scroll: page.current?.scrollTop ?? 0 };
+    return fetchAll();
+  };
+  useLayoutEffect(() => {
+    const root = page.current;
+    const target = returnTo.current;
+    if (!root || !target || loading || editorOpen || editorNode) return;
+    if (error) {
+      root.querySelector<HTMLButtonElement>("[data-retry]")?.focus();
+      return;
+    }
+    returnTo.current = null;
+    root.scrollTop = target.scroll;
+    const button = Array.from(
+      root.querySelectorAll<HTMLButtonElement>("[data-edit-key]"),
+    ).find((item) => item.dataset.editKey === target.key);
+    const focus = button ?? root.querySelector<HTMLButtonElement>("[data-add]");
+    focus?.focus({ preventScroll: true });
+    focus?.scrollIntoView?.({ block: "nearest" });
+  }, [loading, error, editorOpen, editorNode, envVars, catalog]);
+
   const openEditor = (next: EditorState) => {
+    setSaveState("idle");
     setRevealed(false);
     setEditor(next);
     setEditorOpen(true);
@@ -114,6 +222,8 @@ function EnvironmentsPage() {
       (!normalizedQuery || item.key.toLowerCase().includes(normalizedQuery)),
   );
 
+  const noMatches =
+    normalizedQuery && !visibleCatalog.length && !customVariables.length;
   const saveEditor = async (close = true) => {
     if (!editor) return false;
     const key = editor.key.trim();
@@ -134,27 +244,34 @@ function EnvironmentsPage() {
     try {
       await api.patchEnvs({ [key]: editor.value });
       if (close) {
-        message.success(t("environments.applied"));
+        message.success(
+          t(
+            key.toLowerCase().includes(normalizedQuery)
+              ? "environments.applied"
+              : "environments.createdHidden",
+          ),
+        );
         setEditorOpen(false);
-        await fetchAll();
+        await refresh();
+      } else {
+        setSaveState("saved");
       }
       return true;
-    } catch (saveError) {
-      message.error(
-        saveError instanceof Error
-          ? saveError.message
-          : t("environments.saveFailed"),
-      );
+    } catch {
+      if (close) message.error(t("environments.saveFailed"));
+      else setSaveState("failed");
       return false;
     } finally {
       setSaving(false);
     }
   };
-  const { schedule, requestClose } = useAutoSave(() => saveEditor(false));
+  const { schedule, flush, requestClose } = useAutoSave(() =>
+    saveEditor(false),
+  );
   const closeEditor = async () => {
     await requestClose(async () => {
       setEditorOpen(false);
-      if (!editor?.isNew) await fetchAll();
+      if (editor && !editor.isNew) await refresh(editor.key);
     });
   };
 
@@ -170,14 +287,16 @@ function EnvironmentsPage() {
           ? t("environments.resetSuccess")
           : t("environments.deleteSuccess", { name: key }),
       );
-      await fetchAll();
-    } catch (removeError) {
-      message.error(
-        removeError instanceof Error
-          ? removeError.message
-          : t("environments.deleteFailed"),
+      const index = customVariables.findIndex((item) => item.key === key);
+      const neighbor = customVariables[index + 1] ?? customVariables[index - 1];
+      await refresh(reset ? key : neighbor?.key);
+    } catch {
+      // DeleteAction owns its inline failure and retry feedback.
+      const failure = t(
+        reset ? "environments.resetFailed" : "environments.deleteFailed",
       );
-      throw removeError;
+      if (reset) message.error(failure);
+      throw new Error(failure);
     }
   };
   const removeVariable = (key: string) => {
@@ -196,171 +315,230 @@ function EnvironmentsPage() {
       const readonlyReason = item.readonly_reason_code
         ? t(`environments.readonlyReason.${item.readonly_reason_code}`)
         : "";
+      const description = describeSpec(item);
+      const showHelp =
+        !readonlyReason ||
+        (description !== readonlyReason &&
+          description !==
+            t(`environments.mutabilityDescription.${item.mutability}`));
       return (
-        <div className={styles.row} key={item.key}>
+        <div
+          className={styles.row}
+          key={item.key}
+          role="group"
+          aria-label={item.key}
+        >
           <div className={styles.identity}>
             <div className={styles.variableName}>
-              <code>{item.key}</code>
-              <InlineHelp>{describeSpec(item)}</InlineHelp>
+              <VariableKey name={item.key} />
+              {showHelp && (
+                <InlineHelp subject={item.key}>{description}</InlineHelp>
+              )}
             </div>
           </div>
-          <ValueText value={value} />
+          <ValueText name={item.key} value={value} />
           <SourceBadge source={item.source} />
           <div className={styles.actions}>
             {item.editable ? (
               <>
-                <button
-                  type="button"
-                  className={styles.iconButton}
+                <VariableAction
                   onClick={() =>
                     openEditor({ key: item.key, value, isNew: false })
                   }
-                  aria-label={t("common.edit")}
+                  data-edit-key={item.key}
+                  label={t("common.edit")}
+                  variable={item.key}
                 >
                   <Pencil size={16} />
-                </button>
+                </VariableAction>
                 {item.configured && (
-                  <button
-                    type="button"
-                    className={styles.iconButton}
+                  <VariableAction
                     onClick={() => removeVariable(item.key)}
-                    aria-label={t("common.reset")}
+                    label={t("common.reset")}
+                    variable={item.key}
                   >
                     <RotateCcw size={16} />
-                  </button>
+                  </VariableAction>
                 )}
               </>
             ) : (
-              <span className={styles.locked} title={readonlyReason}>
+              <span className={styles.locked}>
                 <LockKeyhole size={15} /> {t("environments.startupOnly")}
               </span>
             )}
           </div>
+          {!item.editable && readonlyReason && (
+            <span className={styles.reason}>{readonlyReason}</span>
+          )}
         </div>
       );
     });
 
+  const group = (
+    title: string,
+    count: number,
+    empty: string,
+    children: React.ReactNode,
+  ) =>
+    !count && normalizedQuery ? null : (
+      <section aria-label={title}>
+        <div className={styles.sectionHeading}>
+          <h2>{title}</h2>
+          <span>{count}</span>
+        </div>
+        <div className={styles.table}>
+          {count ? children : <div className={styles.state}>{empty}</div>}
+        </div>
+      </section>
+    );
+  const secret = editor?.isNew || !catalogKeys.has(editor?.key ?? "");
+  const hint = editor?.isNew
+    ? editor.value === ""
+      ? t("environments.createEmpty")
+      : null
+    : saving
+    ? t("common.saving")
+    : saveState === "failed"
+    ? t("common.autoSaveFailed")
+    : saveState === "saved"
+    ? t(
+        editor?.value === ""
+          ? "environments.savedEmpty"
+          : "environments.autoSaved",
+      )
+    : t(
+        editor?.value === ""
+          ? "environments.clearHint"
+          : "environments.autoSaveHint",
+      );
+
   return (
-    <div className={styles.page}>
+    <div ref={page} className={styles.page} data-settings-frame="">
       <PageHeader
         current={t("environments.environments")}
         className={styles.pageHeader}
         extra={
-          <Button
-            type="primary"
-            icon={<Plus size={16} />}
-            onClick={() => openEditor({ key: "", value: "", isNew: true })}
-          >
-            {t("environments.addVariable")}
-          </Button>
+          <div className={styles.tools}>
+            <Input
+              className={styles.searchBox}
+              prefix={<Search size={16} />}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setQuery("");
+              }}
+              placeholder={t("environments.searchPlaceholder")}
+              aria-label={t("environments.searchPlaceholder")}
+              suffix={
+                query ? (
+                  <button
+                    type="button"
+                    className={styles.iconButton}
+                    aria-label={t("common.clear")}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setQuery("");
+                      page.current?.querySelector("input")?.focus();
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                ) : null
+              }
+            />
+            <Button
+              data-add
+              type="primary"
+              className={actionPaint.primary}
+              icon={<Plus size={16} />}
+              onClick={() => openEditor({ key: "", value: "", isNew: true })}
+            >
+              {t("environments.addVariable")}
+            </Button>
+          </div>
         }
       />
       <main className={styles.content}>
-        <section className={styles.panel}>
-          <div className={styles.filters}>
-            <div className={styles.searchBox}>
-              <Search size={17} />
-              <Input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("environments.searchPlaceholder")}
-                aria-label={t("environments.searchPlaceholder")}
-                variant="borderless"
-              />
-            </div>
+        {loading ? (
+          <div role="status" className={styles.state}>
+            {t("environments.loading")}
           </div>
-
-          {loading ? (
-            <div className={styles.state}>{t("environments.loading")}</div>
-          ) : error ? (
-            <div className={styles.state}>
-              <span>{error}</span>
-              <Button size="small" onClick={fetchAll}>
-                {t("environments.retry")}
-              </Button>
-            </div>
-          ) : (
-            <>
-              <div className={styles.sectionHeading}>
-                <h2>{t("environments.customSettings")}</h2>
-                <span>{customVariables.length}</span>
-              </div>
-              <div className={styles.table}>
-                {customVariables.length === 0 ? (
-                  <div className={styles.empty}>
-                    {t("environments.noCustomVariables")}
+        ) : error ? (
+          <div role="alert" className={styles.state}>
+            <span>{t("environments.loadFailed")}</span>
+            <Button
+              data-retry
+              onClick={() => void refresh(returnTo.current?.key)}
+            >
+              {t("environments.retry")}
+            </Button>
+          </div>
+        ) : noMatches ? (
+          <div role="status" className={styles.state}>
+            {t("environments.noMatches")}
+          </div>
+        ) : (
+          <>
+            {group(
+              t("environments.customSettings"),
+              customVariables.length,
+              t("environments.noCustomVariables"),
+              customVariables.map((item: EnvVar) => (
+                <div
+                  className={styles.row}
+                  key={item.key}
+                  role="group"
+                  aria-label={item.key}
+                >
+                  <div className={styles.identity}>
+                    <VariableKey name={item.key} />
                   </div>
-                ) : (
-                  customVariables.map((item: EnvVar) => (
-                    <div className={styles.row} key={item.key}>
-                      <div className={styles.identity}>
-                        <code>{item.key}</code>
-                      </div>
-                      <ValueText value={item.value} secret />
-                      <span className={`${styles.badge} ${styles.user}`}>
-                        {t("environments.source.user")}
-                      </span>
-                      <div className={styles.actions}>
-                        <button
-                          type="button"
-                          className={styles.iconButton}
-                          onClick={() =>
-                            openEditor({
-                              key: item.key,
-                              value: item.value,
-                              isNew: false,
-                            })
-                          }
-                          aria-label={t("common.edit")}
-                        >
-                          <Pencil size={16} />
-                        </button>
-                        <DeleteAction
-                          confirmText={t("confirmation.deleteEnv")}
-                          label={t("environments.deleteConfirm", {
-                            name: item.key,
-                          })}
-                          onConfirm={() => executeRemove(item.key)}
-                        />
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
+                  <ValueText name={item.key} value={item.value} secret />
 
-              <div className={styles.sectionHeading}>
-                <h2>{t("environments.liveSettings")}</h2>
-                <span>{editableCatalog.length}</span>
-              </div>
-              <div className={`${styles.table} ${styles.editableTable}`}>
-                {editableCatalog.length === 0 ? (
-                  <div className={styles.empty}>
-                    {t("environments.noLiveVariables")}
+                  <div className={styles.actions}>
+                    <VariableAction
+                      onClick={() =>
+                        openEditor({
+                          key: item.key,
+                          value: item.value,
+                          isNew: false,
+                        })
+                      }
+                      data-edit-key={item.key}
+                      label={t("common.edit")}
+                      variable={item.key}
+                    >
+                      <Pencil size={16} />
+                    </VariableAction>
+                    <DeleteAction
+                      confirmText={t("confirmation.deleteEnv")}
+                      label={t("environments.deleteConfirm", {
+                        name: item.key,
+                      })}
+                      onConfirm={() => executeRemove(item.key)}
+                    />
                   </div>
-                ) : (
-                  renderKnownRows(editableCatalog)
-                )}
-              </div>
-
-              <div className={styles.sectionHeading}>
-                <h2>{t("environments.readonlySettings")}</h2>
-                <span>{readonlyCatalog.length}</span>
-              </div>
-              <div className={`${styles.table} ${styles.readonlyTable}`}>
-                {readonlyCatalog.length === 0 ? (
-                  <div className={styles.empty}>
-                    {t("environments.noReadonlyVariables")}
-                  </div>
-                ) : (
-                  renderKnownRows(readonlyCatalog)
-                )}
-              </div>
-            </>
-          )}
-        </section>
+                </div>
+              )),
+            )}
+            {group(
+              t("environments.liveSettings"),
+              editableCatalog.length,
+              t("environments.noLiveVariables"),
+              renderKnownRows(editableCatalog),
+            )}
+            {group(
+              t("environments.readonlySettings"),
+              readonlyCatalog.length,
+              t("environments.noReadonlyVariables"),
+              renderKnownRows(readonlyCatalog),
+            )}
+          </>
+        )}
       </main>
 
       <SettingsDrawer
+        destroyOnHidden
         tall={false}
         width={560}
         open={editorOpen}
@@ -369,11 +547,13 @@ function EnvironmentsPage() {
             ? t("environments.addVariable")
             : t("environments.editVariable")
         }
-        onClose={() => void closeEditor()}
+        onClose={() => {
+          if (!editor?.isNew || !saving) void closeEditor();
+        }}
         footer={
           editor?.isNew ? (
             <div className={styles.editorActions}>
-              <Button onClick={() => void closeEditor()}>
+              <Button disabled={saving} onClick={() => void closeEditor()}>
                 {t("common.cancel")}
               </Button>
               <Button
@@ -387,14 +567,14 @@ function EnvironmentsPage() {
           ) : undefined
         }
       >
-        <div className={styles.editor}>
+        <div ref={setEditorNode} className={styles.editor}>
           <label>
             <span>{t("environments.key")}</span>
             <Input
               autoComplete="off"
               name="environment-variable-name"
               value={editor?.key ?? ""}
-              disabled={!editor?.isNew}
+              disabled={!editor?.isNew || saving}
               onChange={(event) =>
                 setEditor(
                   (current) =>
@@ -408,15 +588,13 @@ function EnvironmentsPage() {
             <span>{t("environments.value")}</span>
             <Input
               value={editor?.value ?? ""}
-              type={
-                !revealed && (!editor || !catalogKeys.has(editor.key))
-                  ? "password"
-                  : "text"
-              }
+              type={!revealed && secret ? "password" : "text"}
               autoComplete="new-password"
+              ref={valueInput}
+              readOnly={editor?.isNew && saving}
               name="environment-variable-value"
               suffix={
-                editor && !catalogKeys.has(editor.key) ? (
+                editor && secret ? (
                   <button
                     type="button"
                     className={styles.revealButton}
@@ -436,14 +614,30 @@ function EnvironmentsPage() {
                   (current) =>
                     current && { ...current, value: event.target.value },
                 );
+                setSaveState("idle");
                 if (editor && !editor.isNew) schedule();
               }}
               placeholder={t("environments.valuePlaceholder")}
             />
           </label>
-          <p>
-            <Zap size={14} /> {t("environments.applyHint")}
-          </p>
+          <div
+            role="status"
+            className={styles.feedback}
+            data-failed={saveState === "failed"}
+          >
+            {hint}
+            {saveState === "failed" && !saving && (
+              <Button
+                onClick={() => {
+                  valueInput.current?.focus();
+                  void flush();
+                }}
+              >
+                {t("environments.retry")}
+              </Button>
+            )}
+          </div>
+          <p>{t("environments.applyHint")}</p>
         </div>
       </SettingsDrawer>
     </div>

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+
 import { Button, Input } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
-import styles from "../index.module.less";
+import styles from "./Editor.module.less";
 
 const wrapText = (text: string) =>
   JSON.stringify(
@@ -11,7 +12,7 @@ const wrapText = (text: string) =>
   );
 
 // Only unwrap messages that can round-trip without losing other fields.
-function readText(value: string): string | null {
+export function readText(value: string): string | null {
   if (!value) return "";
   try {
     const input = JSON.parse(value);
@@ -36,84 +37,90 @@ function readText(value: string): string | null {
   }
 }
 
+export interface RequestDraft {
+  value: string;
+  text: string;
+  json: string;
+  jsonMode: boolean;
+}
 interface RequestInputProps {
+  draft?: RequestDraft;
+  setDraft: (draft: RequestDraft) => void;
   value?: string;
   onChange?: (value: string) => void;
   id?: string;
+  toolbar?: HTMLElement | null;
 }
 
-export function RequestInput({ value = "", onChange, id }: RequestInputProps) {
+export function RequestInput({
+  value = "",
+  onChange,
+  id,
+  toolbar,
+  draft,
+  setDraft,
+}: RequestInputProps) {
   const { t } = useTranslation();
-  const [jsonMode, setJsonMode] = useState(() => readText(value) === null);
-  const [text, setText] = useState(() => readText(value) ?? "");
-  const [jsonDraft, setJsonDraft] = useState(value);
-  const lastValue = useRef(value);
-
-  // Form resets, task edits and templates can replace the input externally.
-  useEffect(() => {
-    if (value === lastValue.current) return;
-    lastValue.current = value;
-    const plainText = readText(value);
-    setText(plainText ?? "");
-    setJsonDraft(value);
-    setJsonMode(plainText === null);
-  }, [value]);
-
-  const emit = (next: string) => {
-    lastValue.current = next;
+  // Only the active mode belongs in the API field. The companion draft lives
+  // above SettingsDrawer so switching between modal and sheet cannot erase it.
+  const initial = readText(value);
+  const {
+    text,
+    json: jsonDraft,
+    jsonMode,
+  } = draft?.value === value
+    ? draft
+    : { text: initial ?? "", json: value, jsonMode: initial === null };
+  const emit = (nextText: string, nextJson: string, mode: boolean) => {
+    const next = mode ? nextJson : nextText.trim() ? wrapText(nextText) : "";
+    setDraft({ text: nextText, json: nextJson, jsonMode: mode, value: next });
     onChange?.(next);
   };
-
   const toggleMode = () => {
-    if (jsonMode) {
-      const plainText = readText(jsonDraft);
-      // Keep advanced or unfinished JSON as a draft when returning to text.
-      const nextText = plainText ?? text;
-      setText(nextText);
-      emit(nextText.trim() ? wrapText(nextText) : "");
-    } else {
-      const nextJson =
-        jsonDraft || wrapText(text || t("cronJobs.requestTextExample"));
-      setJsonDraft(nextJson);
-      emit(nextJson);
-    }
-    setJsonMode(!jsonMode);
+    if (jsonMode) emit(readText(jsonDraft) ?? text, jsonDraft, false);
+    else
+      emit(
+        text,
+        jsonDraft || wrapText(text || t("cronJobs.requestTextExample")),
+        true,
+      );
   };
-
+  const modeButton = (
+    <Button type="text" size="small" onClick={toggleMode}>
+      {t(jsonMode ? "cronJobs.textMode" : "cronJobs.jsonMode")}
+    </Button>
+  );
   return (
-    <div>
+    <div className={styles.request}>
       <Input.TextArea
         id={id}
+        aria-label={t("cronJobs.requestInput")}
         rows={6}
         value={jsonMode ? jsonDraft : text}
         placeholder={t("cronJobs.requestTextPlaceholder")}
         style={{
-          height: 160,
-          minHeight: 160,
-          maxHeight: 160,
           resize: "none",
-          overflowY: "auto",
-          fontSize: 14,
           ...(jsonMode ? { fontFamily: "monospace" } : {}),
         }}
         onChange={(event) => {
           const next = event.target.value;
-          if (jsonMode) {
-            setJsonDraft(next);
-            emit(next);
-          } else {
-            setText(next);
-            const wrapped = next.trim() ? wrapText(next) : "";
-            setJsonDraft(wrapped);
-            emit(wrapped);
-          }
+          if (jsonMode) emit(text, next, true);
+          else
+            emit(
+              next,
+              readText(jsonDraft) === null
+                ? jsonDraft
+                : next.trim()
+                ? wrapText(next)
+                : "",
+              false,
+            );
         }}
       />
-      <div className={styles.requestInputMode}>
-        <Button type="link" size="small" onClick={toggleMode}>
-          {t(jsonMode ? "cronJobs.textMode" : "cronJobs.jsonMode")}
-        </Button>
-      </div>
+      {!jsonMode && readText(jsonDraft) === null && (
+        <p className={styles.hint}>{t("cronJobs.editor.jsonHint")}</p>
+      )}
+      {toolbar ? createPortal(modeButton, toolbar) : modeButton}
     </div>
   );
 }

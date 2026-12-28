@@ -1,0 +1,860 @@
+@import (reference) "../../styles/workspaceCanvas.less";
+.workspace-canvas(~".workspace");
+
+.workspace {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  container: extension / inline-size;
+  box-sizing: border-box;
+}
+.remote,
+.skillTop,
+.skillFilters,
+.dest,
+.chips,
+.chip {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  min-width: 0;
+}
+.chips button {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border-radius: 8px;
+  padding: 5px var(--app-space-2);
+}
+.chips button:hover {
+  background: var(--app-fill);
+}
+.workspace .remote {
+  justify-content: flex-end;
+  width: 100%;
+  gap: var(--app-space-2);
+}
+.remote :global(.qwenpaw-input-search) {
+  max-width: 320px;
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  .workspace .remote :global(.qwenpaw-input-affix-wrapper) {
+    height: var(--app-control-lg);
+  }
+}
+.remote > button {
+  flex: none;
+}
+.workspace .chips {
+  position: relative;
+  flex: none;
+  gap: var(--app-space-2);
+  margin: 0 0 var(--app-space-4);
+  white-space: nowrap;
+}
+.chips .chip {
+  border: 1px solid transparent;
+  border-radius: var(--app-radius);
+  font-size: var(--app-font-secondary);
+  height: 32px;
+  padding: 0 13px;
+  gap: 5px;
+  justify-content: center;
+  color: var(--app-readable-muted);
+}
+.chips .chip[aria-pressed="true"] {
+  font-weight: 600;
+  color: var(--app-control-ink);
+  background: var(--app-accent-soft);
+}
+// Match the ruler even when the active category changes.
+.chips[data-counted] .chip {
+  font-weight: 600;
+}
+.chips .total {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 0 10ch;
+  min-width: 0;
+  margin-inline-start: auto;
+  text-align: end;
+  font-size: var(--app-font-caption);
+  color: var(--app-readable-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chips .more {
+  border-color: transparent;
+  padding-inline: 7px;
+}
+.gauge {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  display: flex;
+}
+.gauge .chip {
+  flex: none;
+  font-family: inherit;
+  letter-spacing: inherit;
+  font-weight: 600;
+}
+.skillTop {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: var(--app-space-4);
+}
+.skillFilters {
+  flex: 1;
+  max-width: 530px;
+  justify-content: flex-end;
+}
+.skillFilters .skillInput {
+  min-width: 0;
+  max-width: 320px;
+}
+.dest {
+  white-space: nowrap;
+  color: var(--app-readable-muted);
+  font-size: 13px;
+}
+.chips :focus-visible {
+  outline: 2px solid var(--app-accent-text);
+  outline-offset: -2px;
+}
+@container extension (max-width:670px) {
+  .skillFilters {
+    max-width: none;
+  }
+  .skillFilters .skillInput,
+  .remote :global(.qwenpaw-input-search) {
+    max-width: none;
+  }
+  .workspace .chips {
+    gap: 6px;
+  }
+  .chips .chip {
+    padding-inline: 10px;
+    height: 36px;
+  }
+  .dest {
+    font-size: 12px;
+  }
+}
+.workspace .catalogAction:global(.qwenpaw-btn):not(:disabled) {
+  border-color: var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-text);
+  font-weight: 550;
+  box-shadow: none;
+}
+.workspace .catalogAction:global(.qwenpaw-btn):not(:disabled):hover {
+  background: var(--app-accent-soft);
+  border-color: var(--app-accent-text);
+}
+.workspace.withTasks {
+  padding-bottom: 66px;
+}
+.workspace
+  :global(.qwenpaw-tabs-top):has(> :global(.qwenpaw-tabs-nav))
+  + div:has(:global(.qwenpaw-input-search)) {
+  min-width: 0;
+}
+@container extension (min-width:671px) and (max-width:825px) {
+  .workspace
+    :global(.qwenpaw-tabs-top):has(> :global(.qwenpaw-tabs-nav))
+    + div:has(:global(.qwenpaw-input-search)):has(:global(.qwenpaw-select)) {
+    flex-basis: 100%;
+  }
+}
+.workspace
+  :global(.qwenpaw-input-search)
+  :global(.qwenpaw-input-search-button):not(:disabled) {
+  color: var(--app-text-secondary);
+}
+.workspace {
+  --extension-edge: var(--app-space-6);
+  --extension-gap: var(--app-space-3);
+  --extension-cardpad: var(--app-space-4);
+  --extension-row: 72px;
+  --extension-action: 36px;
+}
+.workspace .xframe {
+  padding-inline: var(--extension-edge);
+  padding-top: var(--app-space-4);
+  max-width: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+.workspace .feedItem {
+  position: relative;
+  --feed-inset: var(--app-space-4);
+  padding: var(--app-space-4) var(--feed-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+}
+.workspace .feedTitle h2 {
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: -0.015em;
+}
+.workspace .feedSummary {
+  max-width: 72ch;
+  line-height: 21px;
+  margin: 5px 0 0;
+}
+.workspace .feedBottom {
+  margin: 0;
+  justify-content: flex-start;
+  min-height: 22px;
+  align-items: center;
+  gap: var(--app-space-3);
+  padding-right: 192px;
+}
+.workspace .feedDate {
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+.workspace .metrics {
+  display: flex;
+  gap: 17px;
+  align-items: center;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  position: absolute;
+  right: var(--feed-inset);
+  bottom: 19px;
+  font-variant-numeric: tabular-nums;
+}
+.metrics span {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.workspace .feedStats .separator {
+  display: none;
+}
+.workspace .feedTags {
+  justify-content: flex-start;
+}
+.workspace .feedTags > span {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--app-fill-subtle);
+  color: var(--app-text-secondary);
+}
+.workspace .feedList {
+  background: var(--app-surface);
+  border-radius: var(--app-radius-card);
+  margin: 0 0 var(--app-space-5);
+}
+.workspace .matrix {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 302px), 1fr));
+  gap: var(--extension-gap);
+  align-items: stretch;
+  margin: 0;
+  flex: none;
+}
+.workspace .matrix > * {
+  min-width: 0;
+}
+.workspace .matrix .tile,
+.workspace .matrix .appTile {
+  height: 100%;
+  min-width: 0;
+  padding: var(--extension-cardpad);
+  border: 1px solid var(--app-border);
+  border-radius: @workspace-card-radius;
+  box-shadow: none;
+  background: var(--app-surface);
+  transition:
+    border-color 0.16s,
+    box-shadow 0.16s;
+  overflow-wrap: anywhere;
+}
+.workspace .matrix .appTile {
+  padding: 0;
+  display: block;
+}
+.workspace .matrix .appTile > :global(.qwenpaw-card-body) {
+  height: 100%;
+  padding: var(--extension-cardpad);
+}
+.workspace .matrix .appTile > :global(.qwenpaw-card-body),
+.workspace .matrix .tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.workspace .matrix .appTile:is(:hover, :focus-within) {
+  // Keep the same edge over the dark component-library override.
+  border-color: var(--app-accent-border) !important;
+}
+.workspace .matrix :is(.tile, .appTile):is(:hover, :focus-within) {
+  border-color: var(--app-accent-border);
+  box-shadow: var(--app-shadow-sm);
+}
+.workspace .matrix .head {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.workspace .matrix .iconBox {
+  --resource-ink: color-mix(
+    in srgb,
+    var(--app-info-text) 58%,
+    var(--app-error-text)
+  );
+  color: color-mix(in srgb, var(--resource-ink) 76%, var(--app-text));
+  background: color-mix(in srgb, var(--resource-ink) 10%, var(--app-surface));
+  height: 36px;
+  width: 36px;
+  flex: 0 0 36px;
+  border-radius: var(--app-radius);
+  display: grid;
+  place-items: center;
+}
+.workspace .matrix .appTile .iconBox:not(:has(img)) {
+  --resource-ink: var(--app-info-text);
+}
+.workspace .matrix .textBody {
+  flex: 0 0 auto;
+  gap: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+.workspace .matrix .brief,
+.workspace .matrix .skillTile > p {
+  min-height: 0;
+  flex: none;
+  margin: var(--app-space-2) 0 0;
+  line-height: 21px;
+  font-size: var(--app-font-secondary);
+  color: var(--app-readable-muted);
+}
+.workspace .matrix .info {
+  margin: var(--app-space-1) 0 0;
+  min-height: 0;
+  line-height: 18px;
+  font-size: 12px;
+}
+.workspace .matrix .foot {
+  margin: auto 0 0;
+  padding: var(--app-space-3) 0 0;
+  min-height: calc(var(--extension-action) + var(--app-space-3));
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  flex-wrap: wrap;
+  opacity: 1;
+}
+// Metadata can take its own line when the actions or author need more room.
+.workspace .matrix .catalogBottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-2) var(--app-space-3);
+  margin-block-start: auto;
+  padding-block-start: var(--app-space-3);
+
+  .info {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    margin: 0;
+    color: var(--app-readable-muted);
+    font-size: var(--app-font-caption);
+    > span {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+  }
+
+  .foot {
+    margin: 0 0 0 auto;
+    padding: 0;
+    min-height: var(--extension-action);
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+.workspace .matrix .plug .foot {
+  justify-content: flex-end;
+}
+/* Installed plugins have no catalog metadata row. Stretch only to row peers. */
+.workspace .matrix .tile.installed {
+  min-height: 0;
+  .head > [role="switch"] {
+    flex: none;
+  }
+  .head {
+    min-height: var(--app-control-md);
+  }
+}
+.workspace .matrix .installed[data-failed="true"] {
+  border-color: var(--app-border);
+}
+.workspace .matrix .foot .endSlot {
+  margin-inline-start: auto;
+}
+.workspace .plugTable :global(.qwenpaw-table-thead) > tr > th {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 10px var(--app-space-3);
+  color: var(--app-text-secondary);
+  background: var(--app-fill-subtle);
+}
+.workspace .plugTable :global(.qwenpaw-table-thead) > tr > th:before {
+  display: none;
+}
+.workspace .plugTable :global(.qwenpaw-table-tbody) > tr > td {
+  height: var(--extension-row);
+  padding: 10px var(--app-space-3);
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  border-color: var(--app-border);
+  font-size: 13px;
+  line-height: 20px;
+}
+.workspace .rowName,
+.workspace .rowEnd,
+.workspace .endSlot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.workspace .rowName {
+  font-size: 14px;
+  font-weight: 550;
+}
+.workspace .rowName svg {
+  flex: none;
+  color: var(--app-text-secondary);
+}
+.workspace .rowName small {
+  display: block;
+  font-weight: 400;
+  color: var(--app-text-secondary);
+}
+.workspace .rowDesc,
+.workspace .rowV {
+  color: var(--app-text-secondary);
+}
+.workspace .rowV,
+.workspace .rowEnd {
+  font-variant-numeric: tabular-nums;
+}
+.workspace .rowEnd,
+.workspace .endSlot {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
+}
+.workspace .rowEnd > span:empty {
+  display: none;
+}
+.workspace .rowEnd button:not([role="switch"]) {
+  min-height: 32px;
+}
+.workspace .catalogRows {
+  gap: 0;
+}
+@container extension (max-width:840px) {
+  .workspace .plugTable :global(.qwenpaw-table-tbody) > tr > td,
+  .workspace .plugTable :global(.qwenpaw-table-thead) > tr > th {
+    padding-inline: 6px;
+  }
+  .workspace .rowName {
+    gap: 6px;
+  }
+  .workspace .rowEnd {
+    gap: 5px;
+  }
+}
+@media (max-width: 768px) {
+  .workspace {
+    --extension-edge: var(--app-space-4);
+    --extension-cardpad: 14px;
+    --extension-action: 40px;
+  }
+  .workspace .matrix .foot button:not([role="switch"]) {
+    min-height: 36px;
+  }
+}
+@container extension (max-width:650px) {
+  .workspace .feedTitle {
+    align-items: flex-start;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .workspace .feedTitle h2 {
+    font-size: 15px;
+  }
+  .workspace .feedDate {
+    font-size: 11px;
+  }
+  .workspace .feedItem {
+    gap: var(--app-space-2);
+    --feed-inset: var(--app-space-3);
+    padding-block: 14px;
+  }
+  .workspace .feedBottom {
+    padding: 0;
+    gap: var(--app-space-2);
+  }
+  .workspace .metrics {
+    position: static;
+    gap: 14px;
+    order: 3;
+  }
+  .workspace .feedBottom .feedTags {
+    gap: var(--app-space-1);
+  }
+  .workspace .matrix {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace .feedBar .feedControls {
+    gap: var(--app-space-2);
+  }
+}
+.workspace .skillTop {
+  flex: none;
+}
+.workspace .matrix .appTile .textBody:has(.foot) {
+  flex: 1;
+}
+.workspace .matrix .foot button:not([role="switch"]) {
+  min-height: var(--extension-action);
+}
+.workspace .rowEnd > span:not(:empty) {
+  display: flex;
+  align-items: center;
+}
+.workspace .rowEnd button[role="switch"] {
+  margin: 0;
+}
+.workspace .catalogRows .catalogLine {
+  display: flex;
+  align-items: center;
+  min-height: 72px;
+  padding: 10px var(--app-space-3);
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid var(--app-border);
+  gap: 10px;
+  border-radius: 0;
+}
+.workspace .catalogLine .lineBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  column-gap: 16px;
+  row-gap: 2px;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+.workspace .lineBody .lineDesc {
+  grid-column: 2;
+  grid-row: 1/3;
+  min-width: 0;
+  margin: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 20px;
+}
+.workspace .lineBody .lineName,
+.workspace .lineBody .lineMeta {
+  grid-column: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.workspace .lineName {
+  flex-wrap: wrap;
+}
+.workspace .lineMeta {
+  font-size: 12px;
+  line-height: 18px;
+}
+.workspace .lineMeta:empty {
+  display: none;
+}
+.workspace .catalogLine .endSlot {
+  flex: none;
+}
+.workspace .catalogLine .lineLogo {
+  display: grid;
+  place-items: center;
+}
+@container extension (max-width:880px) {
+  .workspace .catalogLine .lineBody {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .workspace .catalogLine .endSlot {
+    max-width: 34%;
+  }
+  .workspace .rowEnd button {
+    padding-inline: 6px;
+  }
+  .workspace .rowEnd button[role="switch"] {
+    padding-inline: 0;
+  }
+}
+.workspace .rowEnd > span:last-child {
+  margin-inline: 0;
+}
+.workspace .plugTable .rowEnd > :global(.qwenpaw-btn) {
+  white-space: nowrap;
+}
+.workspace .plugTable .rowEnd > span:first-child :global(.qwenpaw-btn) {
+  padding-inline: 7px;
+}
+.workspace .plugTable .rowEnd > span:first-child {
+  min-width: 0;
+}
+.workspace .plugTable .rowEnd > span:first-child:empty {
+  display: none;
+}
+.workspace .rowEnd > :global(.qwenpaw-switch) {
+  flex: none;
+}
+.workspace .matrix .installed .foot .endSlot {
+  gap: 6px;
+}
+.workspace .matrix .installed .foot button:not([role="switch"]) {
+  padding-inline: 7px;
+}
+@container extension (min-width:881px) {
+  .workspace .feedTitle h2 {
+    max-width: 72ch;
+  }
+}
+/* Only the two feeds share this control geometry. */
+.workspace .xframe:is(.communityFrame, :has(.skillTop)) {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.workspace .xframe .feedBar,
+.workspace .xframe .skillTop {
+  display: grid;
+  grid-template-columns: minmax(152px, 1fr) minmax(0, 492px);
+  align-items: center;
+  gap: var(--app-space-3);
+  min-height: 40px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.workspace .xframe .feedBar .feedControls,
+.workspace .xframe .skillTop .skillFilters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 36px;
+  width: 100%;
+  max-width: none;
+  gap: var(--app-space-2);
+  align-items: center;
+}
+.workspace .skillTop .skillFilters .providerPair {
+  display: contents;
+}
+.workspace
+  .xframe
+  :is(
+    .providerPair > button:first-child,
+    .feedControls .scopeFilter,
+    .feedControls :global(.qwenpaw-input-affix-wrapper),
+    .skillFilters .skillInput
+  ) {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+.workspace .feedControls > button,
+.workspace .providerPair > button:last-child {
+  width: 36px;
+  padding: 0;
+}
+.workspace .feedBar .userPost {
+  display: flex;
+  width: auto;
+  gap: var(--app-space-3);
+  justify-content: flex-start;
+  align-items: center;
+}
+.workspace .feedBar .userPost a {
+  padding: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.workspace .feedBar .userPost button {
+  flex: none;
+  padding-inline: var(--app-space-3);
+}
+.workspace .xframe :is(.communitySort, .skillTop + .chips) {
+  margin: var(--app-space-4) 0;
+  min-height: 32px;
+}
+.workspace .communityFrame .feedList {
+  margin: 0;
+  border-top: 1px solid var(--app-border);
+}
+.workspace .xframe .browseHint {
+  margin-bottom: var(--app-space-3);
+}
+@container extension (max-width:720px) {
+  .workspace .xframe .feedBar,
+  .workspace .xframe .skillTop {
+    grid-template-columns: 100%;
+    gap: var(--app-space-2);
+  }
+  .workspace .feedControls,
+  .workspace .skillFilters {
+    grid-row: 1;
+  }
+  .workspace .feedBar .userPost,
+  .workspace .skillTop .dest {
+    grid-row: 2;
+    min-height: 36px;
+    justify-content: space-between;
+  }
+  .workspace .xframe :is(.communitySort, .skillTop + .chips) {
+    margin: 10px 0 14px;
+  }
+}
+@container extension (max-width:480px) {
+  .workspace .xframe .feedBar .feedControls,
+  .workspace .xframe .skillTop .skillFilters {
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+  .workspace .xframe .feedControls :global(.qwenpaw-input-affix-wrapper),
+  .workspace .xframe .skillFilters .skillInput {
+    grid-column: 1/-1;
+  }
+}
+.workspace .skillTop .dest {
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workspace .skillTop .dest svg {
+  flex: none;
+}
+.workspace .xframe .providerPair > button:first-child {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.workspace .xframe .providerPair > button:first-child span:first-child {
+  min-width: 0;
+  text-align: left;
+}
+.workspace .xframe .providerPair > button:first-child svg {
+  flex: none;
+}
+.workspace .xframe .feedList .feedItem:first-child {
+  padding-top: 14px;
+}
+
+.workspace .xframe .searchGlyph {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke-width: 2;
+  color: var(--app-text-secondary);
+}
+.workspace .xframe :global(.qwenpaw-input-prefix):has(.searchGlyph) {
+  margin-inline-end: 8px;
+  display: inline-flex;
+  align-items: center;
+}
+.workspace .xframe :global(.qwenpaw-input-search-button):has(.searchGlyph) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  padding-inline: 0;
+}
+.workspace .xframe :global(.qwenpaw-input-search-button):hover .searchGlyph {
+  color: var(--app-control-ink);
+}
+
+.chips .chip {
+  max-width: 100%;
+}
+.chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chips .more {
+  flex: none;
+}
+.chips .gauge .chip {
+  max-width: none;
+}
+.gauge .chip::before {
+  content: attr(data-label);
+}
+@media (pointer: coarse) {
+  .workspace
+    .xframe
+    :is(.feedControls, .skillFilters)
+    :global(.qwenpaw-input-affix-wrapper),
+  .workspace .xframe .skillFilters .skillInput {
+    height: 44px;
+  }
+  .workspace .xframe .feedBar .userPost,
+  .workspace .xframe .skillTop .dest {
+    min-height: 44px;
+  }
+  .workspace .xframe .feedBar .feedControls,
+  .workspace .xframe .skillTop .skillFilters {
+    grid-template-columns: minmax(0, 1fr) 120px 44px;
+  }
+  .workspace .feedControls > button,
+  .workspace .providerPair > button:last-child {
+    width: 44px;
+  }
+  @container extension (max-width:480px) {
+    .workspace .xframe .feedBar .feedControls,
+    .workspace .xframe .skillTop .skillFilters {
+      grid-template-columns: minmax(0, 1fr) 44px;
+    }
+  }
+}
+
+.workspace .communityFrame :global(.qwenpaw-empty-description) {
+  color: var(--app-readable-muted);
+}
+
+/* SettingsCenter already supplies the shared page gutter. */
+:global([data-core-settings="true"]) .workspace {
+  --extension-edge: 0px;
+  --settings-header-inset: 0px;
+}

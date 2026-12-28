@@ -12,7 +12,7 @@
  *      same props with the flag on do render the section;
  *   2. the badge matrix. Five arms, each pinned on all three of its
  *      observable facts at once - label, lucide icon class and inline colour:
- *      expired (ShieldAlert / #e67e22), authorized (ShieldCheck / #27ae60),
+ *      expired (ShieldAlert / warning palette), authorized (ShieldCheck / #27ae60),
  *      waiting (KeyRound / #2980b9), error (ShieldX / #c0392b) and the
  *      not-authorized fallback (ShieldX / #7f8c8d). The two ShieldX arms share
  *      an icon but differ in colour and label, so colour is what separates
@@ -302,7 +302,24 @@ describe("the status badge matrix", () => {
     expect(iconClasses(container)).toContain("lucide lucide-shield-check");
   });
 
-  it("shows the orange ShieldAlert when the stored token is past its expiry", () => {
+  it("shows an expired server record without granting revocation from a timestamp", () => {
+    const { container } = render(
+      <MCPOAuthSection
+        url="u"
+        clientKey="k1"
+        oauthEnabled
+        currentOAuthStatus={status({
+          authorized: false,
+          expires_at: NOW_S - 1,
+          can_revoke: false,
+        })}
+      />,
+    );
+    expect(badgeOf(container).textContent).toContain("mcp.oauth.expired");
+    expect(revokeButton(container)).toBeNull();
+  });
+
+  it("shows the themed ShieldAlert when the stored token is past its expiry", () => {
     const { container } = render(
       <MCPOAuthSection
         url="u"
@@ -313,7 +330,10 @@ describe("the status badge matrix", () => {
     );
     const badge = badgeOf(container);
     expect(badge.textContent).toContain("mcp.oauth.expired");
-    expect(badge.style.color).toBe("rgb(230, 126, 34)");
+    expect(badge.style.color).toBe(
+      "color-mix(in srgb, var(--app-warning-text) 45%, var(--app-text))",
+    );
+    expect(badge.style.background).toBe("var(--app-warning-bg)");
     expect(iconClasses(container)).toContain("lucide lucide-shield-alert");
   });
 

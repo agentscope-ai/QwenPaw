@@ -1,3 +1,8 @@
+@import (reference) "../../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".skillsPage");
+
+@import (reference) "../../Agent/Skills/components/skillLayout.less";
 @import (reference) "../../../styles/pageHeader.less";
 
 @import (reference) "../../../styles/skillPresentation.less";
@@ -320,7 +325,7 @@
   }
 
   &:hover {
-    border-color: var(--app-border-hover);
+    border-color: var(--app-accent-border);
     box-shadow: 0 4px 12px var(--app-border-subtle);
   }
 }
@@ -341,11 +346,6 @@
   gap: 8px;
   min-width: 0;
   flex: 1;
-}
-.cardFeedback {
-  display: flex;
-  justify-content: flex-end;
-  flex-basis: 100%;
 }
 
 /* Status badge: dot + text */
@@ -909,4 +909,97 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
+}
+.skillSection {
+  margin: 0 0 var(--app-space-6);
+  min-width: 0;
+}
+.skillSection h2 {
+  font-size: var(--app-font-subtitle);
+  color: var(--app-text);
+  font-weight: 600;
+  margin: 0 0 var(--app-space-3);
+}
+.skillSection h2 span {
+  font-size: 13px;
+  font-weight: 400;
+  margin-left: 5px;
+  color: var(--app-text-secondary);
+}
+.skillSection .skillsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: var(--app-space-3);
+  padding: 0;
+}
+.poolName {
+  display: block;
+  white-space: normal;
+  max-width: 100%;
+  font: inherit;
+  font-size: var(--app-font-body);
+  line-height: 1.35;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: start;
+  color: var(--app-text);
+
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 2px;
+  }
+}
+.skillsPage .content {
+  padding: var(--app-page-start) var(--collection-inset) var(--app-space-6);
+  container-type: inline-size;
+}
+.skillsPage .headerRight {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.skillsPage .headerRight button {
+  padding-inline: var(--app-space-3);
+  min-height: var(--collection-action-height);
+}
+.skillsPage .headerRight > button {
+  padding-inline: 0;
+  width: var(--collection-action-height);
+  flex: none;
+}
+.skillSection .skillsList {
+  padding: 0;
+  gap: 0;
+  border-radius: 14px;
+  border: 1px solid var(--app-border);
+  overflow: hidden;
+}
+
+.skillSection .skillListItem {
+  .skill-row(listItemDesc);
+  border: 0;
+  border-radius: 0;
+  & + .skillListItem {
+    border-top: 1px solid var(--app-border);
+  }
+  @container (max-width:360px) {
+    .listItemRight {
+      display: contents;
+    }
+    .listItemRight > button:last-child {
+      grid-area: 1/3;
+    }
+    .listItemRight > button:not(:last-child) {
+      grid-area: 2/1/3/-1;
+      justify-self: start;
+    }
+  }
 }

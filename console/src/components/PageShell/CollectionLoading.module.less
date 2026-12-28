@@ -1,0 +1,18 @@
+.frame {
+  --collection-inset: var(--app-space-4);
+  --settings-page-max-width: calc(1200px + 2 * var(--app-space-4));
+  width: 100%;
+  max-width: var(--settings-page-max-width);
+  margin-inline: auto;
+  > [data-page-header] {
+    padding-inline: var(--app-space-4);
+  }
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  padding: var(--app-space-4) var(--collection-inset);
+  color: var(--app-text);
+}

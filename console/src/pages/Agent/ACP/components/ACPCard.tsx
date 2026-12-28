@@ -1,3 +1,4 @@
+import { Blocks, SquareTerminal } from "lucide-react";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { ServiceCard } from "@/components/interaction/ServiceCard";
@@ -21,6 +22,13 @@ export const ACPCard = React.memo(function ACPCard({
   onToggle,
 }: ACPCardProps) {
   const { t } = useTranslation();
+  const Icon = isBuiltin ? SquareTerminal : Blocks;
+  const command =
+    config.command === agentKey ? "" : config.command || t("acp.notSet");
+  const count = config.args?.length;
+  const detail = [command, count ? t("acp.args") + " " + count : ""]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <ServiceCard
       surfaceId={surfaceId}
@@ -28,15 +36,11 @@ export const ACPCard = React.memo(function ACPCard({
       enabled={config.enabled}
       onConfigure={onClick}
       onToggle={onToggle}
-      description={`${t("acp.command")}: ${
-        config.command || t("acp.notSet")
-      }\n${t("acp.args")}: ${config.args?.join(" ") || t("acp.notSet")}`}
-      metadata={
-        <>
-          <span>{t(isBuiltin ? "acp.builtin" : "acp.custom")}</span>
-          <span>{config.command || t("acp.notSet")}</span>
-        </>
-      }
+      compact={{
+        icon: <Icon size={21} />,
+        source: t(isBuiltin ? "acp.builtin" : "acp.custom"),
+      }}
+      metadata={detail}
     />
   );
 });

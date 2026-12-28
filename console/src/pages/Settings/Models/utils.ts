@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type { ProviderInfo } from "../../../api/types/provider";
 
 /** Determine if a provider has valid credentials configured. */
@@ -58,4 +59,45 @@ export function groupProviders(providers: ProviderInfo[]): {
   }
 
   return { grouped, ungrouped };
+}
+
+const KNOWN_VARIANTS = new Set([
+  "dashscope",
+  "chatgpt",
+  "chat_completions",
+  "responses",
+  "open_platform",
+  "open_platform_cn",
+  "open_platform_intl",
+  "coding_plan",
+  "coding_plan_cn",
+  "coding_plan_intl",
+  "token_plan",
+  "token_plan_intl",
+  "china",
+  "international",
+]);
+
+export function variantLabel(p: ProviderInfo, t: TFunction) {
+  const key = p.id === "openai-chatgpt" ? "chatgpt" : p.provider_variant;
+  return key && KNOWN_VARIANTS.has(key)
+    ? t(`models.providerVariants.${key}`)
+    : key || p.name;
+}
+
+export function matchesConnection(
+  p: ProviderInfo,
+  query: string,
+  t: TFunction,
+) {
+  const term = query.trim().toLowerCase();
+  return (
+    !term ||
+    [
+      p.name,
+      p.provider_group_name,
+      p.provider_variant,
+      variantLabel(p, t),
+    ].some((value) => value?.toLowerCase().includes(term))
+  );
 }

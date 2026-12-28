@@ -8,6 +8,10 @@ import { renderWithProviders } from "@/test/common_setup";
 
 import { ModelConfigEditor } from "./ModelConfigEditor";
 
+// jsdom lacks the custom element lifecycle used by the animated counter.
+vi.mock("@number-flow/react", () => ({
+  default: ({ value }: { value: number }) => <span>{value}</span>,
+}));
 vi.mock("../../../../../api", () => ({
   default: {
     configureModel: vi.fn(),
@@ -148,7 +152,7 @@ describe("ModelConfigEditor automatic context", () => {
     );
     expect(
       screen.getByRole("spinbutton", { name: "models.maxInputLengthLabel" }),
-    ).toHaveValue(1000000);
+    ).toHaveDisplayValue("1000000");
     await user.hover(
       within(screen.getByText("models.maxInputLengthLabel")).getByRole(
         "button",
@@ -183,7 +187,7 @@ describe("ModelConfigEditor automatic context", () => {
     );
     expect(
       screen.getByRole("spinbutton", { name: "models.maxInputLengthLabel" }),
-    ).toHaveValue(64000);
+    ).toHaveDisplayValue("64000");
     await user.click(screen.getByRole("button", { name: /Save/i }));
     await waitFor(() => expect(api.configureModel).toHaveBeenCalledOnce());
     expect(
@@ -310,5 +314,34 @@ describe("ModelConfigEditor thinking capability linkage", () => {
     expect(
       screen.getByRole("slider", { name: "thinkingControl.title" }),
     ).toHaveAttribute("aria-valuemax", "2048");
+  });
+
+  it("blocks saving a hidden budget override when its range is reduced", async () => {
+    const user = userEvent.setup();
+    renderEditor(
+      createModel({
+        thinking_control: {
+          kind: "budget",
+          supports_off: true,
+          efforts: [],
+          budget_min: 1,
+          budget_max: 8192,
+        },
+        thinking_enabled: true,
+        thinking_budget: 4096,
+      }),
+    );
+    await user.click(screen.getByText("common.advancedSettings"));
+    await user.click(screen.getByText("thinkingControl.declaration"));
+    const maximum = screen.getByRole("spinbutton", {
+      name: /thinkingControl.maximum/,
+    });
+    await user.clear(maximum);
+    await user.type(maximum, "2048");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "models.budgetConflict",
+    );
+    expect(screen.getByRole("button", { name: /Save/i })).toBeDisabled();
+    expect(api.configureModel).not.toHaveBeenCalled();
   });
 });

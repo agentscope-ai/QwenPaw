@@ -1,6 +1,7 @@
+import slot from "./SwitchSlot.module.less";
 import { useState, type ReactNode } from "react";
 import { Button, Switch } from "antd";
-import { Settings2 } from "lucide-react";
+import { ChevronRight, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { motion, useReducedMotion } from "motion/react";
 import InlineHelp from "@/components/InlineHelp";
@@ -9,6 +10,7 @@ import styles from "./ServiceCard.module.less";
 
 export function ServiceCard({
   name,
+  compact,
   description,
   metadata,
   enabled,
@@ -20,6 +22,12 @@ export function ServiceCard({
 }: {
   surfaceId?: string;
   name: string;
+  compact?: {
+    icon: ReactNode;
+    source?: string;
+    notice?: ReactNode;
+    list?: boolean;
+  };
   description?: ReactNode;
   metadata?: ReactNode;
   enabled: boolean;
@@ -31,6 +39,57 @@ export function ServiceCard({
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const [pending, setPending] = useState(false);
+  const toggle = (
+    <Switch
+      disabled={disabled}
+      checked={enabled}
+      loading={pending}
+      aria-label={`${t(enabled ? "common.disable" : "common.enable")}: ${name}`}
+      onChange={async () => {
+        setPending(true);
+        try {
+          await onToggle();
+        } finally {
+          setPending(false);
+        }
+      }}
+    />
+  );
+  if (compact)
+    return (
+      <motion.div
+        className={styles.compact}
+        data-list={compact.list || undefined}
+        data-service={actions ? true : undefined}
+        layoutId={reducedMotion ? undefined : surfaceId}
+      >
+        <button
+          type="button"
+          className={styles.configure}
+          disabled={disabled}
+          onClick={onConfigure}
+          aria-label={t("common.configure") + " " + name}
+        >
+          <span aria-hidden className={styles.glyph}>
+            {compact.icon}
+          </span>
+          <span className={styles.identity}>
+            <span className={styles.title}>
+              <strong>{name}</strong>
+              {compact.source && <small>{compact.source}</small>}
+            </span>
+            {metadata && <span className={styles.detail}>{metadata}</span>}
+          </span>
+          {!actions && <ChevronRight aria-hidden size={16} />}
+        </button>
+        {compact.notice}
+        {compact.list && <span className={styles.summary}>{description}</span>}
+        <div className={slot.slot}>
+          {actions}
+          {toggle}
+        </div>
+      </motion.div>
+    );
   return (
     <motion.div
       layout
@@ -76,22 +135,7 @@ export function ServiceCard({
           </Button>
           <div className={styles.trailing}>
             {actions}
-            <Switch
-              disabled={disabled}
-              checked={enabled}
-              loading={pending}
-              aria-label={`${t(
-                enabled ? "common.disable" : "common.enable",
-              )}: ${name}`}
-              onChange={async () => {
-                setPending(true);
-                try {
-                  await onToggle();
-                } finally {
-                  setPending(false);
-                }
-              }}
-            />
+            {toggle}{" "}
           </div>
         </div>
       </InteractiveCard>

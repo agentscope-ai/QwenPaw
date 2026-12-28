@@ -1,489 +1,67 @@
+@import (reference) "../../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".securityPage");
+
+@import (reference) "../../../styles/controlStates.less";
 @import (reference) "../../../styles/settingsTabs.less";
 
 .securityPage {
+  --settings-page-max-width: calc(1200px + 2 * var(--app-space-6));
+  max-width: var(--settings-page-max-width);
+  margin-inline: auto;
+  .console-switches();
   height: 100%;
-  padding: 0;
   display: flex;
   flex-direction: column;
   width: 100%;
 }
 
-/* ---- Page Header (breadcrumb style) ---- */
-
-/* ---- Content Container ---- */
 .content {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  width: 100%;
-  padding: 0 16px;
+  padding: 0 24px 24px;
+  overflow-wrap: anywhere;
 }
 
-/* ---- Main Tabs (Tool Guard / Skill Scanner) ---- */
+:global([data-core-settings="true"]) .securityPage {
+  --settings-page-max-width: 1200px;
+  --settings-header-inset: 0px;
+}
+:global([data-core-settings="true"]) .content {
+  padding-inline: 0;
+}
+
 .mainTabs {
   .flat-settings-tabs();
 
-  /* The leading settings card repeats the tab bar's own frame. Drop that
-     shell so settings sit directly on the page, below the tab rule. */
-  .sectionConfigureContainer,
-  .sectionFileGuardContainer,
-  .sectionSkillScannerContainer {
-    > .formCard:first-child {
-      border: 0;
-      border-radius: 0;
-      background: transparent !important;
-      box-shadow: none;
-
-      &:hover {
-        border-color: transparent;
-        box-shadow: none;
-      }
-
-      :global(.qwenpaw-card-body),
-      :global(.ant-card-body) {
-        padding: 0;
-        background: transparent !important;
-
-        > :global(.qwenpaw-spark-card-wrapper) {
-          padding: 0;
-        }
-      }
-    }
-  }
-}
-
-.tabLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-}
-
-.tabContent {
-}
-
-.tabDescription {
-  font-size: 14px;
-  color: var(--app-text-tertiary);
-  margin: 0 0 20px 0;
-  line-height: 1.6;
-}
-
-.sectionConfigureContainer {
-  padding: 0 0 24px 0;
-}
-
-.sectionContainer {
-  .sectionHeader {
-    padding: 24px 0 0 0;
+  :global(.ant-tabs-tab-btn:focus-visible),
+  :global(.qwenpaw-tabs-tab-btn:focus-visible) {
+    outline: var(--app-focus-ring-width) solid var(--app-control-ink) !important;
+    outline-offset: -2px !important;
+    border-radius: var(--app-radius);
   }
 
-  .tableCard {
-    border: none !important;
-    padding: 0 !important;
-
-    :global {
-      .qwenpaw-spark-card-wrapper {
-        padding: 0 !important;
-      }
-
-      .qwenpaw-table-wrapper
-        .qwenpaw-table-container
-        .qwenpaw-table-thead
-        > tr
-        > th {
-        background: var(--app-surface-sunken) !important;
-      }
-    }
-  }
-}
-
-.sectionFileGuardContainer,
-.sectionSkillScannerContainer {
-  padding: 0;
-}
-
-/* ---- Inner Tabs (Scan Alerts / Whitelist) ---- */
-.innerTabs {
-  margin-top: 20px;
-
-  :global(.qwenpaw-tabs-nav) {
-    margin-bottom: 16px;
-
-    &::before {
-      border-bottom: 1px solid var(--app-border-subtle);
-    }
-  }
-
-  :global(.qwenpaw-tabs-tab) {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--app-text-secondary) !important;
-
-    &:hover {
-      color: var(--app-accent) !important;
-    }
-  }
-
+  :global(.ant-tabs-tab-active .ant-tabs-tab-btn),
   :global(.qwenpaw-tabs-tab-active .qwenpaw-tabs-tab-btn) {
-    color: var(--app-accent) !important;
+    color: var(--app-control-ink) !important;
   }
 
-  :global(.qwenpaw-tabs-ink-bar) {
-    background: var(--app-accent) !important;
-  }
-}
-
-.tabBadge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--app-error);
-  color: var(--app-text-inverse);
-  font-size: 11px;
-  font-weight: 600;
-  min-width: 18px;
-  height: 18px;
-  border-radius: 9px;
-  padding: 0 5px;
-  margin-left: 6px;
-  line-height: 18px;
-}
-
-.tabPanelContent {
-  padding-top: 4px;
-}
-
-.tabPanelHeader {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 12px;
-}
-
-/* ---- Cards ---- */
-.formCard {
-  margin-bottom: 20px;
-  border-radius: 12px;
-  border: 1px solid var(--app-border);
-  box-shadow: var(--app-shadow-sm);
-  transition:
-    background-color 0.2s ease-in-out,
-    color 0.2s ease-in-out,
-    border-color 0.2s ease-in-out,
-    box-shadow 0.2s ease-in-out,
-    opacity 0.2s ease-in-out,
-    transform 0.2s ease-in-out;
-
-  &:hover {
-    box-shadow: var(--app-shadow-md);
-    border-color: var(--app-border-hover);
-  }
-
-  :global(.ant-card-body) {
-    padding: 20px 24px;
-  }
-}
-
-.form {
-  :global {
-    .ant-form-item {
-      margin-bottom: 20px;
-
-      &:last-child {
-        margin-bottom: 0;
-      }
-    }
-
-    .ant-form-item-label > label {
-      font-weight: 500;
-      color: var(--app-text);
-    }
-  }
-}
-
-/* Tool Guard form row layout */
-.toolGuardRow {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-
-/* ---- Section Header ---- */
-.sectionHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  padding: 0 16px;
-}
-
-/* ---- Rule Table ---- */
-
-/* ---- Rule Collapse (category grouping) ---- */
-
-/* ---- Shell Evasion Checks ---- */
-.shellEvasionSection {
-  margin-top: 16px;
-}
-
-.shellEvasionGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 12px;
-}
-
-.shellEvasionItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-surface-sunken);
-  transition:
-    background-color 0.2s,
-    color 0.2s,
-    border-color 0.2s,
-    box-shadow 0.2s,
-    opacity 0.2s,
-    transform 0.2s;
-
-  &:hover {
-    border-color: var(--app-border-hover);
-    box-shadow: var(--app-shadow-sm);
-  }
-}
-
-.shellEvasionItemInfo {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  margin-right: 12px;
-}
-
-.shellEvasionItemName {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 500;
-  font-size: 13px;
-  color: var(--app-text);
-}
-
-.sectionTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 16px;
-  font-weight: 600;
-  margin: 0;
-  color: var(--app-text);
-}
-/* ---- Table Card ---- */
-.tableCard {
-  margin-bottom: 0;
-  border-radius: 12px;
-  border: 1px solid var(--app-border);
-  box-shadow: var(--app-shadow-sm);
-  transition:
-    background-color 0.2s ease-in-out,
-    color 0.2s ease-in-out,
-    border-color 0.2s ease-in-out,
-    box-shadow 0.2s ease-in-out,
-    opacity 0.2s ease-in-out,
-    transform 0.2s ease-in-out;
-
-  &:hover {
-    box-shadow: var(--app-shadow-md);
-    border-color: var(--app-border-hover);
-  }
-
-  :global(.ant-card-body) {
-    padding: 0;
-  }
-
-  :global(.ant-table) {
-    border-radius: 12px;
-  }
-
-  :global(.ant-table-thead > tr > th) {
-    background: var(--app-surface-sunken);
-    font-weight: 600;
-    color: var(--app-text);
-    border-bottom-color: var(--app-border-subtle);
-  }
-
-  :global(.ant-table-tbody > tr > td) {
-    color: var(--app-text);
-    border-bottom-color: var(--app-border-subtle);
-  }
-
-  :global(.ant-table-tbody > tr:hover > td) {
-    background: var(--app-fill-subtle);
-  }
-}
-
-/* ---- Skill Scanner Config ---- */
-.skillScannerConfig {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 0;
-}
-
-.skillScannerConfigItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-right: 24px;
-}
-
-.skillScannerConfigItem + .skillScannerConfigItem {
-  padding-right: 0;
-  border-left: 1px solid var(--app-border-subtle);
-}
-
-.skillScannerLabel {
-  font-weight: 500;
-  flex-shrink: 0;
-  color: var(--app-text);
-}
-
-.emptyState {
-  padding: 40px 24px;
-  display: flex;
-  justify-content: center;
-}
-
-.emptyText {
-  color: var(--app-text-tertiary);
-}
-.codeHash {
-  font-size: 12px;
-}
-
-/* ---- Loading & Error States ---- */
-.centerState {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 400px;
-  gap: 16px;
-}
-
-.stateText {
-  font-size: 14px;
-  color: var(--app-text-tertiary);
-}
-
-.stateTextError {
-  font-size: 14px;
-  color: var(--app-error);
-}
-
-/* ---- Host row (shield icon centering) ---- */
-
-/* ─── Mobile Adaptation ──────────────────────────────────────────────────── */
-@media (max-width: 768px) {
-  .content {
-    padding: 0 12px;
-  }
-
-  .sectionConfigureContainer {
-    padding-bottom: 16px;
-  }
-
-  .formCard {
-    :global(.ant-card-body) {
-      padding: 16px;
-    }
-  }
-
-  .toolGuardRow {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
-
-  .sectionHeader {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 16px 12px 0;
-  }
-
-  .ruleTable,
-  .tableCard {
-    overflow-x: auto;
-
-    :global(.ant-table),
-    :global(.qwenpaw-table) {
-      min-width: 600px;
-    }
-  }
-
-  .shellEvasionGrid {
-    grid-template-columns: 1fr;
-  }
-
-  .skillScannerConfig {
-    grid-template-columns: 1fr;
-  }
-
-  .skillScannerConfigItem {
-    padding-right: 0;
-  }
-
-  .skillScannerConfigItem + .skillScannerConfigItem {
-    border-left: none;
-    border-top: 1px solid var(--app-border-subtle);
-    padding-top: 12px;
-    margin-top: 12px;
-  }
-}
-
-/* Page-specific settings refinement. */
-
-.content {
-  padding: 0 24px 24px;
-}
-
-/* Keep the tab rule on the page title's baseline. The shared page header
-   insets 24px on desktop, 16px on narrow screens, and 16px inside
-   Settings Center. */
-@media (max-width: 768px) {
-  .content {
-    padding-inline: 16px;
-  }
-}
-
-:global([data-core-settings="true"]) .content {
-  padding-inline: 16px;
-}
-.tabContent {
-  max-width: 1080px;
-  margin-inline: auto;
-}
-.tabDescription {
-  font-size: 13px;
-  max-width: 72ch;
-  line-height: 1.65;
-  margin-bottom: 16px;
-}
-
-.tabContent {
-  margin-inline: 0;
-}
-
-.mainTabs {
-  :global(.qwenpaw-card),
-  :global(.ant-card) {
+  .formCard:first-child {
+    border: 0;
+    background: transparent !important;
     box-shadow: none;
   }
-  :global(.qwenpaw-card-body),
-  :global(.ant-card-body) {
-    padding: 24px;
+  .formCard:first-child,
+  .tableCard {
+    :global(.qwenpaw-card-body),
+    :global(.ant-card-body) {
+      padding: 0;
+      background: transparent !important;
+      > :global(.qwenpaw-spark-card-wrapper) {
+        padding: 0;
+      }
+    }
   }
   :global(.qwenpaw-form-item-label > label),
   :global(.ant-form-item-label > label) {
@@ -492,22 +70,225 @@
     line-height: 1.5;
   }
 }
-.tabContent {
-  max-width: none;
-}
-@media (max-width: 600px) {
-  .mainTabs :global(.qwenpaw-card-body),
-  .mainTabs :global(.ant-card-body) {
-    padding: 16px;
+
+.tabPicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px 12px;
+  > :first-child {
+    flex: 1;
+    min-width: 0;
   }
 }
 
+.tabContent {
+  min-width: 0;
+}
+
+.sectionContainer {
+  margin-top: var(--app-space-5);
+}
+
+.sectionFileGuardContainer .formCard {
+  margin-bottom: 20px;
+}
+
+.innerTabs {
+  margin-top: 20px;
+}
+
+.tabBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--app-fill-subtle);
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  min-width: 20px;
+  border-radius: 10px;
+  padding: 0 5px;
+  margin-inline-start: 6px;
+  line-height: 20px;
+}
+
+.tabPanelHeader {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.basicControls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 0 var(--app-space-6);
+  margin-bottom: var(--app-space-4);
+}
+.form :global(.qwenpaw-form-item) {
+  margin-bottom: 0;
+  padding-block: 6px;
+}
+
+.toolGuardRow,
+.skillScannerConfig {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 0 var(--app-space-6);
+  margin-top: 4px;
+  > * {
+    min-width: 0;
+  }
+}
+
+.sectionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shellEvasionGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 252px), 1fr));
+  gap: 0 24px;
+}
+
+.shellEvasionItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--app-border-subtle);
+}
+
+.shellEvasionItemInfo {
+  min-width: 0;
+  margin-right: 12px;
+}
+
+.shellEvasionItemName,
+.sectionTitle,
 .skillScannerLabel {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-weight: 500;
+  color: var(--app-text);
 }
+
+.sectionTitle {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.tableCard {
+  border: 1px solid var(--app-border-subtle);
+  border-radius: 12px;
+  :global(.qwenpaw-table-cell) {
+    overflow-wrap: anywhere;
+  }
+}
+
+.finding {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  code {
+    color: var(--app-text-secondary);
+  }
+}
+
 .skillScannerConfig {
+  gap: 12px 24px;
+}
+.skillScannerConfigItem {
+  display: flex;
   flex-wrap: wrap;
-  gap: 24px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.emptyState,
+.centerState {
+  padding: 40px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.emptyText,
+.stateText {
+  color: var(--app-text-secondary);
+}
+.codeHash {
+  font-size: 12px;
+}
+.stateTextError {
+  color: var(--app-error);
+}
+
+@media (max-width: 768px) {
+  :global([data-core-settings="true"]) .securityPage > [data-page-header] {
+    display: none;
+  }
+  .content {
+    padding-inline: 16px;
+  }
+  .tableCard {
+    :global(.qwenpaw-table-content) > table {
+      display: block;
+      width: 100%;
+      > colgroup {
+        display: none;
+      }
+      > thead {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+      }
+      > tbody {
+        display: block;
+        > tr {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 4px 12px;
+          padding: 12px;
+          border-bottom: 1px solid var(--app-border-subtle);
+          > td {
+            min-width: 0;
+            padding: 0;
+            border: none;
+            &:first-child {
+              font-weight: 600;
+              flex: 1 1 50%;
+            }
+            &:nth-child(3) {
+              flex: 1 1 50%;
+              font-size: 12px;
+              color: var(--app-text-secondary);
+            }
+            &:last-child {
+              margin-inline-start: auto;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+.checkNote {
+  margin: var(--app-space-1) 0 0;
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }

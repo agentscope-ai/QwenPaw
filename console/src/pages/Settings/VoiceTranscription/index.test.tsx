@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -21,7 +22,7 @@ const api = vi.hoisted(() => ({
 }));
 const app = vi.hoisted(() => ({
   selectedAgent: "agent-a",
-  message: { success: vi.fn(), error: vi.fn() },
+  message: { destroy: vi.fn(), success: vi.fn(), error: vi.fn() },
   t: (key: string) => key,
 }));
 
@@ -208,6 +209,10 @@ describe("VoiceTranscriptionPage initial load", () => {
       }),
     ).toBeChecked();
     await waitFor(() => expect(api.getAudioMode).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByRole("radio", { name: "voiceTranscription.modeAuto" }),
+    ).toHaveFocus();
+    expect(app.message.error).not.toHaveBeenCalled();
     expect(api.getTranscriptionProviderType).toHaveBeenCalledTimes(2);
     expect(api.getTranscriptionProviders).toHaveBeenCalledTimes(2);
     expect(api.getLocalWhisperStatus).toHaveBeenCalledTimes(2);
@@ -215,6 +220,107 @@ describe("VoiceTranscriptionPage initial load", () => {
     expect(api.updateTranscriptionProviderType).not.toHaveBeenCalled();
     expect(api.updateTranscriptionProvider).not.toHaveBeenCalled();
     expect(api.updateTranscriptionModel).not.toHaveBeenCalled();
+  });
+
+  function renderApi(count = 1, id = "p1") {
+    api.getAudioMode.mockResolvedValue({ audio_mode: "auto" });
+    api.getTranscriptionProviderType.mockResolvedValue({
+      transcription_provider_type: "whisper_api",
+    });
+    api.getTranscriptionProviders.mockResolvedValue({
+      providers: count ? [{ id: "p1", name: "Demo", available: true }] : [],
+      configured_provider_id: id,
+    });
+    api.getLocalWhisperStatus.mockResolvedValue({ ffmpeg_installed: true });
+    return render(
+      <MemoryRouter>
+        <VoiceTranscriptionPage />
+      </MemoryRouter>,
+    );
+  }
+
+  it.each([0, 1])(
+    "distinguishes missing and unselected providers (%s)",
+    async (count) => {
+      renderApi(count, "");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        count
+          ? "voiceTranscription.unselected"
+          : "voiceTranscription.noProvidersWarning",
+      );
+      expect(screen.queryAllByRole("combobox")).toHaveLength(count);
+      fireEvent.click(
+        screen.getByRole("radio", { name: "voiceTranscription.modeNative" }),
+      );
+      expect(
+        screen.getByText(
+          count
+            ? "voiceTranscription.nativeUnselected"
+            : "voiceTranscription.nativeEmpty",
+        ),
+      ).toBeVisible();
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      expect(api.updateAudioMode).not.toHaveBeenCalled();
+      expect(api.updateTranscriptionProviderType).not.toHaveBeenCalled();
+    },
+  );
+  it.each([false, true])(
+    "keeps failed input and respects focus changes (%s)",
+    async (moved) => {
+      const retry = deferred<void>();
+      api.updateAudioMode
+        .mockRejectedValueOnce(new Error("demo"))
+        .mockReturnValueOnce(retry.promise);
+      renderApi();
+      const model = await screen.findByRole("textbox");
+      act(() => model.focus());
+      fireEvent.change(model, { target: { value: "demo-test" } });
+      const button = await screen.findByRole(
+        "button",
+        { name: "common.retry" },
+        { timeout: 3000 },
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "voiceTranscription.unsaved",
+      );
+      expect(app.message.error).not.toHaveBeenCalled();
+      expect(model).toHaveValue("demo-test");
+      act(() => button.focus());
+      fireEvent.click(button);
+      if (moved) act(() => screen.getByRole("combobox").focus());
+      expect(screen.queryByText("voiceTranscription.saved")).toBeNull();
+      retry.resolve();
+      await waitFor(() => expect(button).not.toBeInTheDocument());
+      expect(screen.getByText("voiceTranscription.saved")).toBeVisible();
+      expect(moved ? screen.getByRole("combobox") : model).toHaveFocus();
+      expect(api.updateTranscriptionModel.mock.calls).toEqual([
+        ["demo-test"],
+        ["demo-test"],
+      ]);
+    },
+  );
+
+  it("waits for every old write before sending the newer snapshot", async () => {
+    const pending = deferred<void>();
+    api.updateAudioMode.mockRejectedValueOnce(new Error("demo"));
+    api.updateTranscriptionModel.mockReturnValueOnce(pending.promise);
+    renderApi();
+    const model = await screen.findByRole("textbox");
+    fireEvent.change(model, { target: { value: "demo-old" } });
+    await waitFor(
+      () => expect(api.updateTranscriptionModel).toHaveBeenCalledOnce(),
+      { timeout: 3000 },
+    );
+    fireEvent.change(model, { target: { value: "demo-current" } });
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    expect(api.updateTranscriptionModel).toHaveBeenCalledOnce();
+    pending.resolve();
+    await waitFor(() =>
+      expect(api.updateTranscriptionModel).toHaveBeenLastCalledWith(
+        "demo-current",
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("hides agent A controls while agent B settings are loading", async () => {

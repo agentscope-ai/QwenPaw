@@ -2,14 +2,14 @@
  * CheckpointsPage — agent checkpoint browser. Covers loading/error/retry,
  * summary and truncated indicator, search/kind/session filters, auto-save
  * toggle, snapshot creation, GC flows (preview + confirm, thorough variant,
- * settings load/save), reset, node detail drawer (restore gating, commit
+ * settings load/save), reset, node detail (restore gating, commit
  * copy) and the empty/mismatch descriptions.
  *
  * The heavy graph renderer and restore modal are stubbed; the imperative
  * Modal.useModal confirm is captured via a spy so onOk can be driven.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ConfigProvider } from "antd";
 import React from "react";
@@ -77,10 +77,12 @@ vi.mock("antd", async (importOriginal) => {
 vi.mock("./CheckpointGraph", () => ({
   CheckpointGraph: ({
     rows,
+    detail,
     onSelect,
     emptyDescription,
   }: {
     rows: Array<{ commit: string }>;
+    detail?: { content: React.ReactNode };
     onSelect: (node: unknown) => void;
     emptyDescription: string;
   }) =>
@@ -100,6 +102,7 @@ vi.mock("./CheckpointGraph", () => ({
               n.commit,
             ),
           ),
+          detail?.content,
         )
       : React.createElement("div", null, emptyDescription),
 }));
@@ -107,18 +110,21 @@ vi.mock("./CheckpointGraph", () => ({
 vi.mock("./RestoreModal", () => ({
   RestoreModal: ({
     open,
+    onClose,
     onRestored,
   }: {
     open: boolean;
+    onClose: () => void;
     onRestored: () => void;
   }) =>
-    open
-      ? React.createElement(
-          "button",
-          { "data-testid": "restore-modal", onClick: onRestored },
-          "complete restore",
-        )
-      : null,
+    open ? (
+      <>
+        <button data-testid="restore-modal" onClick={onRestored}>
+          complete restore
+        </button>
+        <button onClick={onClose}>cancel restore</button>
+      </>
+    ) : null,
 }));
 
 vi.mock("./graphLayout", () => ({
@@ -200,6 +206,15 @@ describe("CheckpointsPage", () => {
     setupDefaultMocks();
   });
 
+  it.each(["/workspace/team/atlas/", "C:\\workspace\\team\\atlas"])(
+    "keeps the full path on demand for %s",
+    async (workspace_dir) => {
+      cpMocks.status.mockResolvedValue({ auto_enabled: true, workspace_dir });
+      await renderPage();
+      expect(screen.getByText("atlas")).toHaveAttribute("title", workspace_dir);
+    },
+  );
+
   it("renders the summary bar and workspace path", async () => {
     await renderPage();
     expect(screen.getByText("/ws")).toBeInTheDocument();
@@ -230,10 +245,29 @@ describe("CheckpointsPage", () => {
     cpMocks.status.mockResolvedValue({ auto_enabled: true });
     await user.click(screen.getByText("checkpoints.retry"));
     await waitFor(() =>
-      expect(screen.getByText("checkpoints.summary.total")).toBeInTheDocument(),
+      expect(
+        screen.getByRole("button", { name: "c1aaaa" }),
+      ).toBeInTheDocument(),
     );
   });
 
+  it("uses the summary to filter and clears all conditions from zero results", async () => {
+    const { user } = await renderPage();
+    const snapshot = screen.getByRole("button", {
+      name: /checkpoints.kind.snapshot/,
+    });
+    await user.click(snapshot);
+    expect(snapshot).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("c1aaaa")).not.toBeInTheDocument();
+    expect(screen.getByText("c2bbbb")).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("checkpoints.search"), "zzz");
+    expect(screen.getByText("checkpoints.noMatches")).toBeInTheDocument();
+    await user.click(screen.getByText("checkpoints.clearFilters"));
+    expect(screen.getByPlaceholderText("checkpoints.search")).toHaveFocus();
+    expect(screen.getByText("c1aaaa")).toBeInTheDocument();
+    expect(screen.getByText("c2bbbb")).toBeInTheDocument();
+    expect(cpMocks.graph).toHaveBeenCalledTimes(1);
+  });
   it("filters nodes by search text", async () => {
     const user = userEvent.setup();
     await renderPage();
@@ -268,6 +302,12 @@ describe("CheckpointsPage", () => {
     await waitFor(() =>
       expect(screen.getByText("checkpoints.empty")).toBeInTheDocument(),
     );
+    expect(screen.getByText("checkpoints.needSession")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /checkpoints.snapshot/ }),
+    ).toBeDisabled();
+    expect(screen.queryByPlaceholderText("checkpoints.search")).toBeNull();
+    expect(screen.getByRole("switch")).toBeEnabled();
   });
 
   it("toggles auto checkpoints on and off", async () => {
@@ -281,6 +321,38 @@ describe("CheckpointsPage", () => {
       "checkpoints.autoDisabled",
     );
   });
+
+  it.each([true, false])(
+    "keeps successful writes when refresh finishes first: %s",
+    async (readFirst) => {
+      const { user } = await renderPage();
+      let read!: () => void, save!: () => void;
+      cpMocks.status.mockReturnValueOnce(
+        new Promise((resolve) => {
+          read = () => resolve({ auto_enabled: true });
+        }),
+      );
+      cpMocks.setAuto.mockReturnValueOnce(
+        new Promise((resolve) => {
+          save = () => resolve({ auto_enabled: false });
+        }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: "checkpoints.refresh" }),
+      );
+      await user.click(screen.getByRole("switch"));
+      await act(async () => {
+        (readFirst ? read : save)();
+      });
+      await act(async () => {
+        (readFirst ? save : read)();
+      });
+      expect(screen.getByRole("switch")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
+    },
+  );
 
   it("reports auto-toggle failures", async () => {
     cpMocks.setAuto.mockRejectedValue(new Error("denied"));
@@ -357,6 +429,20 @@ describe("CheckpointsPage", () => {
     expect(messageMocks.success).toHaveBeenCalledWith("checkpoints.gc.success");
   });
 
+  it("retains the same GC confirmation after rejection and reloads only on success", async () => {
+    const { user } = await renderPage();
+    cpMocks.gc.mockRejectedValueOnce(new Error("not applied"));
+    await user.click(screen.getByLabelText("checkpoints.more"));
+    await user.click(await screen.findByText("checkpoints.gc.action"));
+    await waitFor(() => expect(modalConfirmSpy).toHaveBeenCalled());
+    const { onOk } = modalConfirmSpy.mock.calls[0][0];
+    await expect(onOk()).rejects.toThrow("not applied");
+    expect(messageMocks.error).toHaveBeenCalledWith("not applied");
+    expect(cpMocks.graph).toHaveBeenCalledTimes(1);
+    await onOk();
+    expect(cpMocks.gc.mock.calls).toEqual([[{}], [{}]]);
+    expect(cpMocks.graph).toHaveBeenCalledTimes(2);
+  });
   it("runs the thorough GC variant with the compact flag", async () => {
     const { user } = await renderPage();
 
@@ -501,7 +587,7 @@ describe("CheckpointsPage", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("opens the detail drawer for a selected node with restore enabled", async () => {
+  it("opens the detail popover for a selected node with restore enabled", async () => {
     const { user } = await renderPage();
 
     await user.click(screen.getByRole("button", { name: "c1aaaa" }));
@@ -510,7 +596,7 @@ describe("CheckpointsPage", () => {
       expect(screen.getByText("checkpoints.details")).toBeInTheDocument(),
     );
     expect(screen.getByText("fix the bug")).toBeInTheDocument();
-    // The commit appears both in the graph list and in the drawer detail
+    // The commit appears both in the graph list and in the popover detail
     expect(screen.getAllByText("c1aaaa").length).toBeGreaterThanOrEqual(1);
     expect(
       screen.getByRole("button", { name: /checkpoints\.restore\.action/ }),
@@ -522,6 +608,13 @@ describe("CheckpointsPage", () => {
     );
     expect(screen.getByTestId("restore-modal")).toBeInTheDocument();
 
+    expect(screen.queryByText("checkpoints.details")).toBeNull();
+    await user.click(screen.getByText("cancel restore"));
+    expect(screen.getByText("fix the bug")).toBeInTheDocument();
+    expect(screen.getAllByText("c1aaaa")).toHaveLength(2);
+    await user.click(
+      screen.getByRole("button", { name: /checkpoints\.restore\.action/ }),
+    );
     const assign = vi.fn();
     vi.stubGlobal("location", {
       pathname: "/app/qwenpaw/web/checkpoints",
@@ -589,9 +682,9 @@ describe("CheckpointsPage", () => {
     // Both commits visible initially
     expect(screen.getByText("other-session")).toBeInTheDocument();
 
-    // Open the session filter (second combobox: kind, session)
-    const comboboxes = screen.getAllByRole("combobox");
-    await user.click(comboboxes[1]);
+    await user.click(
+      screen.getByRole("combobox", { name: "checkpoints.session" }),
+    );
     await waitFor(() =>
       expect(screen.getAllByText("Session One").length).toBeGreaterThan(0),
     );

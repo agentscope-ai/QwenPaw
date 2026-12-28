@@ -11,6 +11,7 @@ import { VariableSizeList, type ListChildComponentProps } from "react-window";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 import {
+  Archive,
   CalendarDays,
   ChevronDown,
   FolderPlus,
@@ -271,6 +272,7 @@ const VirtualRow = React.memo(function VirtualRow({
 export interface SidebarSessionListProps {
   defaultSearchOpen?: boolean;
   hideNewTask?: boolean;
+  onOpenArchive?: () => void;
   /** Called when user clicks "New Chat". Provided by parent (Sidebar) which has navigate(). */
   onNewChat?: () => void;
   /** Called when user clicks a session. Provided by parent for direct navigation. */
@@ -280,6 +282,7 @@ export interface SidebarSessionListProps {
 export default function SidebarSessionList({
   defaultSearchOpen = false,
   hideNewTask = false,
+  onOpenArchive,
   onNewChat,
   onSessionClick: onSessionClickProp,
 }: SidebarSessionListProps = {}) {
@@ -1071,6 +1074,17 @@ export default function SidebarSessionList({
             </SessionGroupDndProvider>
           )}
         </div>
+      )}
+      {onOpenArchive && (
+        <button
+          type="button"
+          className={styles.archiveLink}
+          data-press
+          onClick={onOpenArchive}
+        >
+          <Archive size={16} aria-hidden="true" />
+          {t("sessions.archive.entry", "Archived sessions")}
+        </button>
       )}
     </div>
   );

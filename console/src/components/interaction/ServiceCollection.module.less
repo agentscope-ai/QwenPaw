@@ -1,0 +1,66 @@
+@import (reference) "../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".channelsPage");
+
+@import (reference) "../../styles/scaledTypography.less";
+
+.channelsPage {
+  .scaled-control-typography();
+  height: 100%;
+  width: 100%;
+  container: service-page / inline-size;
+  --inset: var(--app-space-6);
+  @media (max-width: 768px) {
+    --inset: var(--app-space-4);
+  }
+  --settings-page-max-width: calc(1200px + 2 * var(--inset));
+  max-width: var(--settings-page-max-width);
+  margin-inline: auto;
+  font-size: var(--app-font-body);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.channelsContainer {
+  flex: 1;
+  overflow: auto;
+  padding: 0 var(--inset) var(--app-space-6);
+}
+
+.channelsPage > .pageHeader {
+  flex-wrap: wrap;
+  gap: var(--app-space-3);
+  padding: var(--app-space-2) var(--inset);
+  background: transparent;
+  border: 0;
+  > :first-child {
+    flex: 1 0 max-content;
+    max-width: 100%;
+  }
+  > :last-child {
+    max-width: 100%;
+  }
+}
+:global([data-core-settings="true"]) .channelsPage {
+  --inset: 0px;
+  > .pageHeader[data-page-header] {
+    padding: var(--app-space-2) 0;
+  }
+}
+.collectionControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: var(--app-page-start) var(--inset) var(--app-space-4);
+}
+.loading {
+  text-align: center;
+  padding: 60px;
+}
+
+.loadingText {
+  color: var(--app-text-tertiary);
+}

@@ -1,4 +1,5 @@
 import React from "react";
+import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ChannelIcon } from "./ChannelIcon";
 import { getChannelLabel, type ChannelKey } from "./constants";
@@ -6,7 +7,7 @@ import styles from "../index.module.less";
 
 interface ChannelAvailableItemProps {
   channelKey: ChannelKey;
-  onClick: () => void;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
   iconUrl?: string;
 }
 
@@ -22,6 +23,7 @@ export const ChannelAvailableItem = React.memo(function ChannelAvailableItem({
     <button
       type="button"
       data-press
+      aria-haspopup="dialog"
       className={styles.availableItem}
       onClick={onClick}
     >
@@ -29,6 +31,7 @@ export const ChannelAvailableItem = React.memo(function ChannelAvailableItem({
       <span className={styles.availableItemName}>{label}</span>
       <span className={styles.availableItemAction}>
         {t("channels.configureAction")}
+        <ChevronRight size={16} aria-hidden />
       </span>
     </button>
   );

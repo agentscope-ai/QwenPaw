@@ -1,3 +1,4 @@
+import actionPaint from "@/styles/primaryAction.module.less";
 import { useState, type ReactNode } from "react";
 import { Button, Popover } from "antd";
 import { useAutoSave } from "@/hooks/useAutoSave";
@@ -92,10 +93,9 @@ function EntryTile({
           {...listeners}
           aria-label={t("settingsCenter.moveEntry", { name: entry.label })}
         >
-          {editing && (
-            <GripVertical className={styles.grip} size={16} aria-hidden />
-          )}
-          <span className={styles.icon}>{entry.icon}</span>
+          <span className={styles.icon}>
+            {editing ? <GripVertical size={16} aria-hidden /> : entry.icon}
+          </span>
           <span className={styles.label}>{entry.label}</span>
         </button>
         {editing && (
@@ -297,6 +297,7 @@ export default function NavigationSettings() {
                   <>
                     <Button
                       type="primary"
+                      className={actionPaint.primary}
                       data-press
                       icon={<Check size={15} />}
                       aria-label={t("common.done")}
@@ -317,6 +318,7 @@ export default function NavigationSettings() {
                     />
                     <Button
                       type="primary"
+                      className={actionPaint.primary}
                       data-press
                       icon={<Pencil size={15} />}
                       aria-label={t("common.edit")}
@@ -358,7 +360,10 @@ export default function NavigationSettings() {
                   <span className={styles.icon}>
                     <Inbox size={22} />
                   </span>
-                  <span className={styles.label}>{t("nav.inbox")}</span>
+                  <span className={styles.fixedLabel}>
+                    <span className={styles.label}>{t("nav.inbox")}</span>
+                    {editing && <small>{t("settingsCenter.fixedEntry")}</small>}
+                  </span>
                   <LockKeyhole
                     size={14}
                     aria-label={t("settingsCenter.fixedEntry")}

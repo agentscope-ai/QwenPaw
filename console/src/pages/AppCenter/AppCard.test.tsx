@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConfigProvider } from "antd";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppCard, type AppCardData } from "./AppCard";
@@ -91,12 +92,17 @@ describe("AppCard", () => {
     const onClick = vi.fn();
     const onUninstall = vi.fn();
     render(
-      <AppCard app={makeApp()} onClick={onClick} onUninstall={onUninstall} />,
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <AppCard app={makeApp()} onClick={onClick} onUninstall={onUninstall} />
+      </ConfigProvider>,
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "appCenter.moreActions" }),
-    );
+    expect(screen.queryByText(/v1\.2\.3/)).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", {
+      name: "appCenter.moreActions",
+    });
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.getByText(/v1\.2\.3/)).toBeVisible());
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "appCenter.uninstall" }),
     );

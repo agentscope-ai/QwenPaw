@@ -1,8 +1,14 @@
-import { useCallback, useEffect } from "react";
+import actionPaint from "@/styles/primaryAction.module.less";
+import layout from "@/components/extensions/ExtensionLayout.module.less";
+import { ExtensionTabs } from "@/pages/Market/components/ExtensionToolbar";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { InstallPluginResult } from "@/api/modules/plugin";
-import { Badge, Button, Tabs } from "antd";
-import { useSearchParams } from "react-router-dom";
+import { Alert, Button } from "antd";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useMenuItems, useRoutes } from "@/plugins/registry/hooks";
+import { usePluginSettingsSearch } from "@/plugins/settingsSearch";
+
 import { ExternalLink, Plus } from "lucide-react";
 import { MarketplaceHeader } from "@/pages/Market/components/MarketplaceHeader";
 import { usePluginManager } from "./hooks/usePluginManager";
@@ -23,6 +29,15 @@ export default function PluginManagerPage() {
   const { message } = useAppMessage();
   const selectedAgent = useAgentStore((state) => state.selectedAgent);
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+
+  const location = useLocation();
+  const entryKey = (key: string) =>
+    JSON.stringify([key, selectedAgent, location.pathname, location.search]);
+  const sourceKey = location.state?.pluginListEntry;
+  const routes = useRoutes();
+  const settings = useMenuItems("primary.settings");
+  const searchItems = usePluginSettingsSearch();
   const viewParam = searchParams.get("view");
   const targetPlugin = searchParams.get("plugin") ?? "";
   const activeTab =
@@ -32,9 +47,12 @@ export default function PluginManagerPage() {
 
   const {
     plugins,
+    loadError,
+    updateWarning,
     loading,
     refresh,
     refreshUpdates,
+    reserved,
     uninstallingId,
     handleUninstall,
     enablingId,
@@ -52,7 +70,8 @@ export default function PluginManagerPage() {
   const handleInstalled = useCallback(
     async (result: InstallPluginResult) => {
       try {
-        await reloadFrontendPlugin(result.id);
+        if (result.id !== "qwenpaw-mcp" || result.enabled !== false)
+          await reloadFrontendPlugin(result.id);
       } finally {
         await refresh();
       }
@@ -77,23 +96,70 @@ export default function PluginManagerPage() {
 
   const installModal = useInstallModal(handleInstalled);
 
+  const installedReady = !loading && !loadError && plugins !== undefined;
+  const directory = useRef<HTMLDivElement>(null);
+  const retryFocused = useRef(false);
+  const showCatalogError = activeTab !== "installed" && loadError;
+  useLayoutEffect(() => {
+    if (showCatalogError || !retryFocused.current) return;
+    retryFocused.current = false;
+    if (document.activeElement === document.body)
+      directory.current
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.focus({ preventScroll: true });
+  }, [showCatalogError]);
   const tabItems = [
     {
       key: "installed",
       label: (
         <span>
           {t("pluginManager.installed")}
-          {updates.size > 0 && (
-            <Badge count={updates.size} style={{ marginLeft: 8 }} />
+          {installedReady && (
+            <span className={styles.count}>{plugins?.length ?? 0}</span>
           )}
         </span>
       ),
       children: (
         <InstalledPluginList
           key={targetPlugin}
+          originKey={entryKey(location.key)}
+          restoreKey={entryKey(
+            typeof sourceKey === "string" ? sourceKey : location.key,
+          )}
           initialSearch={targetPlugin}
           plugins={plugins}
+          loadError={loadError}
+          updateWarning={updateWarning}
+          getSettingsAction={(plugin) => {
+            if (!plugin.loaded || plugin.status === "failed") return null;
+            const route = routes.find(
+              (entry) =>
+                entry.source !== "core" &&
+                entry.source === plugin.id &&
+                !/[:*]/.test(entry.path) &&
+                (settings.some((item) => item.route === entry.id) ||
+                  searchItems.some(
+                    ({ pluginId, item }) =>
+                      pluginId === plugin.id && item.routeId === entry.id,
+                  )),
+            );
+            if (!route) return null;
+            const returnTo = location.pathname + location.search;
+            return () =>
+              navigate(route.path, {
+                state: {
+                  settingsReturnTo: returnTo,
+                  settingsPluginContext: {
+                    source: route.source,
+                    pluginListEntry: location.key,
+                    routeId: route.id,
+                    returnTo,
+                  },
+                },
+              });
+          }}
           loading={loading}
+          reserved={reserved}
           uninstallingId={uninstallingId}
           onRefresh={refreshUpdates}
           onUninstall={handleUninstall}
@@ -115,10 +181,12 @@ export default function PluginManagerPage() {
       label: t("pluginManager.officialTitle"),
       children: (
         <OfficialPluginList
+          installedReady={installedReady}
           key={targetPlugin}
           initialSearch={targetPlugin}
           onInstalled={handleInstalled}
           installedPlugins={plugins ?? []}
+          reserved={reserved}
           uninstallingId={uninstallingId}
           onUninstall={handleUninstall}
         />
@@ -129,6 +197,7 @@ export default function PluginManagerPage() {
       label: t("pluginManager.marketTitle"),
       children: (
         <MarketPluginList
+          installedReady={installedReady}
           key={targetPlugin}
           initialSearch={targetPlugin}
           onInstalled={handleInstalled}
@@ -154,6 +223,7 @@ export default function PluginManagerPage() {
             </Button>
             <Button
               type="primary"
+              className={actionPaint.primary}
               icon={<Plus size={16} />}
               onClick={installModal.openModal}
             >
@@ -163,8 +233,29 @@ export default function PluginManagerPage() {
         }
       />
 
-      <div className={styles.content}>
-        <Tabs
+      <div ref={directory} className={`${styles.content} ${layout.xframe}`}>
+        {showCatalogError && (
+          <Alert
+            type="error"
+            showIcon
+            message={t("pluginManager.loadFailed")}
+            action={
+              <Button
+                onFocus={() => {
+                  retryFocused.current = true;
+                }}
+                onBlur={() => {
+                  retryFocused.current = false;
+                }}
+                loading={loading}
+                onClick={refreshUpdates}
+              >
+                {t("common.retry")}
+              </Button>
+            }
+          />
+        )}
+        <ExtensionTabs
           activeKey={activeTab}
           onChange={(key) => {
             const next = new URLSearchParams(searchParams);
@@ -173,7 +264,6 @@ export default function PluginManagerPage() {
             setSearchParams(next, { replace: true });
           }}
           items={tabItems}
-          className={styles.tabs}
         />
       </div>
 

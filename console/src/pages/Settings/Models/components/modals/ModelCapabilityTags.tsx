@@ -135,9 +135,7 @@ export function CapabilityTags({
     ? Video
     : model.supports_audio
     ? AudioLines
-    : model.supports_multimodal === false
-    ? FileText
-    : CircleHelp;
+    : FileText;
   const label = multiple
     ? "models.tagMultimodal"
     : model.supports_image
@@ -146,9 +144,9 @@ export function CapabilityTags({
     ? "models.tagVideo"
     : model.supports_audio
     ? "models.pool.capabilityOptions.audio"
-    : model.supports_multimodal === false
-    ? "models.tagText"
-    : "models.tagNotProbed";
+    : "models.tagText";
+  const showText =
+    !iconOnly && !isDecision && model.supports_multimodal === false;
   return (
     <>
       {isDecision && (
@@ -156,7 +154,7 @@ export function CapabilityTags({
           {t("models.modelTypeDecision")}
         </CapabilityTag>
       )}
-      {((!iconOnly && !isDecision) || modalities.some(Boolean)) && (
+      {(showText || modalities.some(Boolean)) && (
         <CapabilityTag
           icon={icon}
           iconOnly={iconOnly}
@@ -185,15 +183,24 @@ export function BillingTag({
 }) {
   const { t } = useTranslation();
   const billing = model.billing ?? (model.is_free ? "free" : "unknown");
+  const hasRates = priceDetails && Boolean(model.pricing?.prompt);
   const tag = (
     <CapabilityTag
       iconOnly={iconOnly}
       icon={
-        billing === "free" ? Gift : billing === "paid" ? CreditCard : CircleHelp
+        billing === "free"
+          ? Gift
+          : billing === "paid" || hasRates
+          ? CreditCard
+          : CircleHelp
       }
       tone={billing === "free" ? "free" : "neutral"}
     >
-      {t(`models.billing.${billing}`)}
+      {t(
+        billing === "unknown" && hasRates
+          ? "models.pool.filterLabels.billing"
+          : `models.billing.${billing}`,
+      )}
     </CapabilityTag>
   );
   if (!priceDetails || !model.pricing?.prompt) return tag;
@@ -207,7 +214,7 @@ export function BillingTag({
   };
   return (
     <Tooltip
-      trigger={["hover", "focus", "click"]}
+      trigger={["hover", "focus"]}
       title={
         <div>
           <div>{t("models.apiPricing.standard")}</div>
@@ -248,9 +255,19 @@ export function BillingTag({
         </div>
       }
     >
-      <span tabIndex={0} style={{ display: "inline-flex" }}>
+      <button
+        type="button"
+        style={{
+          display: "inline-flex",
+          cursor: "help",
+          padding: 0,
+          border: 0,
+          background: "transparent",
+        }}
+        onClick={(event) => event.currentTarget.focus()}
+      >
         {tag}
-      </span>
+      </button>
     </Tooltip>
   );
 }

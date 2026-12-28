@@ -6,6 +6,7 @@ import { Alert, Button, Spin, Typography } from "antd";
 import { Form, Input, Select } from "@agentscope-ai/design";
 import api from "../../../api";
 import { useTranslation } from "react-i18next";
+import styles from "./index.module.less";
 import type { ToolInfo } from "../../../api/modules/tools";
 
 /**
@@ -44,6 +45,14 @@ export function WebSearchConfigModal({
   onClose: () => void;
   onSave: (values: Record<string, unknown>) => Promise<void>;
 }) {
+  const closeIcon = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    // The dialog library defers focus until the entrance completes. During
+    // loading the only usable control is Close, which also receives Escape.
+    if (visible)
+      closeIcon.current?.closest("button")?.focus({ preventScroll: true });
+  }, [visible]);
+
   const [form] = Form.useForm();
   const { t } = useTranslation();
   const providerValue = Form.useWatch("provider", form);
@@ -157,7 +166,7 @@ export function WebSearchConfigModal({
 
   return (
     <Modal
-      closeIcon={<X size={18} aria-hidden />}
+      closeIcon={<X ref={closeIcon} size={18} aria-hidden />}
       title={`${t("tools.configure")} · ${t(
         `tools.catalog.${tool.name}.name`,
         tool.name,
@@ -227,10 +236,7 @@ export function WebSearchConfigModal({
             />
           )}
           {isAnysearch && !isError && (
-            <Typography.Text
-              type="secondary"
-              style={{ fontSize: 12, lineHeight: "20px", display: "block" }}
-            >
+            <Typography.Text type="secondary" className={styles.providerHint}>
               {t("tools.webSearchQuotaHintBefore")}
               <Typography.Link
                 href="https://anysearch.com"
@@ -243,10 +249,7 @@ export function WebSearchConfigModal({
             </Typography.Text>
           )}
           {isTavily && !isError && (
-            <Typography.Text
-              type="secondary"
-              style={{ fontSize: 12, lineHeight: "20px", display: "block" }}
-            >
+            <Typography.Text type="secondary" className={styles.providerHint}>
               {t("tools.webSearchTavilyKeyHintBefore")}
               <Typography.Link
                 href="https://tavily.com"

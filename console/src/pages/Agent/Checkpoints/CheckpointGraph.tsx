@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Popover } from "@agentscope-ai/design";
 import { Empty, Tag, Tooltip } from "antd";
-import { GitBranch, GitCommitHorizontal } from "lucide-react";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { ChevronRight, GitBranch, GitCommitHorizontal } from "lucide-react";
 import { FixedSizeList, type ListChildComponentProps } from "react-window";
 import { useTranslation } from "react-i18next";
 import type { CheckpointNode } from "@/api/types/checkpoints";
@@ -8,6 +10,7 @@ import type { GraphRow } from "./graphLayout";
 import styles from "./index.module.less";
 
 const ROW_HEIGHT = 58;
+const TOUCH_ROW_HEIGHT = 66;
 const LANE_GAP = 18;
 const LANE_START = 15;
 const COLORS = [
@@ -42,11 +45,19 @@ function useElementSize<T extends HTMLElement>() {
   return { ref, size };
 }
 
+interface Detail {
+  ref: string;
+  content: ReactNode;
+  dismiss: () => void;
+}
 interface RowData {
+  compact: boolean;
+  laneGap: number;
   rows: GraphRow[];
   graphWidth: number;
   selectedCommit: string | null;
-  onSelect: (node: CheckpointNode) => void;
+  onSelect: (node: CheckpointNode, trigger: HTMLButtonElement) => void;
+  detail?: Detail;
   colors: Map<string, string>;
   locale: string;
   labels: Record<string, string>;
@@ -55,20 +66,25 @@ interface RowData {
 function GraphLines({
   row,
   width,
+  laneGap,
+  compact,
   colors,
 }: {
   row: GraphRow;
   width: number;
+  laneGap: number;
+  compact: boolean;
   colors: Map<string, string>;
 }) {
-  const x = (lane: number) => LANE_START + lane * LANE_GAP;
-  const center = ROW_HEIGHT / 2;
+  const x = (lane: number) => LANE_START + lane * laneGap;
+  const height = compact ? TOUCH_ROW_HEIGHT : ROW_HEIGHT;
+  const center = height / 2;
   const nodeColor = stableColor(row.node.session_key);
   return (
     <svg
       className={styles.graphSvg}
       width={width}
-      height={ROW_HEIGHT}
+      height={height}
       aria-hidden="true"
     >
       {row.lanesBefore.map(
@@ -92,7 +108,7 @@ function GraphLines({
               x1={x(lane)}
               y1={center}
               x2={x(lane)}
-              y2={ROW_HEIGHT}
+              y2={height}
               stroke={colors.get(commit) ?? nodeColor}
             />
           ),
@@ -101,7 +117,7 @@ function GraphLines({
         <path
           d={`M ${x(row.lane)} ${center} C ${x(row.lane)} ${center + 13}, ${x(
             row.parentLane,
-          )} ${center + 13}, ${x(row.parentLane)} ${ROW_HEIGHT}`}
+          )} ${center + 13}, ${x(row.parentLane)} ${height}`}
           stroke={nodeColor}
           fill="none"
         />
@@ -145,63 +161,153 @@ function GraphLines({
 }
 
 function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
-  const { rows, graphWidth, selectedCommit, onSelect, colors, locale, labels } =
-    data;
+  const {
+    compact,
+    rows,
+    graphWidth,
+    selectedCommit,
+    onSelect,
+    colors,
+    locale,
+    labels,
+  } = data;
+  const { t } = useTranslation();
   const row = rows[index];
   const node = row.node;
   const title = node.query || node.name || node.subject;
   const kindLabel = labels[node.kind] ?? node.kind;
-  return (
+  const session = node.session_title || node.session_id || node.session_key;
+  const status = node.is_head
+    ? t("checkpoints.current")
+    : !node.session_id
+    ? t("checkpoints.readOnly")
+    : "";
+  const detail = data.detail?.ref === node.ref ? data.detail : undefined;
+  const body = useRef<HTMLDivElement>(null);
+  const trigger = (
     <button
       type="button"
       className={`${styles.graphRow} ${
         selectedCommit === node.commit ? styles.selectedRow : ""
       }`}
       style={style}
-      onClick={() => onSelect(node)}
-      aria-label={`${title}, ${kindLabel}`}
+      aria-expanded={!!detail}
+      aria-haspopup="dialog"
+      onClick={(event) => {
+        if (!detail) onSelect(node, event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        if (!detail || compact) return;
+        if (event.key === "Escape") detail.dismiss();
+        if (event.key === "Tab" && !event.shiftKey) {
+          const first =
+            body.current?.querySelector<HTMLButtonElement>("button:enabled");
+          if (first) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      }}
+      aria-label={[
+        title,
+        kindLabel,
+        node.channel,
+        session,
+        node.sha || node.commit.slice(0, 12),
+        status,
+        t("checkpoints.details"),
+      ]
+        .filter(Boolean)
+        .join(", ")}
     >
       <div className={styles.graphCell} style={{ width: graphWidth }}>
-        <GraphLines row={row} width={graphWidth} colors={colors} />
+        <GraphLines
+          laneGap={data.laneGap}
+          compact={compact}
+          row={row}
+          width={graphWidth}
+          colors={colors}
+        />
       </div>
       <div className={styles.messageCell}>
         <span className={styles.messageTitle}>{title}</span>
         <span className={styles.messageMeta}>
-          {node.channel} ·{" "}
-          {node.session_title || node.session_id || node.session_key}
+          {compact ? (
+            <>
+              {kindLabel} · {session}
+            </>
+          ) : (
+            <>
+              {node.channel} · {session}
+            </>
+          )}
         </span>
       </div>
-      <div className={styles.kindCell}>
-        {node.is_head && (
-          <span className={styles.headTag}>
-            <GitBranch size={11} />
-            HEAD
-          </span>
-        )}
-        <Tag
-          bordered={false}
-          className={`${styles.kindTag} ${
-            styles[`kind_${node.kind.replace("-", "_")}`]
-          }`}
-        >
-          {kindLabel}
-        </Tag>
-      </div>
+      {!compact && (
+        <div className={styles.kindCell}>
+          <Tag
+            bordered={false}
+            className={`${styles.kindTag} ${
+              styles[`kind_${node.kind.replace("-", "_")}`]
+            }`}
+          >
+            {kindLabel}
+          </Tag>
+          {status && (
+            <span className={styles.headTag}>
+              {node.is_head && <GitBranch size={11} />}
+              {status}
+            </span>
+          )}
+        </div>
+      )}
       <Tooltip title={node.commit} mouseEnterDelay={0.5}>
         <code className={styles.shaCell}>{node.sha}</code>
       </Tooltip>
-      <time
-        className={styles.timeCell}
-        dateTime={new Date(node.timestamp_ms).toISOString()}
-      >
-        {new Intl.DateTimeFormat(locale, {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }).format(node.timestamp_ms)}
-      </time>
+      <div className={styles.timeGroup}>
+        {compact && status && <span>{status}</span>}
+        <time
+          className={styles.timeCell}
+          dateTime={new Date(node.timestamp_ms).toISOString()}
+        >
+          {new Intl.DateTimeFormat(locale, {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          }).format(node.timestamp_ms)}
+        </time>
+      </div>
+      <ChevronRight aria-hidden size={16} className={styles.arrow} />
     </button>
+  );
+  if (compact) return trigger;
+  return (
+    <Popover
+      trigger="click"
+      placement="bottom"
+      open={!!detail}
+      onOpenChange={(visible) => {
+        if (!visible) detail?.dismiss();
+      }}
+      content={
+        detail && (
+          <div
+            role="dialog"
+            aria-label={t("checkpoints.details")}
+            className={styles.popover}
+            ref={body}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") detail.dismiss();
+            }}
+          >
+            {detail.content}
+          </div>
+        )
+      }
+    >
+      {trigger}
+    </Popover>
   );
 }
 
@@ -209,7 +315,8 @@ interface CheckpointGraphProps {
   rows: GraphRow[];
   laneCount: number;
   selectedCommit: string | null;
-  onSelect: (node: CheckpointNode) => void;
+  onSelect: (node: CheckpointNode, trigger: HTMLButtonElement) => void;
+  detail?: Detail;
   emptyDescription: string;
 }
 
@@ -218,14 +325,15 @@ export function CheckpointGraph({
   laneCount,
   selectedCommit,
   onSelect,
+  detail,
   emptyDescription,
 }: CheckpointGraphProps) {
   const { t, i18n } = useTranslation();
   const { ref, size } = useElementSize<HTMLDivElement>();
-  const graphWidth = Math.max(
-    72,
-    Math.min(224, LANE_START * 2 + laneCount * LANE_GAP),
-  );
+  const compact = useIsMobile();
+  const graphWidth = compact
+    ? Math.min(58, LANE_START * 2 + (laneCount - 1) * 14)
+    : Math.max(72, Math.min(224, LANE_START * 2 + laneCount * LANE_GAP));
   const colors = useMemo(
     () =>
       new Map(
@@ -244,18 +352,27 @@ export function CheckpointGraph({
   );
   const data = useMemo<RowData>(
     () => ({
+      laneGap: Math.min(
+        compact ? 14 : LANE_GAP,
+        (graphWidth - 2 * LANE_START) / Math.max(laneCount - 1, 1),
+      ),
+      compact,
       rows,
       graphWidth,
       selectedCommit,
+      detail,
       onSelect,
       colors,
       locale: i18n.resolvedLanguage || "en",
       labels,
     }),
     [
+      laneCount,
+      compact,
       rows,
       graphWidth,
       selectedCommit,
+      detail,
       onSelect,
       colors,
       i18n.resolvedLanguage,
@@ -265,18 +382,27 @@ export function CheckpointGraph({
 
   return (
     <div className={styles.graphPanel}>
-      <div className={styles.graphHeader}>
-        <span style={{ width: graphWidth }}>
-          <GitCommitHorizontal size={15} /> {t("checkpoints.graph")}
-        </span>
-        <span className={styles.messageHeader}>
-          {t("checkpoints.checkpoint")}
-        </span>
-        <span>{t("checkpoints.type")}</span>
-        <span>{t("checkpoints.commit")}</span>
-        <span>{t("checkpoints.createdAt")}</span>
-      </div>
-      <div ref={ref} className={styles.graphBody}>
+      {!compact && rows.length > 0 && (
+        <div className={styles.graphHeader}>
+          <span style={{ width: graphWidth }}>
+            <GitCommitHorizontal size={15} /> {t("checkpoints.graph")}
+          </span>
+          <span className={styles.messageHeader}>
+            {t("checkpoints.checkpoint")}
+          </span>
+          <span>{t("checkpoints.type")}</span>
+          <span>{t("checkpoints.commit")}</span>
+          <span>{t("checkpoints.createdAt")}</span>
+        </div>
+      )}
+      <div
+        ref={ref}
+        className={styles.graphBody}
+        onScrollCapture={(event) => {
+          if (!compact && event.target === ref.current?.firstElementChild)
+            detail?.dismiss();
+        }}
+      >
         {!rows.length ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -288,7 +414,7 @@ export function CheckpointGraph({
             height={size.height}
             width={size.width}
             itemCount={rows.length}
-            itemSize={ROW_HEIGHT}
+            itemSize={compact ? TOUCH_ROW_HEIGHT : ROW_HEIGHT}
             itemData={data}
             itemKey={(index, itemData) => itemData.rows[index].node.ref}
             overscanCount={8}

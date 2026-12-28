@@ -121,6 +121,94 @@ describe("HubPage", () => {
     vi.mocked(hubApi.listAuditEvents).mockResolvedValue(page());
   });
 
+  it("does not expose controls before identity verification and can retry", async () => {
+    vi.mocked(hubApi.me).mockRejectedValueOnce(
+      Object.assign(new Error("denied"), { status: 403 }),
+    );
+    renderHubPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "models.availabilityPermissionDenied",
+    );
+    expect(screen.queryByText("hub.navigation.runtimes")).toBeNull();
+    expect(hubApi.getOverview).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("hub.overview.title")).toBeVisible();
+  });
+
+  it("distinguishes a failed runtime request from a successful empty list", async () => {
+    vi.mocked(hubApi.me).mockResolvedValue(hubUser({ role: "user" }));
+    vi.mocked(hubApi.listRuntimes).mockRejectedValueOnce(new Error("offline"));
+    renderHubPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "hub.governance.errors.requestFailed",
+    );
+    expect(screen.queryByText("hub.runtimes.emptyTitle")).toBeNull();
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("hub.runtimes.emptyTitle")).toBeVisible();
+  });
+
+  it("keeps credential search editable at the API limit and after validation failure", async () => {
+    renderHubPage();
+    fireEvent.click(
+      (await screen.findAllByText("hub.navigation.credentials"))[0],
+    );
+    const field = await screen.findByPlaceholderText(
+      "hub.table.searchCredentials",
+    );
+    const valid = "😀".repeat(128);
+    fireEvent.change(field, { target: { value: valid + "x" } });
+    expect(
+      await screen.findByText('hub.table.queryLimit:{"count":128}'),
+    ).toBeVisible();
+    vi.mocked(hubApi.listCredentials).mockRejectedValueOnce(
+      Object.assign(new Error("invalid"), { status: 422 }),
+    );
+    fireEvent.change(field, { target: { value: valid } });
+    await screen.findByText("hub.governance.errors.requestFailed");
+    expect(field).toBeVisible();
+    expect(hubApi.listCredentials).toHaveBeenCalledWith(
+      expect.objectContaining({ query: valid }),
+    );
+    fireEvent.change(field, { target: { value: "ok" } });
+    await waitFor(() =>
+      expect(hubApi.listCredentials).toHaveBeenCalledWith(
+        expect.objectContaining({ query: "ok" }),
+      ),
+    );
+    expect(
+      screen.queryByText("hub.governance.errors.requestFailed"),
+    ).toBeNull();
+    expect(
+      vi
+        .mocked(hubApi.listCredentials)
+        .mock.calls.some(([q]) => q?.query === valid + "x"),
+    ).toBe(false);
+  });
+
+  it("keeps the disable target through rejection and retry", async () => {
+    vi.mocked(hubApi.listRuntimes).mockResolvedValue(page([runtime()]));
+    vi.mocked(hubApi.disableRuntime)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(runtime());
+    renderHubPage();
+    fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
+    const trigger = await screen.findByText("hub.actions.disable");
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByText("common.cancel"));
+    expect(hubApi.disableRuntime).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    const dialog = within(await screen.findByRole("dialog"));
+    const confirm = dialog.getByText("confirmation.disableRuntime");
+    fireEvent.click(confirm);
+    expect(await dialog.findByRole("alert")).toBeVisible();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(hubApi.disableRuntime).mock.calls).toEqual([
+      ["personal-user-a"],
+      ["personal-user-a"],
+    ]);
+  });
+
   describe("deployment-aware navigation", () => {
     const originalLocation = Object.getOwnPropertyDescriptor(
       window,
@@ -510,12 +598,50 @@ describe("HubPage", () => {
     );
 
     renderHubPage();
-    fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "hub.navigation.runtimes" }),
+    );
     const runtimeId = await screen.findByText("personal-stopped");
     const row = runtimeId.closest("tr");
 
     expect(row).not.toBeNull();
     expect(within(row!).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("discards privileged rows before a delayed permission retry", async () => {
+    const { hubApi: real } = await vi.importActual<
+      typeof import("../../api/modules/hub")
+    >("../../api/modules/hub");
+    const users = vi.mocked(hubApi.listUsers);
+    users.mockResolvedValueOnce(page([hubUser({ username: "former-user" })]));
+    renderHubPage();
+    fireEvent.click(await screen.findByText("hub.navigation.users"));
+    await screen.findByText("former-user");
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    users.mockImplementationOnce(real.listUsers);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "common.refresh" }));
+      await screen.findByText("models.availabilityPermissionDenied");
+      expect(screen.queryByText("former-user")).toBeNull();
+      let done!: (
+        res: ReturnType<typeof page<ReturnType<typeof hubUser>>>,
+      ) => void;
+      users.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            done = resolve;
+          }),
+      );
+      fireEvent.click(screen.getByText("common.retry"));
+      await waitFor(() => expect(users).toHaveBeenCalledTimes(3));
+      expect(screen.queryByText("former-user")).toBeNull();
+      done(page([hubUser({ username: "fresh-user" })]));
+      await screen.findByText("fresh-user");
+    } finally {
+      request.mockRestore();
+    }
   });
 
   it("locks the current administrator role and account status", async () => {

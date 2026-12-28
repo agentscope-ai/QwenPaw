@@ -1,3 +1,4 @@
+import { syncModels } from "../../syncModels";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/test/common_setup";
@@ -5,13 +6,15 @@ import type { ProviderInfo } from "@/api/types";
 import { RemoteProviderCard } from "./RemoteProviderCard";
 import { ProviderGroupCard } from "./ProviderGroupCard";
 
-const { configureProviderMock } = vi.hoisted(() => ({
+const { configureProviderMock, discover } = vi.hoisted(() => ({
   configureProviderMock: vi.fn(),
+  discover: vi.fn(),
 }));
 
 vi.mock("@/api/modules/provider", () => ({
   providerApi: {
     configureProvider: configureProviderMock,
+    discoverModels: discover,
   },
 }));
 
@@ -24,12 +27,13 @@ vi.mock("react-i18next", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  discover.mockReset();
   configureProviderMock.mockReset();
   configureProviderMock.mockResolvedValue({});
 });
 
 it.each([false, true])(
-  "edits API keys inline and masks configured keys consistently (group=%s)",
+  "keeps credentials in provider configuration only (group=%s)",
   async (grouped) => {
     const provider: ProviderInfo = {
       api_key_prefix: "",
@@ -61,28 +65,29 @@ it.each([false, true])(
         <RemoteProviderCard {...props} provider={value} />
       );
     const view = renderWithProviders(card(provider));
-    fireEvent.click(screen.getByRole("button", { name: "models.add" }));
-    expect(onOpenConfig).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("models.apiKey"), {
-      target: { value: "test-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "models.saveApiKey" }));
-    await waitFor(() => {
-      expect(configureProviderMock).toHaveBeenCalledWith("kilo", {
-        api_key: "test-key",
-      });
-    });
-    expect(onSaved).toHaveBeenCalledOnce();
-
-    const configured = { ...provider, api_key: "sk-ant-******" };
+    fireEvent.click(screen.getByRole("button", { name: /models.moreActions/ }));
+    await screen.findByRole("menuitem", { name: /models.disableBtn/ });
+    expect(
+      screen.queryByRole("menuitem", { name: "common.refresh" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: "models.apiKey" }),
+    ).not.toBeInTheDocument();
+    const configured = { ...provider, api_key: "masked-test-value" };
     view.rerender(card(configured));
-    expect(screen.getByText("••••••••")).toBeInTheDocument();
     expect(screen.queryByText(configured.api_key)).not.toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole("button", { name: "models.changeApiKey" }),
+      screen.getByRole("button", { name: "models.configureAction" }),
     );
-    expect(screen.getByLabelText("models.apiKey")).toBeInTheDocument();
-    expect(onOpenConfig).not.toHaveBeenCalled();
+    expect(onOpenConfig).toHaveBeenCalledWith(configured);
+    view.rerender(card({ ...configured, enabled: false }));
+    expect(
+      screen.queryByRole("button", { name: /models.moreActions/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "models.configureAction" }),
+    ).toBeEnabled();
+    expect(configureProviderMock).not.toHaveBeenCalled();
   },
 );
 
@@ -124,7 +129,8 @@ it("localizes known provider variant labels", () => {
   ).toBeInTheDocument();
 });
 
-it("clears an unsaved API key when switching provider variants", () => {
+it("routes configuration only to the selected variant", async () => {
+  const openConfig = vi.fn();
   const baseProvider: ProviderInfo = {
     api_key_prefix: "",
     api_key: "",
@@ -153,19 +159,96 @@ it("clears an unsaved API key when switching provider variants", () => {
           { ...baseProvider, id: "second", name: "Second" },
         ],
       }}
-      onOpenConfig={vi.fn()}
+      onOpenConfig={openConfig}
       onOpenModels={vi.fn()}
       onSaved={vi.fn()}
     />,
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "models.add" }));
-  fireEvent.change(screen.getByLabelText("models.apiKey"), {
-    target: { value: "unsaved-key" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Second" }));
-
+  fireEvent.click(screen.getByRole("button", { name: /models.selectVariant/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Second/ }));
+  await waitFor(() =>
+    expect(screen.getByRole("group", { name: "Second" })).toBeInTheDocument(),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "models.configureAction" }),
+  );
+  expect(openConfig).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "second" }),
+  );
   expect(screen.queryByLabelText("models.apiKey")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "models.add" }));
-  expect(screen.getByLabelText("models.apiKey")).toHaveValue("");
+  expect(configureProviderMock).not.toHaveBeenCalled();
+});
+
+it("retries only a configured, discoverable, user-managed provider and keeps the prior models on failure", async () => {
+  const provider: ProviderInfo = {
+    api_key_prefix: "",
+    api_key: "",
+    chat_model: "OpenAIChatModel",
+    is_custom: false,
+    is_local: false,
+    support_connection_check: true,
+    freeze_url: false,
+    generate_kwargs: {},
+    base_url: "https://example.invalid",
+    id: "kilo",
+    name: "Kilo Code",
+    enabled: true,
+    require_api_key: false,
+    models: [],
+    extra_models: [],
+    support_model_discovery: true,
+    models_last_sync_error: "sync failed",
+  };
+  const onSaved = vi.fn();
+  const card = (overrides: Partial<ProviderInfo>) => (
+    <RemoteProviderCard
+      provider={{ ...provider, ...overrides }}
+      onOpenConfig={vi.fn()}
+      onOpenModels={vi.fn()}
+      onSaved={onSaved}
+    />
+  );
+  const view = renderWithProviders(card({}));
+  const getRetry = () => screen.queryByRole("button", { name: /common.retry/ });
+  discover
+    .mockResolvedValueOnce({ success: false })
+    .mockResolvedValueOnce({ success: true, discovered_count: 1 });
+  fireEvent.click(getRetry()!);
+  fireEvent.click(getRetry()!);
+  await waitFor(() =>
+    expect(getRetry()).toHaveAttribute("aria-disabled", "false"),
+  );
+  expect(discover).toHaveBeenCalledTimes(1);
+  expect(discover).toHaveBeenCalledWith("kilo", undefined, true);
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: "models.manageModels" }),
+  ).toBeEnabled();
+  fireEvent.click(getRetry()!);
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  view.rerender(card({ models_syncing: true }));
+  fireEvent.click(getRetry()!);
+  expect(discover).toHaveBeenCalledTimes(2);
+  for (const variant of [
+    { enabled: false },
+    { require_api_key: true },
+    { id: "hub-managed" },
+    { support_model_discovery: false },
+    { models_last_sync_error: null },
+  ]) {
+    view.rerender(card(variant));
+    expect(getRetry()).toBeNull();
+  }
+});
+
+it("shares an in-flight discovery and releases it on rejection", async () => {
+  discover
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ success: true });
+  const first = syncModels("kilo");
+  expect(syncModels("kilo")).toBe(first);
+  await expect(first).rejects.toThrow("offline");
+  await expect(syncModels("kilo")).resolves.toEqual({ success: true });
+  expect(discover).toHaveBeenCalledTimes(2);
 });

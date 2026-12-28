@@ -7,6 +7,15 @@ const stylesSource = readFileSync(
   "utf8",
 );
 describe("SettingsCenter responsive layout", () => {
+  it("centers opted-in core pages without limiting full-width siblings", () => {
+    const frame = stylesSource.match(
+      /\.content\[data-core-settings="true"\] > \*\s*\{([^}]*)\}/,
+    )?.[1];
+    expect(frame).toContain("width: 100%;");
+    expect(frame).toContain("max-width: var(--settings-page-max-width, none);");
+    expect(frame).toContain("margin-inline: auto;");
+  });
+
   it("lets segmented controls fit their options without trailing space", () => {
     const segmentedStart = stylesSource.indexOf("\n.segmentedControl,") + 1;
     const segmentedRule = stylesSource.slice(
@@ -26,7 +35,16 @@ describe("SettingsCenter responsive layout", () => {
 
     expect(mobileStart).toBeGreaterThanOrEqual(0);
     expect(mobileRule).toContain("max-height: 48vh;");
-    expect(mobileRule).toContain("padding: 18px 20px;");
+    const effective = mobileRule.slice(
+      0,
+      mobileRule.indexOf(
+        '.content[data-core-settings="true"] :global([data-page-header])',
+      ),
+    );
+    const blocks = [...effective.matchAll(/\.content\s*\{([^}]*)\}/g)];
+    expect(blocks[blocks.length - 1]?.[1]).toContain(
+      "padding: 20px 16px 32px;",
+    );
     expect(mobileRule).toContain("width: calc(100% - 48px);");
   });
 

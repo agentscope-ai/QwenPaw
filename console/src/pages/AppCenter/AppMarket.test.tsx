@@ -132,8 +132,8 @@ describe("AppMarket", () => {
       screen.queryByRole("button", { name: "appCenter.filterAll" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "common.refresh" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "common.refresh" }),
+    ).toBeEnabled();
     expect(hoisted.fetchMarketPlugins.mock.calls[0][0]).not.toHaveProperty(
       "sort_by",
     );
@@ -293,7 +293,7 @@ describe("AppMarket", () => {
       expect(hoisted.fetchMarketPlugins).toHaveBeenCalledTimes(1),
     );
 
-    const search = screen.getByRole("textbox", {
+    const search = screen.getByRole("searchbox", {
       name: "appCenter.searchMarket",
     });
     fireEvent.change(search, { target: { value: "stale" } });
@@ -516,6 +516,7 @@ describe("AppMarket", () => {
       name: "appCenter.update",
     });
     expect(updateButton).toBeEnabled();
+    expect(screen.getByText("v2.0.0")).toBeVisible();
     fireEvent.click(updateButton);
     await waitFor(() => expect(hoisted.installPlugin).toHaveBeenCalledTimes(1));
   });
@@ -613,9 +614,12 @@ describe("AppMarket", () => {
       total: 1,
     });
     render(<AppMarket onInstalled={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "preview-app" }));
+    const trigger = await screen.findByRole("button", { name: "preview-app" });
+    expect(screen.queryByText("v1.0.0")).not.toBeInTheDocument();
+    fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "preview-app" });
     expect(within(dialog).getByText(description)).toBeVisible();
+    expect(within(dialog).getByText("v1.0.0")).toBeVisible();
     expect(
       within(dialog).getByRole("button", { name: "appCenter.install" }),
     ).toBeVisible();
@@ -658,6 +662,29 @@ describe("AppMarket", () => {
 
     expect(windowOpen).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("submits and retries the same official search", async () => {
+    hoisted.fetchMarketPlugins
+      .mockResolvedValueOnce({ plugins: [], total: 0 })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ plugins: [makeEntry("atlas")], total: 1 });
+
+    render(<AppMarket channel="official" onInstalled={vi.fn()} />);
+    await screen.findByText("appCenter.officialAppsEmpty");
+    const input = screen.getByLabelText("appCenter.searchOfficial");
+    fireEvent.change(input, { target: { value: "atlas" } });
+    expect(hoisted.fetchMarketPlugins).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "common.search" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "common.retry" }),
+    );
+    expect(await screen.findByText("atlas")).toBeInTheDocument();
+    expect(
+      hoisted.fetchMarketPlugins.mock.calls
+        .slice(1)
+        .map(([query]) => query.search),
+    ).toEqual(["atlas", "atlas"]);
   });
 
   it("shows the market error inside the market view", async () => {

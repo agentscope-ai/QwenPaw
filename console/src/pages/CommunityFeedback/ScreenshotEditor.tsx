@@ -1,5 +1,6 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import { useEffect, useRef, useState } from "react";
-import { Button, InputNumber, Space } from "antd";
+import { Button, Space } from "antd";
 import { useTranslation } from "react-i18next";
 import styles from "./index.module.less";
 

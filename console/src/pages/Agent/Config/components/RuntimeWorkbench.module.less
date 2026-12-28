@@ -2,24 +2,17 @@
 
 .workbench {
   .flat-settings-tabs();
-  padding: 0 24px 32px;
-}
-
-/* Keep the tab rule on the page title's baseline. The shared page header
-   insets 24px on desktop, 16px on narrow screens, and 16px inside
-   Settings Center. */
-@media (max-width: 768px) {
-  .workbench {
-    padding-inline: 16px;
+  --number-stepper-idle-buttons: hidden;
+  padding: 0 var(--runtime-inset) 32px;
+  > :global(.qwenpaw-tabs-nav),
+  > :global(.ant-tabs-nav) {
+    margin-bottom: var(--app-space-5);
   }
 }
 
-:global([data-core-settings="true"]) .workbench {
-  padding-inline: 16px;
-}
 .modules {
   display: grid;
-  gap: 24px;
+  gap: var(--app-space-6);
 }
 .workbench .module {
   min-width: 0;
@@ -52,10 +45,5 @@
         padding: 0;
       }
     }
-  }
-
-  + .module {
-    padding-top: 24px;
-    border-top: 1px solid var(--app-border-subtle);
   }
 }

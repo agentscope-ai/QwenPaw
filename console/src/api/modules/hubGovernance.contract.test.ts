@@ -414,6 +414,18 @@ describe("governanceRequest - failure mapping", () => {
     );
   });
 
+  it.each([401, 403, 503])(
+    "keeps status %i for permission-sensitive consumers",
+    async (status) => {
+      fetchMock().mockResolvedValue(
+        mockResponse({ ok: false, status, json: { detail: "unavailable" } }),
+      );
+      await expect(
+        governanceRequest("admin/usage/details"),
+      ).rejects.toMatchObject({ status, message: "unavailable" });
+    },
+  );
+
   it("maps a 404 the same way as any other non-ok status", async () => {
     fetchMock().mockResolvedValue(
       mockResponse({

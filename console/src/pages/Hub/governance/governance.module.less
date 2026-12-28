@@ -19,7 +19,7 @@
   h1,
   h2 {
     margin: 0;
-    font-size: 30px;
+    font-size: 24px;
     line-height: 1.3;
     font-weight: 650;
     letter-spacing: -0.035em;
@@ -369,6 +369,10 @@
 }
 
 .userModal {
+  .detailRow > span:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   :global(.qwenpaw-modal-body) {
     max-height: min(70vh, 760px);
     overflow-y: auto;
@@ -385,7 +389,7 @@
   }
   .heading h1,
   .heading h2 {
-    font-size: 27px;
+    font-size: 22px;
   }
   .card {
     padding: 18px;

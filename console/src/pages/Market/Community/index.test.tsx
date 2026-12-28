@@ -3,6 +3,10 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/test/common_setup";
 import CommunityPage, { PostBody } from ".";
+// Transform the real lazy chunks during test collection so cold Vite imports
+// do not consume the interaction timeout for opening the menu destinations.
+import "@/pages/CommunityFeedback/PostComposer";
+import "@/pages/CommunityFeedback/DraftLibrary";
 import {
   openExternalLink,
   openExternalLinkChecked,
@@ -425,9 +429,10 @@ it("keeps filters when sorting, and ignores stale page params", async () => {
       expect.any(AbortSignal),
     ),
   );
-  fireEvent.click(
-    screen.getByRole("button", { name: "communityPage.app_case" }),
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "appCenter.category" }),
   );
+  fireEvent.click(await screen.findByText("communityPage.app_case"));
   await waitFor(() =>
     expect(communityPostsApi.list).toHaveBeenLastCalledWith(
       1,
@@ -442,6 +447,35 @@ it("keeps filters when sorting, and ignores stale page params", async () => {
   expect(back.getAttribute("href")).toContain("sort=latest");
   expect(back.getAttribute("href")).toContain("type=app_case");
 });
+it("returns to the embedded feed with the market target and focus", async () => {
+  renderWithProviders(<CommunityPage />, {
+    initialEntries: ["/settings/marketplace?tab=community&target=pool"],
+  });
+  fireEvent.click(await screen.findByText("Community post"));
+  const back = await screen.findByRole("link", { name: /communityPage.back/ });
+  expect(back).toHaveFocus();
+  expect(back.getAttribute("href")).toContain("/settings/marketplace?");
+  expect(back.getAttribute("href")).toContain("target=pool");
+  fireEvent.click(back);
+  expect(
+    await screen.findByRole("link", { name: /Community post/ }),
+  ).toHaveFocus();
+});
+
+it("does not pass old posts off as matches after a failed search", async () => {
+  renderWithProviders(<CommunityPage />);
+  await screen.findByText("Community post");
+  vi.mocked(communityPostsApi.list).mockRejectedValueOnce(
+    new Error("network_unavailable"),
+  );
+  const input = screen.getByLabelText("communityPage.search");
+  fireEvent.change(input, { target: { value: "unknown" } });
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  await screen.findByText("communityErrors.network");
+  expect(screen.queryByText("Community post")).toBeNull();
+  expect(screen.queryByText("communityPage.loadErrorHelp")).toBeNull();
+});
+
 it("keeps cached posts with actionable network feedback", async () => {
   renderWithProviders(<CommunityPage />);
   await screen.findByText("Community post");
@@ -455,6 +489,7 @@ it("keeps cached posts with actionable network feedback", async () => {
     await screen.findByText("communityErrors.network"),
   ).toBeInTheDocument();
   expect(screen.getByText("Community post")).toBeInTheDocument();
+  expect(screen.getByText("communityPage.loadErrorHelp")).toBeInTheDocument();
   expect(screen.queryByText(/private details/)).toBeNull();
   expect(screen.queryByText("communityPage.empty")).toBeNull();
 });
@@ -466,6 +501,9 @@ it("opens the local article and question composers without publishing", async ()
     await screen.findByRole("radio", { name: "communityAssist.article" }),
   ).toBeChecked();
   expect(
+    screen.getByRole("heading", { level: 2, name: "communityCompose.title" }),
+  ).toBeInTheDocument();
+  expect(
     screen.getByRole("button", { name: "communityCompose.publish" }),
   ).toBeDisabled();
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -475,6 +513,9 @@ it("opens the local article and question composers without publishing", async ()
   expect(
     await screen.findByRole("radio", { name: "communityPage.question" }),
   ).toBeChecked();
+  expect(
+    screen.getByRole("heading", { level: 2, name: "communityCompose.title" }),
+  ).toBeInTheDocument();
   expect(openExternalLinkChecked).not.toHaveBeenCalled();
   expect(communityPostsApi.comment).not.toHaveBeenCalled();
 });
@@ -491,7 +532,10 @@ it("leaves the composer for the draft library via the post menu", async () => {
   // The draft library heading replaces the composer instead of the click
   // being swallowed by the still-mounted editor view.
   expect(
-    await screen.findByRole("heading", { name: "communityDrafts.title" }),
+    await screen.findByRole("heading", {
+      name: "communityDrafts.title",
+      level: 2,
+    }),
   ).toBeInTheDocument();
   await waitFor(() =>
     expect(
@@ -522,6 +566,73 @@ function stubIntersectionObservers() {
   );
   return observers;
 }
+
+it("drops cached posts and cache hints when access is revoked", async () => {
+  renderWithProviders(<CommunityPage />);
+  await screen.findByText(post.title);
+  vi.mocked(communityPostsApi.list).mockRejectedValueOnce(
+    Object.assign(new Error("permission_not_granted"), { status: 403 }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "communityPage.refresh" }),
+  );
+  await screen.findByText("communityErrors.permission");
+  expect(screen.queryByText(post.title)).toBeNull();
+  expect(screen.queryByText("communityPage.loadErrorHelp")).toBeNull();
+});
+
+it.each(["keep", "remove", "move"])(
+  "preserves the focus owner on delayed page-two return: %s",
+  async (mode) => {
+    const observers = stubIntersectionObservers();
+    const second = { ...post, id: "p2", title: "Second post" };
+    const replacement = { ...post, id: "p3", title: "Replacement" };
+    let finish!: (value: { items: (typeof post)[]; total: number }) => void;
+    vi.mocked(communityPostsApi.list)
+      .mockResolvedValueOnce({ items: [post], total: 2 })
+      .mockResolvedValueOnce({ items: [second], total: 2 })
+      .mockResolvedValueOnce({ items: [post], total: 2 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    renderWithProviders(<CommunityPage />, {
+      initialEntries: ["/settings/marketplace?tab=community"],
+    });
+    await screen.findByText(post.title);
+    act(() => observers[observers.length - 1]!.fire());
+    fireEvent.click(await screen.findByText(second.title));
+    fireEvent.click(
+      await screen.findByRole("link", { name: /communityPage.back/ }),
+    );
+    await waitFor(() =>
+      expect(communityPostsApi.list).toHaveBeenCalledTimes(4),
+    );
+    expect(screen.getByRole("link", { name: /Second post/ })).toHaveFocus();
+    const input = screen.getByLabelText("communityPage.search");
+    if (mode === "move") act(() => input.focus());
+    await act(async () =>
+      finish({
+        items: [
+          { ...post, title: "Duplicate post" },
+          mode === "keep" ? second : replacement,
+        ],
+        total: 2,
+      }),
+    );
+    expect(screen.queryByText("Duplicate post")).toBeNull();
+    expect(screen.getByText(post.title)).toBeInTheDocument();
+    expect(
+      mode === "move"
+        ? input
+        : screen.getByRole("link", {
+            name: mode === "keep" ? /Second post/ : /Replacement/,
+          }),
+    ).toHaveFocus();
+  },
+);
 
 it("stops paginating once a page adds no new posts", async () => {
   // Platform reports total=3 but page 2 comes back empty: the feed must
@@ -575,9 +686,10 @@ it("drops a stale page response when the filter changes mid-flight", async () =>
   // request is still in flight.
   act(() => observers[observers.length - 1].fire());
   await waitFor(() => expect(communityPostsApi.list).toHaveBeenCalledTimes(2));
-  fireEvent.click(
-    screen.getByRole("button", { name: "communityPage.discussion" }),
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "appCenter.category" }),
   );
+  fireEvent.click(await screen.findByText("communityPage.discussion"));
   expect(await screen.findByText("Discussion post")).toBeInTheDocument();
   act(() => releaseStale?.());
   await act(async () => {});

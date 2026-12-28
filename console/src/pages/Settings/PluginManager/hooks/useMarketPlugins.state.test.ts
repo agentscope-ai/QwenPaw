@@ -1,3 +1,8 @@
+import {
+  canUninstall,
+  reserveUpdates,
+  releaseUpdates,
+} from "../pluginOperations";
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -622,6 +627,21 @@ describe("useMarketPlugins install flow", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not send market updates for installed or scoped bundled MCP", async () => {
+    const { result } = renderHook(() =>
+      useMarketPlugins({ onInstalled: vi.fn() }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.handleInstall(makeEntry("@owner/qwenpaw-mcp"));
+      await result.current.handleInstall(
+        makeEntry("@owner/alias"),
+        "qwenpaw-mcp",
+      );
+    });
+    expect(hoisted.installPlugin).not.toHaveBeenCalled();
+  });
+
   it("installs with force and notifies the caller on success", async () => {
     hoisted.installPlugin.mockResolvedValue(installed);
     const onInstalled = vi.fn().mockResolvedValue(undefined);
@@ -696,6 +716,37 @@ describe("useMarketPlugins install flow", () => {
     expect(result.current.installingId).toBeNull();
   });
 
+  it("guards the installed id across market aliases and batch updates", async () => {
+    const { result } = renderHook(() =>
+      useMarketPlugins({ onInstalled: vi.fn() }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const entry = makeEntry("author/package");
+    expect(reserveUpdates(["first", "local"], true)).toBe(true);
+    try {
+      await act(async () => result.current.handleInstall(entry, "local"));
+      expect(hoisted.installPlugin).not.toHaveBeenCalled();
+    } finally {
+      releaseUpdates();
+    }
+    const gate = deferred<typeof installed>();
+    hoisted.installPlugin.mockReturnValue(gate.promise);
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.handleInstall(entry, "local");
+    });
+    try {
+      expect(canUninstall("local")).toBe(false);
+      expect(canUninstall("other")).toBe(true);
+      expect(reserveUpdates(["local"], false)).toBe(false);
+    } finally {
+      await act(async () => {
+        gate.resolve(installed);
+        await pending;
+      });
+    }
+    expect(canUninstall("local")).toBe(true);
+  });
   it("exposes the installing id while the request is in flight", async () => {
     const gate = deferred<typeof installed>();
     hoisted.installPlugin.mockReturnValue(gate.promise);

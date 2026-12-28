@@ -1,3 +1,4 @@
+import { letterInk } from "@/utils/controlAccent";
 import React, { useState } from "react";
 import {
   getChannelIconUrl,
@@ -61,7 +62,7 @@ export const ChannelIcon: React.FC<ChannelIconProps> = ({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        color: "#fff",
+        color: letterInk(backgroundColor),
         fontSize,
         fontWeight: 600,
         fontFamily: "Inter, sans-serif",

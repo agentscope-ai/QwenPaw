@@ -12,9 +12,20 @@ const runner = vi.hoisted(() => ({
   cancel: vi.fn(),
 }));
 vi.mock("../shared/useBackupRunner", () => ({ useBackupRunner: () => runner }));
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock("react-i18next", async () => {
+  const { default: zh } = await import("@/locales/zh.json");
+  return {
+    useTranslation: () => ({
+      t: (key: string, opts?: { timestamp: string }) =>
+        key === "backup.defaultName"
+          ? zh.backup.defaultName.replace(
+              "{{timestamp}}",
+              String(opts?.timestamp),
+            )
+          : key,
+    }),
+  };
+});
 vi.mock("@number-flow/react", () => ({
   default: ({ value }: { value: number }) => <span>{value}</span>,
 }));
@@ -44,7 +55,7 @@ describe("backup scope selection", () => {
           "backup.namePlaceholder",
         ) as HTMLInputElement
       ).value,
-    ).toMatch(/^Backup /);
+    ).toMatch(/^备份 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     expect(runner.reset).toHaveBeenCalledTimes(1);
     fireEvent.click(
       screen.getByRole("radio", { name: "backup.partialBackup" }),

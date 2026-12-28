@@ -422,6 +422,124 @@ describe("useMarketSearch", () => {
     expect(mocks.searchMarket).not.toHaveBeenCalled();
   });
 
+  it("discards late retries after changing sources", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.searchMarket
+      .mockResolvedValueOnce({
+        ...emptyResponse,
+        errors: [{ provider: "qwenpaw", message: "offline" }],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        results: [{ source: "github", slug: "current" }],
+        errors: [],
+        by_provider: { github: { total: 1, has_more: false } },
+      });
+    const { result } = await mount();
+    act(() => result.current.retry());
+    act(() => result.current.setSelectedProviders(["github"]));
+    await flush();
+    await act(async () =>
+      finish({
+        ...emptyResponse,
+        results: [{ source: "qwenpaw", slug: "old" }],
+      }),
+    );
+    expect(result.current.results.map((r) => r.slug)).toEqual(["current"]);
+    expect(result.current.errors).toEqual([]);
+    expect(result.current.totalCount).toBe(1);
+  });
+
+  it("pages healthy sources during persistent failure and retries the failed page alone", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify(["qwenpaw", "github"]));
+    const unavailable = { provider: "github", message: "unavailable" };
+    const broken = {
+      by_provider: { github: { total: 0, has_more: false } },
+      results: [],
+      errors: [unavailable],
+    };
+    mocks.searchMarket
+      .mockResolvedValueOnce({
+        ...broken,
+        by_provider: {
+          ...broken.by_provider,
+          qwenpaw: { total: 2, has_more: true },
+        },
+        results: [{ source: "qwenpaw", slug: "1" }],
+      })
+      .mockResolvedValueOnce(broken)
+      .mockResolvedValueOnce({
+        by_provider: { qwenpaw: { total: 2, has_more: false } },
+        results: [{ source: "qwenpaw", slug: "2" }],
+        errors: [],
+      })
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce({
+        by_provider: { github: { total: 1, has_more: false } },
+        results: [{ source: "github", slug: "3" }],
+        errors: [],
+      });
+    const { result } = await mount();
+    await act(async () => result.current.retry());
+    await act(async () => result.current.loadMore());
+    expect(mocks.searchMarket.mock.calls[2][0].provider_pages).toEqual({
+      qwenpaw: 2,
+    });
+    expect(result.current.errors).toEqual([unavailable]);
+    expect(result.current.autoLoadBlocked).toBe(true);
+    await act(async () => result.current.autoLoadMore());
+    expect(mocks.searchMarket).toHaveBeenCalledTimes(3);
+    await act(async () => result.current.retry());
+    expect(result.current.results).toHaveLength(2);
+    await act(async () => result.current.retry());
+    expect(
+      mocks.searchMarket.mock.calls.slice(3).map(([b]) => b.provider_pages),
+    ).toEqual([{ github: 1 }, { github: 1 }]);
+    expect(result.current.results.map((r) => r.slug)).toEqual(["1", "2", "3"]);
+    expect(result.current.errors).toEqual([]);
+    expect(result.current.totalCount).toBe(3);
+  });
+
+  it("retries only the failed source without advancing or losing either cursor", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify(["qwenpaw", "github"]));
+    mocks.searchMarket
+      .mockResolvedValueOnce({
+        by_provider: {
+          qwenpaw: { has_more: true, total: 5 },
+          github: { has_more: false, total: 0 },
+        },
+        results: [{ id: "first" }],
+        errors: [{ provider: "github", message: "unavailable" }],
+      })
+      .mockResolvedValueOnce({
+        by_provider: { github: { has_more: false, total: 1 } },
+        results: [{ id: "recovered" }],
+        errors: [],
+      });
+    const { result } = await mount();
+    act(() => result.current.retry());
+    await flush();
+    expect(mocks.searchMarket.mock.calls[1][0].provider_pages).toEqual({
+      github: 1,
+    });
+    expect(result.current.results).toEqual([
+      { id: "first" },
+      { id: "recovered" },
+    ]);
+    expect(result.current.totalCount).toBe(6);
+    expect(result.current.errors).toEqual([]);
+    act(() => result.current.autoLoadMore());
+    await flush();
+    expect(mocks.searchMarket.mock.calls[2][0].provider_pages).toEqual({
+      qwenpaw: 2,
+    });
+  });
+
   it("manual loadMore re-arms auto-loading after an error block", async () => {
     mocks.searchMarket
       .mockResolvedValueOnce({

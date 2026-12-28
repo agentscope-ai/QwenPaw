@@ -9,6 +9,8 @@
 
 .detailHeaderText {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -37,13 +39,14 @@
   line-height: 1.6;
   margin-bottom: 16px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .detailRows {
   margin: 0 0 16px 0;
   padding: 0;
   display: grid;
-  grid-template-columns: 100px 1fr;
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
   gap: 8px 12px;
 }
 
@@ -67,6 +70,13 @@
 }
 
 .drawerFooter {
+  button {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    height: auto;
+    min-height: var(--app-control-md);
+  }
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -80,4 +90,17 @@
   padding: 1px 6px;
   border-radius: 3px;
   color: var(--app-text);
+}
+.drawerFooter .progress {
+  background: var(--app-accent-soft);
+  color: var(--app-accent-text);
+  border-color: var(--app-accent-border);
+  &::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--app-accent);
+  }
 }

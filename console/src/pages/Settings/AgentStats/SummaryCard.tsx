@@ -1,6 +1,7 @@
-import { Card } from "@agentscope-ai/design";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { Tooltip } from "antd";
-import { formatCompact } from "../../../utils/formatNumber";
+import { useTranslation } from "react-i18next";
+import { compactCountFormat } from "../../../utils/formatNumber";
 import styles from "./index.module.less";
 
 interface SummaryCardProps {
@@ -14,14 +15,27 @@ export function SummaryCard({
   value,
   label,
   tooltip,
-  formatValue = (current) => formatCompact(current ?? 0),
+  formatValue,
 }: SummaryCardProps) {
+  const { i18n } = useTranslation();
+  // On phones Tooltip maps hover to click, which cancels tap focus.
+  const mobile = useIsMobile();
+  const count =
+    value != null && Number.isFinite(value) && value >= 0 ? value : 0;
+  const display = formatValue
+    ? formatValue(value)
+    : count.toLocaleString(i18n.language, compactCountFormat);
+  const exact = !formatValue && count.toLocaleString(i18n.language);
   return (
-    <Card className={styles.card}>
-      <div className={styles.cardValue}>{formatValue(value)}</div>
-      <Tooltip title={tooltip} placement="bottom">
+    <Tooltip
+      title={exact && exact !== display ? `${tooltip} · ${exact}` : tooltip}
+      placement="bottom"
+      trigger={mobile ? "focus" : ["hover", "focus"]}
+    >
+      <section tabIndex={0} className={styles.card}>
         <div className={styles.cardLabel}>{label}</div>
-      </Tooltip>
-    </Card>
+        <div className={styles.cardValue}>{display}</div>
+      </section>
+    </Tooltip>
   );
 }

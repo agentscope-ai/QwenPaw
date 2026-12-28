@@ -32,11 +32,37 @@ type SkillActionResult =
     };
 
 export type SkillMutationOwner = {
+  workspaceEpoch: number;
   agentId: string;
   generation: number;
 };
 
 type SkillMutationToken = SkillMutationOwner & { token: number };
+
+type HubImport = {
+  mutation: SkillMutationToken;
+  taskId?: string;
+  reason?: "manual" | "timeout";
+  cancelReceipt?: Promise<string | undefined>;
+  cancelRejected?: boolean;
+  terminal: boolean;
+  finalLookup?: boolean;
+};
+
+// Bound each cancellation acknowledgement and reconciliation request.
+async function withinGrace<T>(request: Promise<T>): Promise<T | undefined> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<undefined>((resolve) => {
+        timer = window.setTimeout(() => resolve(undefined), 5000);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 function currentAgentId() {
   return useAgentStore.getState().selectedAgent || "default";
@@ -63,17 +89,22 @@ export function useSkills() {
   const [loadedAgent, setLoadedAgent] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [importing, setImporting] = useState(false);
-  const importTaskRef = useRef<{
-    taskId: string;
-    mutation: SkillMutationToken;
-  } | null>(null);
-  const importCancelReasonRef = useRef<"manual" | "timeout" | null>(null);
+  const [cancellingImport, setCancellingImport] = useState(false);
+  const importTaskRef = useRef<HubImport | null>(null);
   const requestGenerationRef = useRef(0);
   const mutationGenerationRef = useRef(0);
+  // A loader may be replaced after a locale or capability change. Only
+  // leaving this workspace retires receipts from writes already sent.
+  const workspaceEpoch = useRef(0);
+  useEffect(
+    () => () => {
+      workspaceEpoch.current += 1;
+    },
+    [selectedAgent],
+  );
   const mutationTokenRef = useRef(0);
   const activeMutationTokensRef = useRef(new Set<number>());
   const uploadTokenRef = useRef<number | null>(null);
-  const importTokenRef = useRef<number | null>(null);
   const loadedAgentRef = useRef<string | null>(null);
   const { message } = useAppMessage();
 
@@ -86,16 +117,28 @@ export function useSkills() {
     ) {
       return null;
     }
-    return { agentId, generation: mutationGenerationRef.current };
+    return {
+      agentId,
+      generation: mutationGenerationRef.current,
+      workspaceEpoch: workspaceEpoch.current,
+    };
   }, [loadedAgent]);
 
-  const ownsMutationOwner = useCallback((owner: SkillMutationOwner) => {
-    return (
+  // The same workspace can temporarily unload while a committed request
+  // is in flight. Its receipt still belongs to the original operation.
+  const ownsReceipt = useCallback(
+    (owner: SkillMutationOwner) =>
+      owner.workspaceEpoch === workspaceEpoch.current &&
+      owner.agentId === currentAgentId(),
+    [],
+  );
+  const ownsMutationOwner = useCallback(
+    (owner: SkillMutationOwner) =>
+      ownsReceipt(owner) &&
       owner.generation === mutationGenerationRef.current &&
-      owner.agentId === currentAgentId() &&
-      loadedAgentRef.current === owner.agentId
-    );
-  }, []);
+      loadedAgentRef.current === owner.agentId,
+    [ownsReceipt],
+  );
 
   const beginMutation = useCallback((): SkillMutationToken | null => {
     const owner = captureMutationOwner();
@@ -196,9 +239,7 @@ export function useSkills() {
               ? loadError
               : new Error(t("skills.loadFailed")),
         });
-        message.error(
-          t(hardRefresh ? "skills.refreshFailed" : "skills.loadFailed"),
-        );
+        if (hardRefresh) message.error(t("skills.refreshFailed"));
       } finally {
         if (isCurrentRequest()) setLoading(false);
       }
@@ -242,9 +283,8 @@ export function useSkills() {
     mutationGenerationRef.current += 1;
     activeMutationTokensRef.current.clear();
     uploadTokenRef.current = null;
-    importTokenRef.current = null;
     importTaskRef.current = null;
-    importCancelReasonRef.current = null;
+    setCancellingImport(false);
     setUploading(false);
     setImporting(false);
     invalidateSkillCache({ agentId: selectedAgent });
@@ -357,6 +397,45 @@ export function useSkills() {
     }
   };
 
+  // The request can be accepted before the client receives its task ID.
+  const requestCancel = useCallback(
+    (op: HubImport, reason: "manual" | "timeout") => {
+      if (
+        op !== importTaskRef.current ||
+        !ownsMutation(op.mutation) ||
+        op.terminal ||
+        op.finalLookup ||
+        op.cancelReceipt
+      )
+        return;
+      op.reason = reason;
+      setCancellingImport(true);
+      if (!op.taskId) return;
+      const taskId = op.taskId;
+      op.cancelRejected = false;
+      op.cancelReceipt = (async () => {
+        try {
+          const receipt = await api.cancelHubSkillInstall(
+            taskId,
+            op.mutation.agentId,
+          );
+          return receipt?.task_id === taskId ? receipt.status : undefined;
+        } catch {
+          if (
+            op === importTaskRef.current &&
+            ownsMutation(op.mutation) &&
+            !op.terminal
+          ) {
+            op.cancelRejected = true;
+            message.warning(t("skills.cancelUnconfirmed"));
+          }
+          return undefined;
+        }
+      })();
+    },
+    [ownsMutation, message, t],
+  );
+
   const importFromHub = async (
     input: string,
     targetName?: string,
@@ -371,15 +450,17 @@ export function useSkills() {
       message.warning(t("skills.validUrl"));
       return { success: false };
     }
+    if (importTaskRef.current) return { success: false };
     const mutation = beginMutation();
     if (!mutation) return { success: false };
     const timeoutMs = 90_000;
     const pollMs = 1_000;
     const startedAt = Date.now();
+    const op: HubImport = { mutation, terminal: false };
+    importTaskRef.current = op;
     try {
-      importTokenRef.current = mutation.token;
       setImporting(true);
-      importCancelReasonRef.current = null;
+      setCancellingImport(false);
       const payload = {
         bundle_url: text,
         enable: true,
@@ -387,19 +468,34 @@ export function useSkills() {
       };
       const task = await api.startHubSkillInstall(payload, mutation.agentId);
       if (!ownsMutation(mutation)) return { success: false };
-      importTaskRef.current = { taskId: task.task_id, mutation };
+      if (typeof task?.task_id !== "string" || !task.task_id.trim()) {
+        message.warning(t("market.missingReceipt"));
+        return { success: false };
+      }
+      op.taskId = task.task_id;
+      if (op.reason) void requestCancel(op, op.reason);
 
-      while (
-        importTaskRef.current?.taskId === task.task_id &&
-        importTaskRef.current.mutation.token === mutation.token
-      ) {
-        const status = await api.getHubSkillInstallStatus(
+      // The cancel endpoint marks the task before the scan worker stops.
+      // Recheck at the usual cadence; the API exposes no worker-finished flag.
+      let cancellationChecks: number | undefined;
+      while (importTaskRef.current === op && ownsMutation(mutation)) {
+        // A lookup started before a failed cancellation cannot authorize a retry.
+        const checkingRejection = op.cancelRejected;
+        const lookup = api.getHubSkillInstallStatus(
           task.task_id,
           mutation.agentId,
         );
+        const status = op.finalLookup
+          ? await withinGrace(lookup).catch(() => undefined)
+          : await lookup;
         if (!ownsMutation(mutation)) return { success: false };
+        if (!status || (op.finalLookup && status.task_id !== task.task_id)) {
+          message.warning(t("skills.importUnconfirmed"));
+          return { success: false };
+        }
 
         if (status.status === "completed" && status.result?.installed) {
+          op.terminal = true;
           message.success(
             t("skills.importedSkill", { name: status.result.name }),
           );
@@ -414,7 +510,9 @@ export function useSkills() {
         }
 
         if (status.status === "failed") {
+          op.terminal = true;
           if (
+            !op.reason &&
             Array.isArray(status.result?.conflicts) &&
             status.result.conflicts.length > 0
           ) {
@@ -431,10 +529,20 @@ export function useSkills() {
           throw new Error(status.error || t("skills.importFailed"));
         }
 
+        if (status.status === "cancelled" && op.reason) {
+          cancellationChecks ??= 3;
+        }
+        if (cancellationChecks !== undefined && cancellationChecks > 0) {
+          cancellationChecks -= 1;
+          op.finalLookup = true;
+          setCancellingImport(true);
+          await new Promise((resolve) => window.setTimeout(resolve, pollMs));
+          continue;
+        }
         if (status.status === "cancelled") {
           message.warning(
             t(
-              importCancelReasonRef.current === "timeout"
+              op.reason === "timeout"
                 ? "skills.importTimeout"
                 : "skills.importCancelled",
             ),
@@ -442,10 +550,33 @@ export function useSkills() {
           return { success: false };
         }
 
+        if (op.finalLookup) {
+          message.warning(t("skills.importUnconfirmed"));
+          return { success: false };
+        }
         if (Date.now() - startedAt >= timeoutMs) {
-          importCancelReasonRef.current = "timeout";
-          await api.cancelHubSkillInstall(task.task_id, mutation.agentId);
+          if (!op.reason) requestCancel(op, "timeout");
+          // Close the retry gate before awaiting the last receipt or lookup.
+          op.finalLookup = true;
+          setCancellingImport(true);
+          const receipt =
+            op.cancelReceipt && (await withinGrace(op.cancelReceipt));
           if (!ownsMutation(mutation)) return { success: false };
+          if (receipt === "cancelled") cancellationChecks = 3;
+          // Completed and failed receipts carry no installation or scan details.
+          continue;
+        }
+
+        if (
+          checkingRejection &&
+          op.reason === "manual" &&
+          status.task_id === task.task_id &&
+          (status.status === "pending" || status.status === "importing")
+        ) {
+          // Retain the manual intent so timeout never resends a rejected request.
+          op.cancelRejected = false;
+          op.cancelReceipt = undefined;
+          setCancellingImport(false);
         }
 
         await new Promise((resolve) => window.setTimeout(resolve, pollMs));
@@ -458,10 +589,9 @@ export function useSkills() {
       handleError(error, t("skills.importFailed"));
       return { success: false };
     } finally {
-      if (importTokenRef.current === mutation.token && ownsMutation(mutation)) {
-        importTokenRef.current = null;
+      if (importTaskRef.current === op && ownsMutation(mutation)) {
         importTaskRef.current = null;
-        importCancelReasonRef.current = null;
+        setCancellingImport(false);
         setImporting(false);
       }
       finishMutation(mutation);
@@ -469,12 +599,9 @@ export function useSkills() {
   };
 
   const cancelImport = useCallback(() => {
-    if (!importing) return;
-    const task = importTaskRef.current;
-    if (!task || !ownsMutation(task.mutation)) return;
-    importCancelReasonRef.current = "manual";
-    void api.cancelHubSkillInstall(task.taskId, task.mutation.agentId);
-  }, [importing, ownsMutation]);
+    const op = importTaskRef.current;
+    if (op) void requestCancel(op, "manual");
+  }, [requestCancel]);
 
   const toggleEnabled = async (skill: SkillSpec) => {
     const mutation = beginMutation();
@@ -562,6 +689,7 @@ export function useSkills() {
     ready: !loading && error === null && loadedAgent === currentAgent,
     uploading,
     importing,
+    cancellingImport,
     createSkill,
     uploadSkill,
     importFromHub,
@@ -570,6 +698,7 @@ export function useSkills() {
     deleteSkill,
     captureMutationOwner,
     ownsMutationOwner,
+    ownsReceipt,
     refreshSkills: fetchSkills,
     hardRefresh,
   };

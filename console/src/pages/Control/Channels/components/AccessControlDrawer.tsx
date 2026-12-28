@@ -1,23 +1,25 @@
+import { PendingPanel } from "./PendingPanel";
+import {
+  AccessRecords,
+  AccessConfirm,
+} from "@/components/interaction/AccessRecords";
+import {
+  tabLabel,
+  useAccessTitle,
+} from "@/components/interaction/accessHeading";
+import { SharedModal } from "@/components/interaction/SharedModal";
+import styles from "../index.module.less";
 import { SettingsDrawer as Drawer } from "@/components/interaction/SettingsDrawer";
 import {
   useState,
+  useMemo,
   useEffect,
   useCallback,
   useLayoutEffect,
   useRef,
 } from "react";
-import {
-  Tabs,
-  Table,
-  Button,
-  Input,
-  Select,
-  Modal,
-  Popconfirm,
-  Space,
-  Typography,
-} from "antd";
-import { Trash2 as DeleteOutlined, Plus as PlusOutlined } from "lucide-react";
+import { Tabs, Button, Input, Select, Space, Typography } from "antd";
+import { Plus as PlusOutlined } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type React from "react";
 import { useAppMessage } from "../../../../hooks/useAppMessage";
@@ -29,13 +31,16 @@ import {
 import { getChannelLabel, type ChannelKey } from "./constants";
 import { useSettingsSearchSurface } from "@/pages/SettingsCenter/SettingsSearchRequest";
 
-interface AccessControlDrawerProps {
+export interface AccessControlDrawerProps {
+  initialPending?: boolean;
   open: boolean;
   ownerAgentId: string | null;
   canMutate: (ownerAgentId: string) => boolean;
   onStale: () => void;
   onClose: () => void;
 }
+
+const identifyUser = (row: ACLUserEntry) => row.userId;
 
 function toEntries(
   map: Record<string, { remark: string; username: string }> | undefined,
@@ -54,12 +59,17 @@ export function AccessControlDrawer({
   canMutate,
   onStale,
   onClose,
+  initialPending = false,
 }: AccessControlDrawerProps) {
   const { t } = useTranslation();
+  const [pending, setPending] = useState(initialPending);
+  const [pendingCount, count] = useState<number>();
+  const [pendingBusy, busy] = useState(false);
   const searchRequest = useSettingsSearchSurface("channels", open);
   const { message } = useAppMessage();
   const [allACLs, setAllACLs] = useState<Record<string, ACLData>>({});
   const [selectedChannel, setSelectedChannel] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [newUserId, setNewUserId] = useState("");
   const [newUsername, setNewUsername] = useState("");
@@ -68,6 +78,7 @@ export function AccessControlDrawer({
     "whitelist",
   );
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+  const [sheet, setSheet] = useState<HTMLElement | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addLoading, setAddLoading] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
@@ -94,15 +105,21 @@ export function AccessControlDrawer({
     setNewUsername("");
     setNewRemark("");
     setActiveTab("whitelist");
+    setPending(initialPending);
+    count(undefined);
+    busy(false);
     setAddModalOpen(false);
     setAddLoading(false);
+    setLoadFailed(false);
     setLoading(false);
     setBatchLoading(false);
     setRemovingUserIds(new Set());
-  }, [open, ownerAgentId]);
+  }, [open, ownerAgentId, initialPending]);
 
   useEffect(() => {
     if (open && searchRequest?.surface === "channel-acl") {
+      setPending(false);
+      setSelectedRowKeys([]);
       setActiveTab(
         searchRequest.tabId === "blacklist" ? "blacklist" : "whitelist",
       );
@@ -144,7 +161,9 @@ export function AccessControlDrawer({
       const data = await accessControlApi.getAclAll();
       if (loadVersion !== loadVersionRef.current || !canMutate(ownerAgentId))
         return;
+      setLoadFailed(false);
       setAllACLs(data);
+      setSelectedRowKeys([]);
       const keys = Object.keys(data);
       if (keys.length === 0) {
         setSelectedChannel(null);
@@ -154,15 +173,18 @@ export function AccessControlDrawer({
         );
       }
     } catch {
-      // silent
+      if (loadVersion === loadVersionRef.current && canMutate(ownerAgentId)) {
+        setLoadFailed(true);
+        setSelectedRowKeys([]);
+      }
     } finally {
       if (loadVersion === loadVersionRef.current) setLoading(false);
     }
   }, [canMutate, ownerAgentId, selectedChannel, searchRequest?.surface]);
 
   useEffect(() => {
-    if (open) fetchACLs();
-  }, [open, fetchACLs]);
+    if (open && !pending) fetchACLs();
+  }, [open, pending, fetchACLs]);
 
   const channelKeys = Object.keys(allACLs);
   const currentACL = selectedChannel ? allACLs[selectedChannel] : null;
@@ -298,9 +320,8 @@ export function AccessControlDrawer({
     }
   };
 
-  const listData: ACLUserEntry[] = currentACL
-    ? toEntries(currentACL[activeTab])
-    : [];
+  const entries = currentACL?.[activeTab];
+  const listData = useMemo(() => toEntries(entries), [entries]);
 
   const handleUsernameSave = async (userId: string, username: string) => {
     if (!selectedChannel) return;
@@ -336,211 +357,165 @@ export function AccessControlDrawer({
     }
   };
 
-  const columns = [
-    {
-      title: t("channels.username"),
-      dataIndex: "username",
-      key: "username",
-      width: 120,
-      render: (username: string, record: ACLUserEntry) => (
-        <Typography.Text
-          editable={{
-            onChange: (value) => handleUsernameSave(record.userId, value),
-            text: username || "",
-          }}
-        >
-          {username || <span style={{ color: "#bbb" }}>-</span>}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: t("channels.userId"),
-      dataIndex: "userId",
-      key: "userId",
-      ellipsis: { showTitle: false },
-      render: (userId: string) => (
-        <Space size={4}>
-          <Typography.Text
-            ellipsis={{ tooltip: userId }}
-            style={{ maxWidth: 180 }}
-          >
-            {userId}
-          </Typography.Text>
-          <Typography.Text copyable={{ text: userId }} />
-        </Space>
-      ),
-    },
-    {
-      title: t("channels.remark"),
-      dataIndex: "remark",
-      key: "remark",
-      width: 160,
-      render: (remark: string, record: ACLUserEntry) => (
-        <Typography.Text
-          editable={{
-            onChange: (value) => handleRemarkSave(record.userId, value),
-            text: remark,
-          }}
-        >
-          {remark || <span style={{ color: "#bbb" }}>-</span>}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: t("channels.actions"),
-      key: "actions",
-      width: 80,
-      render: (_: unknown, record: ACLUserEntry) => (
-        <Popconfirm
-          title={t(
-            activeTab === "whitelist"
-              ? "confirmation.removeFromAllowlist"
-              : "confirmation.removeFromBlocklist",
-          )}
-          description={`${selectedChannel}: ${record.userId}`}
-          okText={t(
-            activeTab === "whitelist"
-              ? "confirmation.removeFromAllowlist"
-              : "confirmation.removeFromBlocklist",
-          )}
-          onConfirm={() => handleRemove(record.userId)}
-          okButtonProps={{ danger: true }}
-        >
-          <Button
-            type="text"
-            danger
-            size="small"
-            loading={removingUserIds.has(`${selectedChannel}:${record.userId}`)}
-          >
-            {t("channels.batchRemove")}
-          </Button>
-        </Popconfirm>
-      ),
-    },
-  ];
-
+  const locked =
+    batchLoading || removingUserIds.size > 0 || addLoading || pendingBusy;
+  const removal = t(
+    activeTab === "whitelist"
+      ? "confirmation.removeFromAllowlist"
+      : "confirmation.removeFromBlocklist",
+  );
+  const remove = (id?: string) => (
+    <AccessConfirm
+      title={removal}
+      description={selectedChannel + " · " + (id ?? selectedRowKeys.join("、"))}
+      okText={removal}
+      okButtonProps={{ danger: true }}
+      disabled={locked}
+      onConfirm={() => (id ? handleRemove(id) : handleBatchRemove())}
+    >
+      <Button
+        type="text"
+        danger={!id}
+        disabled={locked}
+        loading={
+          id ? removingUserIds.has(selectedChannel + ":" + id) : batchLoading
+        }
+      >
+        {t("channels.batchRemove")}
+      </Button>
+    </AccessConfirm>
+  );
+  const { title, slot } = useAccessTitle(t("channels.manageAccessControl"));
   return (
     <Drawer
-      width={700}
-      title={t("channels.manageAccessControl")}
+      width={924}
+      title={title}
       open={open}
       onClose={onClose}
       destroyOnHidden
     >
-      <div data-settings-target={`channels.${activeTab}`}>
-        {!selectedChannel && searchRequest?.surface === "channel-acl" && (
-          <p role="status">
-            {t(
-              "settingsCenter.searchSelectChannel",
-              "Choose a channel to locate this setting.",
-            )}
-          </p>
-        )}
+      <div data-settings-target={pending ? undefined : "channels." + activeTab}>
         <Tabs
-          activeKey={activeTab}
+          activeKey={pending ? "pending" : activeTab}
           onChange={(k) => {
-            setActiveTab(k as "whitelist" | "blacklist");
+            if (locked) return;
+            setPending(k === "pending");
+            if (k !== "pending") setActiveTab(k as "whitelist" | "blacklist");
             setSelectedRowKeys([]);
           }}
           items={[
-            { key: "whitelist", label: t("channels.whitelist") },
-            { key: "blacklist", label: t("channels.blacklist") },
+            {
+              key: "pending",
+              label: tabLabel(t("channels.pendingApprovals"), pendingCount),
+            },
+            ...(["whitelist", "blacklist"] as const).map((k) => ({
+              key: k,
+              label: tabLabel(
+                t("channels." + k),
+                !pending && !loadFailed && currentACL
+                  ? Object.keys(currentACL[k] || {}).length
+                  : undefined,
+              ),
+            })),
           ]}
-          tabBarExtraContent={
-            <Button
-              type="primary"
-              icon={<PlusOutlined size="1em" />}
-              onClick={() => setAddModalOpen(true)}
-              disabled={!selectedChannel}
-            >
-              {t("channels.addUser")}
-            </Button>
-          }
         />
-
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBottom: 12,
-          }}
-        >
-          <Select
-            value={selectedChannel}
-            onChange={(value) => {
-              setSelectedChannel(value);
-              setSelectedRowKeys([]);
-            }}
-            style={{ width: 180 }}
-            disabled={channelKeys.length === 0}
-            placeholder={t("channels.filterByChannel")}
-            options={channelKeys.map((key) => ({
-              label: getChannelLabel(key as ChannelKey, t),
-              value: key,
-            }))}
+        {pending ? (
+          <PendingPanel
+            slot={slot}
+            open={open}
+            ownerAgentId={ownerAgentId}
+            onStale={onStale}
+            canMutate={canMutate}
+            count={count}
+            busy={busy}
           />
-          <Space>
-            {selectedRowKeys.length > 0 && (
-              <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                {t("channels.selectedCount", { count: selectedRowKeys.length })}
-              </Typography.Text>
+        ) : loadFailed ? (
+          <div role="alert" className={styles.loadError}>
+            <span>{t("channels.loadFailed")}</span>
+            <Button loading={loading} onClick={() => void fetchACLs()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : (
+          <>
+            {!selectedChannel && searchRequest?.surface === "channel-acl" && (
+              <p role="status">
+                {t(
+                  "settingsCenter.searchSelectChannel",
+                  "Choose a channel to locate this setting.",
+                )}
+              </p>
             )}
-            <Popconfirm
-              title={t(
+            <AccessRecords
+              slot={slot}
+              key={activeTab + selectedChannel}
+              rows={listData}
+              identify={identifyUser}
+              selection={selectedRowKeys}
+              setSelection={setSelectedRowKeys}
+              busy={locked}
+              loading={loading}
+              empty={t(
                 activeTab === "whitelist"
-                  ? "confirmation.removeFromAllowlist"
-                  : "confirmation.removeFromBlocklist",
+                  ? "channels.noWhitelistUsers"
+                  : "channels.noBlacklistUsers",
               )}
-              description={t("channels.selectedCount", {
-                count: selectedRowKeys.length,
+              describe={(r) => ({
+                name: r.username,
+                id: r.userId,
+                source: selectedChannel
+                  ? getChannelLabel(selectedChannel as ChannelKey, t)
+                  : "",
+                remark: r.remark,
+                onName: (v) => handleUsernameSave(r.userId, v),
+                onRemark: (v) => handleRemarkSave(r.userId, v),
               })}
-              okText={t(
-                activeTab === "whitelist"
-                  ? "confirmation.removeFromAllowlist"
-                  : "confirmation.removeFromBlocklist",
-              )}
-              onConfirm={handleBatchRemove}
-              okButtonProps={{ danger: true }}
-              disabled={selectedRowKeys.length === 0}
-            >
-              <Button
-                danger
-                size="small"
-                icon={<DeleteOutlined size="1em" />}
-                disabled={selectedRowKeys.length === 0}
-                loading={batchLoading}
-              >
-                {t("channels.batchRemove")}
-              </Button>
-            </Popconfirm>
-          </Space>
-        </div>
-
-        <Table
-          dataSource={listData}
-          columns={columns}
-          rowKey={(record) => record.userId}
-          rowSelection={{
-            selectedRowKeys,
-            onChange: (keys) => setSelectedRowKeys(keys),
-          }}
-          size="small"
-          loading={loading}
-          pagination={{ pageSize: 10, showSizeChanger: false }}
-          locale={{
-            emptyText: (
-              <div style={{ padding: "48px 0" }}>
-                {activeTab === "whitelist"
-                  ? t("channels.noWhitelistUsers")
-                  : t("channels.noBlacklistUsers")}
-              </div>
-            ),
-          }}
-        />
-
-        <Modal
-          title={t("channels.addUser")}
+              filter={
+                <Select
+                  value={selectedChannel}
+                  onChange={(value) => {
+                    setSelectedChannel(value);
+                    setSelectedRowKeys([]);
+                  }}
+                  aria-label={t("channels.filterByChannel")}
+                  disabled={!channelKeys.length || locked}
+                  placeholder={t("channels.filterByChannel")}
+                  options={channelKeys.map((key) => ({
+                    label: getChannelLabel(key as ChannelKey, t),
+                    value: key,
+                  }))}
+                />
+              }
+              add={
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined size="1em" />}
+                  disabled={!selectedChannel || locked}
+                  onClick={(event) => {
+                    setSheet(
+                      event.currentTarget.closest<HTMLElement>(
+                        "[data-vaul-drawer]",
+                      ),
+                    );
+                    setAddModalOpen(true);
+                  }}
+                >
+                  {t("channels.addUser")}
+                </Button>
+              }
+              actions={(r) => remove(r.userId)}
+              batch={remove()}
+            />
+          </>
+        )}
+        <SharedModal
+          getContainer={sheet ?? undefined}
+          title={[
+            t("channels.addUser"),
+            selectedChannel &&
+              getChannelLabel(selectedChannel as ChannelKey, t),
+            t("channels." + activeTab),
+          ].join(" · ")}
           open={addModalOpen}
           onCancel={() => {
             setAddModalOpen(false);
@@ -564,6 +539,7 @@ export function AccessControlDrawer({
                 {t("channels.userId")}
               </Typography.Text>
               <Input
+                aria-label={t("channels.userId")}
                 placeholder={t("channels.addUserPlaceholder")}
                 value={newUserId}
                 onChange={(e) => setNewUserId(e.target.value)}
@@ -577,6 +553,7 @@ export function AccessControlDrawer({
                 {t("channels.username")}
               </Typography.Text>
               <Input
+                aria-label={t("channels.username")}
                 placeholder={t("channels.usernamePlaceholder")}
                 value={newUsername}
                 onChange={(e) => setNewUsername(e.target.value)}
@@ -590,13 +567,14 @@ export function AccessControlDrawer({
                 {t("channels.remark")}
               </Typography.Text>
               <Input
+                aria-label={t("channels.remark")}
                 placeholder={t("channels.remarkPlaceholder")}
                 value={newRemark}
                 onChange={(e) => setNewRemark(e.target.value)}
               />
             </div>
           </Space>
-        </Modal>
+        </SharedModal>
       </div>
     </Drawer>
   );

@@ -113,6 +113,11 @@ function ComposerFrame({
   busy: boolean;
 }) {
   const { t } = useTranslation();
+  const heading = useRef<HTMLSpanElement>(null);
+  // Keep early Escape inside the dialog, including while account data loads.
+  useEffect(() => {
+    if (!page) heading.current?.focus({ preventScroll: true });
+  }, [page]);
   if (page)
     return (
       <section
@@ -128,7 +133,7 @@ function ComposerFrame({
           >
             {t("communityPage.back")}
           </Button>
-          <h1>{title}</h1>
+          <h2>{title}</h2>
         </header>
         {children}
         {footer && <footer className={styles.pageFooter}>{footer}</footer>}
@@ -137,7 +142,11 @@ function ComposerFrame({
   return (
     <Modal
       open
-      title={title}
+      title={
+        <span ref={heading} tabIndex={-1}>
+          {title}
+        </span>
+      }
       className={styles.composerModal}
       width={width}
       style={{ top: 32 }}
@@ -366,6 +375,7 @@ export function PostComposer({
     }
   }, [
     currentKey,
+    draftId,
     readyKey,
     title,
     content,

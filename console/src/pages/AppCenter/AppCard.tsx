@@ -1,20 +1,24 @@
+import layout from "@/components/extensions/ExtensionLayout.module.less";
 import { pickAppDescription } from "./appDescription";
 import { InteractiveCard } from "@/components/interaction/InteractiveCard";
 /**
  * AppCard.tsx — Individual app card for the App Center grid.
  */
 import { Button, Card, Dropdown, Typography } from "antd";
-import { AppWindow, Play, Trash2, MoreHorizontal } from "lucide-react";
+import { AppWindow, ArrowUpRight, Trash2, MoreHorizontal } from "lucide-react";
 import type { FC, KeyboardEvent } from "react";
 import { useEffect, useState } from "react";
 import { buildAuthHeaders } from "../../api/authHeaders";
 import { getApiUrl } from "../../api/config";
 import { useTranslation } from "react-i18next";
 import type { InstallationOrigin } from "@/api/types/community";
-import { CommunityFeedback } from "@/components/CommunityFeedback";
+import {
+  CommunityFeedback,
+  hasCommunityFeedback,
+} from "@/components/CommunityFeedback";
 import styles from "./index.module.less";
 
-const { Text, Paragraph } = Typography;
+const { Paragraph } = Typography;
 
 export interface AppCardData {
   installation_origin?: InstallationOrigin | null;
@@ -35,12 +39,18 @@ export interface AppCardData {
 
 interface AppCardProps {
   app: AppCardData;
+  communityOrigin?: InstallationOrigin;
   onClick: (app: AppCardData) => void;
   /** When provided, renders an uninstall action on the card. */
   onUninstall?: (app: AppCardData) => void;
 }
 
-export const AppCard: FC<AppCardProps> = ({ app, onClick, onUninstall }) => {
+export const AppCard: FC<AppCardProps> = ({
+  app,
+  communityOrigin,
+  onClick,
+  onUninstall,
+}) => {
   const { t, i18n } = useTranslation();
   const [iconFailed, setIconFailed] = useState(false);
   // icon_url points to an image while icon stays a legacy glyph. plugin.json
@@ -96,73 +106,65 @@ export const AppCard: FC<AppCardProps> = ({ app, onClick, onUninstall }) => {
 
   return (
     <InteractiveCard tilt={3} style={{ width: "100%" }}>
-      <Card className={`${styles.appCard} ${styles.appCardClickable}`}>
-        <div className={styles.cardTopRow}>
-          <button
-            type="button"
-            className={`${styles.cardIcon} ${styles.cardIconButton}`}
+      <Card
+        className={`${layout.appTile} ${styles.appCard} ${styles.appCardClickable}`}
+      >
+        <div className={`${styles.cardTopRow} ${layout.head}`}>
+          <div
+            className={styles.cardOpenButton}
             onClick={() => onClick(app)}
-            aria-label={`${t("appCenter.openApp")} ${app.name}`}
+            onKeyDown={handleKeyDown}
+            role="button"
+            id={`app-center-open-${app.id}`}
+            tabIndex={0}
+            aria-label={app.name}
           >
-            {isImageIcon ? (
-              <img
-                src={displayIcon}
-                alt=""
-                className={styles.cardIconImage}
-                onError={() => setIconFailed(true)}
-              />
-            ) : (
-              <AppWindow size={32} strokeWidth={1.75} />
-            )}
-          </button>
-          <CommunityFeedback
-            origin={app.installation_origin}
-            installedPluginId={app.id}
-            installedVersion={app.version}
-            resourceName={app.name}
-            variant="inline"
-          />
-        </div>
-        <div
-          className={styles.cardOpenButton}
-          onClick={() => onClick(app)}
-          onKeyDown={handleKeyDown}
-          role="button"
-          tabIndex={0}
-          aria-label={app.name}
-        >
-          <div className={styles.cardBody}>
+            <span className={`${styles.cardIcon} ${layout.iconBox}`}>
+              {isImageIcon ? (
+                <img
+                  src={displayIcon}
+                  alt=""
+                  className={styles.cardIconImage}
+                  onError={() => setIconFailed(true)}
+                />
+              ) : (
+                <AppWindow size={20} strokeWidth={1.75} />
+              )}
+            </span>
             <div className={styles.cardHeader}>
-              <Text strong className={styles.cardTitle} ellipsis>
-                {app.name}
-              </Text>
-              {app.version && (
+              <strong className={styles.cardTitle}>{app.name}</strong>{" "}
+              {!onUninstall && app.version && (
                 <span className={styles.versionBadge}>v{app.version}</span>
               )}
             </div>
-            <Paragraph
-              type="secondary"
-              className={styles.cardDesc}
-              ellipsis={{ rows: 2 }}
-            >
-              {pickAppDescription(app, i18n.language) ||
-                t("appCenter.noDescription", "No description")}
-            </Paragraph>
-            <div className={styles.cardFooter}>
-              {app.category && (
-                <span className={styles.cardMeta}>{app.category}</span>
-              )}
-            </div>
           </div>
-        </div>
-        <div className={styles.cardActions}>
-          <Button icon={<Play size={14} />} onClick={() => onClick(app)}>
-            {t("appCenter.openApp", "打开应用")}
-          </Button>
+          <CommunityFeedback
+            origin={
+              hasCommunityFeedback(app.installation_origin)
+                ? app.installation_origin
+                : communityOrigin && {
+                    ...communityOrigin,
+                    installed_version:
+                      app.version || communityOrigin.installed_version,
+                  }
+            }
+            resourceName={app.name}
+            variant="icon"
+          />
           {onUninstall && (
             <Dropdown
               menu={{
                 items: [
+                  ...(app.version
+                    ? [
+                        {
+                          type: "group" as const,
+                          key: "version",
+                          label: `${t("appCenter.version")} v${app.version}`,
+                          children: [],
+                        },
+                      ]
+                    : []),
                   {
                     key: "uninstall",
                     label: t("appCenter.uninstall", "卸载"),
@@ -175,11 +177,33 @@ export const AppCard: FC<AppCardProps> = ({ app, onClick, onUninstall }) => {
               trigger={["click"]}
             >
               <Button
+                type="text"
                 aria-label={t("appCenter.moreActions")}
                 icon={<MoreHorizontal size={16} />}
               />
             </Dropdown>
           )}
+        </div>
+        <div className={`${styles.cardBody} ${layout.textBody}`}>
+          <Paragraph
+            type="secondary"
+            className={`${styles.cardDesc} ${layout.brief}`}
+            ellipsis={{ rows: 2 }}
+          >
+            {pickAppDescription(app, i18n.language) ||
+              t("appCenter.noDescription", "No description")}
+          </Paragraph>
+        </div>
+        <div className={`${styles.cardActions} ${layout.foot}`}>
+          {app.category && (
+            <span className={styles.cardMeta}>{app.category}</span>
+          )}
+          <Button
+            icon={<ArrowUpRight size={14} />}
+            onClick={() => onClick(app)}
+          >
+            {t("appCenter.openApp", "打开应用")}
+          </Button>
         </div>
       </Card>
     </InteractiveCard>

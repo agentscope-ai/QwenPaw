@@ -71,6 +71,10 @@ import {
 } from "../utils/sidebarCollapsedPreference";
 import { useAgentStore } from "../stores/agentStore";
 import sessionApi from "../pages/Chat/sessionApi";
+import {
+  INBOX_AUTH_LOST_EVENT,
+  INBOX_CHANGED_EVENT,
+} from "../utils/inboxEvents";
 import { useInboxWobble } from "../hooks/useInboxWobble";
 import styles from "./index.module.less";
 import { useTheme } from "../contexts/ThemeContext";
@@ -380,28 +384,50 @@ export default function Sidebar({
 
   useEffect(() => {
     let inFlight = false;
+    let version = 0;
     let cancelled = false;
     const loadUnreadState = async () => {
       if (inFlight || document.hidden) return;
       inFlight = true;
+      const started = version;
       try {
         const inboxRes = await api.getInboxEvents({
           unread_only: true,
           limit: 1,
         });
-        if (cancelled) return;
+        if (cancelled || started !== version) return;
         const hasUnreadEvents = (inboxRes?.events?.length || 0) > 0;
         setUnreadCount(
           inboxRes?.unread_count ??
             inboxRes?.total ??
             (hasUnreadEvents ? 1 : 0),
         );
-      } catch {
-        // Keep previous state when polling fails.
+      } catch (error) {
+        // Only this global read can invalidate the global count. A filtered
+        // inbox denial does not establish loss of access to other sources.
+        const status = (error as { status?: number } | null)?.status;
+        if (
+          !cancelled &&
+          started === version &&
+          (status === 401 || status === 403)
+        )
+          setUnreadCount(0);
       } finally {
-        inFlight = false;
+        if (started === version) inFlight = false;
       }
     };
+    const invalidate = () => {
+      version++;
+      inFlight = false;
+      setUnreadCount(0);
+    };
+    const refresh = () => {
+      version++;
+      inFlight = false;
+      void loadUnreadState();
+    };
+    window.addEventListener(INBOX_AUTH_LOST_EVENT, invalidate);
+    window.addEventListener(INBOX_CHANGED_EVENT, refresh);
     void loadUnreadState();
     const timer = window.setInterval(() => {
       void loadUnreadState();
@@ -412,6 +438,8 @@ export default function Sidebar({
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
+      window.removeEventListener(INBOX_AUTH_LOST_EVENT, invalidate);
+      window.removeEventListener(INBOX_CHANGED_EVENT, refresh);
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -469,6 +497,57 @@ export default function Sidebar({
     effectiveShake,
     language,
   ]);
+
+  // These direct pages also belong to Settings Center. Keep the visible
+  // registry as the authority for agent capabilities and available routes.
+  const railRef = useRef<HTMLDivElement>(null);
+  const railOrder = collapsedNavItems.map((entry) => entry.key).join("|");
+  const settingsLocation = useMemo(() => {
+    if (
+      !collapsed ||
+      collapsedNavItems.some((item) => item.key === selectedKey)
+    )
+      return;
+    if (
+      !["core.tools", "core.environments", "core.offload-policy"].includes(
+        selectedKey,
+      )
+    )
+      return;
+    if (!routes.some((route) => route.id === selectedKey)) return;
+    return flattenMenu(
+      selectedKey === "core.tools" ? visibleAgentMenu : rawSettingsMenu,
+      routes,
+      18,
+    ).find((item) => item.key === selectedKey);
+  }, [
+    collapsed,
+    collapsedNavItems,
+    selectedKey,
+    visibleAgentMenu,
+    rawSettingsMenu,
+    routes,
+  ]);
+
+  useLayoutEffect(() => {
+    const list = railRef.current;
+    if (!collapsed || !list) return;
+    const reveal = () => {
+      const active = list.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!active) return;
+      const bounds = list.getBoundingClientRect();
+      const item = active.getBoundingClientRect();
+      if (item.bottom > bounds.bottom)
+        list.scrollTop += Math.ceil(item.bottom - bounds.bottom);
+      else if (item.top < bounds.top)
+        list.scrollTop -= Math.ceil(bounds.top - item.top);
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [collapsed, selectedKey, railOrder]);
 
   const pendingSwitch = useSessionSwitchStore((state) => state.intent);
   const sidebarSwitchRef = useRef<SessionSwitchIntent | null>(null);
@@ -979,7 +1058,7 @@ export default function Sidebar({
                 </Tooltip>
               </Popover>
             </div>
-            <div className={styles.collapsedNavScroll}>
+            <div ref={railRef} className={styles.collapsedNavScroll}>
               {collapsedNavItems.map(renderCollapsedNavItem)}
             </div>
           </nav>
@@ -1186,7 +1265,22 @@ export default function Sidebar({
               aria-label={t("sidebar.quickMenu.settings", "Settings")}
               aria-haspopup="dialog"
               aria-expanded={settingsOpen}
-              className={collapsed ? styles.collapseToggle : skin.identity}
+              aria-current={settingsLocation ? "location" : undefined}
+              aria-description={
+                typeof settingsLocation?.label === "string"
+                  ? settingsLocation.label
+                  : undefined
+              }
+              className={
+                collapsed
+                  ? [
+                      styles.collapseToggle,
+                      settingsLocation && styles.collapsedNavItemActive,
+                    ]
+                      .filter(Boolean)
+                      .join(" ")
+                  : skin.identity
+              }
             >
               {collapsed ? (
                 <Settings size={18} />

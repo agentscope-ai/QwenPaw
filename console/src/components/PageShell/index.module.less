@@ -1,3 +1,5 @@
+@import (reference) "../../styles/pageHeader.less";
+
 .shell {
   display: flex;
   flex: 1;
@@ -19,10 +21,8 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px 20px;
-  padding: 20px 24px;
-  border-bottom: 1px solid var(--app-border-subtle);
-  background: var(--app-glass);
-  backdrop-filter: blur(16px);
+  padding-inline: var(--app-space-6);
+  .console-page-heading();
 }
 
 .leading {
@@ -84,7 +84,7 @@
 @media (max-width: 768px) {
   .header {
     grid-template-columns: minmax(0, 1fr) auto;
-    padding: 12px 16px;
+    padding-inline: var(--app-space-4);
     gap: 8px;
   }
 
@@ -118,5 +118,21 @@
 @media (max-height: 640px) {
   .header {
     padding-block: 10px;
+  }
+}
+
+.collection {
+  --collection-gutter: var(--app-space-6);
+  --collection-max-width: 1200px;
+  --collection-inset: max(
+    var(--collection-gutter),
+    calc((100% - var(--collection-max-width)) / 2)
+  );
+  --collection-action-height: 40px;
+  min-width: 0;
+
+  @media (max-width: 768px) {
+    --collection-gutter: var(--app-space-4);
+    --collection-action-height: var(--app-hit-touch);
   }
 }

@@ -1,17 +1,11 @@
+import { CopyableValue } from "@/components/interaction/CopyableValue";
+import { RuntimeSettingRow } from "./RuntimeSettingRow";
 import { SettingsField } from "@/components/interaction/SettingsField";
 import { NumberSlider } from "@/components/interaction/NumberSlider";
 import { Collapse } from "antd";
-import {
-  Button,
-  Form,
-  Input,
-  Select,
-  Card,
-  Alert,
-  Switch,
-} from "@agentscope-ai/design";
-import { FolderOpen, LoaderCircle } from "lucide-react";
-import { useCallback, useEffect, useState, type ComponentProps } from "react";
+import { Button, Form, Input, Select, Switch } from "@agentscope-ai/design";
+import { ChevronRight, FolderOpen, LoaderCircle } from "lucide-react";
+import { useCallback, useEffect, useState, type TransitionEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { codingModeApi } from "../../../../api/modules/codingMode";
 import { projectDirectoryApi } from "../../../../api/modules/projectDirectory";
@@ -52,6 +46,7 @@ function ProjectDirectorySetting() {
   const [projectDirs, setProjectDirs] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
   const primaryDir = projectDirs[0] ?? "";
   const primaryName =
     primaryDir
@@ -62,6 +57,7 @@ function ProjectDirectorySetting() {
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    setFailed(false);
     try {
       const defaults = await projectDirectoryApi.getDirs();
       const dirs = defaults.project_dirs.length
@@ -74,6 +70,8 @@ function ProjectDirectorySetting() {
           ? null
           : defaults.project_dirs[0]?.path ?? null,
       );
+    } catch {
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -83,36 +81,51 @@ function ProjectDirectorySetting() {
     void refresh();
   }, [refresh]);
 
+  const directoryButton = (
+    <button
+      title={primaryDir || undefined}
+      type="button"
+      className={styles.directoryButton}
+      data-runtime-primary=""
+      aria-label={t("agentConfig.changeProjectDirectory")}
+      onClick={() => setModalOpen(true)}
+    >
+      <FolderOpen size={16} aria-hidden />
+      <span>{primaryName || t("agentConfig.changeProjectDirectory")}</span>
+      {extraDirCount > 0 && (
+        <small title={t("projectDirectory.countTitle")}>+{extraDirCount}</small>
+      )}
+      <ChevronRight size={15} aria-hidden />
+    </button>
+  );
   return (
     <>
-      <SettingsField
-        label={t("agentConfig.projectDirectoryTitle")}
-        tooltip={t("agentConfig.projectDirectoryDescription")}
-        className={styles.reactAgentWideField}
+      <RuntimeSettingRow
+        title={t("agentConfig.projectDirectoryTitle")}
+        help={t("agentConfig.projectDirectoryDescription")}
+        description={
+          failed ? (
+            <span role="alert">{t("agentConfig.loadFailed")}</span>
+          ) : null
+        }
       >
-        <div className={styles.projectDirectorySetting}>
-          <FolderOpen size={17} />
-          <div className={styles.projectDirectoryPaths}>
-            <strong>{primaryName}</strong>
-            <span title={primaryDir}>{primaryDir}</span>
-          </div>
-          {extraDirCount > 0 && (
-            <em
-              className={styles.projectDirectoryCount}
-              title={t("projectDirectory.countTitle")}
-            >
-              +{extraDirCount}
-            </em>
-          )}
+        <div className={styles.directoryActions} aria-busy={loading}>
           {loading ? (
             <LoaderCircle className={styles.spin} size={16} />
           ) : (
-            <Button size="small" onClick={() => setModalOpen(true)}>
-              {t("agentConfig.changeProjectDirectory")}
-            </Button>
+            <>
+              {failed && <Button onClick={refresh}>{t("common.retry")}</Button>}
+              {primaryDir && !failed ? (
+                <CopyableValue value={primaryDir} label={t("agent.workspace")}>
+                  {directoryButton}
+                </CopyableValue>
+              ) : (
+                directoryButton
+              )}
+            </>
           )}
         </div>
-      </SettingsField>
+      </RuntimeSettingRow>
       <ProjectSelectModal
         agentId={selectedAgent}
         open={modalOpen}
@@ -123,18 +136,6 @@ function ProjectDirectorySetting() {
         }}
       />
     </>
-  );
-}
-
-function RuntimeSwitch({ checked, ...props }: ComponentProps<typeof Switch>) {
-  const { t } = useTranslation();
-  return (
-    <div className={styles.runtimeSwitch}>
-      <span aria-hidden="true">
-        {t(checked ? "common.enabled" : "common.disabled")}
-      </span>
-      <Switch {...props} checked={checked} />
-    </div>
   );
 }
 
@@ -177,23 +178,49 @@ function CodeModeSetting() {
   };
 
   return (
-    <SettingsField
-      label={t("codingMode.title")}
-      tooltip={t("codingMode.toolPresentationHelp")}
-      valuePropName="checked"
-      className={styles.runtimeToggle}
-      validateStatus={error ? "error" : undefined}
-      help={error || undefined}
+    <RuntimeSettingRow
+      title={t("codingMode.title")}
+      help={t("codingMode.toolPresentationHelp")}
+      description={error && <span role="alert">{error}</span>}
     >
-      <RuntimeSwitch
+      <Switch
         aria-label={t("codingMode.title")}
         disabled={loading || saving}
         loading={loading || saving}
         checked={codingMode}
         onChange={(enabled) => void update(enabled)}
       />
-    </SettingsField>
+    </RuntimeSettingRow>
   );
+}
+
+// Search can center the row before Collapse has its final height. Repeat
+// that same alignment after layout, only while the original editor owns focus.
+function alignAdvancedSearchResult(event: TransitionEvent<HTMLElement>) {
+  const panel = event.target;
+  if (
+    event.propertyName !== "height" ||
+    !(panel instanceof HTMLElement) ||
+    !panel.closest("[data-runtime-advanced]") ||
+    !panel.matches(
+      ".ant-collapse-content-active, .qwenpaw-collapse-content-active",
+    )
+  )
+    return;
+
+  const editor = document.activeElement;
+  const row = editor?.closest<HTMLElement>('[data-search-highlight="true"]');
+  if (!row || !panel.contains(row)) return;
+
+  requestAnimationFrame(() => {
+    if (
+      document.activeElement === editor &&
+      row.dataset.searchHighlight === "true" &&
+      panel.contains(row)
+    ) {
+      row.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+  });
 }
 
 export function ReactAgentCard({
@@ -224,124 +251,133 @@ export function ReactAgentCard({
   const { t } = useTranslation();
 
   return (
-    <Card className={styles.formCard}>
-      <div className={styles.reactAgentRow}>
-        <SettingsField
-          label={t("agentConfig.language")}
-          tooltip={t("agentConfig.languageTooltip")}
-          className={styles.reactAgentField}
-        >
-          <Select
-            value={language}
-            options={LANGUAGE_OPTIONS}
-            onChange={onLanguageChange}
-            loading={savingLang}
-            disabled={savingLang}
-            style={{ width: "100%" }}
-          />
-        </SettingsField>
-
-        <SettingsField
-          label={t("agentConfig.timezone")}
-          tooltip={t("agentConfig.timezoneTooltip")}
-          className={styles.reactAgentField}
-        >
-          <TimezoneAtlas value={timezone} onChange={onTimezoneChange} />
-        </SettingsField>
-      </div>
-
-      <div className={styles.reactAgentSettings}>
-        <ProjectDirectorySetting />
-      </div>
-
+    <div className={styles.workspace}>
+      <section>
+        <h2>{t("runtimeDesign.basics")}</h2>
+        <div className={styles.workspaceGroup}>
+          <RuntimeSettingRow
+            title={t("agentConfig.language")}
+            description={t("runtimeDesign.languageImpact")}
+          >
+            <Select
+              aria-label={t("agentConfig.language")}
+              variant="borderless"
+              popupMatchSelectWidth={false}
+              value={language}
+              options={LANGUAGE_OPTIONS}
+              onChange={onLanguageChange}
+              loading={savingLang}
+              disabled={savingLang}
+            />
+          </RuntimeSettingRow>
+          <RuntimeSettingRow
+            title={t("agentConfig.timezone")}
+            description={t("runtimeDesign.zoneScope")}
+          >
+            <TimezoneAtlas value={timezone} onChange={onTimezoneChange} />
+          </RuntimeSettingRow>
+          <ProjectDirectorySetting />
+        </div>
+      </section>
       <AgentModelCard />
+      <section onTransitionEnd={alignAdvancedSearchResult}>
+        <h2>{t("runtimeDesign.sessions")}</h2>
+        <div className={`${styles.workspaceGroup} ${styles.runtimeRows}`}>
+          <CodeModeSetting />
+          <RuntimeSettingRow
+            title={t("agentConfig.autoGenerateSessionTitle")}
+            help={t("agentConfig.autoGenerateSessionTitleTooltip")}
+          >
+            <Form.Item
+              noStyle
+              name={["auto_title_config", "enabled"]}
+              valuePropName="checked"
+            >
+              <Switch aria-label={t("agentConfig.autoGenerateSessionTitle")} />
+            </Form.Item>
+          </RuntimeSettingRow>
+          <Collapse
+            data-runtime-advanced=""
+            className={styles.workspaceAdvanced}
+            expandIconPosition="start"
+            ghost
+            items={[
+              {
+                key: "runtime",
+                label: t("agentConfig.advancedRuntime", "Advanced runtime"),
+                forceRender: true,
+                children: (
+                  <>
+                    <SettingsField
+                      label={
+                        <span>{t("agentConfig.shellCommandTimeout")}</span>
+                      }
+                      name="shell_command_timeout"
+                      rules={[
+                        {
+                          required: true,
+                          message: t("agentConfig.shellCommandTimeoutRequired"),
+                        },
+                        {
+                          type: "number",
+                          min: 1,
+                          message: t("agentConfig.shellCommandTimeoutMin"),
+                        },
+                      ]}
+                    >
+                      <NumberSlider
+                        stepper={{
+                          id: "shell_command_timeout",
+                          sliderOnlyMax: true,
+                          suffix: t("runtimeDesign.shortSeconds"),
+                        }}
+                        min={1}
+                        max={600}
+                        step={1}
+                        label={t("agentConfig.shellCommandTimeout")}
+                      />
+                    </SettingsField>
+                    <SettingsField
+                      label={t("agentConfig.shellCommandExecutable")}
+                      name="shell_command_executable"
+                      tooltip={t("agentConfig.shellCommandExecutableTooltip")}
+                    >
+                      <Input
+                        className={styles.runtimeTextField}
+                        style={{ width: "100%" }}
+                        placeholder={t(
+                          "agentConfig.shellCommandExecutablePlaceholder",
+                        )}
+                        allowClear
+                      />
+                    </SettingsField>
 
-      <CodeModeSetting />
-
-      <SettingsField
-        className={styles.runtimeToggle}
-        label={t("agentConfig.autoGenerateSessionTitle")}
-        name={["auto_title_config", "enabled"]}
-        valuePropName="checked"
-        tooltip={t("agentConfig.autoGenerateSessionTitleTooltip")}
-      >
-        <RuntimeSwitch aria-label={t("agentConfig.autoGenerateSessionTitle")} />
-      </SettingsField>
-
-      <Collapse
-        ghost
-        items={[
-          {
-            key: "runtime",
-            label: t("agentConfig.advancedRuntime", "Advanced runtime"),
-            forceRender: true,
-            children: (
-              <>
-                <div className={styles.reactAgentRow}>
-                  {" "}
-                  <SettingsField
-                    label={t("agentConfig.shellCommandTimeout")}
-                    name="shell_command_timeout"
-                    rules={[
-                      {
-                        required: true,
-                        message: t("agentConfig.shellCommandTimeoutRequired"),
-                      },
-                      {
-                        type: "number",
-                        min: 1,
-                        message: t("agentConfig.shellCommandTimeoutMin"),
-                      },
-                    ]}
-                    tooltip={t("agentConfig.shellCommandTimeoutTooltip")}
-                    className={styles.reactAgentField}
-                  >
-                    <NumberSlider
-                      min={1}
-                      max={600}
-                      step={1}
-                      label={t("agentConfig.shellCommandTimeout")}
-                    />
-                  </SettingsField>
-                  <SettingsField
-                    label={t("agentConfig.shellCommandExecutable")}
-                    name="shell_command_executable"
-                    tooltip={t("agentConfig.shellCommandExecutableTooltip")}
-                    className={styles.reactAgentField}
-                  >
-                    <Input
-                      style={{ width: "100%" }}
-                      placeholder={t(
-                        "agentConfig.shellCommandExecutablePlaceholder",
-                      )}
-                      allowClear
-                    />
-                  </SettingsField>
-                </div>{" "}
-                <div className={styles.reactAgentRow}>
-                  <SettingsField
-                    label={t("agentConfig.memoryManagerBackend")}
-                    name="memory_manager_backend"
-                    tooltip={t("agentConfig.memoryManagerBackendTooltip")}
-                    className={styles.reactAgentField}
-                  >
-                    <Select
-                      options={memoryBackendOptions}
-                      style={{ width: "100%" }}
-                    />
-                  </SettingsField>
-                </div>
-                <Alert
-                  type="warning"
-                  showIcon
-                  message={t("agentConfig.memoryManagerBackendRestartWarning")}
-                  style={{ marginBottom: 16 }}
-                />
-              </>
-            ),
-          },
-        ]}
-      />
-    </Card>
+                    <SettingsField
+                      label={
+                        <span className={styles.editorTitle}>
+                          <span>{t("agentConfig.memoryManagerBackend")}</span>
+                          <small>
+                            {t(
+                              "agentConfig.memoryManagerBackendRestartWarning",
+                            )}
+                          </small>
+                        </span>
+                      }
+                      name="memory_manager_backend"
+                    >
+                      <Select
+                        className={styles.runtimeTextField}
+                        options={memoryBackendOptions}
+                        style={{ width: "100%" }}
+                      />
+                    </SettingsField>
+                  </>
+                ),
+              },
+            ]}
+          />
+        </div>
+      </section>
+    </div>
   );
 }

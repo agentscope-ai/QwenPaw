@@ -3,9 +3,7 @@ import {
   App,
   Button,
   ColorPicker,
-  Input,
   Grid,
-  InputNumber,
   Segmented,
   Select,
   Switch,
@@ -22,9 +20,16 @@ import {
   Sun,
   Moon,
   Check,
-  SlidersHorizontal,
+  SunMoon,
+  Pencil,
 } from "lucide-react";
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 
@@ -69,6 +74,7 @@ import {
   THEME_PRESETS,
   type ThemePreset,
 } from "./themePresets";
+import { SettingsField } from "@/components/interaction/SettingsField";
 import { NumberStepper } from "@/components/interaction/NumberStepper";
 import NavigationSettings from "./NavigationSettings";
 import baseStyles from "./index.module.less";
@@ -140,6 +146,7 @@ export default function GeneralSettings() {
   const mobile =
     screens.md === false || (screens.md === undefined && viewportIsMobile);
   const surfaceId = useId();
+  const themeButtonId = useId();
   const languageLabelId = useId();
   const reduced = useReducedMotion();
   const closeEditor = () => {
@@ -181,36 +188,49 @@ export default function GeneralSettings() {
     setDraftTheme(previewTheme);
   }, [previewTheme]);
 
-  const updateDraftTheme = (patch: Partial<ThemeConfig>) => {
-    const next = { ...draftTheme, ...patch };
+  const [themeStatus, setThemeStatus] = useState<
+    "idle" | "saving" | "saved" | "failed"
+  >("idle");
+  const currentEdit = useRef<ThemeConfig>();
+  const { schedule: scheduleTheme, flush: flushTheme } = useAutoSave(
+    async () => {
+      const current = () => currentEdit.current === draftTheme;
+      if (current()) setThemeStatus("saving");
+      try {
+        await saveUserTheme(draftTheme);
+        if (current()) setThemeStatus("saved");
+      } catch (error) {
+        if (current()) setThemeStatus("failed");
+        throw error;
+      }
+    },
+  );
+
+  const previewAndSave = (next: ThemeConfig) => {
+    currentEdit.current = next;
+    setThemeStatus("saving");
     setDraftTheme(next);
     setThemePreview(next);
     scheduleTheme();
   };
+
+  const updateDraftTheme = (patch: Partial<ThemeConfig>) =>
+    previewAndSave({ ...draftTheme, ...patch });
 
   const updateDarkTheme = (patch: NonNullable<ThemeConfig["dark"]>) => {
     updateDraftTheme({ dark: { ...draftTheme.dark, ...patch } });
   };
 
-  const selectThemePreset = (presetId: string) => {
-    const next = applyThemePreset(draftTheme, presetId);
-    setDraftTheme(next);
-    setThemePreview(next);
-    scheduleTheme();
-  };
-
-  const { schedule: scheduleTheme, flush: flushTheme } = useAutoSave(
-    async () => {
-      await saveUserTheme(draftTheme);
-    },
-  );
+  const selectThemePreset = (presetId: string) =>
+    previewAndSave(applyThemePreset(draftTheme, presetId));
 
   const resetTheme = async () => {
-    await flushTheme();
+    if (!(await flushTheme())) return;
     setSavingTheme(true);
     try {
       await resetUserTheme();
       setDraftTheme({});
+      setThemeStatus("idle");
       message.success(t("settingsCenter.themeReset", "Theme reset"));
     } catch {
       setThemePreview(userTheme);
@@ -267,20 +287,18 @@ export default function GeneralSettings() {
     setUiFontSize(value);
   };
 
+  const presetId = getThemePresetId(draftTheme);
+  const currentPreset = THEME_PRESETS.find((preset) => preset.id === presetId);
   const themeEditor = (
     <div className={styles.themeEditor}>
-      <div className={styles.themeEditorHeader}>
-        <span className={styles.settingIcon}>
-          <Palette size={18} />
-        </span>
-        <span className={styles.settingCopy}>
-          <strong>{t("settingsCenter.customTheme", "Custom theme")}</strong>
-        </span>
-        <div className={styles.themeActions}>
-          <Button onClick={() => void resetTheme()} disabled={savingTheme}>
-            {t("common.reset", "Reset")}
-          </Button>
-        </div>
+      <div className={styles.themeStatus} role="status">
+        {themeStatus === "saving"
+          ? t("common.saving")
+          : themeStatus === "saved"
+          ? t("settingsCenter.themeSaved")
+          : themeStatus === "failed"
+          ? t("settingsCenter.themeSaveFailed")
+          : t("settingsCenter.themeLiveHint")}
       </div>
       <div className={styles.themeFields}>
         <label
@@ -291,7 +309,7 @@ export default function GeneralSettings() {
           <Select
             aria-label={t("settingsCenter.themePalette", "Theme palette")}
             getPopupContainer={(trigger) => trigger.parentElement!}
-            value={getThemePresetId(draftTheme)}
+            value={presetId}
             placeholder={t("settingsCenter.customTheme", "Custom theme")}
             options={THEME_PRESETS.map((preset) => ({
               value: preset.id,
@@ -300,6 +318,13 @@ export default function GeneralSettings() {
             onChange={selectThemePreset}
           />
         </label>
+        <Button
+          className={styles.themeReset}
+          onClick={() => void resetTheme()}
+          disabled={savingTheme}
+        >
+          {t("common.reset", "Reset")}
+        </Button>
         <label
           data-settings-target="settingsCenter.accentColor"
           className={styles.themeField}
@@ -333,16 +358,23 @@ export default function GeneralSettings() {
           <span>
             {t("settingsCenter.accentBackground", "Accent background")}
           </span>
-          <Input
-            value={
-              draftTheme.accent_bg ?? DEFAULT_THEME_PRESET.theme.accent_bg ?? ""
-            }
-            placeholder="rgba(255, 127, 22, 0.1)"
-            onChange={(event) =>
-              updateDraftTheme({
-                accent_bg: event.target.value || undefined,
-              })
-            }
+          <ColorPicker
+            getPopupContainer={(trigger) => trigger.parentElement!}
+            value={draftTheme.accent_bg ?? DEFAULT_THEME_PRESET.theme.accent_bg}
+            showText={(color) => {
+              const { r, g, b, a } = color.toRgb();
+              const hex = [r, g, b]
+                .map((channel) => channel.toString(16).padStart(2, "0"))
+                .join("")
+                .toUpperCase();
+              return `#${hex} · ${Math.round(a * 100)}%`;
+            }}
+            allowClear
+            onClear={() => updateDraftTheme({ accent_bg: undefined })}
+            onChange={(color) => {
+              if (!color.cleared)
+                updateDraftTheme({ accent_bg: color.toRgbString() });
+            }}
           />
         </label>
         <label
@@ -351,6 +383,7 @@ export default function GeneralSettings() {
         >
           <span>{t("settingsCenter.cornerRadius", "Corner radius")}</span>
           <NumberStepper
+            rootClassName={styles.fontSizeInput}
             aria-label={t("settingsCenter.cornerRadius", "Corner radius")}
             min={0}
             max={20}
@@ -385,18 +418,19 @@ export default function GeneralSettings() {
           className={styles.themeField}
         >
           <span>{t("settingsCenter.darkSurface", "Dark surface")}</span>
-          <Input
+          <ColorPicker
+            getPopupContainer={(trigger) => trigger.parentElement!}
             value={
               draftTheme.dark?.surface ??
-              DEFAULT_THEME_PRESET.theme.dark?.surface ??
-              ""
+              DEFAULT_THEME_PRESET.theme.dark?.surface
             }
-            placeholder="#1a1a1a"
-            onChange={(event) =>
-              updateDarkTheme({
-                surface: event.target.value || undefined,
-              })
-            }
+            showText
+            allowClear
+            onClear={() => updateDarkTheme({ surface: undefined })}
+            onChange={(color) => {
+              if (!color.cleared)
+                updateDarkTheme({ surface: color.toHexString() });
+            }}
           />
         </label>
       </div>
@@ -405,7 +439,7 @@ export default function GeneralSettings() {
 
   return (
     <LayoutGroup id={surfaceId}>
-      <div className={styles.preferencePage}>
+      <div data-settings-frame="" className={styles.preferencePage}>
         <div className={styles.pageTitle}>
           <h2>{t("settingsCenter.pages.general", "General")}</h2>
         </div>
@@ -437,6 +471,8 @@ export default function GeneralSettings() {
                 <Select
                   className={styles.settingControl}
                   aria-labelledby={languageLabelId}
+                  popupMatchSelectWidth={false}
+                  placement="bottomRight"
                   value={currentLanguage}
                   options={LANGUAGES}
                   onChange={changeLanguage}
@@ -445,60 +481,103 @@ export default function GeneralSettings() {
 
               <div className={styles.settingRow} data-setting-block>
                 <span className={styles.settingIcon}>
-                  <Palette size={18} />
+                  <SunMoon size={18} />
                 </span>
                 <span className={styles.settingCopy}>
                   <strong>{t("sidebar.settings.theme")}</strong>
-                  <small>
-                    {t(
-                      "settingsCenter.themeHint",
-                      "Use a light, dark or system-matched appearance.",
-                    )}
-                  </small>
                 </span>
-                <div
-                  className={styles.appearanceChoices}
-                  role="group"
-                  aria-label={t("sidebar.settings.theme")}
-                >
-                  {(["light", "dark", "system"] as ThemeMode[]).map((mode) => {
-                    const Icon =
-                      mode === "light" ? Sun : mode === "dark" ? Moon : Monitor;
-                    return (
-                      <InteractiveCard key={mode} tilt={2}>
-                        <button
-                          className={styles.appearanceChoice}
-                          data-mode={mode}
-                          data-press
-                          aria-pressed={themeMode === mode}
-                          onClick={() => setThemeMode(mode)}
-                        >
-                          <span
-                            className={styles.miniWindow}
-                            aria-hidden="true"
-                          >
-                            <span className={styles.miniSidebar}>
-                              <i />
-                              <i />
-                              <i />
-                            </span>
-                            <span className={styles.miniChat}>
-                              <i />
-                              <i />
-                              <i />
-                            </span>
-                          </span>
-                          <span className={styles.modeLabel}>
-                            <Icon size={16} />
-                            {t(`theme.${mode}`)}
-                            {themeMode === mode && <Check size={14} />}
-                          </span>
-                          <RunningGlow active={themeMode === mode} />
-                        </button>
-                      </InteractiveCard>
-                    );
-                  })}
+                <div className={styles.themeOptions}>
+                  <div
+                    className={styles.appearanceChoices}
+                    role="group"
+                    aria-label={t("sidebar.settings.theme")}
+                  >
+                    {(["light", "dark", "system"] as ThemeMode[]).map(
+                      (mode) => {
+                        const Icon =
+                          mode === "light"
+                            ? Sun
+                            : mode === "dark"
+                            ? Moon
+                            : Monitor;
+                        return (
+                          <InteractiveCard key={mode} tilt={0}>
+                            <button
+                              className={styles.appearanceChoice}
+                              data-mode={mode}
+                              data-press
+                              aria-pressed={themeMode === mode}
+                              onClick={() => setThemeMode(mode)}
+                            >
+                              <span
+                                className={styles.miniWindow}
+                                aria-hidden="true"
+                              >
+                                <span className={styles.miniSidebar}>
+                                  <i />
+                                  <i />
+                                  <i />
+                                </span>
+                                <span className={styles.miniChat}>
+                                  <i />
+                                  <i />
+                                  <i />
+                                </span>
+                              </span>
+                              <span className={styles.modeLabel}>
+                                <Icon size={16} />
+                                {t(`theme.${mode}`)}
+                                {themeMode === mode && <Check size={14} />}
+                              </span>
+                              <RunningGlow active={themeMode === mode} />
+                            </button>
+                          </InteractiveCard>
+                        );
+                      },
+                    )}
+                  </div>
                 </div>
+              </div>
+              <div className={styles.settingRow} data-setting-block>
+                <span className={styles.settingIcon}>
+                  <Palette size={18} />
+                </span>
+                <SettingsField
+                  className={styles.customField}
+                  htmlFor={themeButtonId}
+                  label={
+                    <span className={styles.settingCopy}>
+                      <strong>{t("settingsCenter.customTheme")}</strong>
+                      <small>{t("settingsCenter.customThemeHint")}</small>
+                    </span>
+                  }
+                >
+                  <motion.button
+                    id={themeButtonId}
+                    type="button"
+                    data-settings-open="theme"
+                    aria-label={`${t("common.edit")} ${t(
+                      "settingsCenter.customTheme",
+                    )}`}
+                    aria-description={currentPreset?.name}
+                    className={styles.customButton}
+                    whileTap={reduced ? undefined : { scale: 0.96 }}
+                    transition={{
+                      type: "spring",
+                      stiffness: 420,
+                      damping: 28,
+                    }}
+                    layoutId={reduced || mobile ? undefined : surfaceId}
+                    onClick={() => setEditorOpen(true)}
+                    aria-haspopup="dialog"
+                    aria-expanded={editorOpen}
+                  >
+                    <span aria-hidden="true" className={styles.activeColor} />
+                    {currentPreset && <span>{currentPreset.name}</span>}
+                    <Pencil size={14} aria-hidden="true" />
+                    {t("common.edit")}
+                  </motion.button>
+                </SettingsField>
               </div>
               <div className={styles.settingRow} data-setting-block>
                 <span className={styles.settingIcon}>
@@ -516,16 +595,16 @@ export default function GeneralSettings() {
                   </small>
                 </span>
                 <div className={styles.fontSizeControl}>
-                  <InputNumber
-                    className={styles.fontSizeInput}
+                  <NumberStepper
+                    rootClassName={styles.fontSizeInput}
                     min={UI_FONT_SIZE_MIN}
                     max={UI_FONT_SIZE_MAX}
                     step={1}
+                    suffix="px"
                     value={uiFontSize}
                     onChange={changeUiFontSize}
                     aria-labelledby="settingsUiFontSizeLabel"
                   />
-                  <span className={styles.fontSizeUnit}>px</span>
                 </div>
               </div>
               <div className={styles.settingRow} data-setting-block>
@@ -550,30 +629,6 @@ export default function GeneralSettings() {
                 >
                   {t("settingsCenter.open", "Open")}
                 </Button>
-              </div>
-              <div className={styles.customRow}>
-                <span className={styles.paletteDots} aria-hidden="true">
-                  {THEME_PRESETS.slice(0, 5).map((preset) => (
-                    <i
-                      key={preset.id}
-                      style={{ background: preset.theme.accent }}
-                    />
-                  ))}
-                </span>
-                <motion.button
-                  data-settings-open="theme"
-                  className={styles.customButton}
-                  style={{ borderRadius: 24 }}
-                  whileTap={reduced ? undefined : { scale: 0.96 }}
-                  transition={{ type: "spring", stiffness: 420, damping: 28 }}
-                  layoutId={reduced || mobile ? undefined : surfaceId}
-                  onClick={() => setEditorOpen(true)}
-                  aria-haspopup="dialog"
-                  aria-expanded={editorOpen}
-                >
-                  <SlidersHorizontal size={16} />
-                  {t("settingsCenter.customTheme", "Custom theme")}
-                </motion.button>
               </div>
             </div>
           </Cascade>
@@ -646,6 +701,7 @@ export default function GeneralSettings() {
                   </small>
                 </span>
                 <Segmented<AssistantMessageDisplayPreference>
+                  aria-label={t("settingsCenter.assistantDisplay")}
                   className={styles.messageDisplayControl}
                   vertical={mobile}
                   value={assistantDisplayMode}
@@ -712,6 +768,7 @@ export default function GeneralSettings() {
                   </small>
                 </span>
                 <Segmented<ToolDisplayPreference>
+                  aria-label={t("settingsCenter.toolDisplay")}
                   className={styles.segmentedControl}
                   vertical={mobile}
                   value={toolDisplayMode}
@@ -759,6 +816,7 @@ export default function GeneralSettings() {
                     </small>
                   </span>
                   <Select<CloseBehavior>
+                    aria-label={t("desktop.closeWindow.preference")}
                     className={styles.settingControl}
                     value={closeBehavior}
                     onChange={changeCloseBehavior}

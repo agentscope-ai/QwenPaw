@@ -48,7 +48,7 @@ describe("community discussion links", () => {
       },
     } as PushMessage;
     const detail = getCommunityMessageDetail(message)!;
-    expect(detail.receivedAt.getTime()).toBe(10000);
+    expect(detail.receivedAt?.getTime()).toBe(10000);
     expect(detail.resourceType).toBe("app");
     expect(detail.resourceName).toBe("Creator");
     expect(detail.eventLabelKey).toBe("communityInbox.resourceFeedback");

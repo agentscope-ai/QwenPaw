@@ -1,15 +1,15 @@
+import { CopyableValue } from "@/components/interaction/CopyableValue";
+import { DetailDescription } from "@/components/interaction/DetailDescription";
+import detail from "@/components/interaction/RecordDetail.module.less";
 import ReactMarkdown from "react-markdown";
-import { useMemoizedFn } from "ahooks";
-import { memo, useState, useMemo } from "react";
-import { Button, Empty, Popconfirm, Spin } from "antd";
+import { parseErrorDetail } from "@/utils/error";
+import { useSize } from "ahooks";
+import { useRef, useState } from "react";
+import { Dropdown, Empty, Spin } from "antd";
 import {
   GripVertical,
-  Pin,
-  Copy,
-  Pencil,
-  Power,
-  PowerOff,
-  Trash2,
+  Ellipsis,
+  LockKeyhole,
   ChevronRight,
 } from "lucide-react";
 import {
@@ -29,7 +29,10 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 
 import { useTranslation } from "react-i18next";
-import { SharedModal } from "@/components/interaction/SharedModal";
+import { ResponsiveDetail } from "@/components/interaction/ResponsiveDetail";
+import { ActionConfirmation } from "@/components/interaction/ActionConfirmation";
+import { CollectionToolbar } from "@/pages/Agent/CollectionToolbar";
+import { useAppMessage } from "@/hooks/useAppMessage";
 import { AgentStatusIndicator } from "@/components/AgentStatusIndicator";
 import { resolveAgentStatus } from "@/components/AgentStatusIndicator/status";
 import { getAgentDisplayName } from "@/utils/agentDisplayName";
@@ -37,13 +40,14 @@ import type { AgentSummary } from "@/api/types/agents";
 import styles from "./AgentGallery.module.less";
 
 interface AgentGalleryProps {
+  currentId?: string;
   agents: AgentSummary[];
   loading: boolean;
   reordering: boolean;
   onEdit: (agent: AgentSummary) => void;
   onCopy: (agent: AgentSummary) => void;
-  onDelete: (agentId: string) => void;
-  onToggle: (agentId: string, currentEnabled: boolean) => void;
+  onDelete: (agentId: string) => Promise<void>;
+  onToggle: (agentId: string, currentEnabled: boolean) => Promise<void>;
   onPin: (agentId: string, currentPinned: boolean) => void;
   onReorder: (activeId: string, overId: string) => void;
 }
@@ -52,329 +56,496 @@ const autoScrollOptions = { interval: 16 };
 const pointerSensorOptions = { activationConstraint: { distance: 6 } };
 const keyboardSensorOptions = { coordinateGetter: sortableKeyboardCoordinates };
 
-const AgentTile = memo(function AgentTile({
+type Decision = {
+  agent: AgentSummary;
+  action: "delete" | "enable" | "disable";
+  opener: HTMLElement;
+};
+function isStarting(agent: AgentSummary) {
+  return (
+    agent.enabled &&
+    (agent.startup_status === "starting" || agent.startup_status === "pending")
+  );
+}
+function AgentRow({
   agent,
-  disabled,
-  onOpen,
-  onPin,
-  onEdit,
-  onCopy,
-  onToggle,
+  name,
+  duplicate,
+  group,
+  filtered,
+  compact,
+  actions,
+  ask,
 }: {
   agent: AgentSummary;
-  disabled: boolean;
-  onOpen: (agentId: string) => void;
-  onPin: AgentGalleryProps["onPin"];
-  onEdit: AgentGalleryProps["onEdit"];
-  onCopy: AgentGalleryProps["onCopy"];
-  onToggle: AgentGalleryProps["onToggle"];
+  name: string;
+  duplicate: boolean;
+  group: AgentSummary[];
+  filtered: boolean;
+  compact: boolean;
+  actions: AgentGalleryProps;
+  ask: (decision: Decision) => void;
 }) {
   const { t } = useTranslation();
-  const locked =
-    disabled ||
-    agent.id === "default" ||
-    (agent.enabled &&
-      ["pending", "starting"].includes(agent.startup_status ?? ""));
-  const effectiveStatus = resolveAgentStatus(
-    agent.startup_status,
-    agent.enabled,
-  );
-  const sortable = useSortable({
-    id: agent.id,
-    disabled: disabled || agent.id === "default",
-  });
-  const content = useMemo(
-    () => (
-      <article
-        className={styles.card}
-        style={{ borderRadius: 12 }}
-        data-agent-status={effectiveStatus}
-        data-dragging={sortable.isDragging || undefined}
-      >
-        <div className={styles.top}>
+  const more = useRef<HTMLButtonElement>(null);
+  const fixed = agent.id === "default",
+    starting = isStarting(agent);
+  const disabled = actions.loading || actions.reordering;
+  const movable = !fixed && !disabled && !filtered && group.length > 1;
+  const drag = useSortable({ id: agent.id, disabled: !movable });
+  const label = duplicate ? name + " · " + agent.id : name;
+  const model =
+    agent.backend === "qwenpaw"
+      ? agent.active_model?.model || t("agent.modelPlaceholder")
+      : agent.backend_model || agent.backend;
+  const status = resolveAgentStatus(agent.startup_status, agent.enabled);
+  const index = group.indexOf(agent);
+  const pin = t(agent.pinned ? "agent.unpinAgent" : "agent.pinAgent");
+  const edit = t(status === "failed" ? "agent.directory.check" : "common.edit");
+  const power = t(agent.enabled ? "common.disable" : "common.enable");
+  const command = (key: string) => {
+    const button = more.current;
+    if (!button) return;
+    button.focus({ preventScroll: true });
+    if (disabled || fixed) return;
+    if (key === "copy") return actions.onCopy(agent);
+    if (key === "pin") return actions.onPin(agent.id, !!agent.pinned);
+    if (key === "delete") {
+      if (!starting) ask({ agent, action: "delete", opener: button });
+      return;
+    }
+    if (key !== "up" && key !== "down") return;
+    const target = group[index + (key === "up" ? -1 : 1)];
+    if (movable && target) {
+      actions.onReorder(agent.id, target.id);
+      requestAnimationFrame(
+        () => button.scrollIntoView?.({ block: "nearest" }),
+      );
+    }
+  };
+  return (
+    <article
+      role="row"
+      ref={drag.setNodeRef}
+      data-agent-status={status}
+      data-dragging={drag.isDragging || undefined}
+      className={styles.row}
+      style={{
+        transform: CSS.Transform.toString(drag.transform),
+        transition: drag.transition,
+      }}
+      onClick={(event) => {
+        const target = event.target;
+        if (
+          !(target instanceof Element) ||
+          !event.currentTarget.contains(target) ||
+          target.closest("button,a,[data-actions]") ||
+          window.getSelection()?.toString()
+        )
+          return;
+        const button = event.currentTarget.querySelector<HTMLButtonElement>(
+          "button[aria-expanded]",
+        );
+        button?.focus();
+        button?.click();
+      }}
+    >
+      <div role="cell" className={styles.identity}>
+        {fixed ? (
+          <span
+            className={styles.lock}
+            role="img"
+            aria-label={t("agent.defaultPinned")}
+            title={t("agent.defaultPinned")}
+          >
+            <LockKeyhole size={14} />
+          </span>
+        ) : (
+          <button
+            ref={drag.setActivatorNodeRef}
+            type="button"
+            className={styles.grip}
+            {...drag.attributes}
+            {...drag.listeners}
+            disabled={!movable}
+            title={t("agent.dragHandleTooltip")}
+            aria-label={t("agent.dragHandleTooltip") + " " + label}
+          >
+            <GripVertical size={16} />
+          </button>
+        )}
+        <div className={styles.line}>
+          <ResponsiveDetail
+            compact={compact}
+            placement="bottomLeft"
+            title={name}
+            triggerTitle={t("agent.directory.details") + " · " + label}
+            triggerClassName={styles.name}
+            bodyClassName={detail.body}
+            trigger={
+              <>
+                {name}
+                {duplicate && (
+                  <span className={styles.srOnly}> · {agent.id}</span>
+                )}
+                <ChevronRight size={14} aria-hidden />
+              </>
+            }
+          >
+            {agent.description?.trim() && (
+              <DetailDescription>
+                <ReactMarkdown>{agent.description}</ReactMarkdown>
+              </DetailDescription>
+            )}
+            <dl>
+              <div>
+                <dt>{t("agent.directory.status")}</dt>
+                <dd>{t("agent.status." + status)}</dd>
+              </div>
+              <div>
+                <dt>{t("agent.modelColumn")}</dt>
+                <dd>{model}</dd>
+              </div>
+              <div>
+                <dt>{t("agent.directory.backend")}</dt>
+                <dd>
+                  {agent.backend === "qwenpaw" ? "QwenPaw" : agent.backend}
+                </dd>
+              </div>
+            </dl>
+            <dl>
+              <div>
+                <dt>{t("agent.id")}</dt>
+                <dd>
+                  <CopyableValue label={t("agent.id")} value={agent.id} />
+                </dd>
+              </div>
+              {agent.workspace_dir && (
+                <div>
+                  <dt>{t("agent.workspace")}</dt>
+                  <dd>
+                    <CopyableValue
+                      label={t("agent.workspace")}
+                      value={agent.workspace_dir}
+                    />
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </ResponsiveDetail>
+          {actions.currentId === agent.id && (
+            <small>{t("agent.directory.current")}</small>
+          )}
+          {!fixed && agent.pinned && <small>{t("agent.pinned")}</small>}
+          {duplicate && <code>{agent.id}</code>}
+        </div>
+      </div>
+      <div role="cell" className={styles.model}>
+        {model}
+      </div>
+      <div role="cell" className={styles.backend}>
+        {agent.backend === "qwenpaw" ? "QwenPaw" : agent.backend}
+      </div>
+      <div role="cell" className={styles.status}>
+        <span aria-hidden="true">
           <AgentStatusIndicator
             status={agent.startup_status}
             enabled={agent.enabled}
           />
-          <span>{agent.backend === "qwenpaw" ? "QwenPaw" : agent.backend}</span>
-          <Button
-            type="text"
-            aria-label={t(agent.pinned ? "agent.unpinAgent" : "agent.pinAgent")}
-            disabled={agent.id === "default"}
-            onClick={() => onPin(agent.id, !!agent.pinned)}
-            icon={
-              <Pin
-                size={15}
-                fill={
-                  agent.pinned || agent.id === "default"
-                    ? "currentColor"
-                    : "none"
-                }
-              />
-            }
-          />
+        </span>
+        {t("agent.status." + status)}
+      </div>
+      <div role="cell" data-actions className={styles.actions}>
+        {fixed ? (
           <button
-            className={styles.drag}
             type="button"
-            {...sortable.attributes}
-            {...sortable.listeners}
-            disabled={disabled || agent.id === "default"}
-            aria-label={t("agent.dragHandleTooltip")}
-          >
-            <GripVertical size={18} />
-          </button>
-        </div>
-        <button
-          type="button"
-          className={styles.open}
-          onClick={() => onOpen(agent.id)}
-        >
-          <strong>{getAgentDisplayName(agent, t)}</strong>
-          <span>
-            {agent.backend === "qwenpaw"
-              ? agent.active_model?.model || t("agent.modelPlaceholder")
-              : agent.backend_model || agent.backend}
-          </span>
-          <span className={styles.identity}>
-            <code>{agent.id}</code>
-            <ChevronRight size={18} />
-          </span>
-        </button>
-        <div className={styles.quickActions}>
-          <Button
-            type="text"
-            aria-label={t("common.edit")}
-            title={t("common.edit")}
-            disabled={disabled || agent.id === "default"}
-            icon={<Pencil size={16} />}
-            onClick={() => onEdit(agent)}
-          />
-          <Button
-            type="text"
-            aria-label={t("common.copy")}
-            title={t("common.copy")}
             disabled={disabled}
-            icon={<Copy size={16} />}
-            onClick={() => onCopy(agent)}
-          />
-          <Popconfirm
-            title={t(
-              agent.enabled ? "agent.disableConfirm" : "agent.enableConfirm",
-            )}
-            description={t(
-              agent.enabled
-                ? "agent.disableConfirmDesc"
-                : "agent.enableConfirmDesc",
-            )}
-            disabled={locked}
-            onConfirm={() => onToggle(agent.id, agent.enabled)}
-            okText={t(
-              agent.enabled
-                ? "confirmation.disableAgent"
-                : "confirmation.enableAgent",
-            )}
+            aria-label={t("common.copy") + " " + label}
+            onClick={() => actions.onCopy(agent)}
           >
-            <Button
-              type="text"
-              disabled={locked}
-              icon={
-                agent.enabled ? <PowerOff size={16} /> : <Power size={16} />
+            {t("common.copy")}
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={styles.edit}
+              disabled={disabled}
+              aria-label={edit + " " + label}
+              onClick={() => actions.onEdit(agent)}
+            >
+              {edit}
+            </button>
+            <button
+              type="button"
+              disabled={disabled || starting}
+              title={starting ? t("agent.status.waitUntilStarted") : undefined}
+              aria-label={power + " " + label}
+              onClick={(e) =>
+                ask({
+                  agent,
+                  action: agent.enabled ? "disable" : "enable",
+                  opener: e.currentTarget,
+                })
               }
-              aria-label={t(agent.enabled ? "common.disable" : "common.enable")}
-              title={t(agent.enabled ? "common.disable" : "common.enable")}
-            />
-          </Popconfirm>
-        </div>
-      </article>
-    ),
-    [
-      agent,
-      disabled,
-      effectiveStatus,
-      locked,
-      onCopy,
-      onEdit,
-      onOpen,
-      onPin,
-      onToggle,
-      sortable.attributes,
-      sortable.listeners,
-      sortable.isDragging,
-      t,
-    ],
+            >
+              {power}
+            </button>
+            <Dropdown
+              trigger={["click"]}
+              autoFocus
+              disabled={disabled}
+              menu={{
+                onClick: ({ key }) => command(key),
+                items: [
+                  { key: "copy", label: t("common.copy") },
+                  { key: "pin", label: pin },
+                  ...(movable
+                    ? [
+                        {
+                          key: "up",
+                          label: t("agent.directory.up"),
+                          disabled: index <= 0,
+                        },
+                        {
+                          key: "down",
+                          label: t("agent.directory.down"),
+                          disabled: index >= group.length - 1,
+                        },
+                      ]
+                    : [
+                        {
+                          key: "hint",
+                          disabled: true,
+                          label: t(
+                            filtered
+                              ? "agent.directory.clear"
+                              : "agent.directory.alone",
+                          ),
+                        },
+                      ]),
+                  { type: "divider" },
+                  {
+                    key: "delete",
+                    danger: true,
+                    disabled: starting,
+                    label: t(
+                      starting ? "agent.directory.wait" : "common.delete",
+                    ),
+                  },
+                ],
+              }}
+            >
+              <button
+                ref={more}
+                type="button"
+                disabled={disabled}
+                aria-label={t("agent.directory.more") + " " + label}
+              >
+                <Ellipsis size={18} />
+              </button>
+            </Dropdown>
+          </>
+        )}
+      </div>
+    </article>
   );
-  return (
-    <div
-      ref={sortable.setNodeRef}
-      style={{
-        transform: CSS.Transform.toString(sortable.transform),
-        transition: sortable.transition,
-        zIndex: sortable.isDragging ? 2 : undefined,
-        willChange: sortable.isDragging ? "transform" : undefined,
-      }}
-    >
-      {content}
-    </div>
-  );
-});
+}
 
 export function AgentGallery(props: AgentGalleryProps) {
-  const {
-    agents,
-    loading,
-    onEdit,
-    onCopy,
-    onDelete,
-    onToggle,
-    onPin,
-    onReorder,
-  } = props;
-  // Keep row content memoized when the parent updates the local order.
-  const editAgent = useMemoizedFn(onEdit);
-  const copyAgent = useMemoizedFn(onCopy);
-  const pinAgent = useMemoizedFn(onPin);
-  const toggleAgent = useMemoizedFn(onToggle);
+  const { agents, loading } = props;
   const { t } = useTranslation();
-  const [selected, setSelected] = useState<string | null>(null);
-  const agent = agents.find((item) => item.id === selected);
+  const { message } = useAppMessage();
+  const input = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const size = useSize(root);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const dismissed = useRef(false);
   const sensors = useSensors(
     useSensor(PointerSensor, pointerSensorOptions),
     useSensor(KeyboardSensor, keyboardSensorOptions),
   );
-  const locked =
-    !agent ||
-    agent.id === "default" ||
-    (agent.enabled &&
-      (agent.startup_status === "pending" ||
-        agent.startup_status === "starting"));
+  const enabled = agents.filter((a) => a.enabled).length;
+  const pinned = agents.filter((a) => a.id !== "default" && a.pinned);
+  const regular = agents.filter((a) => a.id !== "default" && !a.pinned);
+  const term = query.trim().toLowerCase();
+  const names = agents.map((a) => getAgentDisplayName(a, t));
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+  }
+  const visible = agents.filter(
+    (a, i) =>
+      (status === "all" || a.enabled === (status === "enabled")) &&
+      [a.id, names[i], a.backend, a.active_model?.model, a.backend_model].some(
+        (value) => value?.toLowerCase().includes(term),
+      ),
+  );
+  const close = () => {
+    const opener = decision?.opener;
+    dismissed.current = true;
+    setDecision(null);
+    setError("");
+    requestAnimationFrame(() => {
+      (opener?.isConnected && !opener.matches(":disabled")
+        ? opener
+        : input.current
+      )?.focus();
+    });
+  };
+  const ask = (next: Decision) => {
+    dismissed.current = false;
+    setDecision(next);
+  };
+  const confirm = async () => {
+    if (!decision || saving) return;
+    const { agent, action } = decision;
+    setSaving(true);
+    try {
+      if (action === "delete") await props.onDelete(agent.id);
+      else await props.onToggle(agent.id, agent.enabled);
+      if (!dismissed.current) close();
+    } catch (reason) {
+      const parsed = parseErrorDetail(reason);
+      const description = typeof parsed === "string" ? parsed : parsed?.message;
+      const detail =
+        typeof description === "string" &&
+        description.trim() &&
+        !/^[\s]*[<{[]/.test(description)
+          ? description.trim()
+          : t(
+              action === "delete" ? "agent.deleteFailed" : "agent.toggleFailed",
+            );
+      if (dismissed.current) message.error(detail);
+      else setError(detail);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const selected = agents.find((a) => a.id === decision?.agent.id);
+  const changed =
+    !selected ||
+    isStarting(selected) ||
+    selected.enabled !== decision?.agent.enabled;
   return (
-    <>
+    <div ref={root} className={styles.directory}>
+      <CollectionToolbar
+        counts={[agents.length, enabled, agents.length - enabled]}
+        status={status}
+        onStatus={setStatus}
+        query={query}
+        onQuery={setQuery}
+        searchRef={input}
+        placeholder={t("agent.directory.search")}
+        matched={visible.length}
+        onReset={() => {
+          setQuery("");
+          setStatus("all");
+        }}
+      />
       <Spin spinning={loading}>
         <DndContext
           sensors={sensors}
           autoScroll={autoScrollOptions}
           collisionDetection={closestCenter}
           onDragEnd={({ active, over }) => {
-            if (over && active.id !== over.id)
-              onReorder(String(active.id), String(over.id));
+            if (!over || active.id === over.id) return;
+            const from = agents.find((a) => a.id === active.id),
+              to = agents.find((a) => a.id === over.id);
+            if (
+              !from ||
+              !to ||
+              !!from.pinned !== !!to.pinned ||
+              to.id === "default"
+            ) {
+              message.info(t("agent.directory.group"));
+              return;
+            }
+            props.onReorder(from.id, to.id);
           }}
         >
           <SortableContext
-            items={agents.map((item) => item.id)}
+            items={visible.map((a) => a.id)}
             strategy={verticalListSortingStrategy}
           >
-            <div className={styles.grid}>
-              {agents.map((item) => (
-                <AgentTile
-                  key={item.id}
-                  agent={item}
-                  disabled={loading}
-                  onOpen={setSelected}
-                  onPin={pinAgent}
-                  onEdit={editAgent}
-                  onCopy={copyAgent}
-                  onToggle={toggleAgent}
-                />
-              ))}
+            <div
+              role="table"
+              aria-label={t("agent.directory.list")}
+              className={styles.table}
+            >
+              <div className={styles.head} role="row">
+                {["identity", "model", "backend", "status", "actions"].map(
+                  (key) => (
+                    <span key={key} role="columnheader">
+                      {t("agent.directory." + key)}
+                    </span>
+                  ),
+                )}
+              </div>
+              {visible.map((agent) => {
+                const name = getAgentDisplayName(agent, t);
+                return (
+                  <AgentRow
+                    key={agent.id}
+                    agent={agent}
+                    name={name}
+                    duplicate={repeated.has(name)}
+                    group={agent.pinned ? pinned : regular}
+                    filtered={!!term || status !== "all"}
+                    compact={(size?.width ?? window.innerWidth) < 768}
+                    actions={{
+                      ...props,
+                      reordering: props.reordering || saving,
+                    }}
+                    ask={ask}
+                  />
+                );
+              })}
             </div>
           </SortableContext>
         </DndContext>
-        {!loading && !agents.length && <Empty />}
-      </Spin>
-      <SharedModal
-        open={!!agent}
-        surfaceId={agent ? `agent-detail:${agent.id}` : undefined}
-        title={agent ? getAgentDisplayName(agent, t) : ""}
-        onCancel={() => setSelected(null)}
-        footer={null}
-      >
-        {agent && (
-          <>
-            <div className={styles.description}>
-              <ReactMarkdown>{agent.description}</ReactMarkdown>
-            </div>
-            <dl className={styles.details}>
-              <dt>{t("agent.id")}</dt>
-              <dd>{agent.id}</dd>
-              <dt>{t("agent.backend.column")}</dt>
-              <dd>{agent.backend}</dd>
-              <dt>{t("agent.workspace")}</dt>
-              <dd>{agent.workspace_dir}</dd>
-              <dt>{t("agent.modelColumn")}</dt>
-              <dd>
-                {agent.active_model?.model ||
-                  agent.backend_model ||
-                  t("agent.modelPlaceholder")}
-              </dd>
-            </dl>
-            <div className={styles.actions}>
-              <Button
-                type="primary"
-                icon={<Pencil size={16} />}
-                disabled={agent.id === "default"}
-                onClick={() => {
-                  setSelected(null);
-                  onEdit(agent);
-                }}
-              >
-                {t("common.edit")}
-              </Button>
-              <Button
-                icon={<Copy size={16} />}
-                onClick={() => {
-                  setSelected(null);
-                  onCopy(agent);
-                }}
-              >
-                {t("common.copy")}
-              </Button>
-              <Popconfirm
-                title={t(
-                  agent.enabled
-                    ? "agent.disableConfirm"
-                    : "agent.enableConfirm",
-                )}
-                description={t(
-                  agent.enabled
-                    ? "agent.disableConfirmDesc"
-                    : "agent.enableConfirmDesc",
-                )}
-                onConfirm={() => onToggle(agent.id, agent.enabled)}
-                okText={t(
-                  agent.enabled
-                    ? "confirmation.disableAgent"
-                    : "confirmation.enableAgent",
-                )}
-                disabled={locked}
-              >
-                <Button
-                  disabled={locked}
-                  icon={
-                    agent.enabled ? <PowerOff size={16} /> : <Power size={16} />
-                  }
-                >
-                  {t(agent.enabled ? "common.disable" : "common.enable")}
-                </Button>
-              </Popconfirm>
-              <Popconfirm
-                title={t("agent.deleteConfirm")}
-                description={t("agent.deleteConfirmDesc")}
-                okText={t("confirmation.deleteAgent")}
-                okButtonProps={{ danger: true }}
-                onConfirm={async () => {
-                  await onDelete(agent.id);
-                  setSelected(null);
-                }}
-                disabled={locked}
-              >
-                <Button danger disabled={locked} icon={<Trash2 size={16} />}>
-                  {t("common.delete")}
-                </Button>
-              </Popconfirm>
-            </div>
-          </>
+        {!loading && !visible.length && (
+          <Empty description={t("agent.directory.empty")} />
         )}
-      </SharedModal>
-    </>
+      </Spin>
+      {decision && (
+        <ActionConfirmation
+          title={t("agent.directory.confirm", {
+            action: t("common." + decision.action),
+            name: getAgentDisplayName(decision.agent, t),
+          })}
+          confirmLabel={
+            changed && !saving
+              ? t("common.close")
+              : error
+              ? t("agent.directory.retry")
+              : t("common." + decision.action)
+          }
+          danger={decision.action === "delete"}
+          busy={saving}
+          onClose={close}
+          onConfirm={changed ? close : confirm}
+        >
+          <div className={styles.confirmation}>
+            <code>ID · {decision.agent.id}</code>
+            <p>{t("agent." + decision.action + "ConfirmDesc")}</p>
+            {decision.agent.id === props.currentId && (
+              <div className={styles.risk}>{t("agent.directory.fallback")}</div>
+            )}
+            {!saving && (changed || error) && (
+              <p role="alert">
+                {changed ? t("agent.directory.changed") : error}
+              </p>
+            )}
+          </div>
+        </ActionConfirmation>
+      )}
+    </div>
   );
 }

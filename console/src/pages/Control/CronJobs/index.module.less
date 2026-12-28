@@ -1,6 +1,20 @@
+@import (reference) "../../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".cronJobsPage");
+
+@import (reference) "../../../styles/controlStates.less";
 @import (reference) "../../../styles/pageHeader.less";
 
 .cronJobsPage {
+  .console-switches();
+  --inset: var(--app-space-6);
+  --settings-page-max-width: calc(1200px + 2 * var(--inset));
+  max-width: var(--settings-page-max-width);
+  margin-inline: auto;
+
+  [data-page-header] {
+    padding-inline: var(--inset);
+  }
   min-width: 0;
   color: var(--app-text);
   :global {
@@ -13,6 +27,21 @@
       > tr
       > th {
       background: var(--app-surface-sunken) !important;
+    }
+  }
+}
+
+:global([data-core-settings="true"]) .cronJobsPage {
+  --inset: 0px;
+
+  > [data-page-header] {
+    padding-inline: 0;
+
+    // The settings picker already identifies the page on small screens.
+    @media (max-width: 768px) {
+      > :first-child {
+        display: none;
+      }
     }
   }
 }
@@ -47,16 +76,45 @@
 }
 
 .toolbar {
+  container-type: inline-size;
+  column-gap: var(--app-space-1);
+  :global(.ant-segmented),
+  :global(.qwenpaw-segmented) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  :global(.ant-segmented-item-label),
+  :global(.qwenpaw-segmented-item-label) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding: var(--app-space-1) var(--app-space-2);
+    line-height: 1.4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--app-control-md);
+  }
+  :global(.ant-segmented-item),
+  :global(.qwenpaw-segmented-item) {
+    min-width: 0;
+  }
+
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  margin: 16px 16px 24px;
+  row-gap: var(--app-space-2);
+  margin: var(--app-space-4) var(--inset);
 }
 .calendarScope {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--app-text-secondary);
   font-size: 0.8125rem;
+}
+.calendarZone::before {
+  content: " · ";
 }
 .viewToggle {
   margin-inline-start: auto;
@@ -89,10 +147,10 @@
 }
 .tableCard,
 .calendarCard {
-  margin-inline: 16px;
+  margin-inline: var(--inset);
   overflow: hidden;
   border: 1px solid var(--app-border);
-  border-radius: 20px;
+  border-radius: @workspace-card-radius;
   background: var(--app-surface);
 }
 .emptyState {
@@ -111,405 +169,390 @@
   }
 }
 
-.calendarHeader {
+.templateModalHeader,
+.calendarHeader,
+.agendaHeader,
+.historyLine,
+.detailActions,
+.templateTask,
+.templateZone {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 64px;
-  padding: 8px;
-  border-bottom: 1px solid var(--app-border-subtle);
+  gap: var(--app-space-2);
 }
-
-.calendarTitle {
-  min-width: 120px;
-  text-align: center;
-  font-size: 1rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--app-text);
-}
-
-.calendarEmptyHint {
-  padding: 8px 16px;
-  color: var(--app-text-tertiary);
-  border-bottom: 1px solid var(--app-border-subtle);
-  font-size: 12px;
-}
-
-.calendarWeekHeader {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  border-bottom: 1px solid var(--app-border-subtle);
-}
-
-.calendarWeekCell {
-  padding: 8px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--app-text-tertiary);
-  border-right: 1px solid var(--app-border-subtle);
-
-  &:last-child {
-    border-right: none;
-  }
-}
-
-.calendarGrid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-}
-
-.calendarCell {
-  min-height: 108px;
-  padding: 8px;
-  border-right: 1px solid var(--app-border-subtle);
-  border-bottom: 1px solid var(--app-border-subtle);
-  background: var(--app-surface);
-}
-
-.calendarCellMuted {
-  background: var(--app-surface-subtle);
-}
-
-.calendarCellToday {
-  box-shadow: inset 0 0 0 1px var(--app-accent-border);
-}
-
-.calendarCellDate {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--app-text);
-  margin-bottom: 6px;
-}
-
-.calendarEvents {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.calendarEvent {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--app-text-secondary);
-
-  &:hover {
-    color: var(--app-text);
-  }
-}
-
-.calendarEventDisabled {
-  color: var(--app-text-secondary);
-
-  .calendarEventDot {
-    background: var(--app-text-quaternary);
-  }
-}
-
-.calendarEventDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--app-success);
-  flex-shrink: 0;
-}
-
-.calendarEventText {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.calendarMoreBtn {
-  border: none;
-  background: transparent;
-  color: var(--app-accent-text);
-  padding: 0;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-
-  &:hover {
-    color: var(--app-selected-border);
-  }
-}
-
-.dayJobList {
-  max-height: 320px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-right: 4px;
-}
-
-.dayJobPopover {
-  width: min(380px, calc(100vw - 64px));
-}
-
-.dayJobPopoverOverlay {
-  :global(.ant-popover-inner) {
-    border-radius: 14px;
-    padding: 14px 16px;
-  }
-}
-
-.dayJobPopoverHeader {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.dayJobPopoverDay {
-  font-size: 1.5rem;
-  line-height: 1;
-  font-weight: 600;
-  color: var(--app-accent-text);
-}
-
-.dayJobPopoverWeek {
-  font-size: 1rem;
-  line-height: 1;
-  color: var(--app-accent-text);
-  font-weight: 600;
-}
-
-.dayJobItem {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  background: var(--app-surface-subtle);
-  transition: background 0.2s;
-
-  &:hover {
-    background: var(--app-accent-soft);
-  }
-}
-
-.dayJobItemDisabled {
-  opacity: 1;
-
-  .dayJobItemTime,
-  .dayJobItemName {
+.templateModalHeader {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: var(--app-space-1) var(--app-space-3);
+  small {
     color: var(--app-text-secondary);
   }
 }
-
-.dayJobItemTime {
-  font-size: 12px;
-  color: var(--app-text-tertiary);
-  min-width: 42px;
-}
-
-.dayJobItemName {
-  font-size: 13px;
-  color: var(--app-text);
-}
-
-.templateModalHeader {
-  flex-wrap: wrap;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.templateModalDesc {
+.templateZone {
+  margin-inline-start: auto;
   color: var(--app-text-secondary);
-  font-size: 13px;
-}
-
-.templateGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.templateCard {
-  height: 100%;
-  min-width: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 16px;
-  padding: 20px;
-  background: var(--app-surface-raised);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.templateTitle {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--app-text);
-}
-
-.templateDesc {
-  font-size: 12px;
-  color: var(--app-text-secondary);
-}
-
-.templateMeta {
-  font-size: 12px;
-  color: var(--app-text-tertiary);
-}
-
-.templateTags {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.templateTag {
-  font-size: 11px;
-  color: var(--app-text-secondary);
-  background: var(--app-fill-subtle);
-  border-radius: 999px;
-  padding: 2px 8px;
-}
-
-.templateTagRecommended {
-  font-size: 11px;
-  color: var(--app-accent-text);
-  background: var(--app-accent-soft);
-  border-radius: 999px;
-  padding: 2px 8px;
-}
-
-.templateActions {
-  margin-top: auto;
-  padding-top: 8px;
-  button {
-    min-height: 40px;
+  > div {
+    width: 10rem;
+    max-width: 42vw;
   }
 }
-
-.historyList {
-  max-height: 420px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.templateList,
+.historyList,
+.agenda {
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: min(64dvh, 38rem);
+  border-top: 1px solid var(--app-border-subtle);
+  font-size: var(--app-font-body);
 }
-
-.historyEmpty {
-  padding: 20px 0;
-  text-align: center;
-  color: var(--app-text-tertiary);
+.templateList {
+  max-height: min(60dvh, 34rem);
 }
-
-.historyItem {
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: var(--app-surface-subtle);
+.templateRow,
+.agendaItem,
+.calendarCell,
+.detailActions button {
+  color: var(--app-text);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+  &:hover {
+    background: var(--app-fill-subtle);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: -2px;
+  }
 }
-
-.historyItemMain {
+.templateRow,
+.agendaItem {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  width: 100%;
+  gap: var(--app-space-3);
+  padding: var(--app-space-4) var(--app-space-2);
+  & + & {
+    border-top: 1px solid var(--app-border-subtle);
+  }
+  > svg {
+    flex: none;
+    color: var(--app-text-secondary);
+  }
+  > span:first-of-type {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  small {
+    display: block;
+    font-size: var(--app-font-caption);
+    color: var(--app-text-secondary);
+    margin-top: var(--app-space-1);
+  }
+  strong {
+    font-weight: 550;
+  }
 }
-
-.historyItemTime {
-  font-size: 13px;
-  color: var(--app-text);
+.templateTask,
+.historySub,
+.historyLine span,
+.historyList h3,
+.agendaHeader span {
+  font-size: var(--app-font-secondary);
+  color: var(--app-text-secondary);
+  font-weight: 400;
+  overflow-wrap: anywhere;
 }
-
-.historyItemStatus {
-  font-size: 12px;
-  font-weight: 500;
+.templateTask {
+  max-width: 35%;
 }
-
-.historyItemStatusSuccess {
-  color: var(--app-success-text);
+.calendarHeader {
+  padding: var(--app-space-2) var(--app-space-3);
+  strong {
+    text-align: center;
+    font-size: var(--app-font-subtitle);
+  }
+  button:last-child {
+    margin-inline-start: auto;
+  }
 }
-
-.historyItemStatusError {
-  color: var(--app-error-text);
+.calendarEmptyHint,
+.historyEmpty {
+  padding: var(--app-space-4);
+  text-align: center;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-secondary);
 }
-
-.historyItemMeta {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--app-text-tertiary);
+.calendarGrid > .calendarEmptyHint {
+  grid-column: 1 / -1;
+  padding: var(--app-space-2) var(--app-space-3);
+  background: var(--app-fill-faint);
+  border-top: 1px solid var(--app-border-subtle);
 }
-
-.historyItemError {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--app-error-text);
+.calendarGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  font-variant-numeric: tabular-nums;
+  > span {
+    text-align: center;
+    font-size: var(--app-font-caption);
+    color: var(--app-text-secondary);
+    padding-block: var(--app-space-2);
+    overflow-wrap: anywhere;
+  }
+}
+.calendarCell {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--app-space-1);
+  min-height: clamp(90px, 11vh, 128px);
+  padding: var(--app-space-2);
+  font-size: var(--app-font-secondary);
+  border-top: 1px solid var(--app-border-subtle);
+  border-inline-end: 1px solid var(--app-border-subtle);
+  &[data-muted="true"] {
+    color: var(--app-text-secondary);
+    background: var(--app-fill-faint);
+  }
+  &[aria-pressed="true"] {
+    background: var(--app-accent-faint);
+    border-radius: var(--app-radius);
+    &:not(:focus-visible) {
+      outline: 1px solid var(--app-accent-border);
+      outline-offset: -1px;
+    }
+  }
+  > span:first-child {
+    width: 24px;
+    line-height: 24px;
+    text-align: center;
+    border-radius: 50%;
+  }
+  &[aria-current="date"] > span:first-child {
+    background: var(--app-accent);
+    color: var(--app-text-on-accent, var(--app-text));
+  }
+  small {
+    font-size: var(--app-font-caption);
+    color: var(--app-accent-text);
+  }
+}
+.chip,
+.historyLine strong {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-1);
+  min-width: 0;
+  &:before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+}
+.chip {
+  font-size: var(--app-font-caption);
+  &:before {
+    background: var(--app-success-text);
+  }
+  &[data-off="true"] {
+    color: var(--app-text-secondary);
+    &:before {
+      background: var(--app-border-strong);
+    }
+  }
+  span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+.calendarGrid[data-compact="true"] .calendarCell {
+  align-items: center;
+  gap: 0;
+  min-height: var(--app-hit-touch);
+  border: 0;
+  padding: 0;
+}
+.agenda {
+  width: min(340px, 80vw);
+  max-height: min(68dvh, 28rem);
+  border-top: none;
+}
+.calendarCard .agenda {
+  width: 100%;
+  max-height: none;
+  border-top: 1px solid var(--app-border);
+  padding: var(--app-space-2);
+}
+.agendaHeader {
+  padding: var(--app-space-2);
+  button {
+    margin-inline-start: auto;
+  }
+}
+.agendaItem {
+  padding: var(--app-space-3) var(--app-space-2);
+  time {
+    font-variant-numeric: tabular-nums;
+    font-weight: 550;
+  }
+}
+.historySub {
+  margin-top: var(--app-space-1);
+}
+.historyList {
+  section + section {
+    border-top: 1px solid var(--app-border-subtle);
+  }
+  h3 {
+    margin: var(--app-space-4) 0 var(--app-space-1);
+    font-weight: 500;
+  }
+}
+.historyLine {
+  min-height: 52px;
+  gap: var(--app-space-4);
+  flex-wrap: wrap;
+  time {
+    font-variant-numeric: tabular-nums;
+    font-weight: 550;
+  }
+  strong {
+    margin-inline-start: auto;
+    color: color-mix(in srgb, var(--app-text-secondary) 65%, var(--app-text));
+    font-size: var(--app-font-secondary);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    &[data-status="success"] {
+      color: color-mix(in srgb, var(--app-success-text) 62%, var(--app-text));
+    }
+    &[data-status="error"],
+    &[data-status="failed"] {
+      color: color-mix(in srgb, var(--app-error-text) 62%, var(--app-text));
+    }
+    &[data-status="running"] {
+      color: color-mix(in srgb, var(--app-info-text) 62%, var(--app-text));
+    }
+    &[data-status="skipped"] {
+      color: color-mix(in srgb, var(--app-warning-text) 62%, var(--app-text));
+    }
+  }
+}
+.detail {
+  padding: var(--app-space-3) var(--app-space-3) var(--app-space-1);
+  margin-bottom: var(--app-space-3);
+  background: var(--app-fill-subtle);
+  border-radius: var(--app-radius);
+  font-size: var(--app-font-secondary);
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
-  word-break: break-word;
+  line-height: 1.65;
 }
-
-.historyItemErrorCollapsed {
+.cut {
   display: -webkit-box;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  line-clamp: 4;
   overflow: hidden;
 }
-
-.historyItemErrorToggle {
-  margin-top: 6px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--app-accent-text);
-  font-size: 12px;
-  cursor: pointer;
-
-  &:hover {
-    color: var(--app-selected-border);
+.detailActions {
+  font-size: var(--app-font-caption);
+  button {
+    color: var(--app-accent-text);
+    padding: 0;
+    min-height: 32px;
+    &:last-child {
+      margin-inline-start: auto;
+    }
   }
 }
-
-.formActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-/* Status indicator styling */
-.statusIndicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.statusDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-
-  &.enabled {
-    background-color: var(--app-success);
+@media (max-width: 768px) {
+  .templateRow {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    row-gap: var(--app-space-1);
+    padding: var(--app-space-3) var(--app-space-1);
+    > svg {
+      grid-row: 1/3;
+      align-self: start;
+    }
+    > svg:last-child {
+      grid-column: 3;
+      align-self: center;
+    }
   }
-
-  &.disabled {
-    background-color: var(--app-status-idle);
+  .templateTask {
+    grid-column: 2;
+    max-width: none;
+    font-size: var(--app-font-caption);
+    svg {
+      display: none;
+    }
+  }
+  .templateModalHeader {
+    gap: var(--app-space-1);
+    :global([class$="-segmented-item-label"]) {
+      padding-inline: var(--app-space-2);
+      font-size: var(--app-font-secondary);
+    }
+  }
+  .templateZone {
+    gap: 0;
+    > svg {
+      display: none;
+    }
+    > div {
+      width: 8.5rem;
+    }
+    &[data-long="true"] > div {
+      width: 17rem;
+      max-width: 78vw;
+    }
+    :global([class$="-select-selection-item"]) {
+      font-size: var(--app-font-caption);
+    }
+  }
+  .calendarHeader {
+    padding: var(--app-space-1);
+    gap: var(--app-space-1);
+  }
+  .historyLine {
+    gap: var(--app-space-2);
+  }
+  .detailActions button {
+    min-height: var(--app-hit-touch);
   }
 }
-
 /* Table text styles */
 .tableText {
   font-size: 12px;
 }
 
+.scheduleDetails {
+  max-width: min(20rem, 75vw);
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+
+.zone {
+  display: block;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
+
 .cronText {
-  min-height: 40px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  svg {
+    vertical-align: middle;
+  }
+  min-height: var(--app-hit-touch);
   padding: 4px 0;
   border: 0;
   background: transparent;
@@ -518,8 +561,6 @@
   font-size: 0.8125rem;
   text-align: start;
   cursor: pointer;
-  text-decoration: underline dotted var(--app-border);
-  text-underline-offset: 4px;
 }
 
 .codeText {
@@ -568,137 +609,216 @@
 /* Action column */
 .actionColumn {
   display: flex;
-  gap: 8px;
   align-items: center;
+  gap: var(--app-space-1);
+  justify-content: flex-end;
 }
-
-/* Mobile card list */
-.mobileCardList {
-  flex: 1;
+.stateCell {
   display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 0;
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
+  justify-content: center;
 }
-
-.mobileJobCard {
-  overflow: hidden;
-  border-radius: 16px;
-  background: var(--app-surface-raised);
-  border: 1px solid var(--app-border);
-  box-shadow: var(--app-shadow-sm);
-  transition:
-    background-color 0.2s ease-in-out,
-    color 0.2s ease-in-out,
-    border-color 0.2s ease-in-out,
-    box-shadow 0.2s ease-in-out,
-    opacity 0.2s ease-in-out,
-    transform 0.2s ease-in-out;
-
-  &:hover {
-    border-color: var(--app-border-hover);
-    box-shadow: var(--app-shadow-md);
+.count {
+  margin-inline-start: var(--app-space-1);
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
+.identity {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-3);
+  min-width: 0;
+  > svg {
+    flex: none;
+    color: var(--app-text-secondary);
+    background: var(--app-fill-subtle);
+    padding: var(--app-space-2);
+    box-sizing: content-box;
+    border-radius: var(--app-radius);
   }
 }
-
-.mobileJobHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 18px;
-  gap: 12px;
-}
-
-.mobileJobName {
-  font-weight: 600;
-  font-size: 0.9375rem;
-  color: var(--app-text);
-  white-space: normal;
-  flex: 1;
-  min-width: 0;
-  line-height: 26px;
-}
-
-.mobileJobStatus {
+.review,
+.feedback button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  color: var(--app-text-tertiary);
-  flex-shrink: 0;
-  line-height: 26px;
-
-  &.enabled {
-    color: var(--app-success-text);
+  gap: var(--app-space-1);
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  color: var(--app-accent-text);
+  background: var(--app-fill-subtle);
+  border-radius: var(--app-radius);
+  padding: var(--app-space-1) var(--app-space-2);
+  min-height: var(--app-control-md);
+  overflow-wrap: anywhere;
+}
+.feedback {
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+  overflow-wrap: anywhere;
+}
+.decision,
+.scheduleDetails {
+  overflow-wrap: anywhere;
+  max-height: 55dvh;
+  overflow: auto;
+  font-size: 0.875rem;
+  summary {
+    cursor: pointer;
+    color: var(--app-text-secondary);
   }
-
-  &.importReview {
-    color: #d97706;
+  pre,
+  p {
+    margin: var(--app-space-3) 0 0;
+    white-space: pre-wrap;
+    font: inherit;
+  }
+  pre {
+    padding: var(--app-space-3);
+    background: var(--app-fill-subtle);
+    border-radius: var(--app-radius);
+  }
+  p {
+    border-top: 1px solid var(--app-border);
+    padding-top: var(--app-space-3);
+    color: var(--app-text-secondary);
+  }
+  [role="alert"] {
+    color: var(--app-danger-text);
+    margin-block-start: var(--app-space-2);
+  }
+}
+.scheduleDetails {
+  width: min(19rem, 75vw);
+}
+.facts {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(45%, 1fr);
+  gap: var(--app-space-2) var(--app-space-3);
+  margin: var(--app-space-3) 0;
+  dt {
+    color: var(--app-text-secondary);
+  }
+  dd {
+    margin: 0;
+    text-align: end;
     font-weight: 500;
   }
 }
-
-.mobileJobSchedule {
-  font-size: 14px;
-  color: var(--app-text-secondary);
-  margin-bottom: 22px;
-  line-height: 22px;
+.nextRun,
+.checkRun {
+  margin-block: var(--app-space-2);
+  padding: var(--app-space-3);
+  border-radius: var(--app-radius);
+  background: var(--app-fill-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.checkActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
+  margin-top: var(--app-space-2);
+}
+/* Mobile card list */
+.mobileCardList {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-space-3);
+  margin-inline: var(--inset);
 }
 
+.editableRow,
+.mobileJobCard {
+  cursor: pointer;
+}
+
+.mobileJobCard {
+  border-radius: var(--app-radius-card);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+}
+
+.mobileJobHeader,
 .mobileJobActions {
   display: flex;
-  gap: 8px;
   align-items: center;
-  flex-wrap: wrap;
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--app-border-subtle);
+  gap: var(--app-space-2);
+  justify-content: space-between;
+}
 
-  .mobileActionBtn {
-    font-size: 13px;
-    height: 28px;
-    padding: 0 10px;
-    color: var(--app-text-secondary);
-    background: transparent;
-    border: 1px solid var(--app-border-strong);
-    border-radius: 7px;
-
-    &:hover:not(:disabled) {
-      color: var(--app-text);
-      border-color: var(--app-border-hover);
-    }
-
-    &:disabled {
-      color: var(--app-text-quaternary);
-      border-color: var(--app-border-subtle);
-      cursor: not-allowed;
-    }
+.mobileJobHeader {
+  [role="switch"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: var(--app-hit-touch);
+    transform: translateY(-50%);
   }
 
-  .mobileMoreBtn {
-    font-size: 13px;
-    width: 28px;
-    height: 28px;
-    color: var(--app-text-secondary);
-    background: transparent;
-    border: 1px solid var(--app-border-strong);
-    border-radius: 7px;
-
-    &:hover:not(:disabled) {
-      color: var(--app-text);
-      border-color: var(--app-border-hover);
-      background: var(--app-fill-subtle);
+  > div:first-child {
+    min-width: 0;
+  }
+  .review {
+    flex: none;
+    max-width: 42%;
+    min-height: var(--app-hit-touch);
+  }
+}
+.mobileJobActions {
+  margin-top: var(--app-space-2);
+  .cronText {
+    min-width: 0;
+  }
+}
+@container (max-width:540px) {
+  .calendarZone {
+    display: block;
+    &::before {
+      content: none;
     }
+  }
+  .identity > svg {
+    display: none;
+  }
+  .toolbar :global(.ant-segmented-item-label),
+  .toolbar :global(.qwenpaw-segmented-item-label) {
+    padding-inline: var(--app-space-1);
+    font-size: 0.8125rem;
+  }
+  .viewToggle {
+    padding: var(--app-space-1);
+    gap: 0;
+  }
+  .viewToggle .viewToggleBtn {
+    min-width: var(--app-control-md);
+    width: var(--app-control-md);
+    height: var(--app-control-md);
+    min-height: var(--app-control-md);
+  }
+  .count {
+    font-size: 0.75rem;
+  }
+}
+.mobileMoreBtn {
+  display: grid;
+  place-items: center;
+  width: var(--app-hit-touch);
+  color: var(--app-text-secondary);
+  background: transparent;
+  border: none;
+  border-radius: var(--app-radius);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-fill-subtle);
   }
 }
 
 @media (max-width: 768px) {
   .cronJobsPage :global(.ant-btn),
   .cronJobsPage :global(.qwenpaw-btn),
-  .viewToggleBtn,
-  .mobileJobName {
+  .viewToggleBtn {
     min-height: var(--app-hit-touch);
   }
 
@@ -710,17 +830,8 @@
   }
 
   .cronJobsPage {
-    padding-bottom: 16px;
-  }
-  .toolbar {
-    margin-inline: 0;
-  }
-  .tableCard,
-  .calendarCard {
-    margin-inline: 0;
-  }
-  .templateGrid {
-    grid-template-columns: 1fr;
+    --inset: var(--app-space-4);
+    padding-bottom: var(--app-space-4);
   }
 
   .headerActions {
@@ -737,109 +848,45 @@
       flex-shrink: 0;
     }
   }
-
-  .calendarCard {
-    overflow-x: auto;
-  }
-  .calendarGrid,
-  .calendarWeekHeader {
-    min-width: 560px;
-  }
-}
-
-/* antd's popover surface is rendered outside the module root. */
-:global(.dark-mode) {
-  .dayJobPopoverOverlay {
-    :global(.ant-popover-inner) {
-      background: var(--app-surface);
-    }
-  }
-}
-.requestInputMode {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 4px;
-}
-
-.jobEditor {
-  :global(.ant-segmented),
-  :global(.qwenpaw-segmented) {
-    border-radius: 14px;
-  }
-  :global(.ant-tabs-nav),
-  :global(.qwenpaw-tabs-nav) {
-    margin-bottom: 24px;
-  }
-  :global(.ant-form-item),
-  :global(.qwenpaw-form-item) {
-    margin-bottom: 20px;
-  }
-  :global(.ant-form-item:has(button[role="switch"])),
-  :global(.qwenpaw-form-item:has(button[role="switch"])) {
-    > div {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    :global(.ant-form-item-label),
-    :global(.qwenpaw-form-item-label) {
-      padding: 0;
-    }
-    :global(.ant-form-item-control),
-    :global(.qwenpaw-form-item-control) {
-      flex: 0 0 auto;
-    }
-  }
 }
 
 .taskName {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--app-space-1);
+  min-width: 0;
   width: 100%;
-  padding: 8px 0;
-  text-align: left;
+  padding: 0;
+  text-align: start;
   color: var(--app-text);
   background: none;
   border: 0;
   cursor: pointer;
   strong {
+    overflow-wrap: anywhere;
     font-size: 14px;
     font-weight: 600;
   }
   span {
-    color: var(--app-text-tertiary);
-    font-size: 12px;
-    max-width: 260px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-caption);
+    overflow-wrap: anywhere;
+  }
+  strong svg {
+    margin-inline-start: var(--app-space-1);
+    vertical-align: middle;
+    color: var(--app-text-secondary);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    &:not(:hover, :focus-visible) strong svg {
+      visibility: hidden;
+    }
+  }
+  &[aria-disabled="true"] strong svg {
+    visibility: hidden;
   }
   &:hover strong {
     color: var(--app-accent-text);
-  }
-}
-
-.jobEditor {
-  :global(
-      .qwenpaw-form-item:has(button[role="switch"]) > .qwenpaw-form-item-row
-    ),
-  :global(.ant-form-item:has(button[role="switch"]) > .ant-form-item-row) {
-    flex-flow: row nowrap !important;
-    align-items: center;
-    > :first-child {
-      flex: 1;
-      width: auto;
-      text-align: left;
-    }
-    > :last-child {
-      flex: 0 0 auto;
-      width: auto;
-    }
-  }
-  :global(.qwenpaw-form-item-required-mark),
-  :global(.qwenpaw-form-item-required::before) {
-    display: none !important;
   }
 }
 
@@ -847,25 +894,11 @@
   outline: 2px solid var(--app-focus-ring);
   outline-offset: 2px;
 }
-.calendarEvent,
-.dayJobItem {
-  width: 100%;
-  min-height: 32px;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 0.8125rem;
-  text-align: start;
+
+.cronJobsPage .calendarCell:focus-visible {
+  outline-offset: -2px;
 }
-.mobileJobName {
-  border: 0;
-  padding: 0;
-  color: var(--app-text);
-  background: transparent;
-  text-align: start;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
+
 .actionColumn button,
 .headerActions button,
 .calendarHeader button {
@@ -875,7 +908,6 @@
 .mobileJobActions button {
   min-height: 40px;
 }
-.historyItemTime,
 .cronText {
   font-variant-numeric: tabular-nums;
 }
@@ -893,35 +925,30 @@
     transition: none;
   }
 }
-
-.templateGrid .templateCard {
-  --reflection-highlight: var(--app-accent-faint);
-  --reflection-silver: transparent;
-  --reflection-edge: var(--app-accent-border);
-  --reflection-shadow: var(--app-border-subtle);
+.decision .reviewNotice {
+  border: 0;
+  margin: 0 0 var(--app-space-3);
+  color: var(--app-text);
+  padding: var(--app-space-3);
+  background: var(--app-fill-subtle);
+  border-radius: var(--app-radius);
 }
-
-.frequencyChoices {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  :global(.ant-radio-button-wrapper),
-  :global(.qwenpaw-radio-button-wrapper) {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: auto;
-    min-height: 44px;
-    padding: 8px 12px;
-    border: 1px solid var(--app-border);
-    border-radius: 12px;
-    text-align: center;
-    line-height: 1.4;
-    &::before {
-      display: none;
-    }
-  }
-  @media (max-width: 480px) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.decision details {
+  overflow-wrap: anywhere;
+  cursor: auto;
+}
+.decision pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sheetDetails {
+  font-size: var(--app-font-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  summary {
+    cursor: pointer;
+    min-height: var(--app-hit-touch);
+    display: list-item;
+    line-height: var(--app-hit-touch);
   }
 }

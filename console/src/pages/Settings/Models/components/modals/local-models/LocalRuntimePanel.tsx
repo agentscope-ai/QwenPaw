@@ -1,4 +1,5 @@
-import { memo } from "react";
+import InlineHelp from "@/components/InlineHelp";
+import { memo, type ReactNode } from "react";
 import { Button, Modal, Tooltip } from "@agentscope-ai/design";
 import { X as CloseOutlined, Download as DownloadOutlined } from "lucide-react";
 import { Progress } from "antd";
@@ -15,6 +16,7 @@ import {
 } from "./shared";
 
 interface LocalRuntimePanelProps {
+  settings: ReactNode;
   serverStatus: LocalServerStatus | null;
   hasUpdate: boolean;
   progress: LocalDownloadProgress | null;
@@ -25,6 +27,7 @@ interface LocalRuntimePanelProps {
 }
 
 export const LocalRuntimePanel = memo(function LocalRuntimePanel({
+  settings,
   serverStatus,
   hasUpdate,
   progress,
@@ -37,7 +40,6 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
   const isDownloading = isDownloadActive(progress);
   const isCanceling = progress?.status === "canceling";
   const isRunning = Boolean(serverStatus?.model_name);
-  const showFooterHint = installed || isDownloading;
   const installBadge = hasUpdate
     ? {
         className: styles.localStatusBadgeInstalled,
@@ -69,8 +71,10 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
           label: t("models.localServerOnline"),
         }
       : {
-          className: styles.localStatusBadgeDead,
-          label: t("models.localServerIdle"),
+          className: styles.localStatusBadgeMuted,
+          label: t(
+            installed ? "models.localNotRunning" : "models.localServerIdle",
+          ),
         };
   const progressPercent = getProgressPercent(progress);
   const progressText = isDownloading ? formatProgressText(progress) : null;
@@ -99,16 +103,12 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
           <span className={styles.modelListItemName}>
             {t("models.localLlamacppName")}
           </span>
-          <span className={styles.modelListItemId}>
-            {t("models.localRuntimeSectionDescription")}
-          </span>
+          <InlineHelp inline subject={t("models.localLlamacppName")}>
+            {t("models.localRuntimeSectionDescription")} ·{" "}
+            {t("models.localRuntimeComputeHint")}
+          </InlineHelp>
         </div>
       </div>
-
-      <div className={styles.localSectionNotice}>
-        {t("models.localRuntimeComputeHint")}
-      </div>
-
       <div className={styles.localEngineStatusRow}>
         <div className={styles.localEngineStatusItem}>
           <span className={styles.localEngineMetricLabel}>
@@ -170,27 +170,28 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
         </div>
       </div>
 
-      <div className={styles.localStatusCardFooter}>
-        <div className={styles.localStatusFooterContent}>
-          {showFooterHint ? (
-            <span className={styles.localStatusHint}>
-              {isDownloading
-                ? t("models.localDownloadNavigateHint")
-                : t("models.localEngineStatusHint")}
-            </span>
-          ) : null}
-          {!isDownloading && !installed ? (
-            <Button
-              type="primary"
-              icon={<DownloadOutlined size="1em" />}
-              onClick={onStart}
-              disabled={!installable}
-            >
-              {t("models.localInstallLlamacpp")}
-            </Button>
-          ) : null}
+      {settings}
+      {(isDownloading || !installed) && (
+        <div className={styles.localStatusCardFooter}>
+          <div className={styles.localStatusFooterContent}>
+            {isDownloading ? (
+              <span className={styles.localStatusHint}>
+                {t("models.localDownloadNavigateHint")}
+              </span>
+            ) : null}
+            {!isDownloading && !installed ? (
+              <Button
+                type="primary"
+                icon={<DownloadOutlined size="1em" />}
+                onClick={onStart}
+                disabled={!installable}
+              >
+                {t("models.localInstallLlamacpp")}
+              </Button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
 
       {isDownloading ? (
         <div className={styles.localRuntimeDownloadRow}>

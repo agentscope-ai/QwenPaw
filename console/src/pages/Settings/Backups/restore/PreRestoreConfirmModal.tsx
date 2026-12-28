@@ -44,6 +44,13 @@ export default function PreRestoreConfirmModal({
         </div>
       }
     >
+      {target && (
+        <div className={styles.source}>
+          <div>{t("backup.restoreSource")}</div>
+          <strong>{target.name}</strong> <code>{target.id}</code>
+        </div>
+      )}
+      <p className={styles.scope}>{t("backup.snapshotScope")}</p>
       <p style={{ lineHeight: 1.6 }}>{t("confirmation.backupChoiceHint")}</p>
     </Modal>
   );

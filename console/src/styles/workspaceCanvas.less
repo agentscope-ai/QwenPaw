@@ -1,0 +1,11 @@
+// Shared by compact collection cards and report panels on this canvas.
+@workspace-card-radius: min(var(--app-radius-card), 14px);
+
+// Only the active content host receives the canvas. Keep the shell and
+// neighbouring routes on the user's theme, including custom surface colours.
+.workspace-canvas(@page) {
+  :global(main[data-core-settings]):has(@{page}),
+  :global(.page-content):not(:has(main[data-core-settings])):has(@{page}) {
+    background: color-mix(in srgb, var(--app-surface) 96%, var(--app-text) 4%);
+  }
+}

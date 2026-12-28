@@ -1,20 +1,18 @@
 import { MCPFeatureStatus } from "@/components/MCPFeatureStatus";
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { Button, Space, Typography, Select, Tabs, Input } from "antd";
+import { SettingsDrawer as Drawer } from "@/components/interaction/SettingsDrawer";
+import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import {
-  Drawer,
-  Table,
-  Button,
-  Space,
-  Tooltip,
-  Typography,
-  Select,
-  Popconfirm,
-  Tabs,
-  Divider,
-  Modal,
-  Input,
-} from "antd";
-import { Check, Plus, Trash2, X } from "lucide-react";
+  AccessRecords,
+  AccessConfirm,
+  Decisions,
+} from "@/components/interaction/AccessRecords";
+import {
+  tabLabel,
+  useAccessTitle,
+} from "@/components/interaction/accessHeading";
+import { Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "../../../hooks/useAppMessage";
 import {
@@ -87,7 +85,31 @@ export function MailAccessControlDrawer({
   open,
   onClose,
 }: MailAccessControlDrawerProps) {
+  return open ? <MailPanel onClose={onClose} open={open} /> : null;
+}
+function MailPanel({ open, onClose }: MailAccessControlDrawerProps) {
   const { t } = useTranslation();
+  const { title, slot } = useAccessTitle(t("inbox.mailAccessControl"));
+  const [pendingTab, setPendingTab] = useState(true);
+  const [readErrors, setErrors] = useState({
+    pending: false,
+    lists: false,
+    agents: false,
+  });
+  const [sheet, setSheet] = useState<HTMLElement | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [target, setTarget] = useState<string>();
+  const mutation = useRef(false);
+  const run = async (fn: () => Promise<void>) => {
+    if (mutation.current) return;
+    mutation.current = true;
+    try {
+      await fn();
+    } finally {
+      mutation.current = false;
+    }
+  };
+
   const { message } = useAppMessage();
   const [mcpRecovery, setMcpRecovery] = useState<string[]>([]);
   const recoverMCP = (error: unknown, agentIds: string[]) => {
@@ -130,8 +152,10 @@ export function MailAccessControlDrawer({
     try {
       const data = await mailAccessControlApi.getMailPendingAll();
       setPending(data);
+      setErrors((e) => ({ ...e, pending: false }));
+      setSelectedPendingKeys([]);
     } catch {
-      // silent
+      setErrors((e) => ({ ...e, pending: true }));
     } finally {
       setPendingLoading(false);
     }
@@ -143,8 +167,10 @@ export function MailAccessControlDrawer({
     try {
       const data = await mailAccessControlApi.getMailAclAll();
       setAllACLs(data || {});
+      setErrors((e) => ({ ...e, lists: false }));
+      setSelectedListKeys([]);
     } catch {
-      // silent
+      setErrors((e) => ({ ...e, lists: true }));
     } finally {
       setListLoading(false);
     }
@@ -155,8 +181,9 @@ export function MailAccessControlDrawer({
     try {
       const data = await mailAccessControlApi.getMailAgents();
       setMailAgents(data?.agents || []);
+      setErrors((e) => ({ ...e, agents: false }));
     } catch {
-      // silent
+      setErrors((e) => ({ ...e, agents: true }));
     }
   }, []);
 
@@ -171,7 +198,13 @@ export function MailAccessControlDrawer({
   }, [open, fetchPending, fetchLists, fetchMailAgents]);
 
   // --- Pending helpers ---
-  const availableAgents = useMemo(() => mailAgents, [mailAgents]);
+  const availableAgents = Array.from(
+    new Set([
+      ...mailAgents,
+      ...Object.keys(allACLs),
+      ...pending.map((r) => r.agent_id),
+    ]),
+  );
 
   const filteredPending = useMemo(() => {
     if (selectedAgents.length === 0) return pending;
@@ -275,12 +308,14 @@ export function MailAccessControlDrawer({
         ? mailAccessControlApi.removeMailWhitelist
         : mailAccessControlApi.removeMailBlacklist;
     try {
+      setListBatchLoading(true);
       await removeApi([{ agent_id: record.agent_id, address: record.address }]);
       message.success(t("inbox.removeSuccess"));
       await fetchLists();
     } catch {
       message.error(t("common.operationFailed"));
     }
+    setListBatchLoading(false);
   };
 
   const handleBatchRemove = async () => {
@@ -317,17 +352,18 @@ export function MailAccessControlDrawer({
       activeTab === "whitelist"
         ? mailAccessControlApi.addMailWhitelist
         : mailAccessControlApi.addMailBlacklist;
+    setAdding(true);
     try {
       await addApi([
         {
-          agent_id: selectedAgent || "",
+          agent_id: target || "",
           address: newAddress.trim(),
           remark: newRemark.trim() || undefined,
           display_name: newDisplayName.trim() || undefined,
         },
       ]);
       message.success(
-        selectedAgent ? t("inbox.addSender") : t("inbox.addedToAllAgents"),
+        target ? t("inbox.addSender") : t("inbox.addedToAllAgents"),
       );
       setNewAddress("");
       setNewDisplayName("");
@@ -336,420 +372,253 @@ export function MailAccessControlDrawer({
       await fetchLists();
     } catch {
       message.error(t("common.operationFailed"));
+    } finally {
+      setAdding(false);
     }
   };
 
-  // --- Pending columns ---
-  const pendingColumns = [
-    {
-      title: "Agent",
-      dataIndex: "agent_id",
-      key: "agent_id",
-      width: 100,
-    },
-    {
-      title: t("inbox.senderAddress"),
-      dataIndex: "sender_address",
-      key: "sender_address",
-      width: 180,
-      render: (address: string) => (
-        <Space size={4}>
-          <Text ellipsis={{ tooltip: address }} style={{ maxWidth: 140 }}>
-            {address}
-          </Text>
-          <Text copyable={{ text: address }} />
-        </Space>
-      ),
-    },
-    {
-      title: t("inbox.displayName"),
-      dataIndex: "display_name",
-      key: "display_name",
-      width: 100,
-      render: (name: string, record: MailPendingEntry) => {
-        const parsed = parseSenderName(name, record.sender_address);
-        return parsed === "-" ? (
-          <span style={{ color: "#bbb" }}>-</span>
-        ) : (
-          parsed
-        );
-      },
-    },
-    {
-      title: t("inbox.emailSubject"),
-      dataIndex: "subject",
-      key: "subject",
-      width: 140,
-      ellipsis: true,
-      render: (subject: string) => (
-        <Tooltip title={subject}>
-          <span>{subject || "-"}</span>
-        </Tooltip>
-      ),
-    },
-    {
-      title: t("inbox.bodyPreview"),
-      dataIndex: "body_preview",
-      key: "body_preview",
-      width: 140,
-      ellipsis: true,
-      render: (body: string) => (
-        <Tooltip title={body}>
-          <span>{body || "-"}</span>
-        </Tooltip>
-      ),
-    },
-    {
-      title: t("inbox.time"),
-      dataIndex: "timestamp",
-      key: "timestamp",
-      width: 140,
-      render: (ts: number) => (ts ? new Date(ts * 1000).toLocaleString() : "-"),
-    },
-    {
-      title: t("inbox.remark"),
-      dataIndex: "remark",
-      key: "remark",
-      width: 120,
-      render: (remark: string, record: MailPendingEntry) => (
-        <Text
-          editable={{
-            onChange: (value) => handlePendingRemarkSave(record, value),
-            text: remark || "",
-          }}
-        >
-          {remark || <span style={{ color: "#bbb" }}>-</span>}
-        </Text>
-      ),
-    },
-    {
-      title: t("inbox.actions"),
-      key: "actions",
-      width: 220,
-      fixed: "right" as const,
-      render: (_: unknown, record: MailPendingEntry) => {
-        const key = `${record.agent_id}:${record.sender_address}`;
-        const isLoading = actionLoading === key;
-        return (
-          <Space size={0}>
-            <Button
-              type="text"
-              size="small"
-              icon={<Check size={14} />}
-              loading={isLoading}
-              onClick={() => handlePendingAction(record, "approve")}
-              style={{ color: "#52c41a", padding: "0 4px" }}
-            >
-              {t("inbox.approveSender")}
-            </Button>
-            <Button
-              type="text"
-              size="small"
-              icon={<X size={14} />}
-              danger
-              loading={isLoading}
-              onClick={() => handlePendingAction(record, "deny")}
-              style={{ padding: "0 4px" }}
-            >
-              {t("inbox.deny")}
-            </Button>
-            <Button
-              type="text"
-              size="small"
-              icon={<Trash2 size={14} />}
-              loading={isLoading}
-              onClick={() => handlePendingAction(record, "dismiss")}
-              style={{ padding: "0 4px" }}
-            >
-              {t("inbox.dismiss")}
-            </Button>
-          </Space>
-        );
-      },
-    },
-  ];
-
-  // --- List columns ---
-  const listColumns = [
-    {
-      title: "Agent",
-      dataIndex: "agent_id",
-      key: "agent_id",
-      width: 110,
-    },
-    {
-      title: t("inbox.senderAddress"),
-      dataIndex: "address",
-      key: "address",
-      ellipsis: { showTitle: false },
-      render: (address: string) => (
-        <Space size={4}>
-          <Text ellipsis={{ tooltip: address }} style={{ maxWidth: 180 }}>
-            {address}
-          </Text>
-          <Text copyable={{ text: address }} />
-        </Space>
-      ),
-    },
-    {
-      title: t("inbox.displayName"),
-      dataIndex: "display_name",
-      key: "display_name",
-      width: 140,
-      render: (display_name: string, record: MailACLUserEntry) => {
-        const parsed = parseSenderName(display_name, record.address);
-        return parsed === "-" ? (
-          <span style={{ color: "#bbb" }}>-</span>
-        ) : (
-          parsed
-        );
-      },
-    },
-    {
-      title: t("inbox.remark"),
-      dataIndex: "remark",
-      key: "remark",
-      width: 160,
-      render: (remark: string) =>
-        remark || <span style={{ color: "#bbb" }}>-</span>,
-    },
-    {
-      title: t("inbox.actions"),
-      key: "actions",
-      width: 80,
-      render: (_: unknown, record: MailACLUserEntry) => (
-        <Popconfirm
-          title={t(
-            activeTab === "whitelist"
-              ? "confirmation.removeFromAllowlist"
-              : "confirmation.removeFromBlocklist",
-          )}
-          description={`${record.agent_id}: ${record.address}`}
-          okText={t(
-            activeTab === "whitelist"
-              ? "confirmation.removeFromAllowlist"
-              : "confirmation.removeFromBlocklist",
-          )}
-          onConfirm={() => handleRemoveFromList(record)}
-          okButtonProps={{ danger: true }}
-        >
-          <Button type="text" danger size="small" icon={<Trash2 size={14} />} />
-        </Popconfirm>
-      ),
-    },
-  ];
-
-  const hasPendingSelection = selectedPendingKeys.length > 0;
-
+  const locked = !!actionLoading || batchLoading || listBatchLoading || adding;
+  const failure = pendingTab ? readErrors.pending : readErrors.lists;
+  const listKey = (r: MailACLUserEntry) => r.agent_id + ":" + r.address;
+  const pendingKey = (r: MailPendingEntry) =>
+    r.agent_id + ":" + r.sender_address;
+  const removal = t(
+    activeTab === "whitelist"
+      ? "confirmation.removeFromAllowlist"
+      : "confirmation.removeFromBlocklist",
+  );
+  const remove = (r?: MailACLUserEntry) => (
+    <AccessConfirm
+      title={removal}
+      description={r ? listKey(r) : selectedListKeys.join(" · ")}
+      okText={removal}
+      okButtonProps={{ danger: true }}
+      disabled={locked}
+      onConfirm={() =>
+        run(() => (r ? handleRemoveFromList(r) : handleBatchRemove()))
+      }
+    >
+      <Button type="text" danger={!r} disabled={locked}>
+        {t(r ? "communityReport.remove" : "inbox.batchRemove")}
+      </Button>
+    </AccessConfirm>
+  );
+  const saveRemark = async (r: MailACLUserEntry, v: string) => {
+    try {
+      await mailAccessControlApi.updateMailRemark(r.agent_id, r.address, v);
+      await fetchLists();
+    } catch {
+      message.error(t("common.operationFailed"));
+    }
+  };
+  const options = availableAgents.map((value) => ({ value, label: value }));
+  const totals = (k: "whitelist" | "blacklist") =>
+    Object.entries(allACLs).reduce(
+      (n, [id, l]) =>
+        n +
+        (!selectedAgent || selectedAgent === id
+          ? Object.keys(l[k] || {}).length
+          : 0),
+      0,
+    );
   return (
     <Drawer
-      width={800}
-      title={t("inbox.mailAccessControl")}
+      width={924}
+      title={title}
       open={open}
       onClose={onClose}
       destroyOnHidden
     >
-      {mcpRecovery.map((agentId) => (
-        <MCPFeatureStatus key={agentId} agentId={agentId} active={open} />
+      {mcpRecovery.map((id) => (
+        <MCPFeatureStatus key={id} agentId={id} active={open} />
       ))}
-      {/* === Pending section === */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: 12,
-        }}
-      >
-        <Text strong style={{ fontSize: "calc(15px * var(--app-font-scale))" }}>
-          {t("inbox.pendingSenders")}
-        </Text>
-        <Select
-          mode="multiple"
-          allowClear
-          placeholder={t("inbox.filterByAgent")}
-          value={selectedAgents}
-          onChange={(values) => {
-            setSelectedAgents(values);
-            setSelectedPendingKeys([]);
-          }}
-          style={{ minWidth: 200 }}
-          options={availableAgents.map((id) => ({ label: id, value: id }))}
-        />
-      </div>
-
-      {hasPendingSelection && (
-        <Space style={{ marginBottom: 8 }}>
-          <Popconfirm
-            title={t("inbox.confirmApprove")}
-            onConfirm={() => handleBatchPendingAction("approve")}
-            okText={t("confirmation.approveSelected")}
-          >
-            <Button
-              type="primary"
-              size="small"
-              icon={<Check size={14} />}
-              loading={batchLoading}
-            >
-              {t("inbox.batchApprove")}
-            </Button>
-          </Popconfirm>
-          <Popconfirm
-            title={t("inbox.confirmDeny")}
-            onConfirm={() => handleBatchPendingAction("deny")}
-            okText={t("confirmation.blockSelected")}
-            okButtonProps={{ danger: true }}
-          >
-            <Button size="small" icon={<X size={14} />} loading={batchLoading}>
-              {t("inbox.batchDeny")}
-            </Button>
-          </Popconfirm>
-          <Popconfirm
-            title={t("inbox.confirmDismiss")}
-            onConfirm={() => handleBatchPendingAction("dismiss")}
-            okText={t("confirmation.dismissSelected")}
-          >
-            <Button
-              danger
-              size="small"
-              icon={<Trash2 size={14} />}
-              loading={batchLoading}
-            >
-              {t("inbox.batchDismiss")}
-            </Button>
-          </Popconfirm>
-        </Space>
-      )}
-
-      <Table
-        dataSource={filteredPending}
-        columns={pendingColumns}
-        rowKey={(r) => `${r.agent_id}:${r.sender_address}`}
-        rowSelection={{
-          selectedRowKeys: selectedPendingKeys,
-          onChange: (keys) => setSelectedPendingKeys(keys as string[]),
-        }}
-        size="small"
-        loading={pendingLoading}
-        pagination={{ pageSize: 5, showSizeChanger: false }}
-        scroll={{ x: 1120 }}
-      />
-
-      <Divider />
-
-      {/* === List section === */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: 12,
-        }}
-      >
-        <Text strong style={{ fontSize: "calc(15px * var(--app-font-scale))" }}>
-          {t("inbox.senderLists")}
-        </Text>
-      </div>
-
       <Tabs
-        activeKey={activeTab}
-        onChange={(k) => {
-          setActiveTab(k as "whitelist" | "blacklist");
+        activeKey={pendingTab ? "pending" : activeTab}
+        onChange={(key) => {
+          if (locked) return;
+          setPendingTab(key === "pending");
+          if (key !== "pending") setActiveTab(key as "whitelist" | "blacklist");
           setSelectedListKeys([]);
+          setSelectedPendingKeys([]);
         }}
         items={[
-          { key: "whitelist", label: t("inbox.whitelist") },
-          { key: "blacklist", label: t("inbox.blacklist") },
+          {
+            key: "pending",
+            label: tabLabel(
+              t("channels.pendingApprovals"),
+              readErrors.pending || pendingLoading
+                ? undefined
+                : filteredPending.length,
+            ),
+          },
+          ...(["whitelist", "blacklist"] as const).map((k) => ({
+            key: k,
+            label: tabLabel(
+              t("inbox." + k),
+              readErrors.lists || listLoading ? undefined : totals(k),
+            ),
+          })),
         ]}
-        tabBarExtraContent={
-          <Space>
-            <Select
-              value={selectedAgent}
-              onChange={(value) => {
-                setSelectedAgent(value);
-                setSelectedListKeys([]);
-              }}
-              allowClear
-              style={{ width: 160 }}
-              placeholder={t("inbox.selectAgent")}
-              options={availableAgents.map((id) => ({ label: id, value: id }))}
-            />
-            <Button
-              type="primary"
-              icon={<Plus size={14} />}
-              onClick={() => setAddModalOpen(true)}
-            >
-              {t("inbox.addSender")}
-            </Button>
-          </Space>
-        }
       />
-
-      {selectedListKeys.length > 0 && (
-        <Space style={{ marginBottom: 8 }}>
-          <Popconfirm
-            title={t(
-              activeTab === "whitelist"
-                ? "confirmation.removeFromAllowlist"
-                : "confirmation.removeFromBlocklist",
-            )}
-            description={t("confirmation.selectionCount", {
-              count: selectedListKeys.length,
-            })}
-            okText={t(
-              activeTab === "whitelist"
-                ? "confirmation.removeFromAllowlist"
-                : "confirmation.removeFromBlocklist",
-            )}
-            onConfirm={handleBatchRemove}
-            okButtonProps={{ danger: true }}
+      {(failure || readErrors.agents) && (
+        <div role="alert">
+          {t("channels.loadFailed")}{" "}
+          <Button
+            onClick={() => {
+              if (readErrors.agents) fetchMailAgents();
+              if (failure) (pendingTab ? fetchPending : fetchLists)();
+            }}
           >
-            <Button
-              danger
-              size="small"
-              icon={<Trash2 size={14} />}
-              loading={listBatchLoading}
-            >
-              {t("inbox.batchRemove")}
-            </Button>
-          </Popconfirm>
-        </Space>
+            {t("common.retry")}
+          </Button>
+        </div>
       )}
-
-      <Table
-        dataSource={listData}
-        columns={listColumns}
-        rowKey={(record) => `${record.agent_id}:${record.address}`}
-        rowSelection={{
-          selectedRowKeys: selectedListKeys,
-          onChange: (keys) => setSelectedListKeys(keys as string[]),
-        }}
-        size="small"
-        loading={listLoading}
-        pagination={{ pageSize: 10, showSizeChanger: false }}
-      />
-
-      {/* === Add Modal === */}
+      {!failure &&
+        (pendingTab ? (
+          <AccessRecords
+            slot={slot}
+            key="pending"
+            mail
+            rows={filteredPending}
+            identify={pendingKey}
+            selection={selectedPendingKeys}
+            setSelection={setSelectedPendingKeys}
+            loading={pendingLoading}
+            busy={locked}
+            filter={
+              <Select
+                mode="multiple"
+                allowClear
+                maxTagCount="responsive"
+                disabled={locked}
+                aria-label={t("inbox.filterByAgent")}
+                placeholder={t("inbox.filterByAgent")}
+                options={options}
+                value={selectedAgents}
+                onChange={(v) => {
+                  setSelectedAgents(v);
+                  setSelectedPendingKeys([]);
+                }}
+              />
+            }
+            describe={(r) => ({
+              name: parseSenderName(r.display_name, r.sender_address),
+              id: r.sender_address,
+              source: r.agent_id,
+              remark: r.remark,
+              timestamp: r.timestamp,
+              subject: r.subject,
+              preview: r.body_preview,
+              onRemark: (v) => handlePendingRemarkSave(r, v),
+            })}
+            actions={(r) => (
+              <Decisions
+                mail
+                busy={locked}
+                target={pendingKey(r)}
+                run={(a) => run(() => handlePendingAction(r, a))}
+              />
+            )}
+            batch={
+              <Decisions
+                mail
+                count={selectedPendingKeys.length}
+                busy={locked}
+                target={selectedPendingKeys.join(" · ")}
+                run={(a) => run(() => handleBatchPendingAction(a))}
+              />
+            }
+          />
+        ) : (
+          <AccessRecords
+            slot={slot}
+            key={activeTab}
+            mail
+            rows={listData}
+            identify={listKey}
+            selection={selectedListKeys}
+            setSelection={setSelectedListKeys}
+            loading={listLoading}
+            busy={locked}
+            filter={
+              <Select
+                allowClear
+                aria-label={t("inbox.selectAgent")}
+                disabled={locked}
+                value={selectedAgent}
+                placeholder={t("inbox.allAgents")}
+                options={options}
+                onChange={(v) => {
+                  setSelectedAgent(v);
+                  setSelectedListKeys([]);
+                }}
+              />
+            }
+            add={
+              <Button
+                type="primary"
+                disabled={locked || readErrors.agents}
+                icon={<Plus size={16} />}
+                onClick={(e) => {
+                  setTarget(selectedAgent);
+                  setSheet(
+                    e.currentTarget.closest<HTMLElement>("[data-vaul-drawer]"),
+                  );
+                  setAddModalOpen(true);
+                }}
+              >
+                {t("inbox.addSender")}
+              </Button>
+            }
+            describe={(r) => ({
+              name: parseSenderName(r.display_name, r.address),
+              id: r.address,
+              source: r.agent_id,
+              remark: r.remark,
+              onRemark: (v) => saveRemark(r, v),
+            })}
+            actions={(r) => remove(r)}
+            batch={remove()}
+          />
+        ))}
       <Modal
-        title={t("inbox.addSender")}
+        getContainer={sheet ?? undefined}
+        title={t("inbox.addSender") + " · " + t("inbox." + activeTab)}
         open={addModalOpen}
         onCancel={() => {
+          if (adding) return;
           setAddModalOpen(false);
           setNewAddress("");
           setNewDisplayName("");
           setNewRemark("");
         }}
-        onOk={handleAddToList}
+        confirmLoading={adding}
+        onOk={() => run(handleAddToList)}
         okButtonProps={{ disabled: !newAddress.trim() }}
         destroyOnHidden
       >
         <Space direction="vertical" style={{ width: "100%" }} size={16}>
+          <label>
+            {t("inbox.selectAgent")}
+            <Select
+              aria-label={t("inbox.selectAgent")}
+              style={{ width: "100%" }}
+              disabled={adding}
+              value={target || ""}
+              onChange={setTarget}
+              options={[
+                { label: t("inbox.allAgents"), value: "" },
+                ...mailAgents.map((value) => ({ label: value, value })),
+              ]}
+            />
+          </label>
           <div>
             <Text strong style={{ display: "block", marginBottom: 6 }}>
               {t("inbox.senderAddress")}
               <Text type="danger">{t("inbox.required")}</Text>
             </Text>
             <Input
+              disabled={adding}
               placeholder="user@domain.com / *@domain.com"
               value={newAddress}
               onChange={(e) => setNewAddress(e.target.value)}
@@ -767,6 +636,7 @@ export function MailAccessControlDrawer({
               <Text type="secondary">{t("inbox.optional")}</Text>
             </Text>
             <Input
+              disabled={adding}
               placeholder={t("inbox.displayName")}
               value={newDisplayName}
               onChange={(e) => setNewDisplayName(e.target.value)}
@@ -778,6 +648,7 @@ export function MailAccessControlDrawer({
               <Text type="secondary">{t("inbox.optional")}</Text>
             </Text>
             <Input
+              disabled={adding}
               placeholder={t("inbox.remark")}
               value={newRemark}
               onChange={(e) => setNewRemark(e.target.value)}

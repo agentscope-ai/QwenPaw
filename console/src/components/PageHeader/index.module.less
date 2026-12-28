@@ -3,12 +3,11 @@
 .pageHeader {
   .page-header-frame(20px 24px; var(--app-border-subtle));
   gap: 16px;
-  background: var(--app-glass);
-  backdrop-filter: blur(16px);
+  .console-page-heading();
   flex-shrink: 0;
 
   @media (max-width: 768px) {
-    padding: 12px;
+    padding-inline: var(--app-space-4);
     gap: 6px;
   }
 }
@@ -75,7 +74,7 @@
   .pageHeader {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    padding: 12px 16px;
+    padding-inline: var(--app-space-4);
     gap: 8px;
   }
 
@@ -109,7 +108,7 @@
   }
 
   .breadcrumbCurrent {
-    font-size: 16px;
+    font-size: 18px;
   }
 
   .extra {
@@ -134,5 +133,45 @@
     grid-column: 1;
     grid-row: 3;
     width: 100%;
+  }
+}
+
+:global([data-settings-frame]) > .pageHeader,
+:global([data-page-shell="collection"]) > .pageHeader {
+  // Both hosts use the same action glyph, independent of the UI kit default.
+  .extra button :is(:global(.ant-btn-icon), :global(.qwenpaw-btn-icon)) > svg {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+  }
+
+  min-height: 76px;
+  padding-block: var(--app-space-2);
+  .breadcrumbCurrent {
+    font-size: calc(22px * var(--app-font-scale, 1));
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 768px) {
+    min-height: 68px;
+    .breadcrumbCurrent {
+      font-size: calc(18px * var(--app-font-scale, 1));
+    }
+  }
+}
+
+:global([data-page-shell="collection"]) > .pageHeader {
+  display: flex;
+  flex-wrap: wrap;
+  padding-inline: var(--collection-inset);
+  gap: var(--app-space-2);
+
+  .leading {
+    flex: 1 1 max-content;
+  }
+
+  .extra {
+    width: auto;
+    max-width: 100%;
+    margin-inline-start: auto;
   }
 }

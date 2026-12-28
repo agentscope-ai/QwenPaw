@@ -1,10 +1,27 @@
+.source {
+  overflow-wrap: anywhere;
+  background: var(--app-surface-subtle);
+  border-radius: var(--app-space-2);
+  padding: var(--app-space-3);
+  color: var(--app-text-secondary);
+  strong {
+    color: var(--app-text);
+  }
+  code {
+    display: block;
+    font-size: 12px;
+  }
+}
+.scope {
+  margin-block: var(--app-space-3);
+}
 .actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--app-space-2);
 
-  button:global(.ant-btn) {
+  button {
     margin: 0;
     max-width: 100%;
     min-height: 40px;
@@ -14,7 +31,7 @@
 }
 
 @media (any-pointer: coarse) {
-  .actions button:global(.ant-btn) {
+  .actions button {
     min-height: var(--app-hit-touch);
   }
 }

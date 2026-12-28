@@ -1,5 +1,6 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import { useTranslation } from "react-i18next";
-import { InputNumber, Select } from "antd";
+import { Select } from "antd";
 import styles from "./governance.module.less";
 
 import type { BudgetMode } from "./budgetUtils";

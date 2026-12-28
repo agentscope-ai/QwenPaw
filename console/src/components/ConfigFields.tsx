@@ -1,10 +1,5 @@
-import {
-  Form,
-  Input,
-  InputNumber,
-  Select,
-  Switch,
-} from "@agentscope-ai/design";
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
+import { Form, Input, Select, Switch } from "@agentscope-ai/design";
 import type { ToolConfigField } from "../api/modules/tools";
 
 /** The shared config_fields renderer used by core and plugin settings. */

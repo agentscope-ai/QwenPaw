@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 
 const hoisted = vi.hoisted(() => ({
   apiMocks: {
@@ -75,5 +75,24 @@ describe("useProviders", () => {
     await waitFor(() => {
       expect(result.current.error).toBe("Failed to load provider data");
     });
+  });
+
+  it("ignores an older directory response that arrives after a retry", async () => {
+    let release!: (rows: unknown[]) => void;
+    apiMocks.listProviders
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      )
+      .mockResolvedValueOnce([{ id: "new" }]);
+    apiMocks.getActiveModels.mockResolvedValue({});
+    const { result } = renderHook(() => useProviders());
+    await act(async () => {
+      await result.current.fetchAll(false);
+    });
+    await act(async () => release([{ id: "stale" }]));
+    expect(result.current.providers).toEqual([{ id: "new" }]);
+    expect(result.current.loading).toBe(false);
   });
 });

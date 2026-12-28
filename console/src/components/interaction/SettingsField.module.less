@@ -1,4 +1,10 @@
+@import (reference) "../../styles/controlStates.less";
+
 .toggle {
+  button[role="switch"] {
+    .settings-switch-target();
+  }
+
   padding: 16px 0;
   border-bottom: 1px solid var(--app-border-subtle);
   :global(.ant-form-item-row),

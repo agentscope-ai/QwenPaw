@@ -8,7 +8,7 @@ import {
 import { useAppMessage } from "../../../hooks/useAppMessage";
 import { useAgentStore } from "../../../stores/agentStore";
 import { reviewDependencyUpgrade } from "../PluginManager/dependencyUpgrade";
-import { pluginErrorMessage } from "@/utils/pluginError";
+import { whisperError } from "./whisperError";
 import type { LocalWhisperStatus } from "../../../api/modules/agent";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -29,6 +29,8 @@ export function useVoiceTranscription() {
   const { selectedAgent } = useAgentStore();
   const requestGenerationRef = useRef(0);
   const installingRef = useRef(false);
+  const installAttempt = useRef(0);
+  const installError = useRef("");
   const loadedAgentRef = useRef<string | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -43,48 +45,45 @@ export function useVoiceTranscription() {
   const [localWhisperStatus, setLocalWhisperStatus] =
     useState<LocalWhisperStatus | null>(null);
 
-  const loadSettings = useCallback(
-    async (requestedAgent: string) => {
-      const requestGeneration = ++requestGenerationRef.current;
-      const isCurrentRequest = () =>
-        requestGenerationRef.current === requestGeneration &&
-        useAgentStore.getState().selectedAgent === requestedAgent;
+  const loadSettings = useCallback(async (requestedAgent: string) => {
+    const requestGeneration = ++requestGenerationRef.current;
+    const isCurrentRequest = () =>
+      requestGenerationRef.current === requestGeneration &&
+      useAgentStore.getState().selectedAgent === requestedAgent;
 
+    if (!isCurrentRequest()) return;
+    loadedAgentRef.current = null;
+    setLoadedAgent(null);
+    installError.current = "";
+    setLoading(true);
+    setSaving(false);
+    try {
+      const [modeRes, provTypeRes, provRes, modelRes, lwStatus] =
+        await Promise.all([
+          api.getAudioMode(),
+          api.getTranscriptionProviderType(),
+          api.getTranscriptionProviders(),
+          api.getTranscriptionModel(),
+          api.getLocalWhisperStatus(),
+        ]);
       if (!isCurrentRequest()) return;
-      loadedAgentRef.current = null;
-      setLoadedAgent(null);
-      setLoading(true);
-      setSaving(false);
-      try {
-        const [modeRes, provTypeRes, provRes, modelRes, lwStatus] =
-          await Promise.all([
-            api.getAudioMode(),
-            api.getTranscriptionProviderType(),
-            api.getTranscriptionProviders(),
-            api.getTranscriptionModel(),
-            api.getLocalWhisperStatus(),
-          ]);
-        if (!isCurrentRequest()) return;
-        loadedAgentRef.current = requestedAgent;
-        setLoadedAgent(requestedAgent);
-        setAudioMode(modeRes.audio_mode ?? "auto");
-        setProviderType(provTypeRes.transcription_provider_type ?? "disabled");
-        setProviders(provRes.providers ?? []);
-        setSelectedProviderId(provRes.configured_provider_id ?? "");
-        setTranscriptionModel(modelRes.transcription_model ?? "whisper-1");
-        setLocalWhisperStatus(lwStatus);
-        setError(null);
-      } catch (err) {
-        if (!isCurrentRequest()) return;
-        console.error("Failed to load voice transcription settings:", err);
-        setError(err);
-        message.error(t("voiceTranscription.loadFailed"));
-      } finally {
-        if (isCurrentRequest()) setLoading(false);
-      }
-    },
-    [message, t],
-  );
+      loadedAgentRef.current = requestedAgent;
+      setLoadedAgent(requestedAgent);
+      setAudioMode(modeRes.audio_mode ?? "auto");
+      setProviderType(provTypeRes.transcription_provider_type ?? "disabled");
+      setProviders(provRes.providers ?? []);
+      setSelectedProviderId(provRes.configured_provider_id ?? "");
+      setTranscriptionModel(modelRes.transcription_model ?? "whisper-1");
+      setLocalWhisperStatus(lwStatus);
+      setError(null);
+    } catch (err) {
+      if (!isCurrentRequest()) return;
+      console.error("Failed to load voice transcription settings:", err);
+      setError(err);
+    } finally {
+      if (isCurrentRequest()) setLoading(false);
+    }
+  }, []);
 
   const fetchSettings = useCallback(
     () => loadSettings(selectedAgent),
@@ -112,11 +111,24 @@ export function useVoiceTranscription() {
     let requestSequence = 0;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
+      if (installingRef.current) return;
+      const attempt = installAttempt.current;
       const sequence = ++requestSequence;
-      const isCurrentRequest = () => !cancelled && sequence === requestSequence;
+      const isCurrentRequest = () =>
+        !cancelled &&
+        sequence === requestSequence &&
+        attempt === installAttempt.current;
       try {
         const status = await api.getLocalWhisperStatus();
-        if (isCurrentRequest()) setLocalWhisperStatus(status);
+        if (!isCurrentRequest()) return;
+        // A missing-state poll has no receipt for the failed install request.
+        if (status.state !== "missing" || status.error)
+          installError.current = "";
+        setLocalWhisperStatus(
+          installError.current
+            ? { ...status, error: installError.current }
+            : status,
+        );
       } catch {
         // Do not leave a previously green status after losing the connection.
         if (isCurrentRequest())
@@ -155,6 +167,8 @@ export function useVoiceTranscription() {
     )
       return;
     installingRef.current = true;
+    installAttempt.current++;
+    installError.current = "";
     const generation = requestGenerationRef.current;
     setLocalWhisperStatus(
       (status) => status && { ...status, state: "installing", error: "" },
@@ -169,17 +183,10 @@ export function useVoiceTranscription() {
         setLocalWhisperStatus(status);
     } catch (err) {
       if (generation === requestGenerationRef.current) {
+        const message = whisperError(err, t("pluginManager.installFailed"), t);
+        installError.current = message;
         setLocalWhisperStatus(
-          (status) =>
-            status && {
-              ...status,
-              state: "failed",
-              error: pluginErrorMessage(
-                err,
-                t("pluginManager.installFailed"),
-                t,
-              ),
-            },
+          (status) => status && { ...status, state: "failed", error: message },
         );
       }
     } finally {
@@ -196,9 +203,7 @@ export function useVoiceTranscription() {
       if (generation === requestGenerationRef.current)
         setLocalWhisperStatus(status);
     } catch (err) {
-      message.error(
-        pluginErrorMessage(err, t("pluginManager.enableFailed"), t),
-      );
+      message.error(whisperError(err, t("pluginManager.enableFailed"), t));
     }
   }, [message, t]);
 
@@ -229,7 +234,12 @@ export function useVoiceTranscription() {
           promises.push(api.updateTranscriptionProvider(selectedProviderId));
           promises.push(api.updateTranscriptionModel(transcriptionModel));
         }
-        await Promise.all(promises);
+        // A rejected field must not release the next edit while sibling
+        // writes from this snapshot are still in flight.
+        const results = await Promise.allSettled(promises);
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+        }
         if (isCurrentOwner() && !automatic) {
           message.success(t("voiceTranscription.saveSuccess"));
         }

@@ -1,4 +1,4 @@
-import InlineHelp from "@/components/InlineHelp";
+import { useId } from "react";
 import { Switch } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import styles from "../index.module.less";
@@ -21,50 +21,54 @@ interface ShellEvasionSectionProps {
   checks: Record<string, boolean>;
   onToggle: (checkName: string, checked: boolean) => void;
   disabled?: boolean;
+  showChecks?: boolean;
 }
 
 export function ShellEvasionSection({
   checks,
   onToggle,
   disabled = false,
+  showChecks = false,
 }: ShellEvasionSectionProps) {
   const { t } = useTranslation();
+  const id = useId();
 
   return (
-    <div className={styles.shellEvasionSection}>
-      <div className={styles.shellEvasionGrid}>
-        {SHELL_EVASION_CHECK_KEYS.map((checkKey) => {
-          const isEnabled = checks[checkKey] === true;
-          const nameKey = `security.shellEvasion.checks.${checkKey}.name`;
-          const descKey = `security.shellEvasion.checks.${checkKey}.description`;
-          const displayName =
-            t(nameKey, { defaultValue: "" }) ||
-            checkKey
-              .replace(/_/g, " ")
-              .replace(/\b\w/g, (c) => c.toUpperCase());
-          const displayDesc = t(descKey, { defaultValue: "" });
+    <div className={styles.shellEvasionGrid}>
+      {SHELL_EVASION_CHECK_KEYS.map((checkKey) => {
+        const isEnabled = checks[checkKey] === true;
+        const nameKey = `security.shellEvasion.checks.${checkKey}.name`;
+        const descKey = `security.shellEvasion.checks.${checkKey}.description`;
+        const displayName =
+          t(nameKey, { defaultValue: "" }) ||
+          checkKey.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+        const displayDesc = t(descKey, { defaultValue: "" });
 
-          return (
-            <div key={checkKey} className={styles.shellEvasionItem}>
-              <div className={styles.shellEvasionItemInfo}>
-                <span className={styles.shellEvasionItemName}>
-                  {displayName}
-                  {displayDesc && (
-                    <InlineHelp subject={displayName}>{displayDesc}</InlineHelp>
-                  )}
-                </span>
-              </div>
-              <Switch
-                aria-label={displayName}
-                size="small"
-                checked={isEnabled}
-                onChange={(val) => onToggle(checkKey, val)}
-                disabled={disabled}
-              />
+        return (
+          <div key={checkKey} className={styles.shellEvasionItem}>
+            <div className={styles.shellEvasionItemInfo}>
+              <span className={styles.shellEvasionItemName}>{displayName}</span>
+              {displayDesc && (
+                <p
+                  className={styles.checkNote}
+                  id={id + checkKey}
+                  hidden={!showChecks}
+                >
+                  {displayDesc}
+                </p>
+              )}
             </div>
-          );
-        })}
-      </div>
+            <Switch
+              aria-label={displayName}
+              aria-describedby={displayDesc ? id + checkKey : undefined}
+              size="small"
+              checked={isEnabled}
+              onChange={(val) => onToggle(checkKey, val)}
+              disabled={disabled}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -40,6 +40,7 @@ describe("tokenUsageApi", () => {
     });
     expect(request).toHaveBeenCalledWith(
       "/token-usage/details?start_date=2026-01-01&end_date=2026-01-31&model=gpt-4&provider=openai",
+      undefined,
     );
     expect(result).toEqual(records);
   });
@@ -53,6 +54,20 @@ describe("tokenUsageApi", () => {
     });
     expect(request).toHaveBeenCalledWith(
       "/token-usage/details?start_date=2026-02-01&end_date=2026-02-28",
+      undefined,
     );
+  });
+
+  it("passes the caller cancellation signal without changing the range", async () => {
+    const { signal } = new AbortController();
+    await tokenUsageApi.getTokenUsageDetails(
+      { start_date: "2026-02-01", end_date: "2026-02-28" },
+      { signal },
+    );
+    expect(request).toHaveBeenCalledWith(
+      "/token-usage/details?start_date=2026-02-01&end_date=2026-02-28",
+      { signal },
+    );
+    expect(vi.mocked(request).mock.calls[0][1]?.signal).toBe(signal);
   });
 });

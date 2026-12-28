@@ -1,52 +1,66 @@
 .trigger {
   display: flex;
   align-items: center;
-  gap: 14px;
-  width: 100%;
-  min-height: 76px;
-  padding: 14px 18px;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 36px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
   color: var(--app-text);
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  border-radius: 18px;
   cursor: pointer;
   font: inherit;
-  text-align: start;
-  > svg:first-child {
-    color: var(--app-accent-text);
-  }
-  > svg:last-child {
-    color: var(--app-text-tertiary);
-  }
   &:hover {
-    border-color: var(--app-accent-border);
-    box-shadow: var(--app-shadow-sm);
+    background: var(--app-fill-faint);
   }
   &:focus-visible {
     outline: 2px solid var(--app-focus-ring);
   }
+  > svg {
+    color: var(--app-text-secondary);
+  }
+}
+.timeChip,
+.clock,
+.place {
+  display: inline-flex;
+  align-items: center;
+}
+.timeChip {
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--app-fill);
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .place {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   strong {
-    font-weight: 550;
+    font-weight: 500;
   }
   small {
-    font-size: 11px;
-    color: var(--app-text-tertiary);
+    font-size: inherit;
+    color: var(--app-text-secondary);
   }
 }
-.clock {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 3px;
-  font-size: 24px;
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.05em;
+@container (max-width:480px) {
+  .timeChip {
+    display: none;
+  }
+  .place {
+    flex-direction: column;
+    gap: 0;
+    align-items: flex-end;
+    small {
+      font-size: 11px;
+    }
+  }
 }
 .atlas {
   padding-top: 12px;

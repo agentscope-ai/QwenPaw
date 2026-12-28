@@ -81,9 +81,12 @@ describe("global link accessibility", () => {
     const compactLightTheme = lightTheme.replace(/\s+/g, " ");
 
     expect(compactLightTheme).toContain(
-      "--app-nav-selected-text: color-mix(in srgb, " +
-        "var(--app-accent) 65%, black);",
+      "--app-nav-selected-text: var(--app-accent-text);",
     );
+    expect(compactLightTheme).toContain(
+      "--app-accent-text: var(--app-control-ink);",
+    );
+    expect(compactLightTheme).toContain("--app-control-ink: #a94800;");
     expect(darkTheme).toContain(
       "--app-nav-selected-text: var(--app-accent-text);",
     );
@@ -91,8 +94,7 @@ describe("global link accessibility", () => {
     const accent: Rgb = [255, 127, 22];
     const accentHover: Rgb = [255, 157, 77];
     const shell: Rgb = [249, 248, 244];
-    const black: Rgb = [0, 0, 0];
-    const selectedText = mix(accent, black, 0.65);
+    const selectedText: Rgb = [169, 72, 0];
     const selectedBackground = mix(accent, shell, 0.1);
     const hoverBackground = mix(accentHover, shell, 0.16);
 

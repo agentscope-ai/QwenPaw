@@ -1,3 +1,7 @@
+@import (reference) "../../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".settingsPage");
+
 @import (reference) "../../../styles/contentStates.less";
 
 @import (reference) "../../../styles/modelSurfaces.less";
@@ -419,7 +423,7 @@
 
 .settingsPage .emptyConfigured p {
   margin: 0;
-  color: var(--models-text-muted);
+  color: var(--app-readable-muted);
   font-size: var(--app-font-secondary);
   line-height: 1.6;
 }
@@ -1835,20 +1839,11 @@
   line-height: 1.5;
 }
 
-.localAdvancedConfigSection {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--app-border-subtle);
-}
-
-.localAdvancedConfigHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .localAdvancedConfigFields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1883,20 +1878,6 @@
 .localAdvancedConfigInput {
   width: 100%;
   margin-top: 8px;
-}
-
-.localAdvancedConfigChevronOpen,
-.localAdvancedConfigChevronClosed {
-  font-size: var(--app-font-caption);
-  transition: transform 0.2s ease;
-}
-
-.localAdvancedConfigChevronOpen {
-  transform: rotate(0deg);
-}
-
-.localAdvancedConfigChevronClosed {
-  transform: rotate(-90deg);
 }
 
 .localSectionNotice {
@@ -2079,25 +2060,11 @@
 }
 
 .customModelListItem {
+  display: flex;
   flex-direction: column;
-  align-items: stretch;
   gap: 10px;
-  background: linear-gradient(
-    180deg,
-    var(--app-accent-faint) 0%,
-    var(--app-surface) 100%
-  );
-  border-left: 3px solid var(--app-accent-border);
-
-  &:hover {
-    background: linear-gradient(
-      180deg,
-      var(--app-accent-soft-hover) 0%,
-      var(--app-accent-faint) 100%
-    );
-  }
+  padding: 0 4px 8px;
 }
-
 .customModelHeader {
   display: flex;
   align-items: flex-start;
@@ -2209,6 +2176,14 @@
   background: var(--app-surface-subtle);
   border-radius: 8px;
   border: 1px dashed var(--app-border-strong);
+}
+
+.draftBackWarning {
+  display: block;
+  color: var(--app-text);
+  font-size: var(--app-font-secondary);
+  text-align: start;
+  white-space: normal;
 }
 
 .modalActionRow {
@@ -3098,7 +3073,7 @@
 }
 
 .modelManageModal .localModelGroupList {
-  max-height: clamp(128px, 19vh, 160px);
+  max-height: min(42dvh, 340px);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
@@ -3123,9 +3098,8 @@
 }
 
 .modelManageModal .advancedConfigToggle {
-  padding: 12px 14px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 12px;
+  padding: 10px 4px;
+  border-radius: 8px;
   transition:
     border-color 150ms ease,
     background-color 150ms ease;
@@ -3191,5 +3165,153 @@
     align-items: center;
     min-width: var(--app-hit-touch);
     padding-inline: 8px;
+  }
+}
+
+.modelManageModal .enabledRow:global(.qwenpaw-form-item) {
+  :global(.qwenpaw-form-item-row) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  :global(.qwenpaw-form-item-label) {
+    padding: 0;
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+  }
+  :global(.qwenpaw-form-item-control) {
+    flex: 0 0 auto;
+    min-width: 0;
+    width: auto;
+  }
+}
+
+.modelManageModal {
+  --number-stepper-idle-buttons: hidden;
+  :global(.qwenpaw-modal-content) {
+    max-height: calc(100dvh - 40px);
+    display: flex;
+    flex-direction: column;
+  }
+  :global(.qwenpaw-modal-header) {
+    padding: 0 30px 16px 0;
+    border-bottom: 1px solid var(--app-border-subtle);
+    overflow-wrap: anywhere;
+  }
+  :global(.qwenpaw-modal-body) {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding: 4px;
+    margin-inline: -4px;
+    scroll-padding: 12px;
+  }
+  :global(.qwenpaw-modal-footer) {
+    margin-top: 12px;
+    :global(.qwenpaw-btn) {
+      min-height: 36px;
+      border-radius: 9px;
+    }
+  }
+  :global(.qwenpaw-form-item) {
+    margin-bottom: 16px;
+  }
+  :global(.qwenpaw-input-affix-wrapper),
+  :global(input.qwenpaw-input:not(.qwenpaw-input-affix-wrapper input)) {
+    min-height: 38px;
+  }
+  .advancedConfigSection {
+    padding-top: 6px;
+  }
+  .advancedConfigToggle[aria-expanded="true"] {
+    margin-bottom: 10px;
+  }
+  .localRuntimePanel {
+    padding: 12px 14px;
+    background: var(--app-fill-subtle);
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px 16px;
+    flex-wrap: wrap;
+  }
+  .localStatusCardFooter {
+    margin-top: 0;
+    overflow-wrap: anywhere;
+  }
+  .localRuntimePanelHeader .modelListItemInfo {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+  }
+  .localEngineStatusRow {
+    flex: 1 1 220px;
+    margin: 0;
+  }
+  .localEngineStatusItem {
+    background: transparent;
+    padding: 4px;
+  }
+  .localSectionHeader {
+    align-items: center;
+    flex-wrap: wrap;
+    margin: 16px 0 12px;
+  }
+  .localModelGroupList .modelListEmpty {
+    padding: 10px;
+    min-height: 0;
+  }
+  .localRepository {
+    margin: 16px 0 0;
+    border-top: 1px solid var(--app-border-subtle);
+  }
+  .localRepository summary {
+    padding: 14px 4px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .localAdvancedConfigFieldRow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(140px, 180px);
+    gap: 6px 14px;
+    align-items: center;
+  }
+  .localAdvancedConfigFieldRow .localAdvancedConfigHint {
+    grid-column: 1/-1;
+  }
+
+  @media (max-width: 550px) {
+    .localRuntimePanelHeader {
+      flex: 1;
+    }
+    .localEngineStatusRow {
+      order: 1;
+      flex-basis: 100%;
+    }
+    .localStatusCardFooter {
+      order: 2;
+    }
+    .localAdvancedConfigFieldRow
+      > div:has(> button + :global(.qwenpaw-input-number)) {
+      max-width: 100%;
+    }
+    .customModelInputRow {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .customModelSourceSelect {
+      flex: auto;
+    }
+    .localAdvancedConfigFieldRow {
+      .localAdvancedConfigLabelRow {
+        display: flex;
+      }
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+    }
   }
 }

@@ -1,3 +1,4 @@
+import actionPaint from "@/styles/primaryAction.module.less";
 import { AgentGallery } from "./components/AgentGallery";
 import { useState, useRef } from "react";
 import { Button, Form } from "antd";
@@ -10,7 +11,7 @@ import { useAgentStore } from "../../../stores/agentStore";
 import { useAgents } from "./useAgents";
 import { AgentModal, CopyAgentModal } from "./components";
 import { MAIL_DOMAIN_WHITELIST } from "./components/mailDomains";
-import { PageHeader } from "@/components/PageHeader";
+import { CollectionPageShell } from "@/components/PageShell";
 import { MCPFeatureStatus } from "@/components/MCPFeatureStatus";
 import { reorderAgents } from "./reorder";
 import styles from "./index.module.less";
@@ -94,15 +95,10 @@ export default function AgentsPage() {
   };
 
   const handleDelete = async (agentId: string) => {
-    try {
-      await deleteAgent(agentId);
-
-      if (selectedAgent === agentId) {
-        setSelectedAgent("default");
-        message.info(t("agent.switchedToDefault"));
-      }
-    } catch {
-      message.error(t("agent.deleteFailed"));
+    await deleteAgent(agentId);
+    if (useAgentStore.getState().selectedAgent === agentId) {
+      setSelectedAgent("default");
+      message.info(t("agent.switchedToDefault"));
     }
   };
 
@@ -147,15 +143,10 @@ export default function AgentsPage() {
 
   const handleToggle = async (agentId: string, currentEnabled: boolean) => {
     const newEnabled = !currentEnabled;
-    try {
-      await toggleAgent(agentId, newEnabled);
-
-      if (!newEnabled && selectedAgent === agentId) {
-        setSelectedAgent("default");
-        message.info(t("agent.switchedToDefault"));
-      }
-    } catch {
-      // Error already handled in hook
+    await toggleAgent(agentId, newEnabled);
+    if (!newEnabled && useAgentStore.getState().selectedAgent === agentId) {
+      setSelectedAgent("default");
+      message.info(t("agent.switchedToDefault"));
     }
   };
 
@@ -328,30 +319,31 @@ export default function AgentsPage() {
   };
 
   return (
-    <div className={styles.agentsPage}>
+    <CollectionPageShell
+      className={styles.agentsPage}
+      title={t("nav.agents")}
+      extra={
+        <div className={styles.headerRight}>
+          <Button
+            type="primary"
+            className={actionPaint.primary}
+            icon={<PlusOutlined size="1em" />}
+            onClick={handleCreate}
+          >
+            {t("agent.create")}
+          </Button>
+        </div>
+      }
+    >
       {mcpCheck && (
         <MCPFeatureStatus
           key={`${mcpCheck.id}:${mcpCheck.revision}`}
           agentId={mcpCheck.id}
         />
       )}
-      <PageHeader
-        current={t("agent.agents")}
-        extra={
-          <div className={styles.headerRight}>
-            <Button
-              type="primary"
-              icon={<PlusOutlined size="1em" />}
-              onClick={handleCreate}
-            >
-              {t("agent.create")}
-            </Button>
-          </div>
-        }
-      />
-
       <div className={styles.galleryContainer}>
         <AgentGallery
+          currentId={selectedAgent}
           agents={agents}
           loading={loading}
           reordering={false}
@@ -384,6 +376,6 @@ export default function AgentsPage() {
           setCopyingAgent(null);
         }}
       />
-    </div>
+    </CollectionPageShell>
   );
 }

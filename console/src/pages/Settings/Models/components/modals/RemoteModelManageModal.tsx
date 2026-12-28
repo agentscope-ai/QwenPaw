@@ -1,13 +1,12 @@
+import { syncModels } from "../../syncModels";
 import { SharedModal } from "@/components/interaction/SharedModal";
 import { formatCompact } from "@/utils/formatNumber";
 import { InteractiveCard } from "@/components/interaction/InteractiveCard";
 import { useState, useEffect, useMemo, useDeferredValue, useRef } from "react";
 import { Button, Form, Modal, Tag, Tooltip } from "@agentscope-ai/design";
-import { Pagination, Select, Spin, Switch } from "antd";
+import { Dropdown, Pagination, Select, Spin, Switch } from "antd";
 import {
-  ListChecks,
-  ListX,
-  ChevronDown,
+  Ellipsis,
   ArrowLeft,
   FlaskConical,
   PlugZap,
@@ -32,8 +31,13 @@ import { emptyPoolFilters } from "./modelPool";
 import { getLocalizedTestConnectionMessage } from "./testConnectionMessage";
 import styles from "./ModelPool.module.less";
 
+function modelDisplayName(model: ModelInfo) {
+  return model.name?.trim() || model.id;
+}
+
 interface RemoteModelManageModalProps {
   provider: ProviderInfo;
+  activeModels?: import("@/api/types").ActiveModelsInfo | null;
   open: boolean;
   onClose: () => void;
   onSaved: () => void | Promise<void>;
@@ -42,6 +46,7 @@ interface RemoteModelManageModalProps {
 
 export function RemoteModelManageModal({
   provider,
+  activeModels,
   open,
   onClose,
   onSaved,
@@ -59,9 +64,11 @@ export function RemoteModelManageModal({
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [detailDirty, setDetailDirty] = useState(false);
   const [configId, setConfigId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [confirmEnableAll, setConfirmEnableAll] = useState(false);
+  const [batch, setBatch] = useState<boolean | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
   const [templateId, setTemplateId] = useState<string>();
   const [form] = Form.useForm();
   const enteredModelId = Form.useWatch("id", form);
@@ -81,9 +88,11 @@ export function RemoteModelManageModal({
     setSeenIds(new Set(seen.current));
   }, [provider]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || configId) return;
     let active = true;
     setLoading(true);
+    setReadFailed(false);
+    setBatch(null);
     const timer = setTimeout(() => {
       api
         .getModelPool(provider.id, {
@@ -95,13 +104,12 @@ export function RemoteModelManageModal({
         .then((result) => {
           if (active) setPage(result);
         })
-        .catch((error) => {
-          if (active)
-            message.error(
-              error instanceof Error
-                ? error.message
-                : t("models.autoDiscoverModelsFailed"),
-            );
+        .catch(() => {
+          if (active) {
+            setReadFailed(true);
+            setPage(null);
+            setConfigId(null);
+          }
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -111,11 +119,14 @@ export function RemoteModelManageModal({
       active = false;
       clearTimeout(timer);
     };
-  }, [open, provider, deferredFilters, tab, offset, revision, message, t]);
+  }, [open, configId, provider, deferredFilters, tab, offset, revision]);
   useEffect(() => {
     const timers = hoverTimers.current;
-    return () => timers.forEach(clearTimeout);
-  }, []);
+    return () => {
+      timers.forEach(clearTimeout);
+      timers.clear();
+    };
+  }, [open, configId, offset, tab, deferredFilters]);
 
   const selectedIds = useMemo(
     () =>
@@ -125,6 +136,11 @@ export function RemoteModelManageModal({
         ),
       ),
     [current.models, current.extra_models],
+  );
+  const references = new Set(
+    Object.values(activeModels?.default_models ?? {})
+      .filter((slot) => slot?.provider_id === provider.id)
+      .map((slot) => slot?.model),
   );
   const rows = page?.models ?? [];
   const families = page?.families ?? [];
@@ -197,7 +213,7 @@ export function RemoteModelManageModal({
   const discover = async () => {
     setSyncing(true);
     try {
-      const result = await api.discoverModels(provider.id, undefined, true);
+      const result = await syncModels(provider.id);
       if (result.success) {
         setCurrent((value) => ({
           ...value,
@@ -277,99 +293,168 @@ export function RemoteModelManageModal({
       setBusy(null);
     }
   };
-  const number = (value?: number | null) =>
-    value == null ? t("models.unknown") : formatCompact(value);
-
+  const affected = batch
+    ? page?.candidate_count ?? 0
+    : page?.selected_count ?? 0;
+  const onPage =
+    batch === null
+      ? []
+      : rows.filter((model) => selectedIds.has(model.id) !== batch);
+  const outside = Math.max(0, affected - onPage.length);
+  const locked =
+    !!busy ||
+    loading ||
+    syncing ||
+    current.models_syncing ||
+    !page ||
+    readFailed;
+  const leave = (done: () => void) => {
+    if (configId && detailDirty) {
+      Modal.confirm({
+        centered: true,
+        title: t("common.discardChangesTitle"),
+        content: t("common.discardChangesContent"),
+        okText: t("common.discardAndClose"),
+        cancelText: t("models.cancel"),
+        autoFocusButton: "cancel",
+        onOk: () => {
+          setDetailDirty(false);
+          done();
+        },
+      });
+    } else done();
+  };
+  const returnModel = useRef<string | null>(null);
+  const detailPage = useRef<HTMLDivElement>(null);
+  const poolList = useRef<HTMLDivElement>(null);
+  const returnToPool = () => {
+    returnModel.current = configId;
+    setLoading(true);
+    setConfigId(null);
+  };
+  useEffect(() => {
+    if (!open) {
+      returnModel.current = null;
+      return;
+    }
+    if (configId) {
+      detailPage.current?.focus();
+      return;
+    }
+    if (!returnModel.current || loading) return;
+    // The pool reload can replace the row. Restore by identity unless focus moved elsewhere.
+    const id = returnModel.current;
+    returnModel.current = null;
+    if (document.activeElement !== document.body) return;
+    const target = Array.from(
+      poolList.current?.querySelectorAll<HTMLElement>("[data-edit-model]") ??
+        [],
+    ).find((node) => node.dataset.editModel === id);
+    (target ?? poolList.current)?.focus();
+  }, [configId, open, loading]);
   const configuredModel = rows.find((model) => model.id === configId);
   return (
     <SharedModal
       surfaceId={`provider:${provider.id}`}
-      title={t("models.manageModelsTitle", { provider: current.name })}
+      title={
+        configuredModel ? (
+          <div className={styles.detailTitle}>
+            {modelDisplayName(configuredModel)}
+            <small>
+              {current.name}
+              {modelDisplayName(configuredModel) !== configuredModel.id
+                ? ` · ${configuredModel.id}`
+                : ""}
+            </small>
+          </div>
+        ) : (
+          t("models.manageModelsTitle", { provider: current.name })
+        )
+      }
       open={open}
-      onCancel={onClose}
+      onCancel={() =>
+        leave(() => {
+          setConfigId(null);
+          onClose();
+        })
+      }
       footer={null}
-      width={860}
+      width={configuredModel ? 600 : 880}
       centered
       destroyOnHidden
       className={`${styles.modal} ${configId ? styles.detailModal : ""}`}
     >
       <Modal
+        centered
         className={styles.subModal}
-        title={t("models.pool.enableAllConfirm", {
-          count: (page?.selected_count ?? 0) + (page?.candidate_count ?? 0),
-        })}
-        open={confirmEnableAll}
-        onCancel={() => setConfirmEnableAll(false)}
+        title={
+          batch
+            ? t("models.pool.enableAllConfirm", { count: affected })
+            : t("models.pool.disableAll")
+        }
+        open={batch !== null}
+        onCancel={() => setBatch(null)}
         onOk={async () => {
-          await selectAll(true);
-          setConfirmEnableAll(false);
+          if (batch === null || locked) return;
+          await selectAll(batch);
+          setBatch(null);
         }}
         confirmLoading={busy === "bulk"}
-        okText={t("models.pool.enableAll")}
-      />
+        cancelButtonProps={{ autoFocus: true }}
+        okButtonProps={{
+          danger: batch === false,
+          disabled: !!locked || !affected,
+        }}
+        okText={t(batch ? "models.pool.enableAll" : "models.pool.disableAll")}
+      >
+        <p>{t("models.batchScope", { name: current.name, count: affected })}</p>
+        {outside > 0 && <p>{t("models.batchOutside", { count: outside })}</p>}
+        {!batch && <p>{t("models.disableImpact")}</p>}
+        {onPage.length > 0 && (
+          <details>
+            <summary>
+              {t("models.pool.results", { count: onPage.length })}
+            </summary>
+            <ul
+              style={{
+                maxHeight: 180,
+                overflow: "auto",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {onPage.map((m) => (
+                <li key={m.id}>{m.name || m.id}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </Modal>
       <div style={{ display: configId ? "none" : "contents" }}>
         {!current.support_model_discovery &&
           current.discovery_support_reason && (
             <p className={styles.hint}>{current.discovery_support_reason}</p>
           )}
         <ModelPoolFilters
+          selection={
+            <div className={styles.selectionSummary}>
+              <label className={styles.selectedFilter}>
+                <Switch
+                  size="small"
+                  aria-label={t("models.pool.onlyEnabled")}
+                  checked={tab === "selected"}
+                  onChange={(checked) => {
+                    setTab(checked ? "selected" : "all");
+                    setOffset(0);
+                    setConfigId(null);
+                  }}
+                />
+                {t("models.pool.onlyEnabled")}
+              </label>
+            </div>
+          }
           actions={
             <>
               <div className={styles.toolbar}>
-                <div className={styles.selectionSummary}>
-                  <label className={styles.selectedFilter}>
-                    <Switch
-                      size="small"
-                      aria-label={t("models.pool.onlyEnabled")}
-                      checked={tab === "selected"}
-                      onChange={(checked) => {
-                        setTab(checked ? "selected" : "all");
-                        setOffset(0);
-                        setConfigId(null);
-                      }}
-                    />
-                    {t("models.pool.onlyEnabled")}
-                  </label>
-                </div>
-                <div className={styles.bulkActions}>
-                  {[true, false].map((selected) => (
-                    <Tooltip
-                      key={String(selected)}
-                      title={t(
-                        selected
-                          ? "models.pool.enableAll"
-                          : "models.pool.disableAll",
-                      )}
-                    >
-                      <Button
-                        aria-label={t(
-                          selected
-                            ? "models.pool.enableAll"
-                            : "models.pool.disableAll",
-                        )}
-                        icon={
-                          selected ? (
-                            <ListChecks size={16} />
-                          ) : (
-                            <ListX size={16} />
-                          )
-                        }
-                        disabled={busy !== null || loading}
-                        onClick={() => {
-                          if (
-                            selected &&
-                            page &&
-                            page.selected_count + page.candidate_count > 100
-                          ) {
-                            setConfirmEnableAll(true);
-                          } else {
-                            void selectAll(selected);
-                          }
-                        }}
-                      />
-                    </Tooltip>
-                  ))}
-                </div>
                 {!managed && current.support_model_discovery && (
                   <Tooltip
                     title={`${t("models.autoDiscoverModels")}${
@@ -385,9 +470,43 @@ export function RemoteModelManageModal({
                       icon={<RefreshCw size={16} />}
                       loading={syncing || current.models_syncing}
                       onClick={discover}
-                    />
+                      disabled={!!busy || loading}
+                    >
+                      <span className={styles.actionText}>
+                        {t("models.autoDiscoverModels")}
+                      </span>
+                    </Button>
                   </Tooltip>
                 )}
+                {page &&
+                  (page.selected_count > 0 || page.candidate_count > 0) && (
+                    <Dropdown
+                      disabled={!!locked}
+                      destroyOnHidden
+                      trigger={["click"]}
+                      menu={{
+                        items: [true, false].map((selected) => ({
+                          key: String(selected),
+                          label: t(
+                            selected
+                              ? "models.pool.enableAll"
+                              : "models.pool.disableAll",
+                          ),
+                          danger: !selected,
+                          disabled: !(selected
+                            ? page?.candidate_count
+                            : page?.selected_count),
+                          onClick: () => setBatch(selected),
+                        })),
+                      }}
+                    >
+                      <Button
+                        aria-label={t("models.moreActions")}
+                        icon={<Ellipsis size={17} />}
+                        disabled={!!locked}
+                      />
+                    </Dropdown>
+                  )}
               </div>
             </>
           }
@@ -399,36 +518,77 @@ export function RemoteModelManageModal({
           }}
           families={families}
         />
+        {page && (
+          <div className={styles.summary}>
+            {t("models.batchSummary", {
+              count: page.selected_count,
+              total: page.selected_count + page.candidate_count,
+            })}
+            {subscription && (
+              <Tooltip
+                title={t("models.chatgpt.modelHelp")}
+                trigger={["hover", "focus"]}
+              >
+                <Tag
+                  tabIndex={0}
+                  onClick={(event) => event.currentTarget.focus()}
+                >
+                  {t("models.providerVariants.chatgpt")}
+                </Tag>
+              </Tooltip>
+            )}
+          </div>
+        )}
         {current.models_last_sync_error && (
           <div role="alert" className={styles.error}>
             {current.models_last_sync_error}
           </div>
         )}
-        <div className={styles.list} aria-busy={loading}>
+        <div
+          ref={poolList}
+          tabIndex={-1}
+          className={styles.list}
+          aria-busy={loading}
+        >
           <Spin spinning={loading} delay={150}>
             {loading && !page && (
               <div role="status" className={styles.empty}>
                 {t("common.loading")}
               </div>
             )}
-            {!loading && rows.length === 0 && (
+            {readFailed && (
+              <div className={styles.empty} role="alert">
+                {t("models.poolReadError")}
+                <Button onClick={refresh}>{t("common.retry")}</Button>
+              </div>
+            )}
+            {!readFailed && !loading && rows.length === 0 && (
               <div className={styles.empty}>
                 <strong>{t("models.pool.empty")}</strong>
-                <span>{t("models.pool.emptyHint")}</span>
+                {!managed && current.support_model_discovery && (
+                  <span>{t("models.pool.emptyHint")}</span>
+                )}
               </div>
             )}
             {rows.map((model) => {
+              const displayName = modelDisplayName(model);
+              const context = subscription
+                ? model.max_input_length_auto_detected
+                : model.effective_max_input_length ?? model.max_input_length;
+              const priceDetails =
+                (provider.id === "openai" ||
+                  provider.id === "openai-response") &&
+                Boolean(model.pricing?.prompt);
+              const billing =
+                model.billing ?? (model.is_free ? "free" : "unknown");
               const isSelected = selectedIds.has(model.id);
               const isNew = !isSelected && !seenIds.has(model.id);
-              const expanded = configId === model.id;
+
               return (
                 <InteractiveCard
-                  tilt={2}
-                  frameClassName={styles.entryFrame}
+                  tilt={0}
                   key={model.id}
-                  className={`${styles.entry} ${
-                    isSelected ? styles.selectedEntry : ""
-                  }`}
+                  className={styles.entry}
                   data-model-id={model.id}
                   onMouseEnter={() => startHover(model.id)}
                   onMouseLeave={() => endHover(model.id)}
@@ -438,87 +598,88 @@ export function RemoteModelManageModal({
                   <div className={styles.row}>
                     <div className={styles.identity}>
                       <div className={styles.name}>
-                        <strong>{model.name}</strong>
+                        <strong>{displayName}</strong>
+                        {references.has(model.id) && (
+                          <small className={styles.reference}>
+                            {t("models.currentDefault")}
+                          </small>
+                        )}
                         {isNew && <span className={styles.newBadge}>New</span>}
                       </div>
                       <span className={styles.id} title={model.id}>
                         {model.id}
                       </span>
-                      <div className={styles.facts}>
+                    </div>
+                    <div className={styles.facts}>
+                      <div className={styles.badges}>
                         <CapabilityTags model={model} />
-                        {model.remote_missing && (
-                          <Tag color="warning">{t("models.remoteMissing")}</Tag>
-                        )}
-                        {subscription ? (
+                        {!subscription &&
+                          (billing !== "unknown" || priceDetails) && (
+                            <BillingTag
+                              model={model}
+                              priceDetails={priceDetails}
+                            />
+                          )}
+                      </div>
+                      <div className={styles.limits}>
+                        {context != null && (
                           <Tooltip
-                            title={t("models.chatgpt.modelHelp")}
-                            trigger={["hover", "focus"]}
-                          >
-                            <Tag tabIndex={0}>
-                              {t("models.providerVariants.chatgpt")}
-                            </Tag>
-                          </Tooltip>
-                        ) : (
-                          <BillingTag
-                            model={model}
-                            priceDetails={
-                              provider.id === "openai" ||
-                              provider.id === "openai-response"
+                            title={
+                              subscription &&
+                              model.max_input_length_auto_detected
+                                ? t("models.chatgpt.contextHelp", {
+                                    maximum:
+                                      model.max_input_length_auto_detected.toLocaleString(),
+                                    default:
+                                      model.max_input_length.toLocaleString(),
+                                  })
+                                : undefined
                             }
-                          />
+                          >
+                            <span tabIndex={subscription ? 0 : undefined}>
+                              {t("models.pool.context")}:{" "}
+                              {formatCompact(context)}
+                            </span>
+                          </Tooltip>
                         )}
-                        <Tooltip
-                          title={
-                            subscription && model.max_input_length_auto_detected
-                              ? t("models.chatgpt.contextHelp", {
-                                  maximum:
-                                    model.max_input_length_auto_detected.toLocaleString(),
-                                  default:
-                                    model.max_input_length.toLocaleString(),
-                                })
-                              : undefined
-                          }
-                        >
-                          <span tabIndex={subscription ? 0 : undefined}>
-                            {t("models.pool.context")}:{" "}
-                            {number(
-                              subscription
-                                ? model.max_input_length_auto_detected
-                                : model.effective_max_input_length ??
-                                    model.max_input_length,
-                            )}
-                          </span>
-                        </Tooltip>
-                        {!subscription && (
+                        {!subscription && model.max_output_length != null && (
                           <span>
                             {t("models.pool.output")}:{" "}
-                            {number(model.max_output_length)}
+                            {formatCompact(model.max_output_length)}
                           </span>
                         )}
                       </div>
+                      {model.remote_missing && (
+                        <Tag color="warning" className={styles.missing}>
+                          {t("models.remoteMissing")}
+                        </Tag>
+                      )}
+                      {!managed &&
+                        model.requires_paid_confirmation &&
+                        isSelected && (
+                          <Button
+                            className={styles.paidAction}
+                            onClick={async () => {
+                              try {
+                                await apply(
+                                  await api.configureModel(
+                                    provider.id,
+                                    model.id,
+                                    { confirm_paid: true },
+                                  ),
+                                );
+                              } catch (error) {
+                                failure(error);
+                              }
+                            }}
+                          >
+                            {t("models.enablePaidModel")}
+                          </Button>
+                        )}
                     </div>
                     <div className={styles.actions}>
                       {!managed && (
                         <>
-                          {model.requires_paid_confirmation && isSelected && (
-                            <Button
-                              onClick={async () => {
-                                try {
-                                  await apply(
-                                    await api.configureModel(
-                                      provider.id,
-                                      model.id,
-                                      { confirm_paid: true },
-                                    ),
-                                  );
-                                } catch (error) {
-                                  failure(error);
-                                }
-                              }}
-                            >
-                              {t("models.enablePaidModel")}
-                            </Button>
-                          )}
                           <Tooltip title={t("models.testConnection")}>
                             <Button
                               type="text"
@@ -526,42 +687,32 @@ export function RemoteModelManageModal({
                               aria-label={t("models.testConnection")}
                               disabled={loading || busy !== null}
                               onClick={() => test(model)}
-                            />
+                            >
+                              <span className={styles.testLabel}>
+                                {t("models.testShort")}
+                              </span>
+                            </Button>
                           </Tooltip>
                           {!subscription && (
                             <Tooltip title={t("models.modelConfigLabel")}>
                               <Button
                                 disabled={loading}
                                 type="text"
-                                icon={
-                                  expanded ? (
-                                    <ChevronDown size={17} />
-                                  ) : (
-                                    <Settings size={17} />
-                                  )
-                                }
+                                icon={<Settings size={17} />}
                                 aria-label={t("models.modelConfigLabel")}
-                                onClick={() =>
-                                  setConfigId(expanded ? null : model.id)
-                                }
+                                data-edit-model={model.id}
+                                onClick={() => setConfigId(model.id)}
                               />
                             </Tooltip>
                           )}
                         </>
                       )}
                       <label className={styles.selectionToggle}>
-                        <span>
-                          {t(
-                            isSelected
-                              ? "models.pool.enabled"
-                              : "models.pool.disabled",
-                          )}
-                        </span>
                         <Switch
                           checked={isSelected}
-                          aria-label={`${t("models.pool.selectorToggle")} ${
-                            model.name
-                          }`}
+                          aria-label={`${t(
+                            "models.pool.selectorToggle",
+                          )} ${displayName}`}
                           loading={busy === model.id}
                           disabled={
                             loading ||
@@ -569,7 +720,22 @@ export function RemoteModelManageModal({
                             current.models_syncing ||
                             (busy !== null && busy !== model.id)
                           }
-                          onChange={(checked) => select(model, checked)}
+                          onChange={(checked) => {
+                            if (!checked && references.has(model.id)) {
+                              Modal.confirm({
+                                title:
+                                  t("models.disableBtn") + " · " + model.id,
+                                content: t("models.disableImpact"),
+                                cancelText: t("models.cancel"),
+                                okText: t("models.disableBtn"),
+                                autoFocusButton: "cancel",
+                                okButtonProps: { danger: true },
+                                onOk: () => select(model, false),
+                              });
+                              return;
+                            }
+                            void select(model, checked);
+                          }}
                         />
                       </label>
                     </div>
@@ -595,38 +761,53 @@ export function RemoteModelManageModal({
             />
           )}
         </div>
-        {!managed && !subscription && (
-          <div className={styles.footer}>
+        <div className={styles.footer}>
+          {!managed && !subscription && (
             <Button icon={<Plus size={16} />} onClick={() => setAdding(true)}>
               {t("models.addModel")}
             </Button>
-          </div>
-        )}
+          )}
+          <Button
+            type="primary"
+            style={{ marginInlineStart: "auto" }}
+            onClick={onClose}
+          >
+            {t("common.done")}
+          </Button>
+        </div>
       </div>
       {configuredModel && (
-        <div className={styles.detailPage}>
-          <div className={styles.toolbar}>
-            <Button
-              type="text"
-              aria-label={t("common.back")}
-              icon={<ArrowLeft size={18} />}
-              onClick={() => setConfigId(null)}
-            />
-            <strong>{configuredModel.name || configuredModel.id}</strong>
-            {configuredModel.model_type !== "decision" && (
-              <Tooltip title={t("models.probeMultimodal")}>
-                <Button
-                  type="text"
-                  aria-label={t("models.probeMultimodal")}
-                  icon={<FlaskConical size={16} />}
-                  disabled={busy !== null}
-                  onClick={() => test(configuredModel, true)}
-                />
-              </Tooltip>
-            )}
-          </div>
+        <div
+          className={styles.detailPage}
+          ref={detailPage}
+          tabIndex={-1}
+          role="group"
+          aria-label={modelDisplayName(configuredModel)}
+        >
           <div className={styles.detailScroll}>
             <ModelConfigEditor
+              backAction={
+                <Button
+                  icon={<ArrowLeft size={16} />}
+                  onClick={() => leave(returnToPool)}
+                >
+                  {t("common.back")}
+                </Button>
+              }
+              probeAction={
+                configuredModel.model_type !== "decision" && (
+                  <Tooltip title={t("models.probeMultimodal")}>
+                    <Button
+                      type="text"
+                      aria-label={t("models.probeMultimodal")}
+                      icon={<FlaskConical size={16} />}
+                      disabled={busy !== null}
+                      onClick={() => test(configuredModel, true)}
+                    />
+                  </Tooltip>
+                )
+              }
+              onDirty={setDetailDirty}
               providerId={current.id}
               model={configuredModel}
               onSaved={onSaved}
@@ -635,7 +816,7 @@ export function RemoteModelManageModal({
                 refresh();
                 onProviderUpdated?.(updated);
               }}
-              onClose={() => setConfigId(null)}
+              onClose={returnToPool}
               chatModel={current.chat_model}
               thinkingParamStyle={
                 configuredModel.thinking_param_style ??
@@ -654,6 +835,7 @@ export function RemoteModelManageModal({
         </div>
       )}
       <Modal
+        centered
         className={styles.subModal}
         title={t("models.addModel")}
         open={adding}

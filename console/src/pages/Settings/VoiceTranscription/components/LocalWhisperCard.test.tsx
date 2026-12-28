@@ -113,6 +113,9 @@ describe("Local Whisper plugin and dependency status", () => {
       plugin_status: "missing",
       state: "missing",
     });
+    expect(
+      screen.queryByText("voiceTranscription.localWhisperPlugin_missing"),
+    ).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent(
       "localWhisperState_missing",
     );

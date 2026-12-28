@@ -1,0 +1,48 @@
+.notice.notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
+  padding: var(--app-space-3) var(--app-space-4);
+  background: var(--app-surface-subtle);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+  :is(:global(.ant-alert-icon), :global(.qwenpaw-alert-icon)) {
+    margin: 0;
+    font-size: var(--app-font-body);
+  }
+  &:is(:global(.ant-alert-info), :global(.qwenpaw-alert-info)) > svg,
+  &:is(:global(.ant-alert-info), :global(.qwenpaw-alert-info)) > span {
+    color: var(--app-text-secondary);
+  }
+  :is(:global(.ant-alert-content), :global(.qwenpaw-alert-content)) {
+    flex: 1 1 10em;
+    min-width: 0;
+  }
+  :is(:global(.ant-alert-message), :global(.qwenpaw-alert-message)) {
+    color: var(--app-text);
+    font-size: var(--app-font-body);
+    line-height: 1.5;
+    text-wrap: balance;
+    font-weight: 500;
+    margin: 0;
+  }
+  :is(:global(.ant-alert-description), :global(.qwenpaw-alert-description)) {
+    color: var(--app-readable-muted);
+    font-size: var(--app-font-caption);
+    line-height: 1.6;
+    margin-top: var(--app-space-1);
+  }
+  :is(:global(.ant-alert-action), :global(.qwenpaw-alert-action)) {
+    margin-inline-start: auto;
+    max-width: 100%;
+    button {
+      max-width: 100%;
+      white-space: normal;
+      height: auto;
+      min-height: var(--app-control-md);
+    }
+  }
+}

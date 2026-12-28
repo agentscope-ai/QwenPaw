@@ -208,7 +208,10 @@ describe("useTools", () => {
         void result.current.loadTools({ background: true });
       });
       await act(async () => refresh.resolve(refreshed));
-      expect(apiMocks.toggleTool).toHaveBeenCalledExactlyOnceWith("target");
+      expect(apiMocks.toggleTool).toHaveBeenCalledExactlyOnceWith(
+        "target",
+        "agent-1",
+      );
       const expected = [{ ...refreshed[0], enabled }, refreshed[1]];
       expect(result.current.tools).toEqual(expected);
 
@@ -328,7 +331,7 @@ describe("useTools", () => {
     expect(result.current.ready).toBe(true);
   });
 
-  it("loadTools failure shows message.error('tools.loadError')", async () => {
+  it("keeps initial load errors inline without an extra toast", async () => {
     apiMocks.listTools.mockRejectedValue(new Error("boom"));
 
     const { result } = renderToolsHook();
@@ -337,7 +340,7 @@ describe("useTools", () => {
       expect(result.current.loading).toBe(false);
     });
 
-    expect(messageMock.error).toHaveBeenCalledWith("tools.loadError");
+    expect(messageMock.error).not.toHaveBeenCalled();
     expect(result.current.error).toEqual(new Error("boom"));
     expect(result.current.ready).toBe(false);
   });
@@ -437,7 +440,7 @@ describe("useTools", () => {
       await result.current.toggleEnabled(result.current.tools[0]);
     });
 
-    expect(apiMocks.toggleTool).toHaveBeenCalledWith("a");
+    expect(apiMocks.toggleTool).toHaveBeenCalledWith("a", "agent-1");
     expect(messageMock.success).toHaveBeenCalledWith("tools.enableSuccess");
     expect(result.current.tools[0].enabled).toBe(true);
   });
@@ -476,7 +479,11 @@ describe("useTools", () => {
       await result.current.toggleAsyncExecution(result.current.tools[0]);
     });
 
-    expect(apiMocks.updateAsyncExecution).toHaveBeenCalledWith("a", true);
+    expect(apiMocks.updateAsyncExecution).toHaveBeenCalledWith(
+      "a",
+      true,
+      "agent-1",
+    );
     expect(messageMock.success).toHaveBeenCalledWith(
       "tools.asyncExecutionEnabled",
     );
@@ -520,8 +527,8 @@ describe("useTools", () => {
     });
 
     expect(apiMocks.toggleTool).toHaveBeenCalledTimes(2);
-    expect(apiMocks.toggleTool).toHaveBeenCalledWith("a");
-    expect(apiMocks.toggleTool).toHaveBeenCalledWith("b");
+    expect(apiMocks.toggleTool).toHaveBeenCalledWith("a", "agent-1");
+    expect(apiMocks.toggleTool).toHaveBeenCalledWith("b", "agent-1");
     expect(messageMock.success).toHaveBeenCalledWith("tools.enableAllSuccess");
     expect(result.current.tools.every((t) => t.enabled)).toBe(true);
   });
@@ -553,7 +560,13 @@ describe("useTools", () => {
     expect(apiMocks.listTools).toHaveBeenCalledTimes(2);
     expect(result.current.tools).toEqual([failed, succeeded]);
     expect(result.current.batchLoading).toBe(false);
-    expect(messageMock.error).toHaveBeenCalledWith("tools.toggleError");
+    expect(messageMock.error).not.toHaveBeenCalled();
+    expect(result.current.recovery).toMatchObject({
+      total: 2,
+      names: ["failed"],
+      unknown: false,
+    });
+    expect(result.current.retryNames).toEqual(["failed"]);
   });
 
   it("saveToolConfig succeeds silently for autosave", async () => {
@@ -630,4 +643,668 @@ describe("useTools", () => {
 
     expect(messageMock.error).toHaveBeenCalledWith("tools.configSaveError");
   });
+});
+
+describe("batch safety", () => {
+  const rows = ["a", "b", "c"].map((name) => makeTool({ name, enabled: true }));
+  beforeEach(() => {
+    hoisted.selectedAgent = "agent-1";
+    messageMock.error.mockClear();
+    messageMock.success.mockClear();
+    apiMocks.listTools.mockReset().mockResolvedValue(rows);
+    apiMocks.toggleTool.mockReset();
+  });
+  it.each([
+    [true, 500],
+    [false, 500],
+    [true, 403],
+    [false, 403],
+  ] as const)(
+    "blocks lost manual writes outside the original batch (goal %s, status %s)",
+    async (enabled, status) => {
+      const [a, b, c] = rows.map((tool, i) => ({
+        ...tool,
+        enabled: i === 2 ? enabled : !enabled,
+      }));
+      const changed = { ...a, enabled };
+      const applied = { ...c, enabled: !enabled };
+      apiMocks.listTools
+        .mockResolvedValueOnce([a, b, c])
+        .mockResolvedValueOnce([changed, b, c])
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce([changed, b, applied]);
+      apiMocks.toggleTool
+        .mockResolvedValueOnce(changed)
+        .mockRejectedValueOnce({ status })
+        .mockRejectedValueOnce(new Error("lost"));
+      const { result } = renderToolsHook();
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(async () => {
+        if (enabled) await result.current.enableAll();
+        else await result.current.disableAll();
+        await result.current.toggleEnabled(c);
+        await result.current.toggleEnabled(c);
+      });
+      expect(result.current.unverified).toEqual(["c"]);
+      expect(result.current.batchBlocked).toBe(true);
+      expect(result.current.retryNames).toEqual([]);
+      await act(async () => {
+        await result.current.loadTools({ background: true });
+        await result.current.toggleEnabled(c);
+      });
+      expect(result.current.needsRefresh).toBe(true);
+      expect(result.current.unverified).toEqual(["c"]);
+      await act(async () => result.current.loadTools({ background: true }));
+      expect(result.current.unverified).toEqual([]);
+      expect(result.current.tools).toEqual([changed, b, applied]);
+      expect(result.current.recovery).toMatchObject({ total: 2, names: ["b"] });
+      expect(result.current.retryNames).toEqual(status === 403 ? [] : ["b"]);
+      expect(apiMocks.toggleTool.mock.calls.map(([name]) => name)).toEqual([
+        "a",
+        "b",
+        "c",
+      ]);
+    },
+  );
+  it("coalesces same-tick manual verification while a lost switch is locked", async () => {
+    const read = deferred<ToolInfo[]>();
+    apiMocks.listTools
+      .mockResolvedValueOnce(rows)
+      .mockReturnValue(read.promise);
+    apiMocks.toggleTool.mockRejectedValueOnce(new Error("lost"));
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => result.current.toggleEnabled(rows[0]));
+    act(() => {
+      void result.current.loadTools({ background: true });
+      void result.current.loadTools({ background: true });
+    });
+    expect(apiMocks.listTools).toHaveBeenCalledTimes(2);
+    expect(result.current.refreshState).toBe("retrying");
+    await act(async () => read.resolve(rows));
+    expect(result.current.needsRefresh).toBe(false);
+    expect(result.current.refreshState).toBe("idle");
+    expect(apiMocks.toggleTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps individual writes uncertain across stale or invalid reads even without a batch", async () => {
+    const read = deferred<ToolInfo[]>();
+    apiMocks.listTools
+      .mockReturnValueOnce(Promise.resolve(rows))
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce([rows[0], rows[0]])
+      .mockResolvedValueOnce(rows.map((row) => ({ ...row, enabled: false })));
+    apiMocks.toggleTool.mockRejectedValue(new Error("lost"));
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => {
+      void result.current.loadTools({ background: true });
+    });
+    await act(async () => {
+      await Promise.all([
+        result.current.toggleEnabled(rows[0]),
+        result.current.toggleEnabled(rows[1]),
+      ]);
+      read.resolve(rows);
+    });
+    expect(result.current.recovery).toBeUndefined();
+    expect(result.current.unverified).toEqual(["a", "b"]);
+    await act(async () => {
+      await result.current.loadTools({ background: true });
+      await result.current.toggleEnabled(rows[0]);
+      await result.current.disableAll();
+    });
+    expect(result.current.needsRefresh).toBe(true);
+    expect(result.current.retryBatch).toBeUndefined();
+    await act(async () => result.current.loadTools({ background: true }));
+    expect(result.current.needsRefresh).toBe(false);
+    expect(result.current.tools.every((row) => !row.enabled)).toBe(true);
+    expect(apiMocks.toggleTool).toHaveBeenCalledTimes(2);
+  });
+  it("does not attach a standalone lost write or a late read to another agent", async () => {
+    const read = deferred<ToolInfo[]>();
+    apiMocks.listTools
+      .mockResolvedValueOnce(rows)
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce([rows[0]]);
+    apiMocks.toggleTool.mockRejectedValueOnce({ status: 403 });
+    const { result, rerender } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => result.current.toggleEnabled(rows[0]));
+    expect(result.current.needsRefresh).toBe(true);
+    act(() => {
+      void result.current.loadTools({ background: true });
+    });
+    hoisted.selectedAgent = "agent-2";
+    rerender();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => read.resolve(rows));
+    expect(result.current.unverified).toEqual([]);
+    expect(result.current.tools).toEqual([rows[0]]);
+    expect(apiMocks.toggleTool).toHaveBeenCalledExactlyOnceWith("a", "agent-1");
+  });
+  it("keeps an unrelated lost write locked when the batch becomes complete", async () => {
+    const c = { ...rows[2], enabled: false };
+    const toggle = deferred<ToolInfo>();
+    apiMocks.listTools
+      .mockResolvedValueOnce([rows[0], c])
+      .mockResolvedValueOnce([rows[0], c]);
+    apiMocks.toggleTool
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockReturnValueOnce(toggle.promise)
+      .mockRejectedValueOnce(new Error("lost"));
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => result.current.disableAll());
+    await act(async () => {
+      const late = result.current.toggleEnabled(rows[0]);
+      await result.current.toggleEnabled(c);
+      toggle.resolve({ ...rows[0], enabled: false });
+      await late;
+    });
+    expect(result.current.recovery).toBeUndefined();
+    expect(result.current.unverified).toEqual(["c"]);
+    expect(result.current.needsRefresh).toBe(true);
+    expect(result.current.retryBatch).toBeUndefined();
+  });
+  it.each([
+    [false, 403],
+    [false, 500],
+    [true, 403],
+    [true, 500],
+  ] as const)(
+    "only drops the manual edit from confirmed status (goal %s, error %s)",
+    async (enabled, status) => {
+      const initial = rows
+        .slice(0, 2)
+        .map((t) => ({ ...t, enabled: !enabled }));
+      const changed = { ...initial[0], enabled };
+      apiMocks.listTools
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValue([changed, initial[1]]);
+      apiMocks.toggleTool
+        .mockResolvedValueOnce(changed)
+        .mockRejectedValueOnce({ status })
+        .mockRejectedValueOnce(new Error("lost"));
+      const { result } = renderToolsHook();
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(async () => {
+        if (enabled) await result.current.enableAll();
+        else await result.current.disableAll();
+      });
+      expect(result.current.recovery?.names).toEqual(["b"]);
+      await act(async () => {
+        await result.current.toggleEnabled(changed);
+      });
+      expect(result.current.unverified).toEqual(["a"]);
+      expect(result.current.needsRefresh).toBe(true);
+      expect(result.current.retryNames).toEqual([]);
+      await act(async () => {
+        await result.current.toggleEnabled(initial[1]);
+        await result.current.loadTools({ background: true });
+      });
+      expect(result.current.needsRefresh).toBe(false);
+      expect(result.current.unverified).toEqual([]);
+      expect(result.current.retryNames).toEqual(status === 403 ? [] : ["b"]);
+      expect(apiMocks.toggleTool.mock.calls.map(([name]) => name)).toEqual([
+        "a",
+        "b",
+        "a",
+      ]);
+    },
+  );
+
+  it("locks on an uncertain read and retries only confirmed failures", async () => {
+    apiMocks.listTools
+      .mockResolvedValueOnce(rows)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue([
+        { ...rows[0], enabled: false },
+        rows[1],
+        { ...rows[2], enabled: false },
+        makeTool({ name: "new", enabled: true }),
+      ]);
+    apiMocks.toggleTool
+      .mockResolvedValueOnce({ ...rows[0], enabled: false })
+      .mockRejectedValueOnce(new Error("500"))
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce({ ...rows[1], enabled: false });
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      await result.current.applyBatch(false, ["a", "b", "c"]);
+    });
+    expect(result.current.needsRefresh).toBe(true);
+    expect(result.current.recovery?.names).toEqual(["b", "c"]);
+    expect(result.current.retryNames).toEqual([]);
+    await act(async () => {
+      await result.current.toggleEnabled(rows[1]);
+      await result.current.disableAll();
+    });
+    expect(apiMocks.toggleTool).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      await result.current.loadTools({ background: true });
+    });
+    expect(result.current.retryNames).toEqual(["b"]);
+    await act(async () => {
+      await result.current.retryBatch?.();
+    });
+    expect(apiMocks.toggleTool.mock.calls.map((c) => c[0])).toEqual([
+      "a",
+      "b",
+      "c",
+      "b",
+    ]);
+    expect(apiMocks.listTools).toHaveBeenCalledTimes(4);
+    expect(result.current.recovery).toBeUndefined();
+  });
+  it("rejects stale targets, duplicate submits, denied and missing retries", async () => {
+    apiMocks.listTools
+      .mockResolvedValueOnce(rows)
+      .mockResolvedValueOnce(rows.slice(0, 2));
+    apiMocks.toggleTool
+      .mockRejectedValueOnce({ status: 403 })
+      .mockResolvedValueOnce(rows[1])
+      .mockRejectedValueOnce({ status: 404 });
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      await result.current.applyBatch(false, ["a", "b", "x"]);
+    });
+    expect(apiMocks.toggleTool).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.all([
+        result.current.disableAll(),
+        result.current.disableAll(),
+        result.current.toggleEnabled(rows[0]),
+      ]);
+    });
+    expect(apiMocks.toggleTool).toHaveBeenCalledTimes(3);
+    expect(result.current.retryNames).toEqual(["b"]);
+    expect(result.current.recovery?.denied).toEqual(["a"]);
+  });
+  it("reconciles a lost receipt without reporting a failure or resending", async () => {
+    apiMocks.listTools
+      .mockResolvedValueOnce([rows[0]])
+      .mockResolvedValueOnce([{ ...rows[0], enabled: false }]);
+    apiMocks.toggleTool.mockRejectedValueOnce(new Error("private detail"));
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      await result.current.disableAll();
+    });
+    expect(result.current.recovery).toBeUndefined();
+    expect(result.current.retryBatch).toBeFalsy();
+    expect(apiMocks.toggleTool).toHaveBeenCalledOnce();
+    expect(messageMock.error).not.toHaveBeenCalled();
+    expect(messageMock.success).toHaveBeenCalledWith("tools.batchResult");
+  });
+
+  it.each(["changed", "removed", "offline", "revoked", "agent"] as const)(
+    "checks the current owner and state before retrying (%s)",
+    async (mode) => {
+      const pending = deferred<ToolInfo[]>();
+      apiMocks.listTools
+        .mockResolvedValueOnce([rows[0]])
+        .mockResolvedValueOnce([rows[0]])
+        .mockReturnValueOnce(pending.promise);
+      apiMocks.toggleTool.mockRejectedValueOnce(new Error("lost"));
+      const { result, rerender } = renderToolsHook();
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(async () => {
+        await result.current.disableAll();
+      });
+      expect(result.current.retryNames).toEqual(["a"]);
+      const retry = result.current.retryBatch!;
+      act(() => {
+        void retry();
+        void retry();
+      });
+      expect(apiMocks.listTools).toHaveBeenCalledTimes(3);
+      expect(apiMocks.listTools).toHaveBeenLastCalledWith("agent-1");
+      expect(apiMocks.toggleTool).toHaveBeenCalledTimes(1);
+      if (mode === "agent") {
+        hoisted.selectedAgent = "agent-2";
+        rerender();
+        await waitFor(() => expect(result.current.ready).toBe(true));
+      }
+      await act(async () => {
+        if (mode === "offline" || mode === "revoked")
+          pending.reject({ status: mode === "offline" ? 503 : 403 });
+        else
+          pending.resolve(
+            mode === "removed"
+              ? []
+              : [{ ...rows[0], enabled: mode === "agent" }],
+          );
+      });
+      expect(apiMocks.toggleTool).toHaveBeenCalledExactlyOnceWith(
+        "a",
+        "agent-1",
+      );
+      expect(result.current.retryBatch).toBeFalsy();
+      if (mode === "changed") {
+        expect(result.current.recovery).toBeUndefined();
+        expect(result.current.tools[0].enabled).toBe(false);
+        expect(messageMock.success).toHaveBeenCalledWith("tools.batchResult");
+      } else expect(messageMock.success).not.toHaveBeenCalled();
+      if (mode === "offline" || mode === "revoked")
+        expect(result.current.needsRefresh).toBe(true);
+    },
+  );
+  it("retries only still-unmet original failures, never an added tool", async () => {
+    const disabled = (i: number) => ({ ...rows[i], enabled: false });
+    apiMocks.listTools
+      .mockResolvedValueOnce(rows)
+      .mockResolvedValueOnce([disabled(0), rows[1], rows[2]])
+      .mockResolvedValueOnce([
+        rows[0],
+        disabled(1),
+        rows[2],
+        makeTool({ name: "d", enabled: true }),
+      ]);
+    apiMocks.toggleTool
+      .mockResolvedValueOnce(disabled(0))
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce(disabled(2));
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      await result.current.disableAll();
+    });
+    expect(result.current.retryNames).toEqual(["b", "c"]);
+    await act(async () => {
+      await result.current.retryBatch?.();
+    });
+    expect(apiMocks.toggleTool.mock.calls.map(([name]) => name)).toEqual([
+      "a",
+      "b",
+      "c",
+      "c",
+    ]);
+    expect(result.current.recovery?.names).toEqual(["a"]);
+    expect(result.current.retryNames).toEqual([]);
+    expect(result.current.tools.map((t) => t.enabled)).toEqual([
+      true,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it.each(["reversed", "missing"] as const)(
+    "reports a confirmed tool as unresolved when later %s, without retrying it",
+    async (mode) => {
+      const initial = rows.slice(0, 2);
+      const done = initial.map((tool) => ({ ...tool, enabled: false }));
+      apiMocks.listTools
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(
+          mode === "reversed" ? [rows[0], done[1]] : [done[1]],
+        );
+      apiMocks.toggleTool
+        .mockResolvedValueOnce(done[0])
+        .mockRejectedValueOnce(new Error("lost"));
+      const { result } = renderToolsHook();
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(async () => {
+        await result.current.disableAll();
+      });
+      expect(result.current.recovery).toMatchObject({ total: 2, names: ["a"] });
+      expect(result.current.retryNames).toEqual([]);
+      expect(messageMock.success).not.toHaveBeenCalled();
+      expect(apiMocks.toggleTool).toHaveBeenCalledTimes(2);
+    },
+  );
+  it("tracks manual changes against the original scope without growing the retry set", async () => {
+    const first = { ...rows[0], enabled: false };
+    apiMocks.listTools
+      .mockResolvedValueOnce(rows.slice(0, 2))
+      .mockResolvedValueOnce([first, rows[1]]);
+    apiMocks.toggleTool
+      .mockResolvedValueOnce(first)
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce(rows[0])
+      .mockResolvedValueOnce({ ...rows[1], enabled: false });
+    const { result } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      await result.current.disableAll();
+    });
+    expect(result.current.recovery?.names).toEqual(["b"]);
+    await act(async () => {
+      await result.current.toggleEnabled(first);
+    });
+    expect(result.current.recovery).toMatchObject({
+      total: 2,
+      names: ["a", "b"],
+    });
+    expect(result.current.retryNames).toEqual(["b"]);
+    await act(async () => {
+      await result.current.retryBatch?.();
+    });
+    expect(result.current.recovery?.names).toEqual(["a"]);
+    expect(result.current.retryNames).toEqual([]);
+    expect(apiMocks.toggleTool.mock.calls.map(([name]) => name)).toEqual([
+      "a",
+      "b",
+      "a",
+      "b",
+    ]);
+  });
+
+  it.each([
+    [false, "after", true],
+    [true, "after", true],
+    [false, "before", true],
+    [true, "before", true],
+    [false, "after", false],
+    [true, "before", false],
+  ] as const)(
+    "keeps an overlapping switch and its count together (enabled=%s, GET %s, success=%s)",
+    async (enabled, order, succeeds) => {
+      const read = deferred<ToolInfo[]>();
+      const edit = deferred<ToolInfo>();
+      const a = { ...rows[0], enabled };
+      const b = rows[1];
+      const c = rows[2];
+      apiMocks.listTools
+        .mockResolvedValueOnce(rows)
+        .mockResolvedValueOnce([a, b, c])
+        .mockReturnValueOnce(read.promise);
+      if (enabled) apiMocks.toggleTool.mockRejectedValueOnce(new Error("lost"));
+      else apiMocks.toggleTool.mockResolvedValueOnce(a);
+      apiMocks.toggleTool
+        .mockRejectedValueOnce(new Error("lost"))
+        .mockRejectedValueOnce({ status: 403 })
+        .mockReturnValueOnce(edit.promise);
+      const { result } = renderToolsHook();
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(async () => {
+        await result.current.disableAll();
+      });
+      act(() => {
+        void result.current.loadTools({ background: true });
+        void result.current.toggleEnabled(a);
+      });
+      const finishRead = () =>
+        act(async () => read.resolve([a, { ...b, enabled: false }, c]));
+      if (order === "before") {
+        await finishRead();
+        expect.soft(result.current.recovery?.names).toContain("a");
+        expect(result.current.batchBlocked).toBe(true);
+      }
+      await act(async () => {
+        if (succeeds) edit.resolve({ ...a, enabled: !enabled });
+        else edit.reject(new Error("lost"));
+      });
+      if (order === "after") await finishRead();
+      expect(result.current.tools.map((t) => t.enabled)).toEqual([
+        succeeds ? !enabled : enabled,
+        false,
+        true,
+      ]);
+      expect(result.current.recovery?.names).toEqual(
+        succeeds && enabled ? ["c"] : ["a", "c"],
+      );
+      expect(result.current.needsRefresh).toBe(!succeeds);
+      expect(result.current.retryNames).toEqual([]);
+      expect(apiMocks.toggleTool.mock.calls.map(([name]) => name)).toEqual([
+        "a",
+        "b",
+        "c",
+        "a",
+      ]);
+    },
+  );
+
+  it.each(["duplicate", "invalid"] as const)(
+    "does not replace confirmed rows or retry on a %s snapshot",
+    async (mode) => {
+      const first = { ...rows[0], enabled: false };
+      const invalid =
+        mode === "duplicate"
+          ? [rows[0], first, rows[1]]
+          : [rows[0], { ...rows[1], enabled: null } as unknown as ToolInfo];
+      apiMocks.listTools
+        .mockResolvedValueOnce(rows.slice(0, 2))
+        .mockResolvedValueOnce([first, rows[1]])
+        .mockResolvedValueOnce(invalid);
+      apiMocks.toggleTool
+        .mockResolvedValueOnce(first)
+        .mockRejectedValueOnce(new Error("lost"));
+      const { result } = renderToolsHook();
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(async () => {
+        await result.current.disableAll();
+      });
+      expect(result.current.retryNames).toEqual(["b"]);
+      await act(async () => {
+        await result.current.retryBatch?.();
+      });
+      expect(result.current.tools).toEqual([first, rows[1]]);
+      expect(result.current.needsRefresh).toBe(true);
+      expect(result.current.retryBatch).toBeUndefined();
+      expect(apiMocks.toggleTool).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("drops a stale read and manual result together on agent change", async () => {
+    const read = deferred<ToolInfo[]>(),
+      edit = deferred<ToolInfo>();
+    apiMocks.listTools
+      .mockResolvedValueOnce(rows)
+      .mockResolvedValueOnce(rows)
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce([rows[2]]);
+    apiMocks.toggleTool
+      .mockRejectedValueOnce(new Error())
+      .mockRejectedValueOnce(new Error())
+      .mockRejectedValueOnce(new Error())
+      .mockReturnValueOnce(edit.promise);
+    const { result, rerender } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      await result.current.disableAll();
+    });
+    act(() => {
+      void result.current.loadTools({ background: true });
+      void result.current.toggleEnabled(rows[0]);
+    });
+    hoisted.selectedAgent = "agent-2";
+    rerender();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      edit.resolve({ ...rows[0], enabled: false });
+      read.resolve(rows);
+    });
+    expect(result.current.tools).toEqual([rows[2]]);
+    expect(result.current.recovery).toBeUndefined();
+    expect(apiMocks.toggleTool).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not attribute a late reconciliation to a different agent", async () => {
+    const pending = deferred<ToolInfo[]>();
+    apiMocks.listTools
+      .mockResolvedValueOnce([rows[0]])
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce([rows[1]]);
+    apiMocks.toggleTool.mockRejectedValueOnce(new Error("lost"));
+    const { result, rerender } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => {
+      void result.current.disableAll();
+    });
+    await waitFor(() => expect(result.current.needsRefresh).toBe(true));
+    hoisted.selectedAgent = "agent-2";
+    rerender();
+    await waitFor(() => expect(result.current.tools).toEqual([rows[1]]));
+    await act(async () => pending.resolve([{ ...rows[0], enabled: false }]));
+    expect(result.current.tools).toEqual([rows[1]]);
+    expect(result.current.recovery).toBeUndefined();
+    expect(messageMock.success).not.toHaveBeenCalled();
+    expect(apiMocks.toggleTool).toHaveBeenCalledExactlyOnceWith("a", "agent-1");
+  });
+  it("isolates a pending switch across A to B to A", async () => {
+    const pending = deferred<ToolInfo>();
+    apiMocks.toggleTool.mockReturnValueOnce(pending.promise);
+    const { result, rerender } = renderToolsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => {
+      void result.current.toggleEnabled(rows[0]);
+      void result.current.disableAll();
+    });
+    expect(apiMocks.toggleTool).toHaveBeenCalledTimes(1);
+    hoisted.selectedAgent = "agent-2";
+    rerender();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    hoisted.selectedAgent = "agent-1";
+    rerender();
+    expect(result.current.ready).toBe(false);
+    expect(apiMocks.listTools).toHaveBeenCalledTimes(2);
+    await act(async () => pending.resolve({ ...rows[0], enabled: false }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.tools).toEqual(rows);
+    expect(result.current.batchBlocked).toBe(false);
+  });
+  it.each(["switch", "remount"])(
+    "waits before reading the same agent after %s",
+    async (mode) => {
+      const pending = deferred<ToolInfo>();
+      let server = rows[0];
+      apiMocks.listTools.mockImplementation(async () => [server]);
+      apiMocks.toggleTool.mockReturnValueOnce(pending.promise);
+      let hook = renderToolsHook();
+      await waitFor(() => expect(hook.result.current.ready).toBe(true));
+      act(() => {
+        void hook.result.current.disableAll();
+      });
+      if (mode === "switch") {
+        hoisted.selectedAgent = "agent-2";
+        hook.rerender();
+        await waitFor(() => expect(hook.result.current.ready).toBe(true));
+        hoisted.selectedAgent = "agent-1";
+        hook.rerender();
+      } else {
+        hook.unmount();
+        hook = renderToolsHook();
+      }
+      expect(hook.result.current.ready).toBe(false);
+      await act(async () => {
+        await hook.result.current.disableAll();
+      });
+      server = { ...rows[0], enabled: false };
+      await act(async () => pending.resolve(server));
+      await waitFor(() => expect(hook.result.current.ready).toBe(true));
+      expect(hook.result.current.tools).toEqual([server]);
+      await act(async () => {
+        await hook.result.current.disableAll();
+      });
+      expect(apiMocks.toggleTool).toHaveBeenCalledExactlyOnceWith(
+        "a",
+        "agent-1",
+      );
+    },
+  );
 });

@@ -506,7 +506,7 @@ describe("LocalModelManageModal", () => {
       // than merely waiting for the recommendation request to start.
       expect(
         await screen.findAllByText("models.localNoRecommendedModels"),
-      ).toHaveLength(2);
+      ).toHaveLength(1);
     });
 
     it("当没有已下载模型时显示提示", async () => {
@@ -541,6 +541,7 @@ describe("LocalModelManageModal", () => {
         await screen.findByText("models.localCustomModelTitle"),
       ).toBeInTheDocument();
 
+      await userEvent.click(screen.getByText("models.localCustomModelTitle"));
       // the input must be shown
       const input = await screen.findByPlaceholderText(
         "models.localRepoIdPlaceholder",
@@ -561,6 +562,7 @@ describe("LocalModelManageModal", () => {
         expect(api.getLocalServerStatus).toHaveBeenCalled();
       });
 
+      await user.click(await screen.findByText("models.localCustomModelTitle"));
       // type the repo ID
       const input = await screen.findByPlaceholderText(
         "models.localRepoIdPlaceholder",
@@ -590,6 +592,9 @@ describe("LocalModelManageModal", () => {
         expect(api.getLocalServerStatus).toHaveBeenCalled();
       });
 
+      await userEvent.click(
+        await screen.findByText("models.localCustomModelTitle"),
+      );
       // the custom model download button (the last one) must be disabled
       const downloadButtons = screen.getAllByRole("button", {
         name: /common.download/i,
@@ -611,6 +616,7 @@ describe("LocalModelManageModal", () => {
         expect(api.getLocalServerStatus).toHaveBeenCalled();
       });
 
+      await user.click(await screen.findByText("models.localCustomModelTitle"));
       // type the repo ID
       const input = await screen.findByPlaceholderText(
         "models.localRepoIdPlaceholder",
@@ -721,18 +727,40 @@ describe("LocalModelManageModal", () => {
       const contextInput = screen.getByDisplayValue("65536");
       fireEvent.change(contextInput, { target: { value: "131072" } });
 
-      // find the save button next to max context length
-      const saveButtons = screen.getAllByRole("button", {
-        name: /models.save/i,
-      });
-      // the first save button belongs to max context length
-      await user.click(saveButtons[0]);
+      await user.click(screen.getByRole("button", { name: /models.save/i }));
 
       // the settings API must be called
       await waitFor(() => {
         expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
           max_context_length: 131072,
         });
+      });
+    });
+
+    it("submits changed settings together and preserves the draft after failure", async () => {
+      const user = userEvent.setup();
+      renderModal();
+      await user.click(
+        await screen.findByText("models.localAdvancedConfigTitle"),
+      );
+      const port = await screen.findByDisplayValue("8080");
+      fireEvent.change(port, { target: { value: "9091" } });
+      fireEvent.change(screen.getByDisplayValue("65536"), {
+        target: { value: "131072" },
+      });
+      const save = screen.getByRole("button", { name: /models.save/i });
+      vi.mocked(api.configureLocalModelSettings).mockRejectedValueOnce(
+        new Error("offline"),
+      );
+      await user.click(save);
+      expect(screen.getByDisplayValue("9091")).toBeInTheDocument();
+      expect(screen.getByDisplayValue("131072")).toBeInTheDocument();
+      expect(api.configureLocalModelSettings).toHaveBeenCalledTimes(1);
+      await user.click(save);
+      expect(api.configureLocalModelSettings).toHaveBeenCalledTimes(2);
+      expect(api.configureLocalModelSettings).toHaveBeenLastCalledWith({
+        port: 9091,
+        max_context_length: 131072,
       });
     });
 
@@ -755,12 +783,7 @@ describe("LocalModelManageModal", () => {
       await user.clear(portInput);
       await user.type(portInput, "9090");
 
-      // find the save button next to server port
-      const saveButtons = screen.getAllByRole("button", {
-        name: /models.save/i,
-      });
-      // the second save button belongs to server port
-      await user.click(saveButtons[1]);
+      await user.click(screen.getByRole("button", { name: /models.save/i }));
 
       // the settings API must be called
       await waitFor(() => {
@@ -899,10 +922,7 @@ describe("LocalModelManageModal", () => {
       await user.type(contextInput, "131072");
 
       // click save
-      const saveButtons = screen.getAllByRole("button", {
-        name: /models.save/i,
-      });
-      await user.click(saveButtons[0]);
+      await user.click(screen.getByRole("button", { name: /models.save/i }));
 
       // the API must be called (the error is handled internally)
       await waitFor(() => {
@@ -941,6 +961,21 @@ describe("LocalModelManageModal", () => {
     });
   });
 
+  it("offers only stop for a running model and keeps the active ID visible", async () => {
+    vi.mocked(api.getLocalServerStatus).mockResolvedValue({
+      ...mockServerStatus,
+      model_name: mockModels[0].id,
+    });
+    renderModal();
+    expect(
+      await screen.findByText("models.localStopServer"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("common.delete")).not.toBeInTheDocument();
+    expect(screen.getByTitle(mockModels[0].id)).toHaveTextContent(
+      mockModels[0].name,
+    );
+    expect(screen.queryByText(mockModels[0].id)).not.toBeInTheDocument();
+  });
   describe("generate_kwargs 配置", () => {
     it("展开高级配置后显示 generate config 字段", async () => {
       const user = userEvent.setup();
@@ -999,10 +1034,7 @@ describe("LocalModelManageModal", () => {
       const contextInput = screen.getByDisplayValue("65536");
       fireEvent.change(contextInput, { target: { value: "1000" } });
 
-      const saveButtons = screen.getAllByRole("button", {
-        name: /models.save/i,
-      });
-      await user.click(saveButtons[0]);
+      await user.click(screen.getByRole("button", { name: /models.save/i }));
 
       // Below the minimum, the save API must NOT be called
       await new Promise((r) => setTimeout(r, 50));
@@ -1019,10 +1051,7 @@ describe("LocalModelManageModal", () => {
       const contextInput = screen.getByDisplayValue("65536");
       fireEvent.change(contextInput, { target: { value: "65536.5" } });
 
-      const saveButtons = screen.getAllByRole("button", {
-        name: /models.save/i,
-      });
-      await user.click(saveButtons[0]);
+      await user.click(screen.getByRole("button", { name: /models.save/i }));
 
       await new Promise((r) => setTimeout(r, 50));
       expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
@@ -1038,11 +1067,7 @@ describe("LocalModelManageModal", () => {
       const portInput = screen.getByDisplayValue("8080");
       fireEvent.change(portInput, { target: { value: "99999" } });
 
-      const saveButtons = screen.getAllByRole("button", {
-        name: /models.save/i,
-      });
-      // the second save button belongs to server port
-      await user.click(saveButtons[1]);
+      await user.click(screen.getByRole("button", { name: /models.save/i }));
 
       await new Promise((r) => setTimeout(r, 50));
       expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
@@ -1061,10 +1086,7 @@ describe("LocalModelManageModal", () => {
       ) as HTMLTextAreaElement;
       if (textarea) {
         fireEvent.change(textarea, { target: { value: "{ bad json" } });
-        const saveButtons = screen.getAllByRole("button", {
-          name: /models.save/i,
-        });
-        await user.click(saveButtons[saveButtons.length - 1]);
+        await user.click(screen.getByRole("button", { name: /models.save/i }));
         await new Promise((r) => setTimeout(r, 50));
         expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
       }

@@ -1,3 +1,6 @@
+vi.mock("@/components/interaction/SharedModal", async () => ({
+  SharedModal: (await import("antd")).Modal,
+}));
 vi.mock("@/components/interaction/SettingsDrawer", () => ({
   SettingsDrawer: ({
     children,
@@ -18,7 +21,7 @@ vi.mock("@/components/interaction/SettingsDrawer", () => ({
 // @vitest-environment jsdom
 /**
  * AccessControlDrawer — channel access control management. Covers ACL
- * loading with channel auto-selection, the empty/silent-failure states,
+ * loading with channel auto-selection, the empty/retry states,
  * whitelist/blacklist tab switching, adding users through the modal
  * (with validation, trimming and failure handling), single and batch
  * removal, editable username/remark persistence, and the channel
@@ -91,7 +94,8 @@ vi.mock("@ant-design/icons", () => ({
 // antd stubs: Drawer renders inline; Table renders rows via column render
 // functions so cell logic executes; Tabs/Modal/Select/Popconfirm are
 // minimal but functional for the flows under test.
-vi.mock("antd", () => {
+vi.mock("antd", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("antd")>();
   const Drawer = ({
     open,
     children,
@@ -305,6 +309,7 @@ vi.mock("antd", () => {
     onClick,
     disabled,
     loading,
+    ...rest
   }: {
     children?: React.ReactNode;
     onClick?: () => void;
@@ -313,7 +318,7 @@ vi.mock("antd", () => {
   }) =>
     React.createElement(
       "button",
-      { onClick, disabled: disabled || loading },
+      { ...rest, onClick, disabled: disabled || loading },
       children,
     );
 
@@ -348,6 +353,7 @@ vi.mock("antd", () => {
   };
 
   return {
+    ...actual,
     Drawer,
     Table,
     Tabs,
@@ -457,7 +463,7 @@ describe("AccessControlDrawer", () => {
     expect(screen.getByText("alice")).toBeInTheDocument();
     expect(screen.getByText("boss")).toBeInTheDocument();
     // Empty username/remark render as a dash placeholder.
-    expect(screen.getAllByText("-").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
   });
 
   it("disables the add button and select when no channels exist", async () => {
@@ -471,13 +477,16 @@ describe("AccessControlDrawer", () => {
     expect(screen.getByText("channels.noWhitelistUsers")).toBeInTheDocument();
   });
 
-  it("swallows ACL fetch failures silently", async () => {
-    mocks.getAclAll.mockRejectedValue(new Error("down"));
+  it("distinguishes failed ACL loads from an empty list and retries", async () => {
+    mocks.getAclAll.mockRejectedValueOnce(new Error("down"));
     renderDrawer();
     await waitFor(() => expect(mocks.getAclAll).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(screen.getByText("channels.noWhitelistUsers")).toBeInTheDocument(),
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "channels.loadFailed",
     );
+    expect(screen.queryByText("channels.noWhitelistUsers")).toBeNull();
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("alice")).toBeInTheDocument();
     expect(mocks.messageError).not.toHaveBeenCalled();
   });
 
@@ -669,8 +678,9 @@ describe("AccessControlDrawer", () => {
     const add = screen.getByTestId("acl-modal-ok");
     const row = screen.getByText("alice").closest("[data-row-key]")!;
     const remove = row.querySelector("[data-testid='popconfirm-wrap'] button")!;
+    expand(row);
     const edit = row.querySelector(
-      "[data-col='remark'] [data-testid='editable-trigger']",
+      "[data-field='remark'] [data-testid='editable-trigger']",
     )!;
 
     currentAgent = "agent-b";
@@ -864,13 +874,13 @@ describe("AccessControlDrawer", () => {
     );
   });
 
-  it("keeps the batch remove button disabled without a selection", async () => {
+  it("does not offer batch removal without a selection", async () => {
     renderDrawer();
     await waitFor(() => expect(mocks.getAclAll).toHaveBeenCalled());
     const batchButton = screen
       .getAllByText("channels.batchRemove")
       .find((el) => !el.closest("[data-row-key]"));
-    expect(batchButton!.closest("button")).toBeDisabled();
+    expect(batchButton).toBeUndefined();
   });
 
   it("saves an edited remark and reflects it immediately", async () => {
@@ -878,7 +888,8 @@ describe("AccessControlDrawer", () => {
     await waitFor(() => expect(mocks.getAclAll).toHaveBeenCalled());
     // Find the editable trigger in the remark column of the boss row.
     const row = screen.getByText("alice").closest("[data-row-key]");
-    const remarkCell = row!.querySelector("[data-col='remark']");
+    expand(row!);
+    const remarkCell = row!.querySelector("[data-field='remark']");
     fireEvent.click(
       remarkCell!.querySelector("[data-testid='editable-trigger']")!,
     );
@@ -889,14 +900,17 @@ describe("AccessControlDrawer", () => {
         "edited-value",
       ),
     );
-    expect(screen.getByText("edited-value")).toBeInTheDocument();
+    expect(row!.querySelector("[data-field=remark]")).toHaveTextContent(
+      "edited-value",
+    );
   });
 
   it("saves an edited username", async () => {
     renderDrawer();
     await waitFor(() => expect(mocks.getAclAll).toHaveBeenCalled());
     const row = screen.getByText("boss").closest("[data-row-key]");
-    const usernameCell = row!.querySelector("[data-col='username']");
+    expand(row!);
+    const usernameCell = row!.querySelector("[data-field='username']");
     fireEvent.click(
       usernameCell!.querySelector("[data-testid='editable-trigger']")!,
     );
@@ -907,7 +921,7 @@ describe("AccessControlDrawer", () => {
         "edited-value",
       ),
     );
-    expect(screen.getByText("edited-value")).toBeInTheDocument();
+    expect(row!.querySelector("strong")).toHaveTextContent("edited-value");
   });
 
   it.each([
@@ -922,8 +936,9 @@ describe("AccessControlDrawer", () => {
     renderDrawer();
     await screen.findByText("alice");
     const row = screen.getByText("alice").closest("[data-row-key]")!;
+    expand(row);
     const trigger = row.querySelector(
-      `[data-col='${column}'] [data-testid='editable-trigger']`,
+      `[data-field='${column}'] [data-testid='editable-trigger']`,
     )!;
 
     fireEvent.click(trigger);
@@ -941,7 +956,8 @@ describe("AccessControlDrawer", () => {
     renderDrawer();
     await waitFor(() => expect(mocks.getAclAll).toHaveBeenCalled());
     const row = screen.getByText("alice").closest("[data-row-key]");
-    const remarkCell = row!.querySelector("[data-col='remark']");
+    expand(row!);
+    const remarkCell = row!.querySelector("[data-field='remark']");
     fireEvent.click(
       remarkCell!.querySelector("[data-testid='editable-trigger']")!,
     );
@@ -981,3 +997,7 @@ describe("AccessControlDrawer", () => {
     expect(screen.queryByText("alice")).not.toBeInTheDocument();
   });
 });
+
+function expand(row: Element) {
+  fireEvent.click(row.querySelector("button[aria-expanded]")!);
+}

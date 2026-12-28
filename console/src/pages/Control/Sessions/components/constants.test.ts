@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatTime } from "./constants";
+import {
+  formatTime,
+  sessionHints,
+  sessionResults,
+  type Session,
+} from "./constants";
 
 // formatTime renders through Date#toLocaleString("zh-CN", ...), so its exact
 // text depends on the host locale and timezone. Every assertion below compares
@@ -7,14 +12,14 @@ import { formatTime } from "./constants";
 // timezone-independent while still pinning the normalisation behaviour.
 
 describe("formatTime - absent input", () => {
-  it("renders N/A for null", () => {
-    expect(formatTime(null)).toBe("N/A");
+  it("renders — for null", () => {
+    expect(formatTime(null)).toBe("—");
   });
 
-  it("renders N/A for undefined", () => {
+  it("renders — for undefined", () => {
     // The signature says `string | number | null`, but the guard also covers
     // undefined; callers can still pass a missing field.
-    expect(formatTime(undefined as unknown as null)).toBe("N/A");
+    expect(formatTime(undefined as unknown as null)).toBe("—");
   });
 });
 
@@ -34,7 +39,7 @@ describe("formatTime - numeric timestamps are used as-is", () => {
   });
 
   it("treats 0 as a real timestamp rather than a missing value", () => {
-    expect(formatTime(0)).not.toBe("N/A");
+    expect(formatTime(0)).not.toBe("—");
   });
 
   it("formats a millisecond epoch value", () => {
@@ -145,5 +150,82 @@ describe("formatTime - output shape", () => {
         minute: "2-digit",
       }),
     );
+  });
+});
+
+describe("session collection", () => {
+  const a: Session = {
+    id: "a",
+    name: "Report",
+    user_id: "Ada",
+    session_id: "first",
+    channel: "console",
+    updated_at: "2026-01-01T10:00:00+08:00",
+    created_at: null,
+    archived_at: "2026-01-01T16:00:00Z",
+  };
+  const b = {
+    ...a,
+    id: "b",
+    user_id: "Bob",
+    session_id: "second",
+    updated_at: "2026-01-01T03:00:00",
+    archived_at: null,
+  };
+  const c = { ...a, id: "c", name: "Notes", channel: "slack" };
+  const all = { user: "", channel: "" };
+  it("uses the whole tab to disambiguate names, including identical users", () => {
+    expect(sessionHints([a, b, c])).toEqual(
+      new Map([
+        ["a", "Ada"],
+        ["b", "Bob"],
+      ]),
+    );
+    const hints = sessionHints([a, b, { ...a, id: "d", session_id: "fourth" }]);
+    expect(hints.get("a")).toBe("Ada · first");
+    expect(sessionHints([a, { ...a, id: "d" }]).get("d")).toBe(
+      "Ada · first · d",
+    );
+    expect(hints.get("d")).toContain("fourth");
+  });
+  it("combines raw title, user and exact channel filters without changing the source", () => {
+    const rows = [a, b, c];
+    expect(
+      sessionResults(
+        rows,
+        "REp",
+        { user: "ad", channel: "console" },
+        { field: "created_at", descending: false },
+      ),
+    ).toEqual([a]);
+    expect(
+      sessionResults(
+        rows,
+        "",
+        { user: "", channel: "con" },
+        { field: "updated_at", descending: true },
+      ),
+    ).toEqual([]);
+    expect(rows).toEqual([a, b, c]);
+  });
+  it("normalizes offsets, switches directions and keeps missing times sortable", () => {
+    expect(
+      sessionResults([a, b], "", all, {
+        field: "updated_at",
+        descending: true,
+      }),
+    ).toEqual([b, a]);
+    expect(
+      sessionResults([a, b], "", all, {
+        field: "updated_at",
+        descending: false,
+      }),
+    ).toEqual([a, b]);
+    expect(
+      sessionResults([b, a], "", all, {
+        field: "archived_at",
+        descending: true,
+      }),
+    ).toEqual([a, b]);
   });
 });

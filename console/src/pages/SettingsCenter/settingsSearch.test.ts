@@ -1,3 +1,4 @@
+import { matchesRelatedSetting, relatedTasks } from "./relatedTasks";
 import { describe, expect, it } from "vitest";
 import i18next from "i18next";
 import en from "@/locales/en.json";
@@ -34,6 +35,59 @@ describe("settings search", () => {
           [language]: { translation: translations },
         },
       });
+      for (const [page, key, hint] of [
+        ["agents", "agent.initialSkills", "searchInitialSkills"],
+        ["skill-pool", "skillPool.broadcast", "searchBroadcastSkill"],
+      ] as const) {
+        const copy = translations.settingsCenter[hint];
+        expect(copy.trim()).not.toBe("");
+        expect(settingsSearchTarget(page, key, i18n.t).hint).toBe(copy);
+      }
+      const related = translations.settingsCenter.related;
+      expect(relatedTasks("", i18n.t)).toEqual([]);
+      const paths = relatedTasks(i18n.t("nav.inbox"), i18n.t).map(
+        (item) => item.legacyPath,
+      );
+      expect(new Set(paths).size).toBe(paths.length);
+      expect(relatedTasks(related.taskResults, i18n.t)).toContainEqual(
+        expect.objectContaining({ legacyPath: "/inbox?tab=messages" }),
+      );
+      expect(relatedTasks(related.commandApprovals, i18n.t)).toContainEqual(
+        expect.objectContaining({ legacyPath: "/inbox?tab=approvals" }),
+      );
+      expect(relatedTasks(related.senderApprovals, i18n.t)).toContainEqual(
+        expect.objectContaining({
+          key: "task-mail",
+          legacyPath: "/inbox?tab=messages",
+        }),
+      );
+      expect(relatedTasks(related.dataRecovery, i18n.t)).toContainEqual(
+        expect.objectContaining({ legacyPath: "/checkpoints" }),
+      );
+      expect(
+        matchesRelatedSetting("backups", related.dataRecovery, i18n.t),
+      ).toBe(true);
+      for (const page of ["cron-jobs", "heartbeat"]) {
+        expect(matchesRelatedSetting(page, related.automation, i18n.t)).toBe(
+          true,
+        );
+      }
+      expect(translations.settingsCenter.descriptions.import.trim()).not.toBe(
+        "",
+      );
+      expect(settingsSearchPath("cronJobs.scheduleTimezone", i18n.t)).toEqual([
+        translations.cronJobs.editor.plan,
+      ]);
+      expect(settingsSearchPath("cronJobs.executionModel", i18n.t)).toEqual([]);
+      expect(settingsSearchPath("cronJobs.dispatchChannel", i18n.t)).toEqual([
+        translations.cronJobs.editor.delivery,
+      ]);
+      expect(
+        settingsSearchPath("cronJobs.runtimeTimeoutSeconds", i18n.t),
+      ).toEqual([translations.cronJobs.editor.advanced]);
+      expect(settingsSearchLabel("cronJobs.scheduleTypeOnce", i18n.t)).toBe(
+        translations.cronJobs.editor.date,
+      );
       for (const [page, keys] of Object.entries(SETTINGS_SEARCH_KEYS)) {
         for (const key of keys) {
           expect(i18n.exists(key), `${language}: ${key}`).toBe(true);
@@ -122,6 +176,14 @@ describe("settings search", () => {
     for (const [page, query, key, context] of [
       ["models", "最大输入长度", "models.maxInputLengthLabel", "模型"],
       ["models", "单次输出上限", "models.maxTokensLabel", "模型"],
+      ["agent-config", "QPM", "agentConfig.llmMaxQpm", "运行配置"],
+      ["agent-config", "每分钟请求上限", "agentConfig.llmMaxQpm", "运行配置"],
+      [
+        "agent-config",
+        "保留上下文",
+        "agentConfig.contextCompactReserveRatio",
+        "运行配置",
+      ],
       ["agent-config", "运行配置 上下文", "runtimeDesign.context", "运行配置"],
       [
         "agent-config",
@@ -188,8 +250,15 @@ describe("settings search", () => {
     ])
       expect(searchSettingsItems(page, query, i18n.t, context)).toContain(key);
     expect(settingsSearchPath("cronJobs.scheduleTimezone", i18n.t)).toEqual([
-      "调度类型",
+      "执行计划",
     ]);
+    expect(
+      settingsSearchTarget("cron-jobs", "cronJobs.scheduleTimezone", i18n.t),
+    ).toMatchObject({
+      surface: "cron-job",
+      tabId: "schedule",
+      targetId: "cronJobs.scheduleTimezone",
+    });
     expect(
       settingsSearchTarget("cron-jobs", "cronJobs.executionModel", i18n.t),
     ).toMatchObject({
@@ -200,6 +269,27 @@ describe("settings search", () => {
     expect(
       settingsSearchTarget("channels", "channels.blacklist", i18n.t),
     ).toMatchObject({ surface: "channel-acl", tabId: "blacklist" });
+    for (const [term, key, tab, view] of [
+      ["应用中心", "nav.apps", "apps"],
+      ["应用市场", "appCenter.appMarket", "apps", "market"],
+      ["插件管理", "nav.plugins", "plugins", "installed"],
+      ["插件市场", "pluginManager.marketTitle", "plugins", "market"],
+      ["技能市场", "nav.skills", "skills"],
+      ["社区市场", "communityCompose.nav", "community"],
+    ]) {
+      expect(searchSettingsItems("marketplace", term, i18n.t)).toContain(key);
+      expect(settingsSearchTarget("marketplace", key, i18n.t).query).toEqual(
+        view ? { tab, view } : { tab },
+      );
+    }
+    for (const term of ["分发模式", "实时输出", "输出方式"])
+      expect(searchSettingsItems("cron-jobs", term, i18n.t)).toContain(
+        "cronJobs.dispatchMode",
+      );
+    for (const term of ["周期任务", "循环任务"])
+      expect(searchSettingsItems("cron-jobs", term, i18n.t)).toContain(
+        "cronJobs.scheduleTypeRecurring",
+      );
     for (const query of ["飞书", "Feishu", "feishu"]) {
       expect(
         searchChannelNames(query, i18n.t, "频道").some(

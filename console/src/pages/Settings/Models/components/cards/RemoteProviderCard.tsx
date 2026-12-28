@@ -1,9 +1,8 @@
-import { ChatGPTCredentialField } from "./ChatGPTCredentialField";
-import { ProviderCredentialField } from "./ProviderCredentialField";
-import { ProviderCardStatus } from "./ProviderCardStatus";
-import { InteractiveCard } from "@/components/interaction/InteractiveCard";
-import { ChevronRight } from "lucide-react";
-import { ProviderCloseButton } from "./ProviderCloseButton";
+import { syncModels } from "../../syncModels";
+import { Dropdown } from "antd";
+import { Boxes, SlidersHorizontal, Ellipsis } from "lucide-react";
+import ui from "../../Directory.module.less";
+import { providerApi } from "@/api/modules/provider";
 import React, { useState } from "react";
 import { Modal } from "@agentscope-ai/design";
 import type { ProviderInfo } from "../../../../../api/types";
@@ -17,6 +16,9 @@ import { ProviderIcon } from "../ProviderIconComponent";
 import { OAuthConfirmModal } from "../../../../Chat/ModelSelector/OAuthConfirmModal";
 
 interface RemoteProviderCardProps {
+  brand?: string;
+  version?: React.ReactNode;
+  siblings?: ProviderInfo[];
   provider: ProviderInfo;
   onSaved: () => void;
   onOpenConfig: (provider: ProviderInfo) => void;
@@ -25,6 +27,9 @@ interface RemoteProviderCardProps {
 
 export const RemoteProviderCard = React.memo(function RemoteProviderCard({
   provider,
+  brand,
+  version,
+  siblings,
   onSaved,
   onOpenConfig,
   onOpenModels,
@@ -41,8 +46,7 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
   const needsOAuth =
     provider.supports_oauth && !provider.api_key && !provider.oauth_connected;
 
-  const handleDeleteProvider = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleDeleteProvider = () => {
     Modal.confirm({
       className: styles.modelConfirmModal,
       title: t("models.deleteProvider"),
@@ -72,110 +76,203 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
   ).size;
   const isConfigured = getIsConfigured(provider);
 
-  const providerTag = isManaged ? (
-    <span className={styles.customTag}>
-      {t("hub.governance.provider.organization")}
-    </span>
-  ) : provider.is_custom ? (
-    <span className={styles.customTag}>{t("models.custom")}</span>
-  ) : null;
+  const [retryId, setRetryId] = useState<string>();
+  const manage = React.useRef<HTMLButtonElement>(null);
+  const syncing = provider.models_syncing || retryId === provider.id;
+  const retry = async (button: HTMLButtonElement) => {
+    if (syncing) return;
+    setRetryId(provider.id);
+    try {
+      const result = await syncModels(provider.id);
+      if (!result.success) {
+        message.error(
+          t(
+            result.error_kind === "unsupported"
+              ? "models.pool.unsupported"
+              : "models.autoDiscoverModelsFailed",
+          ),
+        );
+        return;
+      }
+      if (document.activeElement === button)
+        manage.current?.focus({ preventScroll: true });
+      await onSaved();
+      message.success(
+        t("models.pool.discovered", { count: result.discovered_count }),
+      );
+    } catch {
+      message.error(t("models.autoDiscoverModelsFailed"));
+    } finally {
+      setRetryId((id) => (id === provider.id ? undefined : id));
+    }
+  };
 
+  const [usage, setUsage] = useState(false);
+  const disable = (targets: ProviderInfo[]) => {
+    const name = targets.map((p) => p.name).join(" · ");
+    Modal.confirm({
+      title: t("models.disableProvider"),
+      className: styles.modelConfirmModal,
+      content: (
+        <>
+          {name}
+          <p>{t("models.disableImpact")}</p>
+        </>
+      ),
+      okText: t("models.disableBtn"),
+      autoFocusButton: "cancel",
+      cancelText: t("models.cancel"),
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const results = await Promise.allSettled(
+          targets.map((p) =>
+            providerApi.configureProvider(p.id, { enabled: false }),
+          ),
+        );
+        const failures = targets.filter(
+          (_, i) => results[i].status === "rejected",
+        );
+        if (failures.length)
+          message.error(
+            t("models.failedAction") +
+              " · " +
+              failures.map((p) => p.name).join(", "),
+          );
+        onSaved();
+      },
+    });
+  };
+  const enabled = (siblings || []).filter((p) => p.enabled !== false);
+  const items = [
+    ...(needsOAuth
+      ? [
+          {
+            key: "oauth",
+            label: t("models.connect"),
+            onClick: () => setOauthModalOpen(true),
+          },
+        ]
+      : []),
+    ...(provider.enabled !== false
+      ? [
+          {
+            key: "disable",
+            label: t("models.disableBtn") + " · " + providerName,
+            onClick: () => disable([provider]),
+            danger: true,
+          },
+        ]
+      : []),
+    ...(enabled.length > 1 ||
+    (enabled.length === 1 && enabled[0].id !== provider.id)
+      ? [
+          {
+            key: "group",
+            label: t("models.disableVersions", { count: enabled.length }),
+            danger: true,
+            onClick: () => disable(enabled),
+          },
+        ]
+      : []),
+    ...(provider.is_custom
+      ? [
+          {
+            key: "delete",
+            label: t("common.delete"),
+            danger: true,
+            onClick: handleDeleteProvider,
+          },
+        ]
+      : []),
+  ];
   return (
-    <InteractiveCard
-      layoutId={`provider:${provider.id}`}
-      className={styles.groupCardGlass}
-      tilt={2}
-    >
-      {!isManaged && (
-        <ProviderCloseButton
-          ids={[provider.id]}
-          providerName={providerName}
-          onSaved={onSaved}
-          onConfigure={() => onOpenConfig(provider)}
-        />
-      )}
-      {/* Header - same layout as GroupCard */}
-      <div className={styles.groupCardHeader}>
-        <ProviderIcon providerId={provider.id} size={36} decorative />
-        <span className={styles.groupCardName}>{providerName}</span>
-      </div>
-      <ProviderCardStatus
-        configured={isConfigured}
-        disabled={provider.enabled === false}
-        free={provider.is_free_tier}
-      >
-        {providerTag}
-      </ProviderCardStatus>
-
-      {/* Content - same layout as GroupCard */}
-      <div className={styles.groupCardContent}>
-        {!isManaged && (
-          <>
-            <div className={styles.groupCardField}>
-              <span className={styles.groupCardFieldLabel}>
-                {t("models.baseURL")}
+    <div className={ui.row} role="group" aria-label={providerName}>
+      <div className={ui.identity}>
+        <ProviderIcon providerId={provider.id} size={32} decorative />
+        <div>
+          <b>{brand || providerName}</b>
+          <small>
+            {isManaged
+              ? t("hub.governance.provider.organization") + " · "
+              : provider.is_custom
+              ? t("models.custom") + " · "
+              : ""}
+            {provider.enabled === false ? (
+              t("models.cardStatus.disabled")
+            ) : !isConfigured && !isManaged ? (
+              t("models.cardStatus.unconfigured")
+            ) : provider.models_last_sync_error ? (
+              <span className={ui.syncIssue}>
+                <span role="status">{t("models.syncIssue")}</span>
+                {!isManaged && provider.support_model_discovery && (
+                  <button
+                    type="button"
+                    aria-busy={!!syncing}
+                    aria-disabled={!!syncing}
+                    aria-label={
+                      t("common.retry") +
+                      " · " +
+                      t("models.autoDiscoverModels") +
+                      " · " +
+                      providerName
+                    }
+                    onClick={(event) => void retry(event.currentTarget)}
+                  >
+                    {t(syncing ? "common.loading" : "common.retry")}
+                  </button>
+                )}
               </span>
-              <div className={styles.groupCardMono}>
-                {provider.base_url || "—"}
-              </div>
-            </div>
-
-            {provider.id === "openai-chatgpt" ? (
-              <ChatGPTCredentialField
-                provider={provider}
-                onConfigure={() => onOpenConfig(provider)}
-              />
             ) : (
-              <ProviderCredentialField
-                key={provider.id}
-                provider={provider}
-                onSaved={onSaved}
-              />
+              t("models.modelsCount", { count: totalCount })
             )}
-          </>
+            {provider.is_free_tier ? " · FREE" : ""}
+          </small>
+        </div>
+      </div>
+      {version}
+      <div className={ui.actions}>
+        {isManaged && (
+          <button onClick={() => setUsage(true)}>{t("models.orgUsage")}</button>
         )}
         <button
           type="button"
-          className={styles.selectedModelsLink}
+          ref={manage}
           data-settings-target="models.manageModels"
           onClick={() => onOpenModels(provider)}
         >
-          <span>
-            {t(
-              provider.model_count == null
-                ? "models.pool.enabledCount"
-                : "models.pool.modelCount",
-              {
-                count: totalCount,
-                total: provider.model_count ?? "—",
-              },
-            )}
-          </span>
-          <ChevronRight size={16} />
+          <Boxes size={15} />
+          {t("models.manageModels")}
         </button>
-        {isManaged && <HubProviderUsage />}
-      </div>
-
-      {/* Actions - same layout as GroupCard */}
-      <div className={styles.groupCardActions}>
-        {needsOAuth && (
-          <button
-            className={styles.groupCardActBtn}
-            onClick={() => setOauthModalOpen(true)}
-          >
-            {t("models.connect")}
-          </button>
-        )}
-        {!isManaged && provider.is_custom && (
-          <button
-            className={`${styles.groupCardActBtn} ${styles.groupCardActBtnDanger}`}
-            onClick={handleDeleteProvider}
-          >
-            {t("common.delete")}
-          </button>
+        {!isManaged && (
+          <>
+            <button type="button" onClick={() => onOpenConfig(provider)}>
+              <SlidersHorizontal size={14} />
+              {t("models.configureAction")}
+            </button>
+            {items.length > 0 && (
+              <Dropdown trigger={["click"]} menu={{ items }}>
+                <button
+                  type="button"
+                  aria-label={t("models.moreActions") + " · " + providerName}
+                >
+                  <Ellipsis size={18} />
+                </button>
+              </Dropdown>
+            )}
+          </>
         )}
       </div>
-
+      {isManaged && (
+        <Modal
+          title={t("models.orgUsage")}
+          open={usage}
+          onCancel={() => setUsage(false)}
+          footer={null}
+          destroyOnHidden
+        >
+          <HubProviderUsage />
+        </Modal>
+      )}
       <OAuthConfirmModal
         open={oauthModalOpen}
         className={styles.modelManageModal}
@@ -187,6 +284,6 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
         }}
         onCancel={() => setOauthModalOpen(false)}
       />
-    </InteractiveCard>
+    </div>
   );
 });

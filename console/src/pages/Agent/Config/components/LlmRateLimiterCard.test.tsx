@@ -135,7 +135,7 @@ describe("LlmRateLimiterCard - exposed settings", () => {
       "agentConfig.llmAcquireTimeout",
     ];
     for (const label of labels) {
-      expect(screen.getByLabelText(label)).toBeInTheDocument();
+      expect(screen.getByLabelText(label)).toBeVisible();
     }
   });
 

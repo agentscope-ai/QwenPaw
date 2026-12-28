@@ -15,6 +15,7 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock("antd", () => ({
+  Button: "button",
   Select: ({
     value,
     options,
@@ -77,6 +78,7 @@ describe("ExecutionModelSelect", () => {
       (
         screen.getByRole("combobox", {
           name: "models.model",
+          hidden: true,
         }) as HTMLSelectElement
       ).disabled,
     ).toBe(true);

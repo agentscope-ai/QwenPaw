@@ -13,7 +13,9 @@ const effortDescriptionKey: Record<VisualCompactEffort, string> = {
   high: "agentConfig.visualCompactHighDescription",
 };
 
-export function VisualCompactSettings() {
+export function VisualCompactSettings({
+  externalSwitch = false,
+}: { externalSwitch?: boolean } = {}) {
   const { t } = useTranslation();
   const enabled = Boolean(
     Form.useWatch(["light_context_config", "visual_compact_config", "enabled"]),
@@ -30,13 +32,15 @@ export function VisualCompactSettings() {
         {t("agentConfig.visualCompactDescription")}
       </Paragraph>
 
-      <SettingsField
-        label={t("agentConfig.visualCompactEnabled")}
-        name={["light_context_config", "visual_compact_config", "enabled"]}
-        valuePropName="checked"
-      >
-        <Switch />
-      </SettingsField>
+      {!externalSwitch && (
+        <SettingsField
+          label={t("agentConfig.visualCompactEnabled")}
+          name={["light_context_config", "visual_compact_config", "enabled"]}
+          valuePropName="checked"
+        >
+          <Switch />
+        </SettingsField>
+      )}
 
       <SettingsField
         initialValue="low"

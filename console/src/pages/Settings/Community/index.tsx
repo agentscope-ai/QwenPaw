@@ -3,13 +3,12 @@ import {
   Alert,
   Avatar,
   Button,
-  Card,
   Input,
-  Space,
+  type InputRef,
   Spin,
   Switch,
-  Typography,
 } from "antd";
+import { ChevronDown, ChevronRight, Mail, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   communityConnectionApi,
@@ -17,7 +16,7 @@ import {
 } from "../../../api/modules/community";
 import { PageHeader } from "../../../components/PageHeader";
 import { notifyInboxChanged } from "../../../utils/inboxEvents";
-import { useAppMessage } from "../../../hooks/useAppMessage";
+import { ActionConfirmation } from "@/components/interaction/ActionConfirmation";
 import {
   reserveAuthorizationWindow,
   openAuthorizationUrl,
@@ -25,14 +24,66 @@ import {
 import { communityErrorKey } from "@/utils/communityError";
 import styles from "./index.module.less";
 
+const kinds = [
+  "comments",
+  "mentions",
+  "interactions",
+  "feedback",
+  "notifications",
+];
+
 export default function CommunitySettings() {
   const { t } = useTranslation();
-  const { message, modal } = useAppMessage();
+
   const [status, setStatus] = useState<CommunityConnectionStatus | null>(null);
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string>();
+  const [failure, setFailure] = useState<{ target: string; key: string }>();
+  const [expanded, setExpanded] = useState<boolean>();
+  const edit = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLDivElement>(null);
+  const latestStatus = useRef<CommunityConnectionStatus | null>(null);
+  const [decision, setDecision] = useState<{
+    clear: boolean;
+    name?: string;
+    id?: string;
+    saved?: string;
+  }>();
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const trigger = opener.current;
+    if (!decision && trigger) {
+      opener.current = null;
+      if (trigger.isConnected && !trigger.matches(":disabled")) trigger.focus();
+      else
+        (edit.current && !edit.current.disabled
+          ? edit.current
+          : heading.current
+        )?.focus();
+    }
+  }, [decision, busy]);
   const [account, setAccount] = useState<string | null>(null);
   const [password, setPassword] = useState("");
+  const passwordInput = useRef<InputRef>(null);
+  const loginForm = useRef<HTMLFormElement>(null);
+  const feedbackRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (busy || !failure) return;
+    const active = document.activeElement;
+    if (
+      failure.target === "login" &&
+      (active === document.body || loginForm.current?.contains(active))
+    ) {
+      passwordInput.current?.focus();
+      feedbackRef.current?.scrollIntoView?.({ block: "nearest" });
+    } else if (
+      active?.getAttribute("aria-describedby") === "community-feedback"
+    ) {
+      feedbackRef.current?.parentElement?.scrollIntoView?.({
+        block: "nearest",
+      });
+    }
+  }, [busy, failure]);
   const popup = useRef<Window | null>(null);
   const blankPopup = useRef(false);
   const mounted = useRef(true);
@@ -55,9 +106,27 @@ export default function CommunitySettings() {
         ) {
           notifyInboxChanged({ clearSources: ["community"] });
         }
+        if (
+          latestStatus.current &&
+          (latestStatus.current.account?.id !== next.account?.id ||
+            latestStatus.current.saved_account !== next.saved_account ||
+            latestStatus.current.password_saved !== next.password_saved)
+        ) {
+          setAccount(null);
+          setPassword("");
+          setExpanded(undefined);
+          setFailure(undefined);
+        }
+        if (
+          latestStatus.current?.credential_state !== next.credential_state ||
+          latestStatus.current?.status !== next.status
+        )
+          setExpanded(undefined);
+        latestStatus.current = next;
         observedAccount.current = accountId;
         setStatus(next);
         setError(undefined);
+        return next;
       }
     } catch (err) {
       if (mounted.current && !controller.signal.aborted)
@@ -80,19 +149,25 @@ export default function CommunitySettings() {
     };
   }, [refresh]);
 
-  const run = async (action: () => Promise<unknown>) => {
+  const report = (target: string, err: unknown) => {
+    if (mounted.current) setFailure({ target, key: communityErrorKey(err) });
+  };
+  const run = async (target: string, action: () => Promise<unknown>) => {
     if (actionPending.current) return;
     actionPending.current = true;
     statusRequest.current?.abort();
-    setBusy(true);
+    setFailure(undefined);
+    setBusy(target);
     try {
       await action();
-      await refresh(true);
+      const next = await refresh(true);
+      if (target === "login" && next?.status === "connected")
+        setExpanded(false);
     } catch (err) {
-      if (mounted.current) message.error(t(communityErrorKey(err)));
+      report(target, err);
     } finally {
       actionPending.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) setBusy(undefined);
     }
   };
   const connect = () => {
@@ -101,10 +176,10 @@ export default function CommunitySettings() {
       popup.current = reserveAuthorizationWindow(t("community.waiting"));
       blankPopup.current = !!popup.current;
     } catch (err) {
-      message.error(t(communityErrorKey(err)));
+      report("auth", err);
       return;
     }
-    void run(async () => {
+    void run("auth", async () => {
       try {
         const flow = await communityConnectionApi.start();
         if (!mounted.current) {
@@ -125,36 +200,141 @@ export default function CommunitySettings() {
       }
     });
   };
-  const disconnect = () =>
-    modal.confirm({
-      title: t("community.disconnectTitle"),
-      content: t("community.disconnectDescription"),
-      okText: t("community.disconnect"),
-      cancelText: t("common.cancel"),
-      okButtonProps: { danger: true },
-      autoFocusButton: "cancel",
-      onOk: () =>
-        run(async () => {
-          await communityConnectionApi.disconnect();
-          popup.current?.close();
-          popup.current = null;
-          observedAccount.current = null;
-          notifyInboxChanged({ clearSources: ["community"] });
-        }),
-    });
-
   const pending = status?.authorization;
-  const loginAccount = account ?? status?.saved_account ?? "";
-  const canUseSavedPassword =
-    status?.password_saved && loginAccount.trim() === status.saved_account;
   const connected = status?.status === "connected";
   const unavailable =
     status?.status === "not_configured" ||
     status?.status === "unsupported_remote";
+  const identity = status?.account?.display_name || status?.account?.id;
+  const saved = status?.password_saved ? status.saved_account : undefined;
+  const loginAccount = account ?? status?.saved_account ?? "";
+  const reuse = !!saved && loginAccount.trim() === saved;
+  const open =
+    expanded ??
+    ((!connected && (!status?.local_login_supported || unavailable)) ||
+      status?.credential_state === "rejected" ||
+      status?.credential_state === "unreadable");
+  const selected = status?.message_types ?? kinds;
+  const locked = !connected || !status?.messages_enabled;
+  const feedback = (target: string) =>
+    failure?.target === target ? (
+      <span
+        id="community-feedback"
+        ref={feedbackRef}
+        role="alert"
+        className={styles.failure}
+        title={t(failure.key)}
+      >
+        {target === "master" || kinds.includes(target)
+          ? t("community.unsaved")
+          : t(failure.key)}
+      </span>
+    ) : null;
+  const confirmRemoval = (clear: boolean, trigger: HTMLElement) => {
+    opener.current = trigger;
+    setDecision({ clear, name: identity, id: status?.account?.id, saved });
+  };
+  const remove = async () => {
+    if (!decision || actionPending.current) return;
+    const latest = latestStatus.current;
+    if (
+      latest?.account?.id !== decision.id ||
+      (latest?.password_saved ? latest.saved_account : undefined) !==
+        decision.saved ||
+      (decision.clear ? !latest?.password_saved : latest?.authorization)
+    ) {
+      setError("communityErrors.connectionChanged");
+      setDecision(undefined);
+      return;
+    }
+    await run(decision.clear ? "clear" : "disconnect", async () => {
+      if (decision.clear) {
+        await communityConnectionApi.clearPassword();
+        if (mounted.current) {
+          setAccount(null);
+          setPassword("");
+        }
+      } else {
+        await communityConnectionApi.disconnect();
+        popup.current?.close();
+        popup.current = null;
+        observedAccount.current = null;
+        notifyInboxChanged({ clearSources: ["community"] });
+      }
+    });
+    if (mounted.current) setDecision(undefined);
+  };
+  const togglePassword = () => {
+    if (open) {
+      setAccount(null);
+      setPassword("");
+      edit.current?.focus();
+    }
+    setFailure(undefined);
+    setExpanded(!open);
+  };
+  const preference = (key: string, label: string, checked: boolean) => (
+    <div className={styles.preference}>
+      {feedback(key)}
+      <Switch
+        aria-label={label}
+        aria-describedby={
+          failure?.target === key ? "community-feedback" : undefined
+        }
+        checked={checked}
+        disabled={locked || (!!busy && busy !== key)}
+        aria-disabled={locked || !!busy}
+        onChange={(value) =>
+          void run(key, () =>
+            key === "master"
+              ? communityConnectionApi.setSync(value)
+              : communityConnectionApi.setMessageTypes(
+                  value
+                    ? [...selected, key]
+                    : selected.filter((item) => item !== key),
+                ),
+          )
+        }
+      />
+    </div>
+  );
   return (
-    <div className={styles.page}>
-      <PageHeader parent={t("nav.settings")} current={t("community.title")} />
-      <Space direction="vertical" size="large" className={styles.content}>
+    <div className={styles.page} data-settings-frame="">
+      {decision && (
+        <ActionConfirmation
+          title={t(
+            decision.clear
+              ? "community.clearPassword"
+              : "community.disconnectTitle",
+          )}
+          confirmLabel={t(
+            decision.clear ? "community.clearPassword" : "community.disconnect",
+          )}
+          danger
+          busy={!!busy}
+          onClose={() => setDecision(undefined)}
+          onConfirm={() => void remove()}
+        >
+          <div className={styles.confirm}>
+            <strong>{decision.clear ? decision.saved : decision.name}</strong>
+            <div>
+              {t(
+                decision.clear
+                  ? "community.clearPasswordDescription"
+                  : "community.disconnectDescription",
+              )}
+            </div>
+            {!decision.clear && decision.saved && (
+              <div>{t("community.retained", { account: decision.saved })}</div>
+            )}
+            {decision.clear && decision.name && (
+              <div>{t("community.connectedAs", { name: decision.name })}</div>
+            )}
+          </div>
+        </ActionConfirmation>
+      )}
+      <PageHeader current={t("community.title")} />
+      <div className={styles.content}>
         {error && (
           <Alert
             type="error"
@@ -177,46 +357,46 @@ export default function CommunitySettings() {
                 message={t(`community.${status.status}`)}
               />
             )}
-            <Card title={t("community.account")}>
-              <Space direction="vertical" size="middle">
-                {status.account ? (
-                  <Space>
-                    <Avatar src={status.account.avatar_url} />
-                    <Typography.Text strong>
-                      {status.account.display_name || status.account.id}
-                    </Typography.Text>
-                  </Space>
-                ) : (
-                  <Typography.Text type="secondary">
-                    {t("community.disconnected")}
-                  </Typography.Text>
-                )}
-                {status.status === "expired" && (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    message={t("community.expired")}
-                  />
-                )}
+            <section
+              className={styles.panel}
+              aria-label={t("community.account")}
+            >
+              <div className={styles.row}>
+                <div className={styles.identity} ref={heading} tabIndex={-1}>
+                  <Avatar size={44} src={status.account?.avatar_url}>
+                    {identity ? Array.from(identity)[0] : undefined}
+                  </Avatar>
+                  <div>
+                    <strong>{identity || t("community.disconnected")}</strong>
+                    <div className={styles.meta}>
+                      {connected && (
+                        <span className={styles.online}>
+                          {t("community.connected")}
+                        </span>
+                      )}{" "}
+                      {t("community.scope")}
+                    </div>
+                  </div>
+                </div>
                 {pending ? (
-                  <Space wrap>
-                    <Typography.Text>{t("community.waiting")}</Typography.Text>
+                  <div className={styles.actions}>
+                    <span>{t("community.waiting")}</span>
                     <Button
+                      disabled={!!busy}
                       onClick={() => {
+                        setFailure(undefined);
                         void openAuthorizationUrl(
                           pending.authorize_url,
                           null,
-                        ).catch((err) =>
-                          message.error(t(communityErrorKey(err))),
-                        );
+                        ).catch((err) => report("auth", err));
                       }}
                     >
                       {t("community.reopen")}
                     </Button>
                     <Button
-                      loading={busy}
+                      disabled={!!busy}
                       onClick={() =>
-                        void run(async () => {
+                        void run("auth", async () => {
                           await communityConnectionApi.cancel(pending.flow_id);
                           popup.current?.close();
                           popup.current = null;
@@ -225,16 +405,17 @@ export default function CommunitySettings() {
                     >
                       {t("common.cancel")}
                     </Button>
-                  </Space>
+                  </div>
                 ) : (
-                  <Space wrap>
+                  <div className={styles.actions}>
                     {(!status.password_login_supported ||
                       status.local_login_supported) && (
                       <Button
-                        type="primary"
-                        loading={busy}
+                        type={identity ? "default" : "primary"}
                         disabled={
-                          unavailable || status.local_login_supported === false
+                          !!busy ||
+                          unavailable ||
+                          status.local_login_supported === false
                         }
                         onClick={connect}
                       >
@@ -248,227 +429,238 @@ export default function CommunitySettings() {
                       </Button>
                     )}
                     {status.account && (
-                      <Button danger disabled={busy} onClick={disconnect}>
+                      <Button
+                        type="text"
+                        danger
+                        className={styles.disconnect}
+                        disabled={!!busy}
+                        onClick={(e) => confirmRemoval(false, e.currentTarget)}
+                      >
                         {t("community.disconnect")}
                       </Button>
                     )}
-                  </Space>
+                  </div>
                 )}
-                {status.password_login_supported && (
-                  <form
-                    className={styles.passwordForm}
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      if (
-                        !loginAccount.trim() ||
-                        (!password && !canUseSavedPassword)
-                      )
-                        return;
-                      void run(async () => {
-                        try {
-                          await communityConnectionApi.connectPassword(
-                            loginAccount.trim(),
-                            password,
-                          );
-                          if (mounted.current) setAccount(null);
-                        } finally {
-                          if (mounted.current) setPassword("");
-                        }
-                      });
-                    }}
-                  >
-                    <Typography.Title level={5}>
-                      {t("community.passwordTitle")}
-                    </Typography.Title>
-                    <Typography.Paragraph type="secondary">
-                      {t("community.passwordHelp")}
-                    </Typography.Paragraph>
-                    {status.credential_state === "rejected" && (
-                      <Alert
-                        type="warning"
-                        showIcon
-                        message={t("community.passwordRejected")}
-                      />
-                    )}
-                    {status.credential_state === "unreadable" && (
-                      <Alert
-                        type="warning"
-                        showIcon
-                        message={t("community.passwordUnreadable")}
-                      />
-                    )}
-                    {status.credential_state === "paused" && (
-                      <Typography.Paragraph type="secondary">
-                        {t("community.passwordPaused")}
-                      </Typography.Paragraph>
-                    )}
-                    <label htmlFor="community-login-account">
-                      {t("community.loginAccount")}
-                    </label>
-                    <Input
-                      id="community-login-account"
-                      autoComplete="username"
-                      maxLength={320}
-                      value={loginAccount}
-                      disabled={busy}
-                      onChange={(event) => setAccount(event.target.value)}
+              </div>
+              {feedback("auth")}
+              {feedback("disconnect")}
+              {status.status === "expired" && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={t("community.expired")}
+                />
+              )}
+              {status.password_login_supported && (
+                <>
+                  {status.credential_state === "paused" && (
+                    <Alert
+                      showIcon
+                      type="warning"
+                      message={t("community.passwordPaused")}
                     />
-                    <label htmlFor="community-login-password">
-                      {t("community.loginPassword")}
-                    </label>
-                    <Input.Password
-                      id="community-login-password"
-                      autoComplete="current-password"
-                      maxLength={4096}
-                      value={password}
-                      disabled={busy}
-                      onChange={(event) => setPassword(event.target.value)}
-                      placeholder={
-                        canUseSavedPassword
-                          ? t("community.savedPasswordPlaceholder")
-                          : undefined
-                      }
+                  )}
+                  {status.credential_state === "rejected" && (
+                    <Alert
+                      showIcon
+                      type="warning"
+                      message={t("community.passwordRejected")}
                     />
-                    <Space wrap>
+                  )}
+                  {status.credential_state === "unreadable" && (
+                    <Alert
+                      showIcon
+                      type="warning"
+                      message={t("community.passwordUnreadable")}
+                    />
+                  )}
+                  <div className={styles.line}>
+                    <div className={styles.row}>
                       <Button
-                        type="primary"
-                        htmlType="submit"
-                        loading={busy}
-                        disabled={
-                          !loginAccount.trim() ||
-                          (!password && !canUseSavedPassword)
+                        type="text"
+                        ref={edit}
+                        aria-expanded={open}
+                        disabled={!!busy}
+                        onClick={togglePassword}
+                        icon={
+                          open ? (
+                            <ChevronDown size={16} />
+                          ) : (
+                            <ChevronRight size={16} />
+                          )
                         }
                       >
-                        {t("community.saveAndConnect")}
+                        {t("community.passwordTitle")}
                       </Button>
-                      {status.password_saved && (
-                        <Button
-                          disabled={busy}
-                          onClick={() =>
-                            modal.confirm({
-                              title: t("community.clearPassword"),
-                              content: t("community.clearPasswordDescription"),
-                              okText: t("community.clearPassword"),
-                              cancelText: t("common.cancel"),
-                              okButtonProps: { danger: true },
-                              autoFocusButton: "cancel",
-                              onOk: () =>
-                                run(async () => {
-                                  await communityConnectionApi.clearPassword();
-                                  if (mounted.current) {
-                                    setAccount(null);
-                                    setPassword("");
-                                  }
-                                }),
-                            })
-                          }
-                        >
-                          {t("community.clearPassword")}
-                        </Button>
+                      {saved && (
+                        <span className={styles.meta}>
+                          {open ||
+                          !connected ||
+                          status.credential_state === "paused" ||
+                          status.credential_state === "rejected" ||
+                          status.credential_state === "unreadable"
+                            ? t("community.savedFor", { account: saved })
+                            : t("community.passwordSaved")}
+                        </span>
                       )}
-                    </Space>
-                  </form>
-                )}
-              </Space>
-            </Card>
-            <Card title={t("community.syncTitle")}>
-              <Space
-                direction="vertical"
-                size="middle"
-                className={styles.fullWidth}
-              >
-                <Typography.Paragraph type="secondary">
-                  {t("community.syncDescription")}
-                </Typography.Paragraph>
-                {connected && !status.messages_enabled && (
-                  <Alert
-                    type="info"
-                    showIcon
-                    message={t("community.messagesUnavailable")}
-                  />
-                )}
-                <Space wrap>
-                  <Switch
-                    aria-label={t("community.syncTitle")}
-                    checked={status.sync_enabled}
-                    disabled={!connected || !status.messages_enabled || busy}
-                    onChange={(enabled) =>
-                      void run(() => communityConnectionApi.setSync(enabled))
-                    }
-                  />
-                  <Typography.Text>
-                    {t("community.pauseKeepsMessages")}
-                  </Typography.Text>
-                </Space>
-                <Typography.Text type="secondary">
-                  {t("community.typesDescription")}
-                </Typography.Text>
-                <Space direction="vertical" style={{ width: "100%" }}>
-                  {[
-                    "comments",
-                    "mentions",
-                    "interactions",
-                    "feedback",
-                    "notifications",
-                  ].map((kind) => (
-                    <div
-                      key={kind}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 24,
-                        minHeight: 36,
-                        maxWidth: 400,
-                      }}
-                    >
-                      <Typography.Text>
-                        {t(`community.messageTypes.${kind}`)}
-                      </Typography.Text>
-                      <Switch
-                        aria-label={t(`community.messageTypes.${kind}`)}
-                        checked={(
-                          status.message_types ?? [
-                            "comments",
-                            "mentions",
-                            "interactions",
-                            "feedback",
-                            "notifications",
-                          ]
-                        ).includes(kind)}
-                        disabled={
-                          !connected || !status.messages_enabled || busy
-                        }
-                        onChange={(checked) =>
-                          void run(() => {
-                            const selected = status.message_types ?? [
-                              "comments",
-                              "mentions",
-                              "interactions",
-                              "feedback",
-                              "notifications",
-                            ];
-                            return communityConnectionApi.setMessageTypes(
-                              checked
-                                ? [...selected, kind]
-                                : selected.filter((value) => value !== kind),
-                            );
-                          })
-                        }
-                      />
                     </div>
-                  ))}
-                </Space>
-                <Space wrap>
+                    {open && (
+                      <form
+                        ref={loginForm}
+                        className={styles.passwordForm}
+                        onChange={() => {
+                          if (failure?.target === "login")
+                            setFailure(undefined);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape" && !busy) {
+                            event.stopPropagation();
+                            togglePassword();
+                          }
+                        }}
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          if (!loginAccount.trim() || (!password && !reuse))
+                            return;
+                          if (actionPending.current) return;
+                          setPassword("");
+                          void run("login", async () => {
+                            await communityConnectionApi.connectPassword(
+                              loginAccount.trim(),
+                              password,
+                            );
+                            if (mounted.current) setAccount(null);
+                          });
+                        }}
+                      >
+                        <p>{t("community.passwordHelp")}</p>
+                        <label htmlFor="community-login-account">
+                          {t("community.loginAccount")}
+                        </label>
+                        <Input
+                          id="community-login-account"
+                          autoComplete="username"
+                          maxLength={320}
+                          value={loginAccount}
+                          disabled={!!busy}
+                          onChange={(event) => setAccount(event.target.value)}
+                        />
+                        <label htmlFor="community-login-password">
+                          {t("community.loginPassword")}
+                        </label>
+                        <Input.Password
+                          ref={passwordInput}
+                          aria-describedby={
+                            failure?.target === "login"
+                              ? "community-feedback"
+                              : undefined
+                          }
+                          id="community-login-password"
+                          autoComplete="current-password"
+                          maxLength={4096}
+                          value={password}
+                          disabled={!!busy}
+                          onChange={(event) => setPassword(event.target.value)}
+                          placeholder={
+                            reuse
+                              ? t("community.savedPasswordPlaceholder")
+                              : undefined
+                          }
+                        />
+                        {feedback("login")}
+                        {identity && loginAccount.trim() && (
+                          <p className={styles.impact}>
+                            {t("community.replaceImpact", {
+                              name: identity,
+                              account: loginAccount.trim(),
+                            })}
+                          </p>
+                        )}
+                        {saved && loginAccount.trim() && !reuse && (
+                          <p>
+                            {t("community.replaceSaved", { account: saved })}
+                          </p>
+                        )}
+                        <div className={styles.actions}>
+                          <Button
+                            type="primary"
+                            htmlType="submit"
+                            loading={busy === "login"}
+                            disabled={
+                              !!busy ||
+                              !loginAccount.trim() ||
+                              (!password && !reuse)
+                            }
+                          >
+                            {t("community.saveAndConnect")}
+                          </Button>
+                          {status.password_saved && (
+                            <Button
+                              type="text"
+                              danger
+                              disabled={!!busy}
+                              onClick={(e) =>
+                                confirmRemoval(true, e.currentTarget)
+                              }
+                            >
+                              {t("community.clearPassword")}
+                            </Button>
+                          )}
+                        </div>
+                        {feedback("clear")}
+                      </form>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+            <section
+              className={styles.panel}
+              aria-label={t("community.syncTitle")}
+            >
+              <div>
+                <div className={styles.row}>
+                  <h2>
+                    <Mail size={18} />
+                    {t("community.syncTitle")}
+                  </h2>
+                  {preference(
+                    "master",
+                    t("community.syncTitle"),
+                    status.sync_enabled,
+                  )}
+                </div>
+                <p>
+                  {locked ? (
+                    t(
+                      connected
+                        ? "community.messagesUnavailable"
+                        : "community.connectFirst",
+                    )
+                  ) : status.sync_enabled ? (
+                    <>
+                      {t("community.syncDescription")}{" "}
+                      {t("community.pauseKeepsMessages")}
+                    </>
+                  ) : (
+                    t("community.pausedSync")
+                  )}
+                </p>
+              </div>
+              <div className={styles.line}>
+                <div className={styles.row}>
+                  <span className={styles.meta}>
+                    {t("community.lastSync")} ·{" "}
+                    {status.last_success_at
+                      ? new Date(status.last_success_at * 1000).toLocaleString()
+                      : t("community.neverSynced")}
+                  </span>
                   <Button
-                    loading={busy}
-                    disabled={
-                      !connected ||
-                      !status.messages_enabled ||
-                      !status.sync_enabled
-                    }
+                    icon={<RefreshCw size={16} />}
+                    loading={busy === "sync"}
+                    disabled={!!busy || locked || !status.sync_enabled}
                     onClick={() =>
-                      void run(async () => {
+                      void run("sync", async () => {
                         await communityConnectionApi.sync();
                         notifyInboxChanged();
                       })
@@ -476,25 +668,33 @@ export default function CommunitySettings() {
                   >
                     {t("community.syncNow")}
                   </Button>
-                  <Typography.Text type="secondary">
-                    {t("community.lastSync")}:{" "}
-                    {status.last_success_at
-                      ? new Date(status.last_success_at * 1000).toLocaleString()
-                      : t("community.neverSynced")}
-                  </Typography.Text>
-                </Space>
-                {status.last_error && (
+                </div>
+                {feedback("sync")}
+                {status.last_error && failure?.target !== "sync" && (
                   <Alert
                     type="warning"
                     showIcon
                     message={t(communityErrorKey(status.last_error))}
                   />
                 )}
-              </Space>
-            </Card>
+              </div>
+              <div className={styles.line}>
+                <strong>{t("community.typesTitle")}</strong>
+                <p>{t("community.typesDescription")}</p>
+                {kinds.map((kind) => {
+                  const label = t(`community.messageTypes.${kind}`);
+                  return (
+                    <div className={styles.type} key={kind}>
+                      <span>{label}</span>
+                      {preference(kind, label, selected.includes(kind))}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
           </>
         )}
-      </Space>
+      </div>
     </div>
   );
 }

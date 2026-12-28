@@ -190,9 +190,11 @@ describe("console font-size coverage", () => {
     expect(agentConfigStyles).toContain("font-size: var(--app-font-body)");
     expect(modelsStyles).toContain(".scaled-control-typography();");
     expect(inboxStyles).toContain(".scaled-control-typography();");
-    expect(pushMessageStyles).toContain(
-      "min-height: max(142px, calc(142px * var(--app-font-scale)))",
-    );
+    // Inbox rows grow with wrapped text instead of a fixed card minimum.
+    expect(pushMessageStyles).toContain("font-size: var(--app-font-subtitle)");
+    expect(pushMessageStyles).toContain("font-size: var(--app-font-body)");
+    expect(pushMessageStyles).toContain("font-size: var(--app-font-caption)");
+    expect(pushMessageStyles).toContain("min-height: var(--app-hit-touch)");
     expect(appCenterStyles).toContain(".scaled-control-typography();");
   });
 
@@ -209,7 +211,17 @@ describe("console font-size coverage", () => {
     expect(channelStyles).toContain(
       '@import (reference) "../../../styles/scaledTypography.less"',
     );
-    const pageRule = readRule(channelStyles, ".channelsPage");
+    expect(channelSource).toContain(
+      'import frame from "@/components/interaction/ServiceCollection.module.less"',
+    );
+    expect(channelSource).toContain("className={frame.channelsPage}");
+    const frame = readSource(
+      "src/components/interaction/ServiceCollection.module.less",
+    );
+    expect(frame).toContain(
+      '@import (reference) "../../styles/scaledTypography.less"',
+    );
+    const pageRule = readRule(frame, ".channelsPage");
     expect(pageRule).toContain(".scaled-control-typography();");
     expect(pageRule).toContain("font-size: var(--app-font-body)");
     expect(channelSource).toContain("<PageHeader");
@@ -219,14 +231,15 @@ describe("console font-size coverage", () => {
       "font-size: var(--app-font-secondary)",
     );
     expect(readRule(channelStyles, ".cardTitle")).toContain(
-      "font-size: var(--app-font-body)",
+      "calc(15px * var(--app-font-scale))",
     );
     expect(readRule(channelStyles, ".statusText")).toContain(
       "font-size: var(--app-font-caption)",
     );
     expect(readRule(channelStyles, ".channelCard")).toContain(
-      "calc(150px * var(--app-font-scale))",
+      "calc(80px * var(--app-font-scale))",
     );
+    expect(channelStyles).toContain("calc(72px * var(--app-font-scale))");
   });
 
   it("scales skill page typography, controls, and cards", () => {

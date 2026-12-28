@@ -1,5 +1,5 @@
-import InlineHelp from "@/components/InlineHelp";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import actionPaint from "@/styles/primaryAction.module.less";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import {
@@ -15,7 +15,6 @@ import {
   Spin,
   Steps,
   Tag,
-  Tooltip,
 } from "antd";
 import {
   ArrowRight,
@@ -90,15 +89,15 @@ function AssetStatus({ asset }: { asset: ImportAssetResult }) {
             : "portabilityImport.hints.disabled",
         )
       : "";
-  const tag = (
-    <Tag color={COLORS[asset.state]}>
-      {t(`portabilityImport.states.${state}`)}
-    </Tag>
-  );
-  return asset.message || fallback ? (
-    <Tooltip title={asset.message || fallback}>{tag}</Tooltip>
-  ) : (
-    tag
+  return (
+    <>
+      <Tag color={COLORS[asset.state]}>
+        {t(`portabilityImport.states.${state}`)}
+      </Tag>
+      {(asset.message || fallback) && (
+        <span className={styles.note}>{asset.message || fallback}</span>
+      )}
+    </>
   );
 }
 
@@ -145,7 +144,7 @@ function completion(providers: ImportProviderSnapshot[]) {
   const doneAssets = assets.reduce(
     (total, asset) =>
       total +
-      (["failed", "succeeded"].includes(asset.state)
+      (["failed", "succeeded", "existing"].includes(asset.state)
         ? 1
         : asset.state === "ready"
         ? 0.5
@@ -163,25 +162,80 @@ function completion(providers: ImportProviderSnapshot[]) {
 
 export default function ImportPage() {
   const { t } = useTranslation();
+  const selectedAgent = useAgentStore((state) => state.selectedAgent);
   const currentAgent = useAgentStore(({ selectedAgent, agents }) =>
     agents.find((agent) => agent.id === selectedAgent),
   );
 
+  if (!currentAgent) {
+    return <AgentLookup key={selectedAgent} target={selectedAgent} />;
+  }
+
   if (supportsPortabilityImport(currentAgent)) {
-    return <ImportWorkflow key={currentAgent?.id} />;
+    return <ImportWorkflow key={currentAgent.id} />;
   }
 
   return (
     <div className={styles.content}>
-      {currentAgent ? (
-        <Alert
-          type="info"
-          showIcon
-          message={t("portabilityImport.qwenpawOnly")}
-        />
-      ) : (
-        <Spin />
-      )}
+      <Alert
+        type="info"
+        showIcon
+        message={t("portabilityImport.qwenpawOnly")}
+      />
+    </div>
+  );
+}
+
+// The collapsed sidebar does not mount the agent selector. Share its
+// in-flight lookup, but never substitute another agent for the import target.
+function AgentLookup({ target }: { target: string }) {
+  const { t } = useTranslation();
+  const refresh = useAgentStore((state) => state.refreshAgents);
+  const empty = useAgentStore((state) => !state.agents.length);
+  const [status, setStatus] = useState<"loading" | "failed" | "missing">(
+    "loading",
+  );
+
+  useEffect(() => {
+    if (status !== "loading") return;
+    let active = true;
+    void refresh().then(
+      () => active && setStatus("missing"),
+      () => active && setStatus("failed"),
+    );
+    return () => {
+      active = false;
+    };
+  }, [refresh, status]);
+
+  return (
+    <div className={styles.page} data-settings-frame="">
+      <PageHeader current={t("portabilityImport.title")} />
+      <main className={styles.content}>
+        {status === "loading" ? (
+          <Spin />
+        ) : (
+          <Alert
+            showIcon
+            type={status === "failed" ? "error" : "warning"}
+            message={t(
+              status === "failed"
+                ? "agent.loadFailed"
+                : "agent.directory.empty",
+            )}
+            description={
+              status === "missing" && empty
+                ? `${t("agent.directory.list")} (0)`
+                : t("portabilityImport.targetAgent", { agent: target })
+            }
+            action={
+              <Button onClick={() => setStatus("loading")}>
+                {t("common.retry")}
+              </Button>
+            }
+          />
+        )}
+      </main>
     </div>
   );
 }
@@ -213,12 +267,21 @@ function ImportWorkflow() {
   const [sourceSelections, setSourceSelections] = useState<
     Record<string, ImportSource[]>
   >({});
-  const selectedSources = sourceSelections[selectedAgent] ?? [];
+  const selectedSources = (sourceSelections[selectedAgent] ?? []).filter(
+    (key) =>
+      sources.some(
+        (source) =>
+          source.source === key &&
+          source.plugin_state === "available" &&
+          source.detected,
+      ),
+  );
   const reducedMotion = useReducedMotion();
   const targetId = job?.agent_id ?? selectedAgent;
   const targetAgent = useAgentStore(({ agents }) =>
     agents.find((agent) => agent.id === targetId),
   );
+  const scanningSources = loading && sources.length > 0;
   const routeSources = job
     ? job.providers.map((provider) => provider.source)
     : selectedSources;
@@ -283,6 +346,7 @@ function ImportWorkflow() {
     ) {
       return;
     }
+    if (!job.providers.some((provider) => provider.state === "ready")) return;
     setSelections((current) => ({
       ...current,
       [selectionKey]: Object.fromEntries(
@@ -293,6 +357,7 @@ function ImportWorkflow() {
     }));
   }, [currentSelections, job, selectionKey]);
   useEffect(() => {
+    setAssetPages({});
     setConfirmRetry(false);
     setPluginAction(null);
     setPluginConfirmed(false);
@@ -309,6 +374,18 @@ function ImportWorkflow() {
         job.state,
       ),
   );
+  const content = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [current, isDone, error, job?.job_id]);
+  const failureCount =
+    job?.providers.reduce(
+      (count, provider) =>
+        count +
+        provider.assets.filter((asset) => asset.state === "failed").length,
+      0,
+    ) ?? 0;
+  const hasIssues = isDone && job?.state !== "completed";
   const isCancelling = job?.state === "cancelling";
   const sourceDetectionFailed = !job && Boolean(detectError);
   const percent = useMemo(() => completion(job?.providers ?? []), [job]);
@@ -403,7 +480,7 @@ function ImportWorkflow() {
       setPluginAction("start");
       return;
     }
-    void start(currentSelections);
+    void submit(() => start(currentSelections));
   };
   const confirmPluginAction = async () => {
     if (pluginAction === "start") await start(currentSelections, true);
@@ -413,6 +490,15 @@ function ImportWorkflow() {
   };
   const pluginNames =
     pluginAction === "retry" ? retryPluginNames : selectedPluginNames;
+  const submit = async (operation: () => Promise<unknown>) => {
+    try {
+      await operation();
+    } catch {
+      // The hook reports the error. Keep the selection for another attempt.
+      setConfirmRetry(false);
+      setPluginAction(null);
+    }
+  };
   const abandon = async () => {
     try {
       if ((await cancel()).state === "interrupted") reset();
@@ -473,12 +559,9 @@ function ImportWorkflow() {
     setAssetPages((current) => ({ ...current, [key]: page }));
 
   return (
-    <div className={styles.page}>
-      <PageHeader
-        current={t("portabilityImport.title")}
-        extra={<InlineHelp>{t("portabilityImport.description")}</InlineHelp>}
-      />
-      <main className={styles.content}>
+    <div className={styles.page} data-settings-frame="">
+      <PageHeader current={t("portabilityImport.title")} />
+      <main className={styles.content} ref={content}>
         {job && job.agent_id !== selectedAgent && (
           <Alert
             type="warning"
@@ -489,6 +572,9 @@ function ImportWorkflow() {
           />
         )}
         <Steps
+          size="small"
+          responsive={false}
+          labelPlacement="vertical"
           current={current}
           items={[
             { title: t("portabilityImport.steps.sources") },
@@ -500,51 +586,53 @@ function ImportWorkflow() {
           className={styles.route}
           aria-label={t("portabilityImport.title")}
         >
-          <div className={styles.routeSources}>
-            <AnimatePresence initial={false}>
-              {routeSources.length ? (
-                routeSources.map((source) => (
-                  <motion.span
-                    key={source}
-                    layout
-                    className={styles.routeSource}
-                    initial={{ opacity: 0, scale: reducedMotion ? 1 : 0.96 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: reducedMotion ? 1 : 0.96 }}
-                    transition={
-                      reducedMotion
-                        ? { duration: 0 }
-                        : { type: "spring", stiffness: 360, damping: 38 }
-                    }
-                  >
-                    {sources.find((item) => item.source === source)?.name ??
-                      source}
-                  </motion.span>
-                ))
-              ) : (
-                <span key="empty" className={styles.routeEmpty}>
-                  {t("portabilityImport.chooseSources")}
-                </span>
-              )}
-            </AnimatePresence>
-          </div>
-          <ArrowRight size={20} aria-hidden="true" />
+          {routeSources.length > 0 && (
+            <div className={styles.routeFlow}>
+              <div className={styles.routeSources}>
+                <AnimatePresence initial={false}>
+                  {routeSources.map((source) => (
+                    <motion.span
+                      key={source}
+                      layout
+                      className={styles.routeSource}
+                      initial={{ opacity: 0, scale: reducedMotion ? 1 : 0.96 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: reducedMotion ? 1 : 0.96 }}
+                      transition={
+                        reducedMotion
+                          ? { duration: 0 }
+                          : { type: "spring", stiffness: 360, damping: 38 }
+                      }
+                    >
+                      {sources.find((item) => item.source === source)?.name ??
+                        source}
+                    </motion.span>
+                  ))}
+                </AnimatePresence>
+              </div>
+              <ArrowRight size={16} aria-hidden="true" />
+              <strong>QwenPaw</strong>
+            </div>
+          )}
           <div className={styles.routeTarget}>
-            <strong>QwenPaw</strong>
-            <span>
-              {t("portabilityImport.targetAgent", {
-                agent: targetAgent
-                  ? getAgentDisplayName(targetAgent, t)
-                  : targetId,
-              })}
-            </span>
+            {t("portabilityImport.targetAgent", {
+              agent: targetAgent
+                ? getAgentDisplayName(targetAgent, t)
+                : targetId,
+            })}
           </div>
         </section>
         {error && (
           <Alert
             type="error"
             showIcon
-            message={sourceDetectionFailed ? detectError : error}
+            message={
+              sourceDetectionFailed
+                ? detectError === "Failed to fetch"
+                  ? t("tools.networkFailure")
+                  : detectError
+                : error
+            }
             action={
               requirement ? (
                 <Button
@@ -586,13 +674,17 @@ function ImportWorkflow() {
         {!job && !sourceDetectionFailed && (
           <section className={styles.section}>
             <div className={styles.sectionHeading}>
-              <h3>
-                {t("portabilityImport.chooseSources")}{" "}
-                <InlineHelp>
-                  {t("portabilityImport.chooseSourcesHint")}
-                </InlineHelp>
-              </h3>
+              <h3>{t("portabilityImport.chooseSources")}</h3>
             </div>
+            <p className={styles.sourceNote}>
+              {sources.length > 1 &&
+                t(
+                  sources.every((source) => source.plugin_state === "missing")
+                    ? "portabilityImport.detectionRequired"
+                    : "portabilityImport.chooseSourcesHint",
+                ) + " "}
+              {t("portabilityImport.description")}
+            </p>
             {loading && !sources.length ? (
               <div className={styles.center}>
                 <Spin />
@@ -600,31 +692,43 @@ function ImportWorkflow() {
             ) : (
               <div className={styles.sourceGrid}>
                 {sources.map((source) => (
-                  <Card key={source.source} className={styles.sourceCard}>
-                    <Checkbox
-                      checked={selectedSources.includes(source.source)}
-                      disabled={
-                        !source.detected || source.plugin_state !== "available"
-                      }
-                      onChange={(event) =>
-                        updateSources((selected) =>
-                          event.target.checked
-                            ? [...selected, source.source]
-                            : selected.filter((item) => item !== source.source),
-                        )
-                      }
-                    >
-                      <strong>{source.name}</strong>
-                    </Checkbox>
+                  <div key={source.source} className={styles.sourceCard}>
+                    <div className={styles.row}>
+                      <Checkbox
+                        checked={selectedSources.includes(source.source)}
+                        disabled={
+                          !source.detected ||
+                          source.plugin_state !== "available"
+                        }
+                        onChange={(event) =>
+                          updateSources((selected) =>
+                            event.target.checked
+                              ? [...selected, source.source]
+                              : selected.filter(
+                                  (item) => item !== source.source,
+                                ),
+                          )
+                        }
+                      >
+                        <strong>{source.name}</strong>
+                      </Checkbox>
+                      {source.plugin_state === "available" && (
+                        <Tag color={source.detected ? "success" : "default"}>
+                          {t(
+                            source.detected
+                              ? "portabilityImport.detected"
+                              : "portabilityImport.notDetected",
+                          )}
+                        </Tag>
+                      )}
+                    </div>
                     {source.plugin_state !== "available" && (
-                      <div>
+                      <div className={styles.requirement}>
                         <p>
-                          {t("portabilityImport.harnessRequired", {
-                            plugin: source.plugin_id,
-                            state: t(
-                              `portabilityImport.pluginStates.${source.plugin_state}`,
-                            ),
-                          })}
+                          {t(
+                            "portabilityImport.dependency." +
+                              source.plugin_state,
+                          )}
                         </p>
                         <Button
                           onClick={() =>
@@ -641,26 +745,21 @@ function ImportWorkflow() {
                         </Button>
                       </div>
                     )}
-                    <Tag color={source.detected ? "success" : "default"}>
-                      {t(
-                        source.detected
-                          ? "portabilityImport.detected"
-                          : "portabilityImport.notDetected",
-                      )}
-                    </Tag>
-                  </Card>
+                  </div>
                 ))}
               </div>
             )}
-            {!loading && sources.every((source) => !source.detected) && (
+            {!loading && !sources.length && !requirement && (
               <Empty description={t("portabilityImport.noSources")} />
             )}
             <div className={styles.actions}>
               <Button
                 type="primary"
+                className={`${actionPaint.primary} ${styles.continueAction}`}
                 disabled={!selectedSources.length}
-                loading={loading}
-                onClick={() => void scan(selectedSources)}
+                aria-busy={scanningSources}
+                loading={scanningSources}
+                onClick={() => void submit(() => scan(selectedSources))}
               >
                 {t("portabilityImport.continue")}
               </Button>
@@ -682,7 +781,13 @@ function ImportWorkflow() {
               <p>{t("portabilityImport.defaultSelected")}</p>
             </div>
             {job.providers.map((provider) => (
-              <Card key={provider.source} title={provider.source.toUpperCase()}>
+              <Card
+                key={provider.source}
+                title={
+                  sources.find((item) => item.source === provider.source)
+                    ?.name ?? provider.source
+                }
+              >
                 {provider.state === "failed" ? (
                   <Alert type="error" showIcon message={provider.error} />
                 ) : (
@@ -806,39 +911,40 @@ function ImportWorkflow() {
                                     className={styles.assetRow}
                                     key={asset.source_id}
                                   >
-                                    <Tooltip
-                                      title={
-                                        asset.requires_sessions
-                                          ? t(
-                                              "portabilityImport.heartbeatRequiresSessions",
-                                            )
-                                          : undefined
+                                    <Checkbox
+                                      disabled={!isSelectable(asset)}
+                                      checked={
+                                        isSelectable(asset) &&
+                                        selected.has(asset.source_id)
+                                      }
+                                      onChange={(event) =>
+                                        toggleAsset(
+                                          provider,
+                                          asset,
+                                          event.target.checked,
+                                        )
                                       }
                                     >
-                                      <Checkbox
-                                        disabled={!isSelectable(asset)}
-                                        checked={
-                                          isSelectable(asset) &&
-                                          selected.has(asset.source_id)
-                                        }
-                                        onChange={(event) =>
-                                          toggleAsset(
-                                            provider,
-                                            asset,
-                                            event.target.checked,
-                                          )
-                                        }
-                                      >
-                                        {asset.name}
-                                      </Checkbox>
-                                    </Tooltip>
+                                      {asset.name}
+                                    </Checkbox>
+                                    {asset.requires_sessions && (
+                                      <span className={styles.note}>
+                                        {t(
+                                          "portabilityImport.heartbeatRequiresSessions",
+                                        )}
+                                      </span>
+                                    )}
                                     {asset.blocked_reason && (
-                                      <span>{asset.blocked_reason}</span>
+                                      <span className={styles.note}>
+                                        {asset.blocked_reason}
+                                      </span>
                                     )}
                                   </div>
                                 ))}
                                 {assets.length > ASSET_PAGE_SIZE && (
                                   <Pagination
+                                    showSizeChanger={false}
+                                    simple={{ readOnly: true }}
                                     current={page}
                                     pageSize={ASSET_PAGE_SIZE}
                                     size="small"
@@ -861,6 +967,7 @@ function ImportWorkflow() {
             <div className={styles.actions}>
               <Button
                 type="primary"
+                className={actionPaint.primary}
                 disabled={!hasSelection}
                 loading={loading}
                 onClick={startImport}
@@ -875,33 +982,67 @@ function ImportWorkflow() {
           <section className={styles.section}>
             <div>
               <Progress
-                percent={isDone ? 100 : percent}
-                status={job.state === "failed" ? "exception" : "active"}
+                percent={
+                  job.state === "completed" ||
+                  job.state === "completed_with_issues"
+                    ? 100
+                    : percent
+                }
+                status={hasIssues ? "exception" : isDone ? "success" : "active"}
               />
             </div>
-            <div className={styles.resultHeader}>
-              {isDone ? <CheckCircle2 /> : <PackageOpen />}
+            <div role="status" className={styles.resultHeader}>
+              {hasIssues ? (
+                <CircleAlert color="var(--app-warning-text)" />
+              ) : isDone ? (
+                <CheckCircle2 color="var(--app-success-text)" />
+              ) : (
+                <PackageOpen />
+              )}
               <div>
                 <h3>
                   {t(
-                    isDone
+                    job.state === "failed"
+                      ? "portabilityImport.states.failed"
+                      : job.state === "interrupted"
+                      ? "tool.interruptedTitle"
+                      : job.state === "completed_with_issues"
+                      ? "portabilityImport.withIssues"
+                      : isDone
                       ? "portabilityImport.finished"
                       : isCancelling
                       ? "portabilityImport.cancelling"
                       : "portabilityImport.importing",
+                    {
+                      defaultValue: t("portabilityImport.finished"),
+                    },
                   )}
                 </h3>
-                <p>
-                  {t(
-                    isCancelling
-                      ? "portabilityImport.cancellingHint"
-                      : "portabilityImport.keepOpen",
-                  )}
-                </p>
+                {job.state === "completed_with_issues" && failureCount > 0 && (
+                  <p className={styles.note}>
+                    {t("portabilityImport.states.failed")} ·{" "}
+                    {t("portabilityImport.items", { count: failureCount })}
+                  </p>
+                )}
+                {!isDone && (
+                  <p>
+                    {t(
+                      isCancelling
+                        ? "portabilityImport.cancellingHint"
+                        : "portabilityImport.keepOpen",
+                    )}
+                  </p>
+                )}
               </div>
             </div>
             {job.providers.map((provider) => (
-              <Card key={provider.source} title={provider.source.toUpperCase()}>
+              <Card
+                key={provider.source}
+                title={
+                  sources.find((item) => item.source === provider.source)
+                    ?.name ?? provider.source
+                }
+              >
                 {provider.selection.sessions && provider.sessions_total > 0 && (
                   <div className={styles.row}>
                     <span>{t("portabilityImport.conversations")}</span>
@@ -920,14 +1061,13 @@ function ImportWorkflow() {
                       key={`${asset.asset_type}:${asset.source_id}`}
                     >
                       <span>{asset.name}</span>
-                      <AssetStatus asset={asset} />
                       {asset.state === "failed" && isSelectable(asset) && (
                         <Checkbox
                           aria-label={asset.name}
                           checked={selectedRetryKeySet.has(
                             retryKey({ provider, asset }),
                           )}
-                          disabled={!isDone}
+                          disabled={!isDone || loading}
                           onChange={(event) =>
                             toggleRetry(
                               { provider, asset },
@@ -936,10 +1076,13 @@ function ImportWorkflow() {
                           }
                         />
                       )}
+                      <AssetStatus asset={asset} />
                     </div>
                   ))}
                 {provider.assets.length > ASSET_PAGE_SIZE && (
                   <Pagination
+                    showSizeChanger={false}
+                    simple={{ readOnly: true }}
                     current={assetPage(`result:${provider.source}`)}
                     pageSize={ASSET_PAGE_SIZE}
                     size="small"
@@ -998,7 +1141,8 @@ function ImportWorkflow() {
               )}
               <Button
                 type="primary"
-                disabled={!isDone}
+                className={actionPaint.primary}
+                disabled={!isDone || loading}
                 onClick={() => {
                   reset();
                   navigate("/chat");
@@ -1010,6 +1154,16 @@ function ImportWorkflow() {
           </section>
         )}
         <Modal
+          centered
+          classNames={{
+            content: styles.confirmation,
+            body: styles.confirmationBody,
+          }}
+          confirmLoading={loading}
+          closable={!loading}
+          keyboard={!loading}
+          maskClosable={!loading}
+          cancelButtonProps={{ disabled: loading }}
           open={confirmRetry}
           title={t("common.retry")}
           okText={t("portabilityImport.retrySelected", {
@@ -1017,23 +1171,33 @@ function ImportWorkflow() {
           })}
           cancelText={t("common.cancel")}
           onCancel={() => setConfirmRetry(false)}
-          onOk={() => void runRetry()}
+          onOk={() => void submit(() => runRetry())}
         >
           {t("portabilityImport.retryConfirm", {
             count: selectedRetryAssets.length,
           })}
         </Modal>
         <Modal
+          centered
+          classNames={{
+            content: styles.confirmation,
+            body: styles.confirmationBody,
+          }}
+          confirmLoading={loading}
+          closable={!loading}
+          keyboard={!loading}
+          maskClosable={!loading}
+          cancelButtonProps={{ disabled: loading }}
           open={Boolean(pluginAction)}
           title={t("portabilityImport.pluginWarningTitle")}
           okText={t("portabilityImport.pluginWarningAction")}
           cancelText={t("common.cancel")}
           okButtonProps={{ disabled: !pluginConfirmed }}
           onCancel={() => setPluginAction(null)}
-          onOk={() => void confirmPluginAction()}
+          onOk={() => void submit(confirmPluginAction)}
         >
           <p>{t("portabilityImport.pluginWarning")}</p>
-          <ul>
+          <ul className={styles.pluginList}>
             {pluginNames.map((name) => (
               <li key={name}>{name}</li>
             ))}

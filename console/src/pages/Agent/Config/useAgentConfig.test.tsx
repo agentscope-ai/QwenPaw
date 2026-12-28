@@ -21,6 +21,7 @@ const hoisted = vi.hoisted(() => {
     destroy: vi.fn(),
   };
   const apiMocks = {
+    listAgents: vi.fn(),
     getAgentRunningConfig: vi.fn(),
     getAgentLanguage: vi.fn(),
     getUserTimezone: vi.fn(),
@@ -32,6 +33,7 @@ const hoisted = vi.hoisted(() => {
   // A stable translation function so useCallback dependencies don't change on
   // every render and trigger an infinite fetchConfig loop via useEffect.
   const stableT = (k: string) => k;
+  const observe = new Set<(a: unknown, b: unknown) => void>();
   const agentState = { selectedAgent: "agent-1" };
   return {
     mockSetFieldsValue,
@@ -43,6 +45,7 @@ const hoisted = vi.hoisted(() => {
     modalConfirmMock,
     stableT,
     agentState,
+    observe,
   };
 });
 
@@ -66,12 +69,19 @@ vi.mock("@agentscope-ai/design", async () => {
 vi.mock("../../../api", () => ({
   __esModule: true,
   default: hoisted.apiMocks,
+  agentsApi: hoisted.apiMocks,
 }));
 
 vi.mock("../../../stores/agentStore", () => {
   const useAgentStore = Object.assign(
     () => ({ selectedAgent: hoisted.agentState.selectedAgent }),
-    { getState: () => hoisted.agentState, subscribe: () => () => {} },
+    {
+      getState: () => hoisted.agentState,
+      subscribe: (listener: (a: unknown, b: unknown) => void) => {
+        hoisted.observe.add(listener);
+        return () => hoisted.observe.delete(listener);
+      },
+    },
   );
   return { useAgentStore };
 });
@@ -142,6 +152,12 @@ function renderConfigHook(onConfigLoaded?: (config: Config) => void) {
 describe("useAgentConfig", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.listAgents.mockImplementation(async () => ({
+      agents: ["agent-1", "agent-2"].map((id) => ({
+        id,
+        workspace_dir: "/" + id,
+      })),
+    }));
     mockSetFieldsValue.mockReset();
     mockValidateFields.mockReset();
     mockGetFieldsValue.mockReset();
@@ -161,6 +177,440 @@ describe("useAgentConfig", () => {
     apiMocks.getUserTimezone.mockResolvedValue({ timezone: "UTC" });
     mockValidateFields.mockResolvedValue(makeConfig());
     mockGetFieldsValue.mockReturnValue(makeConfig());
+  });
+
+  function gate() {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { pending, release };
+  }
+
+  async function openAgent(id: string) {
+    agentState.selectedAgent = id;
+    const view = renderConfigHook();
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    return view;
+  }
+
+  it.each([
+    "navigate",
+    "replace",
+    "retry",
+    "unknown",
+    "changed",
+    "deleted",
+    "retry-conflict",
+  ])("isolates a rejected draft on %s", async (mode) => {
+    const id = "draft-" + mode;
+    let workspace = "/old";
+    apiMocks.listAgents.mockImplementation(async () => ({
+      agents: [{ id, workspace_dir: workspace }],
+    }));
+    let stored = 7;
+    apiMocks.getAgentRunningConfig.mockImplementation(async () =>
+      makeConfig({ history_max_length: stored }),
+    );
+    apiMocks.updateAgentRunningConfig.mockImplementation(
+      async (config: Config, owner: string) => {
+        expect(owner).toBe(id);
+        if (config.history_max_length === 12) throw Error("422");
+        stored = config.history_max_length;
+        return config;
+      },
+    );
+    const a = await openAgent(id);
+    mockGetFieldsValue.mockReturnValue({ history_max_length: 12 });
+    await act(async () => {
+      a.result.current.scheduleSave();
+      await a.result.current.flushSave();
+    });
+    expect(a.result.current.formState).toBe("failed");
+    a.unmount();
+    const b = await openAgent("other");
+    b.unmount();
+    if (mode === "replace") {
+      workspace = "/new";
+      stored = 31;
+    }
+    if (mode === "changed") stored = 31;
+    if (mode === "deleted") {
+      for (const callback of hoisted.observe)
+        callback(
+          { agents: [] },
+          { agents: [{ id, workspace_dir: workspace }] },
+        );
+    }
+    const back = await openAgent(id);
+    const fields = mockSetFieldsValue.mock.lastCall?.[0];
+    if (["replace", "changed", "deleted"].includes(mode)) {
+      expect(apiMocks.updateAgentRunningConfig).toHaveBeenCalledTimes(1);
+      expect(fields.history_max_length).toBe(stored);
+      expect(back.result.current.formState).toBe("idle");
+      return;
+    }
+    expect(fields.history_max_length).toBe(12);
+    expect(back.result.current.formState).toBe("failed");
+    if (mode === "retry-conflict") {
+      stored = 55;
+      await act(async () => {
+        await back.result.current.flushSave();
+      });
+      expect(stored).toBe(55);
+      expect(apiMocks.updateAgentRunningConfig).toHaveBeenCalledTimes(1);
+      expect(back.result.current.error).toBe("runtimeDesign.draftConflict");
+      await act(async () => {
+        await back.result.current.fetchConfig();
+      });
+      expect(back.result.current.formState).toBe("idle");
+      expect(mockSetFieldsValue.mock.lastCall?.[0].history_max_length).toBe(55);
+      expect(apiMocks.updateAgentRunningConfig).toHaveBeenCalledTimes(1);
+      return;
+    }
+    if (mode !== "navigate") {
+      workspace = mode === "retry" ? "/new" : "";
+      await act(async () => {
+        await back.result.current.flushSave();
+      });
+      expect(apiMocks.updateAgentRunningConfig).toHaveBeenCalledTimes(1);
+      expect(stored).toBe(7);
+      return;
+    }
+    await act(async () => {
+      expect(await back.result.current.navigate()).toBe(true);
+      expect(await back.result.current.navigate()).toBe(true);
+    });
+    expect(apiMocks.updateAgentRunningConfig).toHaveBeenCalledTimes(1);
+    expect(back.result.current.formState).toBe("failed");
+    mockGetFieldsValue.mockReturnValue({ history_max_length: 9 });
+    await act(async () => {
+      back.result.current.scheduleSave();
+      await back.result.current.flushSave();
+    });
+    expect(stored).toBe(9);
+    expect(back.result.current.formState).toBe("saved");
+    expect(apiMocks.updateAgentRunningConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])(
+    "queues Paris behind Tokyo and ignores superseded retries (reject=%s)",
+    async (reject) => {
+      const tokyo = gate();
+      let stored = "UTC";
+      apiMocks.getUserTimezone.mockImplementation(async () => ({
+        timezone: stored,
+      }));
+      apiMocks.updateUserTimezone.mockImplementation(async (value: string) => {
+        if (value === "Asia/Tokyo") {
+          await tokyo.pending;
+          if (reject) throw Error("offline");
+        }
+        stored = value;
+        return { timezone: value };
+      });
+      const a = await openAgent("agent-1");
+      let old!: Promise<boolean>;
+      act(() => {
+        a.result.current.handleTimezoneChange("Asia/Tokyo");
+        old = a.result.current.flushTimezone();
+      });
+      a.unmount();
+      const b = await openAgent("agent-2");
+      let latest!: Promise<boolean>;
+      await act(async () => {
+        b.result.current.handleTimezoneChange("Europe/Paris");
+        latest = b.result.current.flushTimezone();
+        void b.result.current.flushTimezone();
+      });
+      const before = apiMocks.updateUserTimezone.mock.calls.slice();
+      const during = b.result.current.timezoneState;
+      await act(async () => {
+        tokyo.release();
+        await old;
+        expect(await latest).toBe(true);
+        await a.result.current.flushTimezone();
+      });
+      expect(before).toEqual([["Asia/Tokyo"]]);
+      expect(during).toBe("saving");
+      expect(apiMocks.updateUserTimezone.mock.calls).toEqual([
+        ["Asia/Tokyo"],
+        ["Europe/Paris"],
+      ]);
+      expect(stored).toBe("Europe/Paris");
+      expect(b.result.current.timezoneState).toBe("saved");
+      b.unmount();
+      const read = await openAgent("agent-1");
+      expect(read.result.current.timezone).toBe("Europe/Paris");
+    },
+  );
+
+  it("rejects a detached retry after another agent saved the global timezone", async () => {
+    apiMocks.updateUserTimezone
+      .mockRejectedValueOnce(Error("offline"))
+      .mockResolvedValue({ timezone: "Europe/Paris" });
+    const a = await openAgent("agent-1");
+    act(() => a.result.current.handleTimezoneChange("Asia/Tokyo"));
+    await act(async () => {
+      expect(await a.result.current.flushTimezone()).toBe(false);
+    });
+    const retry = a.result.current.flushTimezone;
+    a.unmount();
+    const b = await openAgent("agent-2");
+    expect(b.result.current.timezoneState).toBe("failed");
+    expect(b.result.current.timezone).toBe("Asia/Tokyo");
+    act(() => b.result.current.handleTimezoneChange("Europe/Paris"));
+    await act(async () => {
+      await b.result.current.flushTimezone();
+      await retry();
+    });
+    expect(apiMocks.updateUserTimezone.mock.calls).toEqual([
+      ["Asia/Tokyo"],
+      ["Europe/Paris"],
+    ]);
+    expect(b.result.current.timezoneState).toBe("saved");
+    expect(messageMock.error).not.toHaveBeenCalled();
+  });
+
+  it("drains an edit queued during a PUT before reopening the form", async () => {
+    let stored = makeConfig();
+    const first = gate();
+    const second = gate();
+    apiMocks.getAgentRunningConfig.mockImplementation(async () => stored);
+    apiMocks.updateAgentRunningConfig.mockImplementation(
+      async (config: Config) => {
+        await (config.history_max_length === 120 ? first : second).pending;
+        stored = config;
+        return config;
+      },
+    );
+    const a = await openAgent("agent-1");
+    mockGetFieldsValue.mockReturnValue({ history_max_length: 120 });
+    await act(async () => {
+      a.result.current.scheduleSave();
+      void a.result.current.flushSave();
+    });
+    mockGetFieldsValue.mockReturnValue({ history_max_length: 140 });
+    act(() => a.result.current.scheduleSave());
+    a.unmount();
+    const back = renderConfigHook();
+    await act(async () => {
+      first.release();
+    });
+    expect(back.result.current.loading).toBe(true);
+    expect(stored.history_max_length).toBe(120);
+    await act(async () => {
+      second.release();
+    });
+    await waitFor(() => expect(back.result.current.loading).toBe(false));
+    expect(
+      apiMocks.updateAgentRunningConfig.mock.calls.map(([v, id]) => [
+        id,
+        v.history_max_length,
+      ]),
+    ).toEqual([
+      ["agent-1", 120],
+      ["agent-1", 140],
+    ]);
+    expect(mockSetFieldsValue.mock.lastCall?.[0].history_max_length).toBe(140);
+  });
+
+  it("drops a superseded timezone before dispatch and ignores the stale GET", async () => {
+    const first = gate();
+    const read = gate();
+    let zone = "UTC";
+    apiMocks.getUserTimezone.mockImplementation(async () => ({
+      timezone: zone,
+    }));
+    apiMocks.updateUserTimezone.mockImplementation(async (value: string) => {
+      await first.pending;
+      zone = value;
+      return { timezone: zone };
+    });
+    const a = await openAgent("agent-1");
+    act(() => {
+      a.result.current.handleTimezoneChange("Asia/Tokyo");
+      void a.result.current.flushTimezone();
+    });
+    a.unmount();
+    const b = await openAgent("agent-2");
+    act(() => {
+      b.result.current.handleTimezoneChange("Europe/London");
+      void b.result.current.flushTimezone();
+    });
+    b.unmount();
+    const c = await openAgent("agent-1");
+    act(() => {
+      c.result.current.handleTimezoneChange("Europe/Paris");
+      void c.result.current.flushTimezone();
+    });
+    c.unmount();
+    apiMocks.getUserTimezone.mockImplementationOnce(async () => {
+      await read.pending;
+      return { timezone: "UTC" };
+    });
+    const back = renderConfigHook();
+    await act(async () => {
+      first.release();
+      await c.result.current.flushTimezone();
+      read.release();
+    });
+    await waitFor(() => expect(back.result.current.loading).toBe(false));
+    expect(apiMocks.updateUserTimezone.mock.calls).toEqual([
+      ["Asia/Tokyo"],
+      ["Europe/Paris"],
+    ]);
+    expect(zone).toBe("Europe/Paris");
+    expect(back.result.current.timezone).toBe(zone);
+  });
+
+  it.each(["late write", "late read", "failed draft", "same field"])(
+    "reopens only the owning agent with a reconciled baseline: %s",
+    async (mode) => {
+      const write = gate();
+      const stale = gate();
+      const store: Record<string, Config> = {
+        "agent-1": makeConfig(),
+        "agent-2": makeConfig({ history_max_length: 200 }),
+      };
+      const reads: number[] = [];
+      apiMocks.getAgentRunningConfig.mockImplementation(async () => {
+        const snapshot = store[agentState.selectedAgent];
+        reads.push(snapshot.history_max_length);
+        if (reads.length === 3 && mode === "late read") await stale.pending;
+        return snapshot;
+      });
+      apiMocks.updateAgentRunningConfig.mockImplementation(
+        async (config: Config, id: string) => {
+          if (apiMocks.updateAgentRunningConfig.mock.calls.length === 1) {
+            await write.pending;
+            if (mode === "failed draft") throw Error("offline");
+          }
+          store[id] = config;
+          return config;
+        },
+      );
+      const a = await openAgent("agent-1");
+      mockGetFieldsValue.mockReturnValue({ history_max_length: 120 });
+      let first!: Promise<unknown>;
+      await act(async () => {
+        first = a.result.current.handleSave(true).catch(() => false);
+      });
+      a.unmount();
+      const b = await openAgent("agent-2");
+      expect(mockSetFieldsValue.mock.lastCall?.[0].history_max_length).toBe(
+        200,
+      );
+      b.unmount();
+      agentState.selectedAgent = "agent-1";
+      const back = renderConfigHook();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const waiting = back.result.current.loading;
+      await act(async () => {
+        write.release();
+        await first;
+        stale.release();
+      });
+      await waitFor(() => expect(back.result.current.loading).toBe(false));
+      expect(waiting).toBe(true);
+      const fields = mockSetFieldsValue.mock.lastCall?.[0];
+      expect(fields.history_max_length).toBe(120);
+      expect(reads.slice(0, 3)).toEqual([100, 200, 100]);
+      const history = mode === "same field" ? 140 : 120;
+      if (mode === "failed draft") {
+        expect(back.result.current.formState).toBe("failed");
+        expect(store["agent-1"].history_max_length).toBe(100);
+        mockGetFieldsValue.mockReturnValue(fields);
+        await act(async () => {
+          await Promise.all([
+            back.result.current.flushSave(),
+            back.result.current.flushSave(),
+          ]);
+        });
+        expect(back.result.current.formState).toBe("saved");
+      }
+      mockGetFieldsValue.mockReturnValue({
+        ...fields,
+        history_max_length: history,
+        llm_max_retries: 4,
+      });
+      await act(async () => {
+        await back.result.current.handleSave(true);
+      });
+      expect(
+        apiMocks.updateAgentRunningConfig.mock.calls.map(([v, id]) => [
+          id,
+          v.history_max_length,
+          v.llm_max_retries,
+        ]),
+      ).toEqual([
+        ["agent-1", 120, 3],
+        ...(mode === "failed draft" ? [["agent-1", 120, 3]] : []),
+        ["agent-1", history, 4],
+      ]);
+      expect(store["agent-2"]).toEqual(makeConfig({ history_max_length: 200 }));
+      back.unmount();
+      await openAgent("agent-1");
+      expect(mockSetFieldsValue.mock.lastCall?.[0]).toMatchObject({
+        history_max_length: history,
+        llm_max_retries: 4,
+      });
+    },
+  );
+
+  it("ignores a previous agent's confirmation and late save", async () => {
+    const loaded = vi.fn();
+    const { result } = renderConfigHook(loaded);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.handleLanguageChange("zh"));
+    const confirm = modalConfirmMock.mock.calls[0][0];
+    expect(apiMocks.updateAgentLanguage).not.toHaveBeenCalled();
+    let complete!: (value: Config) => void;
+    apiMocks.updateAgentRunningConfig.mockReturnValue(
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+    );
+    loaded.mockClear();
+    await act(async () => {
+      const saving = result.current.handleSave(true);
+      await Promise.resolve();
+      agentState.selectedAgent = "agent-2";
+      await confirm.onOk();
+      complete(makeConfig());
+      await saving;
+    });
+    expect(apiMocks.updateAgentLanguage).not.toHaveBeenCalled();
+    expect(apiMocks.updateAgentRunningConfig).toHaveBeenCalledWith(
+      expect.anything(),
+      "agent-1",
+    );
+    expect(loaded).not.toHaveBeenCalled();
+  });
+
+  it("keeps the timezone draft after a failure and retries the same value", async () => {
+    const { result } = renderConfigHook();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    apiMocks.updateUserTimezone
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ timezone: "Asia/Tokyo" });
+    act(() => result.current.handleTimezoneChange("Asia/Tokyo"));
+    expect(result.current.timezoneState).toBe("draft");
+    await act(async () => {
+      expect(await result.current.flushTimezone()).toBe(false);
+    });
+    expect(result.current.timezoneState).toBe("failed");
+    expect(result.current.timezone).toBe("Asia/Tokyo");
+    await act(async () => {
+      expect(await result.current.flushTimezone()).toBe(true);
+    });
+    expect(result.current.timezoneState).toBe("saved");
+    expect(apiMocks.updateUserTimezone.mock.calls).toEqual([
+      ["Asia/Tokyo"],
+      ["Asia/Tokyo"],
+    ]);
   });
 
   it("initial loading=true, then loading=false after fetchConfig", async () => {
@@ -215,7 +665,7 @@ describe("useAgentConfig", () => {
     apiMocks.getAgentRunningConfig.mockRejectedValue(new Error("boom"));
     const { result } = renderConfigHook();
     await waitFor(() => {
-      expect(result.current.error).toBe("boom");
+      expect(result.current.error).toBe("agentConfig.loadFailed");
     });
     expect(result.current.loading).toBe(false);
   });
@@ -324,6 +774,40 @@ describe("useAgentConfig", () => {
 
     expect(onConfigLoaded).toHaveBeenCalledWith(savedConfig);
   });
+
+  it.each([
+    [undefined, true, 0.8, 0.1],
+    [{ enabled: false, compact_threshold_ratio: 0.65 }, false, 0.65, 0.1],
+    [{ enabled: null, reserve_threshold_ratio: 0.17 }, true, 0.8, 0.17],
+  ] as const)(
+    "fills only missing compression fields for %j without saving",
+    async (compact, enabled, trigger, reserve) => {
+      const config = makeConfig();
+      const light = {
+        ...config.light_context_config,
+        context_compact_config: compact,
+      };
+      apiMocks.getAgentRunningConfig.mockResolvedValue({
+        ...config,
+        light_context_config: light as Config["light_context_config"],
+      });
+      const { result } = renderHook(() => useAgentConfig());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(mockSetFieldsValue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          light_context_config: expect.objectContaining({
+            context_compact_config: {
+              enabled,
+              compact_threshold_ratio: trigger,
+              reserve_threshold_ratio: reserve,
+            },
+          }),
+        }),
+      );
+      expect(light.context_compact_config).toBe(compact);
+      expect(apiMocks.updateAgentRunningConfig).not.toHaveBeenCalled();
+    },
+  );
 
   it("updates settings search only after a successful config load or save", async () => {
     const updateSearch = vi.fn();

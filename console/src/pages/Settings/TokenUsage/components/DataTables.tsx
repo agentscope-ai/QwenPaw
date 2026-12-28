@@ -1,8 +1,8 @@
-import type { TableProps } from "antd";
+import { Tabs, type TableProps } from "antd";
 import type { ReactNode } from "react";
 import { Card, Table } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
-import { formatCompact } from "../../../../utils/formatNumber";
+
 import { cacheHitRate, formatPercent } from "../../../../utils/cacheUsage";
 import styles from "../index.module.less";
 
@@ -35,14 +35,17 @@ interface DataTablesProps {
   byAgentData: ByAgentData[];
 }
 
-function tokenStatColumns<T extends TokenRow>(titles: {
-  prompt: string;
-  completion: string;
-  total: string;
-  cacheRead: string;
-  cacheHitRate: string;
-  calls: string;
-}) {
+function tokenStatColumns<T extends TokenRow>(
+  formatCompact: (v: number) => string,
+  titles: {
+    prompt: string;
+    completion: string;
+    total: string;
+    cacheRead: string;
+    cacheHitRate: string;
+    calls: string;
+  },
+) {
   return [
     {
       title: titles.prompt,
@@ -106,7 +109,11 @@ export function DataTables({
   byDateData,
   byAgentData,
 }: DataTablesProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const formatCompact = new Intl.NumberFormat(i18n.language, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format;
   const tokenTitles = {
     prompt: t("tokenUsage.promptTokens"),
     completion: t("tokenUsage.completionTokens"),
@@ -116,39 +123,77 @@ export function DataTables({
     calls: t("tokenUsage.totalCalls"),
   };
 
+  const dimensions = [
+    {
+      key: "model",
+      label: t("tokenUsage.byModel"),
+      title: t("tokenUsage.model"),
+      rows: byModelData,
+    },
+    {
+      key: "date",
+      label: t("tokenUsage.byDate"),
+      title: t("tokenUsage.date"),
+      rows: byDateData,
+    },
+    {
+      key: "agent",
+      label: t("tokenUsage.byAgent"),
+      title: t("tokenUsage.agent"),
+      rows: byAgentData,
+    },
+  ];
+
   return (
-    <>
-      {byModelData.length > 0 && (
-        <UsageTable
-          title={t("tokenUsage.byModel")}
-          rows={byModelData}
-          columns={[
-            { title: t("tokenUsage.model"), dataIndex: "model", key: "model" },
-            ...tokenStatColumns<ByModelData>(tokenTitles),
-          ]}
-        />
-      )}
-      {byDateData.length > 0 && (
-        <UsageTable
-          title={t("tokenUsage.byDate")}
-          rows={byDateData}
-          columns={[
-            { title: t("tokenUsage.date"), dataIndex: "date", key: "date" },
-            ...tokenStatColumns<ByDateData>(tokenTitles),
-          ]}
-        />
-      )}
-      {byAgentData.length > 0 && (
-        <UsageTable
-          title={t("tokenUsage.byAgent")}
-          rows={byAgentData}
-          columns={[
-            { title: t("tokenUsage.agent"), dataIndex: "agent", key: "agent" },
-            ...tokenStatColumns<ByAgentData>(tokenTitles),
-          ]}
-        />
-      )}
-    </>
+    <Tabs
+      className={styles.details}
+      items={dimensions
+        .filter(({ rows }) => rows.length)
+        .map(({ key, label, title, rows }) => ({
+          key,
+          label,
+          children: (
+            <Table<ByModelData | ByDateData | ByAgentData>
+              columns={[
+                {
+                  title,
+                  fixed: "left",
+                  dataIndex: key,
+                  key,
+                  render: (value: string) => (
+                    <span className={styles.identifier}>
+                      {key === "model" && value.includes(":") ? (
+                        <>
+                          {value.slice(0, value.indexOf(":") + 1)}
+                          <wbr />
+                          {value.slice(value.indexOf(":") + 1)}
+                        </>
+                      ) : (
+                        value
+                      )}
+                    </span>
+                  ),
+                },
+                ...tokenStatColumns<TokenRow>(formatCompact, tokenTitles).map(
+                  (column) => ({
+                    ...column,
+                    align: "right" as const,
+                  }),
+                ),
+              ]}
+              dataSource={rows}
+              pagination={{
+                pageSize: 10,
+                hideOnSinglePage: true,
+                showSizeChanger: false,
+                showLessItems: true,
+              }}
+              size="small"
+              scroll={{ x: "max-content" }}
+            />
+          ),
+        }))}
+    />
   );
 }
 

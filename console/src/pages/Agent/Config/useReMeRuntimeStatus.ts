@@ -1,11 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { formatApiError } from "@/api/error";
 import { agentsApi } from "@/api";
 import type {
   ReMeMemoryRuntimeStatus,
   ReMeMemoryStatusResponse,
 } from "@/api/modules/agents";
+import { parseErrorDetail } from "@/utils/error";
 import { useAgentStore } from "@/stores/agentStore";
+
+// request.ts appends the response body to the error for structured consumers.
+function statusMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const detail = parseErrorDetail(error);
+  const message = detail
+    ? formatApiError({ detail }, "")
+    : raw.replace(/ - [[{][\s\S]*$/, "");
+  const text = message.trim();
+  if (!text || /^[<[{]/.test(text)) {
+    return error instanceof Error &&
+      "status" in error &&
+      typeof error.status === "number"
+      ? "HTTP " + error.status
+      : "";
+  }
+  return text.replace(/^(.+) - \1$/s, "$1");
+}
 
 type LoadableStatus<T> =
   | { type: "unknown" }
@@ -67,7 +87,7 @@ export function useReMeRuntimeStatus(enabled: boolean) {
         if (!controller.signal.aborted && !silent) {
           const failure = {
             type: "error",
-            message: error instanceof Error ? error.message : String(error),
+            message: statusMessage(error),
           } as const;
           if (runtimeLoaded) setDiagnosticsStatus(failure);
           else {

@@ -1,3 +1,9 @@
+import {
+  allowsPluginSource,
+  MCP_ID,
+  reserveCatalog,
+  releaseCatalog,
+} from "../pluginOperations";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "@/hooks/useAppMessage";
@@ -22,17 +28,22 @@ export function useOfficialPlugins({ onInstalled }: UseOfficialPluginsOptions) {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<OfficialPluginCatalogEntry[]>([]);
   const [installingId, setInstallingId] = useState<string | null>(null);
-  const requestId = useRef(0);
+  const requestId = useRef<symbol>();
 
   const loadCatalog = useCallback(async () => {
-    const id = ++requestId.current;
+    const id = Symbol();
+    requestId.current = id;
     setLoading(true);
     setCatalogError(null);
     try {
       const data = await fetchPluginCatalog();
       if (id !== requestId.current) return;
       setCatalogError(data.error || null);
-      setPlugins(data.plugins ?? []);
+      setPlugins(
+        (data.plugins ?? []).filter((entry) =>
+          allowsPluginSource(entry.plugin_id || entry.id, entry.install_url),
+        ),
+      );
     } catch (err) {
       if (id !== requestId.current) return;
       const msg =
@@ -51,12 +62,18 @@ export function useOfficialPlugins({ onInstalled }: UseOfficialPluginsOptions) {
     const unsubscribe = subscribeToPluginChanges(() => void loadCatalog());
     return () => {
       unsubscribe();
-      ++requestId.current;
+      requestId.current = undefined;
     };
   }, [loadCatalog]);
 
   const handleInstall = useCallback(
     async (entry: OfficialPluginCatalogEntry) => {
+      const pluginId = entry.plugin_id || entry.id;
+      if (
+        !allowsPluginSource(pluginId, entry.install_url) ||
+        !reserveCatalog(pluginId)
+      )
+        return;
       setInstallingId(entry.id);
       try {
         const result = await runPluginInstall(
@@ -67,13 +84,35 @@ export function useOfficialPlugins({ onInstalled }: UseOfficialPluginsOptions) {
           t,
         );
         if (result === null) return;
-        message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
-        await onInstalled(result);
+        const notify = () =>
+          message.success(
+            `${t("pluginManager.installSuccess")}: ${result.name}`,
+          );
+        if (pluginId === MCP_ID) {
+          if (
+            result.id !== pluginId ||
+            (!result.loaded && result.enabled !== false)
+          ) {
+            message.error(t("mcp.plugin.failed"));
+            return;
+          }
+          try {
+            await onInstalled(result);
+          } catch {
+            message.error(t("mcp.plugin.frontendRefreshFailed"));
+            return;
+          }
+          notify();
+        } else {
+          notify();
+          await onInstalled(result);
+        }
       } catch (err) {
         message.error(
           pluginErrorMessage(err, t("pluginManager.installFailed"), t),
         );
       } finally {
+        releaseCatalog(pluginId);
         setInstallingId(null);
       }
     },

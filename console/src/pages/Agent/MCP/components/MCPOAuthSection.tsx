@@ -11,6 +11,7 @@ import {
   Info,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { isOAuthExpired } from "../oauthStatus";
 import api from "../../../../api";
 import type { MCPClientOAuthStatus } from "../../../../api/types";
 import { openExternalLink } from "../../../../utils/openExternalLink";
@@ -118,17 +119,12 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
       currentOAuthStatus?.authorized === true);
 
   const isExpired =
-    !isNewClient &&
-    phase === "idle" &&
-    currentOAuthStatus?.authorized &&
-    currentOAuthStatus.expires_at > 0 &&
-    currentOAuthStatus.expires_at < Date.now() / 1000;
+    !isNewClient && phase === "idle" && isOAuthExpired(currentOAuthStatus);
 
-  // Capture before any type narrowing caused by isAuthorized/isExpired guards
+  // A past deadline alone does not grant revocation.
   const isRevoking = phase === "revoking";
   const canRevoke =
     isAuthorized ||
-    isExpired ||
     isRevoking ||
     (!isNewClient && currentOAuthStatus?.can_revoke);
 
@@ -202,7 +198,8 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
           <OAuthBadge
             icon={<ShieldAlert size={14} />}
             label={t("mcp.oauth.expired")}
-            color="#e67e22"
+            color="color-mix(in srgb, var(--app-warning-text) 45%, var(--app-text))"
+            background="var(--app-warning-bg)"
           />
         ) : isAuthorized ? (
           <OAuthBadge
@@ -342,10 +339,16 @@ interface OAuthBadgeProps {
   icon: React.ReactNode;
   label: string;
   color: string;
+  background?: string;
 }
 
-const OAuthBadge: React.FC<OAuthBadgeProps> = ({ icon, label, color }) => (
-  <span style={{ ...badgeStyle, color, borderColor: color }}>
+const OAuthBadge: React.FC<OAuthBadgeProps> = ({
+  icon,
+  label,
+  color,
+  background = badgeStyle.background,
+}) => (
+  <span style={{ ...badgeStyle, color, borderColor: color, background }}>
     {icon}
     <span style={{ marginLeft: 4 }}>{label}</span>
   </span>

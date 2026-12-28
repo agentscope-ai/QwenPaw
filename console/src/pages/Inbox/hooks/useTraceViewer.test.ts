@@ -49,7 +49,7 @@ function pushMessage(overrides: Partial<PushMessage> = {}): PushMessage {
 
 beforeEach(() => {
   mocks.getInboxTrace.mockReset().mockResolvedValue({ events: [] });
-  mocks.markMessageAsRead.mockClear();
+  mocks.markMessageAsRead.mockClear().mockResolvedValue(true);
   vi.stubGlobal(
     "navigator",
     Object.assign(Object.create(Object.getPrototypeOf(navigator)), navigator, {
@@ -111,6 +111,14 @@ describe("useTraceViewer", () => {
     expect(mocks.getInboxTrace).toHaveBeenCalledWith("run-1");
   });
 
+  it("keeps a rejected notification unread", async () => {
+    mocks.markMessageAsRead.mockResolvedValueOnce(false);
+    const { result } = renderHook(() =>
+      useTraceViewer(mocks.markMessageAsRead),
+    );
+    await act(async () => result.current.openMessageDetail(pushMessage()));
+    expect(result.current.selectedMessage?.read).toBe(false);
+  });
   it("does not re-mark an already-read message", async () => {
     const { result } = renderHook(() =>
       useTraceViewer(mocks.markMessageAsRead),
@@ -242,4 +250,33 @@ describe("useTraceViewer", () => {
     });
     expect(result.current.selectedMessage).toBeNull();
   });
+});
+
+it("ignores a late trace after opening a different message without a run", async () => {
+  let finish!: (value: unknown) => void;
+  mocks.getInboxTrace.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const { result } = renderHook(() => useTraceViewer(mocks.markMessageAsRead));
+  act(() =>
+    result.current.openMessageDetail(
+      pushMessage({ metadata: { payload: { run_id: "a" } } }),
+    ),
+  );
+  act(() => result.current.closeDetail());
+  act(() =>
+    result.current.openMessageDetail(
+      pushMessage({ id: "b", content: "current" }),
+    ),
+  );
+  expect(result.current.traceLoading).toBe(false);
+  await act(async () =>
+    finish({
+      events: [{ at: 1, event: { role: "assistant", content: "old" } }],
+    }),
+  );
+  expect(result.current.traceEvents[0].traceText).toBe("current");
+  expect(result.current.traceFailed).toBe(false);
 });

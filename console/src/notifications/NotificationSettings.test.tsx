@@ -93,6 +93,11 @@ describe("system notification settings", () => {
     expect(screen.getAllByRole("switch")).toHaveLength(1);
     expect(screen.getAllByRole("combobox")).toHaveLength(3);
     expect(background()).toBeDisabled();
+    for (const select of screen.getAllByRole("combobox")) {
+      expect(select).toHaveAccessibleDescription(
+        "systemNotifications.enableHint",
+      );
+    }
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(
       screen.queryByText("systemNotifications.browserHelp"),

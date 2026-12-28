@@ -1,5 +1,6 @@
+import { NumberStepper } from "@/components/interaction/NumberStepper";
 import InlineHelp from "@/components/InlineHelp";
-import { InputNumber, Select, Switch } from "antd";
+import { Select, Switch } from "antd";
 import { useTranslation } from "react-i18next";
 import type {
   ThinkingControlSpec,
@@ -100,9 +101,10 @@ export function ThinkingCapabilityFields({
               />
             ) : (
               <>
-                <label>
+                <div>
                   {t("thinkingControl.minimum")}
-                  <InputNumber
+                  <NumberStepper
+                    aria-label={t("thinkingControl.minimum")}
                     style={{ width: "100%" }}
                     min={1}
                     precision={0}
@@ -120,10 +122,11 @@ export function ThinkingCapabilityFields({
                         });
                     }}
                   />
-                </label>
-                <label>
+                </div>
+                <div>
                   {t("thinkingControl.maximum")}
-                  <InputNumber
+                  <NumberStepper
+                    aria-label={t("thinkingControl.maximum")}
                     style={{ width: "100%" }}
                     min={value.budget_min ?? 1}
                     precision={0}
@@ -137,7 +140,7 @@ export function ThinkingCapabilityFields({
                         });
                     }}
                   />
-                </label>
+                </div>
               </>
             )}
             <label style={{ display: "flex", alignItems: "center", gap: 8 }}>

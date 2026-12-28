@@ -80,6 +80,7 @@ describe("sidebar entry editing", () => {
   it("finishes editing after saving and keeps Inbox fixed", async () => {
     renderWithProviders(<NavigationSettings />);
     fireEvent.click(screen.getByRole("button", { name: "common.edit" }));
+    expect(screen.getByText("settingsCenter.fixedEntry")).toBeVisible();
     expect(
       screen.queryByRole("button", {
         name: "settingsCenter.removeEntry nav.inbox",

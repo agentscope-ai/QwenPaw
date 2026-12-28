@@ -1,6 +1,8 @@
+import hubStyles from "../index.module.less";
+import { SearchGlyph } from "@/components/extensions/ExtensionFilters";
 import { useMemo, useState } from "react";
 import { Button, Input, Select, Switch, Table, Tag, Tooltip } from "antd";
-import { Search } from "lucide-react";
+
 import { useTranslation } from "react-i18next";
 import type {
   ManagedModel,
@@ -49,7 +51,8 @@ export default function ManagedModelTable({
       <div className={styles.filters}>
         <Input
           allowClear
-          prefix={<Search size={15} />}
+          className={hubStyles.searchField}
+          prefix={<SearchGlyph />}
           placeholder={t("modelSelector.searchModels")}
           aria-label={t("modelSelector.searchModels")}
           value={search}

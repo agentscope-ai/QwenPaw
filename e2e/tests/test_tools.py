@@ -8,11 +8,13 @@ Tool module tests:
 - TOOL-003: Global toggle state consistency
 
 Stack: pytest + Playwright
-Run with: pytest tests/test_tools_p0.py -v
+Run with: pytest tests/test_tools.py -v
 """
 from __future__ import annotations
 
 import logging
+import re
+from urllib.parse import quote
 import pytest
 from playwright.sync_api import APIRequestContext, Page, expect
 
@@ -22,62 +24,20 @@ from utils.helpers import log_test_step, log_test_result
 logger = logging.getLogger(__name__)
 
 
-# ============================================================================
-# Setup helper
-# ============================================================================
-#
-# Since v2.0.0 (PR #5509) the Tools page uses an enabled/available split
-# layout: `.toolsGrid` is only rendered when `enabledTools.length > 0`. On
-# an isolated e2e backend all built-in tools default to disabled, so the
-# grid does not appear and any test that asserts on it fails with
-# "toolsGrid not visible". We seed one non-config tool as enabled via the
-# public API before entering the UI — this is setup only, the tests still
-# assert on DOM state.
-def _ensure_at_least_one_tool_enabled(
-    api_context: APIRequestContext,
-) -> None:
-    """Ensure at least one built-in tool is enabled so `.toolsGrid` renders.
-
-    Prefers tools that do not require configuration to avoid seeding
-    `requires_config` warnings on the card. No-op when a tool is already
-    enabled.
-    """
-    resp = api_context.get("/api/tools")
-    if not resp.ok:
-        logger.warning(
-            "Could not list tools for seed (status=%s); skipping toolsGrid "
-            "prerequisite. Test may fall back to legacy behaviour.",
-            resp.status,
-        )
-        return
-    tools = resp.json()
-    if any(t.get("enabled") for t in tools):
-        logger.info("At least one tool is already enabled; no seed needed")
-        return
-    # Pick the first tool that does not require config; fall back to the
-    # first tool of any kind if every tool requires config.
-    seed = next(
-        (t for t in tools if not t.get("requires_config")),
-        tools[0] if tools else None,
-    )
-    if seed is None:
-        logger.warning("No tools returned by backend; nothing to seed")
-        return
-    name = seed["name"]
-    logger.info("Seeding tool '%s' as enabled to make toolsGrid render", name)
-    toggle_resp = api_context.patch(f"/api/tools/{name}/toggle")
-    if not toggle_resp.ok:
-        logger.warning(
-            "Failed to seed tool '%s' (status=%s): %s",
-            name,
-            toggle_resp.status,
-            toggle_resp.text(),
-        )
+def _open_batch_menu(page: Page):
+    page.get_by_role(
+        "button", name=re.compile("Batch management|批量管理", re.I),
+    ).click()
+    menu = page.get_by_role("menu")
+    expect(menu).to_be_visible()
+    return menu
 
 
-# ============================================================================
-# TOOL-001: Page display + global toggle + tool card verification
-# ============================================================================
+def _tool_states(api: APIRequestContext) -> dict[str, bool]:
+    response = api.get("/api/tools")
+    assert response.ok
+    return {t["name"]: t["enabled"] for t in response.json()}
+
 
 @pytest.mark.integration
 @pytest.mark.p0
@@ -99,8 +59,6 @@ class TestToolsPageDisplayAndGlobalToggle:
         """Verify built-in tools page display and global toggle."""
         test_name = request.node.name
 
-        initial_enabled = None
-        global_switch = None
 
         try:
             # 1. Visit the built-in tools page
@@ -127,16 +85,14 @@ class TestToolsPageDisplayAndGlobalToggle:
 
             # 3. Verify batch controls introduced by the tools redesign.
             log_test_step("3. Verify batch enable/disable controls")
-            enable_all = page.locator(
-                'button:has-text("Enable all"), '
-                'button:has-text("全部启用")'
-            ).first
-            disable_all = page.locator(
-                'button:has-text("Disable all"), '
-                'button:has-text("全部禁用")'
-            ).first
-            expect(enable_all).to_be_visible(timeout=5000)
-            expect(disable_all).to_be_visible(timeout=5000)
+            menu = _open_batch_menu(page)
+            for action in ("Enable all|全部启用", "Disable all|全部禁用"):
+                item = menu.get_by_role(
+                    "menuitem", name=re.compile(action, re.I),
+                )
+                expect(item).to_contain_text(re.compile(r"\d+"))
+            page.keyboard.press("Escape")
+            expect(menu).to_be_hidden()
 
             # 4. Verify the tool card grid
             log_test_step("4. Verify the tool card grid")
@@ -176,169 +132,40 @@ class TestToolsPageDisplayAndGlobalToggle:
             logger.error(f"Test {test_name} failed: {str(e)}")
             log_test_result(test_name, False, 1)
             raise
-        finally:
-            # 6. Restore the original state
-            try:
-                if initial_enabled is not None and global_switch is not None:
-                    log_test_step("6. Restore original state")
-                    current_aria = global_switch.first.get_attribute('aria-checked')
-                    current_enabled = current_aria == 'true'
-                    if current_enabled != initial_enabled:
-                        global_switch.first.click()
-                        expected_restore = 'true' if initial_enabled else 'false'
-                        for _poll in range(10):
-                            page.wait_for_timeout(1000)
-                            if global_switch.first.get_attribute('aria-checked') == expected_restore:
-                                break
-                        logger.info("Global toggle restored")
-            except Exception as restore_error:
-                logger.warning(f"Error restoring original state (does not affect test result): {str(restore_error)}")
 
-# ============================================================================
-# TOOL-002: Per-tool enable/disable + async-execute toggle
-# ============================================================================
+
 
 @pytest.mark.integration
 @pytest.mark.p0
 @pytest.mark.tools
 class TestToolEnableDisableAndAsyncToggle:
-    """
-    TOOL-002: Per-tool enable/disable and async-execute toggle.
-
-    Coverage:
-    1. Per-tool enable/disable button
-    2. Async-execute switch toggle
-    3. State change verification
-    4. Restore original state
-    """
-
     @pytest.mark.test_id("TOOL-002")
     def test_tool_enable_disable_and_async_toggle(
-        self,
-        page: Page,
-        api_context: APIRequestContext,
-        request: pytest.FixtureRequest,
+        self, page: Page, api_context: APIRequestContext,
     ):
-        """Verify per-tool enable/disable and async-execute toggle."""
-        test_name = request.node.name
-
-        initial_status = None
-        enable_disable_button = None
-        status_text = None
-        tool_switch = None
-
+        """Verify a named switch and restore the backend value."""
+        name = "read_file"
+        initial = _tool_states(api_context)[name]
+        page.goto(f"{config.base_url}/tools")
+        switch = page.locator(
+            f'[data-settings-target="tool:{name}"]',
+        ).get_by_role("switch")
+        expect(switch).to_have_attribute("aria-checked", str(initial).lower())
+        url = f"/api/tools/{name}/toggle"
         try:
-            # 0. Seed: v2.0.0 Tools page hides `.toolsGrid` until at least
-            # one tool is enabled. Setup only — the assertions below all
-            # target DOM state.
-            _ensure_at_least_one_tool_enabled(api_context)
-
-            # 1. Visit the built-in tools page (with timeout and retry)
-            log_test_step("1. Visit the built-in tools page")
-            try:
-                page.goto(f"{config.base_url}/tools", timeout=60000)
-            except Exception:
-                logger.warning("Tools page first load timed out, retrying...")
-                page.wait_for_timeout(3000)
-                page.goto(f"{config.base_url}/tools", wait_until="domcontentloaded", timeout=60000)
-
-            # Wait for the page container to be visible
-            tools_page = page.locator('div[class*="toolsPage"]')
-            expect(tools_page).to_be_visible(timeout=15000)
-            logger.info("Built-in tools page loaded")
-
-            # 2. Get the first tool card.
-            log_test_step("2. Get the first tool card")
-            tool_cards = page.locator('div[class*="toolCard"]')
-            expect(tool_cards.first).to_be_visible()
-
-            first_card = tool_cards.first
-
-            # Get the tool name for logging
-            tool_name_elem = first_card.locator('h3[class*="toolName"]')
-            tool_name = tool_name_elem.inner_text().strip()
-            logger.info(f"Test tool: {tool_name}")
-
-            # 3. Verify the initial status
-            log_test_step("3. Verify initial status")
-
-            tool_switch = first_card.locator('[role="switch"]').first
-            expect(tool_switch).to_be_visible(timeout=5000)
-            initial_status = tool_switch.get_attribute("aria-checked")
-
-            # 4. Test the async-execute toggle (if present)
-            # Source: the async-execute button exists only on the execute_shell_command tool,
-            # and is disabled={!tool.enabled}, i.e. the tool must be enabled to interact.
-            log_test_step("4. Test async-execute toggle")
-            async_button = first_card.locator(
-                'button:has-text("Async"), button:has-text("异步")'
-            ).first
-
-            if async_button.is_visible():
-                # Async-execute button is disabled when the tool is disabled; ensure the tool is enabled first
-                async_text = async_button.inner_text().strip()
-                logger.info(f"Async-execute button text: {async_text}")
-
-                # Determine current async-execute state (case-insensitive)
-                is_async_enabled = "enabled" in async_text.lower() and "disabled" not in async_text.lower()
-
-                # Toggle the async-execute state
-                async_button.click()
-                page.wait_for_timeout(2000)
-
-                # Verify the state changed
-                new_async_text = async_button.inner_text().strip()
-                logger.info(f"Async-execute new state: {new_async_text}")
-                new_is_async_enabled = "enabled" in new_async_text.lower() and "disabled" not in new_async_text.lower()
-                assert new_is_async_enabled != is_async_enabled, "Async-execute state should have toggled"
-
-                # Restore async-execute state
-                async_button.click()
-                page.wait_for_timeout(2000)
-                restored_async_text = async_button.inner_text().strip()
-                logger.info(f"Async-execute restored state: {restored_async_text}")
-                restored_is_async_enabled = "enabled" in restored_async_text.lower() and "disabled" not in restored_async_text.lower()
-                assert restored_is_async_enabled == is_async_enabled, "Async-execute state should be restored"
-
-                logger.info("Async-execute toggle test passed")
-            else:
-                logger.warning("Async-execute button not found, skipping async-execute test")
-
-            # 5. Toggle the card switch and verify its accessible state.
-            log_test_step("5. Test per-tool switch")
-            tool_switch.click()
-            expected = "false" if initial_status == "true" else "true"
-            expect(tool_switch).to_have_attribute(
-                "aria-checked", expected, timeout=10000
+            with page.expect_response("**" + url) as response:
+                switch.click()
+            assert response.value.ok
+            expect(switch).to_have_attribute(
+                "aria-checked", str(not initial).lower(),
             )
-
-            log_test_result(test_name, True, 0)
-            logger.info(f"Test {test_name} passed - per-tool enable/disable and async-execute toggle OK")
-
-        except Exception as e:
-            logger.error(f"Test {test_name} failed: {str(e)}")
-            log_test_result(test_name, False, 1)
-            raise
+            assert _tool_states(api_context)[name] != initial
         finally:
-            # 6. Restore the original state.
-            # If the tool was toggled off (moved to the Available section),
-            # click its availableItem tile to re-enable it. Reading the old
-            # status_text is unsafe post-move, so we rely on the API seed
-            # having left a consistent baseline instead.
-            try:
-                if tool_switch is not None and initial_status is not None:
-                    log_test_step("6. Restore original state")
-                    current_status = tool_switch.get_attribute("aria-checked")
-                    if current_status != initial_status:
-                        tool_switch.click()
-                        expect(tool_switch).to_have_attribute(
-                            "aria-checked", initial_status, timeout=10000
-                        )
-            except Exception as restore_error:
-                logger.warning(f"Error restoring original state (does not affect test result): {str(restore_error)}")
+            if _tool_states(api_context)[name] != initial:
+                assert api_context.patch(url).ok
+            assert _tool_states(api_context)[name] == initial
 
-# ============================================================================
-# TOOL-003: Global toggle state consistency verification
+
 # ============================================================================
 
 @pytest.mark.integration
@@ -356,54 +183,75 @@ class TestToolsGlobalToggleConsistency:
     ):
         """Verify batch controls update every tool and restore prior states."""
         test_name = request.node.name
-        _ensure_at_least_one_tool_enabled(api_context)
+        original = _tool_states(api_context)
+        assert original
+        writes = []
+        page.on(
+            "request",
+            lambda req: writes.append(req.url)
+            if req.method == "PATCH" and req.url.endswith("/toggle")
+            else None,
+        )
 
-        log_test_step("1. Visit the built-in tools page")
-        page.goto(f"{config.base_url}/tools")
-        cards = page.locator('div[class*="toolCard"]')
-        expect(cards.first).to_be_visible(timeout=10000)
-        switches = cards.locator('[role="switch"]')
-        initial_states = [
-            switches.nth(index).get_attribute("aria-checked")
-            for index in range(switches.count())
-        ]
-        assert initial_states, "There should be at least one tool switch"
-
-        disable_all = page.locator(
-            'button:has-text("Disable all"), button:has-text("全部禁用")'
-        ).first
-        enable_all = page.locator(
-            'button:has-text("Enable all"), button:has-text("全部启用")'
-        ).first
+        def flip(name: str) -> None:
+            url = "/api/tools/" + quote(name, safe="") + "/toggle"
+            assert api_context.patch(url).ok
 
         try:
-            log_test_step("2. Disable all tools")
-            disable_all.click()
-            for index in range(switches.count()):
-                expect(switches.nth(index)).to_have_attribute(
-                    "aria-checked", "false", timeout=10000
-                )
-
-            log_test_step("3. Enable all tools")
-            enable_all.click()
-            for index in range(switches.count()):
-                expect(switches.nth(index)).to_have_attribute(
-                    "aria-checked", "true", timeout=10000
-                )
-
-            log_test_result(test_name, True, 0)
-            logger.info(
-                f"Test {test_name} passed - batch controls updated all tools"
+            if not any(original.values()):
+                flip(next(iter(original)))
+            initial = _tool_states(api_context)
+            page.goto(f"{config.base_url}/tools")
+            trigger = page.locator('button[aria-haspopup="menu"]').filter(
+                has_text=re.compile("Batch management|批量管理", re.I),
             )
+            for action, target, cancel in [
+                ("Disable all|全部禁用", False, True),
+                ("Disable all|全部禁用", False, False),
+                ("Enable all|全部启用", True, False),
+            ]:
+                count = sum(v != target for v in initial.values())
+                menu = _open_batch_menu(page)
+                item = menu.get_by_role(
+                    "menuitem", name=re.compile(action, re.I),
+                )
+                expect(item).to_contain_text(str(count))
+                item.click()
+                dialog = page.get_by_role("dialog")
+                expect(dialog).to_be_visible()
+                if cancel:
+                    dialog.get_by_role(
+                        "button", name=re.compile(r"Cancel|取\s*消"),
+                    ).click()
+                    expect(dialog).to_be_hidden()
+                    assert not writes
+                    assert _tool_states(api_context) == initial
+                    continue
+                confirm = dialog.get_by_role(
+                    "button", name=re.compile("Enable|启用" if target
+                                              else "Disable|禁用"),
+                )
+                expect(confirm).to_contain_text(str(count))
+                writes.clear()
+                confirm.click()
+                expect(dialog).to_be_hidden()
+                expect(trigger).not_to_have_attribute(
+                    "aria-disabled", "true", timeout=30000,
+                )
+                assert len(set(writes)) == len(writes) == count
+                initial = dict.fromkeys(original, target)
+                assert _tool_states(api_context) == initial
+                switches = page.get_by_role("switch")
+                expect(switches).to_have_count(len(initial))
+                expect(page.locator(
+                    f'[role="switch"][aria-checked="{str(target).lower()}"]',
+                )).to_have_count(len(initial))
+            log_test_result(test_name, True, 0)
         finally:
-            log_test_step("4. Restore original tool states")
-            for index, initial_state in enumerate(initial_states):
-                switch = switches.nth(index)
-                if switch.get_attribute("aria-checked") != initial_state:
-                    switch.click()
-                    expect(switch).to_have_attribute(
-                        "aria-checked", initial_state, timeout=10000
-                    )
+            for name, enabled in _tool_states(api_context).items():
+                if name in original and enabled != original[name]:
+                    flip(name)
+            assert _tool_states(api_context) == original
 
 
 # ============================================================================
@@ -417,52 +265,45 @@ class TestToolAsyncSwitch:
     """TOOL-P2-001: Async-execute toggle verification."""
 
     @pytest.mark.test_id("TOOL-P2-001")
-    def test_tool_async_switch(self, page: Page, request: pytest.FixtureRequest):
-        """Test the tool async-execute toggle."""
-        test_name = request.node.name
+    def test_tool_async_switch(
+        self, page: Page, api_context: APIRequestContext,
+    ):
+        """Test the async action separately from the enable switch."""
+        name = "execute_shell_command"
+        url = f"/api/tools/{name}"
 
-        log_test_step("Navigate to the tools management page")
+        def read():
+            response = api_context.get("/api/tools")
+            assert response.ok
+            return next(t for t in response.json() if t["name"] == name)
+
+        initial = read()
+        original = initial["async_execution"]
         try:
-            page.goto(f"{config.base_url}/tools", wait_until="domcontentloaded", timeout=60000)
-        except Exception as nav_error:
-            logger.warning(f"Tools page navigation timed out, trying commit level: {nav_error}")
-            page.goto(f"{config.base_url}/tools", wait_until="commit", timeout=30000)
-        page.wait_for_timeout(3000)
-
-        log_test_step("Find tool cards")
-        tool_cards = page.locator('.qwenpaw-card, [class*="toolCard"]').all()
-        if len(tool_cards) == 0:
-            pytest.skip("No tool cards found, skipping test")
-        logger.info(f"Found {len(tool_cards)} tool cards")
-
-        log_test_step("Find the async-execute toggle")
-        async_switches = page.locator(
-            '.qwenpaw-switch, [class*="asyncSwitch"]'
-        ).all()
-        assert len(async_switches) > 0, "Tools page should have toggle controls"
-        logger.info(f"Found {len(async_switches)} toggles")
-
-        first_switch = async_switches[0]
-        original_state = first_switch.get_attribute("aria-checked")
-        assert original_state is not None, "Toggle should have an aria-checked attribute"
-        logger.info(f"Toggle initial state: aria-checked={original_state}")
-
-        log_test_step("Click to toggle the async-execute switch")
-        first_switch.click()
-        page.wait_for_timeout(1500)
-
-        new_state = first_switch.get_attribute("aria-checked")
-        logger.info(f"State after toggle: aria-checked={new_state}")
-        assert new_state != original_state, \
-            f"Async toggle had no effect: before={original_state}, after={new_state}"
-        logger.info("Async toggle state changed successfully")
-
-        log_test_step("Restore original state")
-        first_switch.click()
-        page.wait_for_timeout(1000)
-        restored_state = first_switch.get_attribute("aria-checked")
-        assert restored_state == original_state, \
-            f"Async toggle restore failed: expected {original_state}, got {restored_state}"
-        logger.info("Async toggle restored to original state")
-
-        log_test_result(test_name, True, 0)
+            if not initial["enabled"]:
+                assert api_context.patch(url + "/toggle").ok
+            page.goto(f"{config.base_url}/tools")
+            button = page.locator(
+                f'[data-settings-target="tool:{name}"] '
+                '[data-settings-target="tools.asyncExecution"]',
+            )
+            for target in (not original, original):
+                with page.expect_response(
+                    "**" + url + "/async-execution",
+                ) as response:
+                    button.click()
+                assert response.value.ok
+                expect(button).to_have_attribute(
+                    "aria-pressed", str(target).lower(),
+                )
+                assert read()["async_execution"] == target
+        finally:
+            current = read()
+            if current["async_execution"] != original:
+                assert api_context.patch(
+                    url + "/async-execution",
+                    data={"async_execution": original},
+                ).ok
+            if current["enabled"] != initial["enabled"]:
+                assert api_context.patch(url + "/toggle").ok
+            assert read() == initial

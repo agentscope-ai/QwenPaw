@@ -55,7 +55,7 @@ beforeEach(() => {
 });
 
 describe("AdvisorModeTab", () => {
-  it("renders the built-in layout with one card per stage", async () => {
+  it("exposes plain switches for capabilities without additional settings", async () => {
     renderWithProviders(<AdvisorModeTab />);
     await waitFor(() => expect(advisorModeApi.get).toHaveBeenCalled());
     // Tests run without translations: t() returns the key.
@@ -63,7 +63,9 @@ describe("AdvisorModeTab", () => {
       screen.getByText("agentConfig.loopMode.advisorDescription"),
     ).toBeInTheDocument();
     // Keys that carry a fallback render the fallback.
-    expect(screen.getByText("Advisor pipeline")).toBeInTheDocument();
+    expect(
+      screen.getByRole("group", { name: "Advisor pipeline" }),
+    ).toBeInTheDocument();
     for (const key of [
       "agentConfig.loopMode.advisorModelsTitle",
       "agentConfig.loopMode.advisorPlanTitle",
@@ -71,6 +73,16 @@ describe("AdvisorModeTab", () => {
       "agentConfig.loopMode.advisorOnDemandTitle",
     ]) {
       expect(screen.getByText(key)).toBeInTheDocument();
+    }
+    for (const label of [
+      "agentConfig.loopMode.advisor",
+      "agentConfig.loopMode.advisorPlanTitle",
+    ]) {
+      const row = screen
+        .getByRole("switch", { name: label })
+        .closest("[data-setting-block]");
+      expect(row).not.toBeNull();
+      expect(row?.querySelector("[aria-expanded]")).toBeNull();
     }
     // One switch per capability plus the agent-level default.
     expect(await screen.findAllByRole("switch")).toHaveLength(4);
@@ -84,7 +96,9 @@ describe("AdvisorModeTab", () => {
     renderWithProviders(<AdvisorModeTab />);
     await waitFor(() => expect(advisorModeApi.get).toHaveBeenCalled());
     expect(await screen.findAllByRole("switch")).toHaveLength(1);
-    expect(screen.queryByText("Advisor pipeline")).toBeNull();
+    expect(
+      screen.queryByRole("group", { name: "Advisor pipeline" }),
+    ).toBeNull();
     expect(
       screen.queryByText("agentConfig.loopMode.advisorModelsTitle"),
     ).toBeNull();
@@ -108,6 +122,28 @@ describe("AdvisorModeTab", () => {
         intervention: { consecutive_failures: 2 },
       }),
     );
+    expect(advisorModeApi.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves each step exactly once without requiring a separate input blur", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<AdvisorModeTab />);
+    await user.click(
+      await screen.findByText("agentConfig.loopMode.advisorFollowupTitle"),
+    );
+    const input = await screen.findByRole("spinbutton", {
+      name: "agentConfig.loopMode.advisorIntervention.consecutive_failures",
+    });
+    await user.click(input);
+    await user.click(
+      screen.getAllByRole("button", { name: "common.increase" })[0],
+    );
+    await waitFor(() =>
+      expect(advisorModeApi.update).toHaveBeenCalledWith({
+        intervention: { consecutive_failures: 4 },
+      }),
+    );
+    await user.tab();
     expect(advisorModeApi.update).toHaveBeenCalledTimes(1);
   });
 

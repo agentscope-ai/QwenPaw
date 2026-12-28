@@ -1,4 +1,6 @@
-import { InputNumber, Slider } from "antd";
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
+import { NumberStepper } from "./NumberStepper";
+import { Slider } from "antd";
 import { useState } from "react";
 import NumberFlow from "@number-flow/react";
 import styles from "./NumberSlider.module.less";
@@ -12,6 +14,7 @@ export function NumberSlider({
   step = 1,
   label,
   marks,
+  stepper,
   disabled = false,
 }: {
   value?: number;
@@ -22,23 +25,51 @@ export function NumberSlider({
   label?: string;
   marks?: Record<number, string>;
   disabled?: boolean;
+  /** Set sliderOnlyMax when max describes a suggested range, not a field limit. */
+  stepper?: { id?: string; suffix?: string; sliderOnlyMax?: boolean };
 }) {
   const [editing, setEditing] = useState(false);
+  const limit = stepper?.sliderOnlyMax ? undefined : max;
   return (
-    <div className={`${styles.control} ${marks ? styles.withMarks : ""}`}>
+    <div
+      className={`${styles.control} ${stepper ? styles.adjustable : ""} ${
+        marks ? styles.withMarks : ""
+      }`}
+    >
       <Slider
         disabled={disabled}
         marks={marks}
         ariaLabelForHandle={label}
         tooltip={{ open: false }}
+        ariaValueTextFormatterForHandle={
+          stepper?.suffix ? (n) => String(n) + stepper.suffix : undefined
+        }
         style={{ flex: 1, minWidth: 70 }}
         min={min}
-        max={Math.max(max, value ?? min)}
+        max={
+          stepper && !stepper.sliderOnlyMax ? max : Math.max(max, value ?? min)
+        }
         step={step}
         value={value}
         onChange={onChange}
       />
-      {editing ? (
+      {stepper ? (
+        <NumberStepper
+          id={stepper.id}
+          aria-label={label}
+          suffix={stepper.suffix}
+          value={value}
+          style={{ width: "var(--number-stepper-width, 144px)", flexShrink: 0 }}
+          min={min}
+          max={limit}
+          step={step}
+          disabled={disabled}
+          onChange={(n) => {
+            if (n != null && n >= min && (limit == null || n <= limit))
+              onChange?.(n);
+          }}
+        />
+      ) : editing ? (
         <InputNumber
           disabled={disabled}
           autoFocus

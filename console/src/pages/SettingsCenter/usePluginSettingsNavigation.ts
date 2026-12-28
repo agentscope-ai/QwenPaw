@@ -4,11 +4,13 @@ import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 export interface PluginSettingsContext {
   source: string;
   routeId: string;
+  pluginListEntry?: string;
   returnTo: string;
 }
 
 export interface SettingsNavigationState {
   settingsReturnTo?: string;
+  pluginListEntry?: string;
   /** Null explicitly exits settings, even if the destination is the same plugin. */
   settingsPluginContext?: PluginSettingsContext | null;
 }
@@ -35,7 +37,7 @@ export function usePluginSettingsNavigation(
         : null,
     [settingsOnly, source, routeId, returnTo],
   );
-  const context =
+  const context: PluginSettingsContext | null =
     storedContext === null || !source || source === "core"
       ? null
       : storedContext?.source === source

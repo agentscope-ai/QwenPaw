@@ -1,0 +1,75 @@
+// Opt in at the page root. Never recolor a third-party switch by role alone.
+.console-switches() {
+  button[role="switch"][aria-checked]:is(
+      :global(.qwenpaw-switch),
+      :global(.ant-switch)
+    ) {
+    background-color: var(--app-switch-off);
+
+    &[aria-checked="true"] {
+      background-color: var(--app-switch-on);
+    }
+
+    :global(.qwenpaw-switch-handle)::before,
+    :global(.ant-switch-handle)::before {
+      background-color: var(--app-switch-thumb);
+    }
+
+    &:hover:not(:disabled) {
+      box-shadow: 0 0 0 var(--app-focus-ring-width) var(--app-accent-ring);
+    }
+
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-control-ink);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+  }
+}
+
+.console-view-choice() {
+  button[aria-pressed="false"]:not(:hover) {
+    color: var(--app-text-secondary);
+  }
+
+  button[aria-pressed="true"] {
+    background: var(--app-surface);
+    color: var(--app-control-ink);
+    box-shadow: 0 1px 3px var(--app-border);
+    svg {
+      stroke-width: 2.2;
+    }
+  }
+
+  button[aria-pressed]:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-control-ink);
+    outline-offset: 1px;
+  }
+}
+
+// Only use in rows that leave room for a centered, independent target.
+.switch-hit-area() {
+  &::after {
+    content: "";
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline: 0;
+    height: var(--app-hit-touch);
+    transform: translateY(-50%);
+  }
+}
+
+.settings-switch-target() {
+  &:is(:global(.qwenpaw-switch), :global(.ant-switch)):not(
+      :global(.qwenpaw-switch-small),
+      :global(.ant-switch-small)
+    ) {
+    // Spark uses a 24px track. Center the thumb if Ant falls back to 22px.
+    min-height: 24px;
+    :global(.qwenpaw-switch-handle),
+    :global(.ant-switch-handle) {
+      inset-block: 0;
+      margin-block: auto;
+    }
+    .switch-hit-area();
+  }
+}

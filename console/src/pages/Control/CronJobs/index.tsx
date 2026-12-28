@@ -1,4 +1,7 @@
+import actionPaint from "@/styles/primaryAction.module.less";
 import {
+  type MouseEvent,
+  useContext,
   useState,
   useEffect,
   useRef,
@@ -6,27 +9,16 @@ import {
   useCallback,
   useId,
 } from "react";
-import {
-  Button,
-  Card,
-  Dropdown,
-  Form,
-  Modal,
-  Popover,
-  Table,
-} from "@agentscope-ai/design";
+import { Button, Card, Form, Table } from "@agentscope-ai/design";
 import {
   Plus,
   PanelsTopLeft,
   X,
   Calendar as CalendarOutlined,
-  ChevronLeft as LeftOutlined,
-  Ellipsis as MoreOutlined,
-  ChevronRight as RightOutlined,
   List as UnorderedListOutlined,
 } from "lucide-react";
 import dayjs from "dayjs";
-import { Segmented, Spin } from "antd";
+import { ConfigProvider, Pagination, Segmented, Spin } from "antd";
 import { motion, useReducedMotion } from "motion/react";
 import { SharedModal } from "@/components/interaction/SharedModal";
 import timezone from "dayjs/plugin/timezone";
@@ -36,7 +28,18 @@ import type {
   CronJobExecutionRecord,
   CronJobSpecOutput,
 } from "../../../api/types";
-import { requiresCronImportReview } from "../../../api/types";
+import {
+  Commands,
+  Identity,
+  StateControl,
+  type ColumnHandlers,
+} from "./components/columns";
+import { JobAction, type Decision } from "./components/JobAction";
+import {
+  requiresCronLocalProjectMapping,
+  getCronLocalProjectDir,
+} from "@/api/types";
+import { useAgentStore } from "@/stores/agentStore";
 import { useTranslation } from "react-i18next";
 import api from "../../../api";
 import {
@@ -51,26 +54,16 @@ import {
   serializeCron,
   type CronParts,
 } from "./components/parseCron";
-import { getCalendarDays } from "./calendar";
+import type { EditorValues as JobFormValues } from "./components/editorSummary";
+import type { Conversation } from "./components/conversations";
+import { JobCalendar } from "./components/JobCalendar";
+import { HistoryList } from "./components/HistoryList";
+import { getCalendarDays, parseAtInTimezone } from "./calendar";
 import { PageHeader } from "@/components/PageHeader";
+import { ScheduleSummary } from "./components/ScheduleSummary";
 import styles from "./index.module.less";
 
 type CronJob = CronJobSpecOutput;
-type JobFormValues = CronJob & {
-  scheduleType?: "once" | "cron";
-  onceRunAt?: dayjs.Dayjs | null;
-  onceRepeatEnabled?: boolean;
-  onceRepeatEveryDays?: number;
-  onceRepeatEndType?: "never" | "until" | "count";
-  onceRepeatUntil?: dayjs.Dayjs | null;
-  onceRepeatCount?: number;
-  cronType?: CronParts["type"];
-  cronTime?: dayjs.Dayjs;
-  cronDaysOfWeek?: string[];
-  cronCustom?: string;
-  cronInterval?: number;
-  cronMonthDay?: number;
-};
 type OneTimeCronJob = CronJob & {
   schedule: {
     type: "once";
@@ -82,6 +75,10 @@ type OneTimeCronJob = CronJob & {
     repeat_count?: number;
   };
 };
+const PAGE_SIZE = 10;
+// The toolbar shares its outer width with the table (two 1px borders).
+const TABLE_MIN_WIDTH = 840;
+const COMPACT_ACTIONS_MAX_WIDTH = 540;
 type CronViewMode = "list" | "calendar";
 type ScheduleTypeFilter = "all" | "cron" | "once";
 type OneTimeJobEvent = {
@@ -93,26 +90,47 @@ dayjs.extend(utc);
 dayjs.extend(timezone);
 
 function CronJobsPage() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const templateSurfaceId = useId();
   const reducedMotion = useReducedMotion();
   const {
     jobs,
     loading,
+    loadFailed,
+    fetchJobs,
     createJob,
     updateJob,
     deleteJob,
     toggleEnabled,
     executeNow,
+    identityFailed,
+    identityLoading,
+    retryIdentity,
     promoteImportedJob,
-    promotingJobIds,
+    pending = new Map<string, string>(),
+    uncertain = new Map<string, number>(),
   } = useCronJobs();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<CronJob | null>(null);
   const [saving, setSaving] = useState(false);
   const drawerSession = useRef(0);
+  const drawerOpener = useRef<HTMLElement | null>(null);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [viewMode, setViewMode] = useState<CronViewMode>("list");
+  const activeView = useRef<HTMLButtonElement>(null);
+
+  const toolbar = useRef<HTMLDivElement>(null);
+  const [listWidth, setListWidth] = useState<number>();
+  const narrowList = listWidth !== undefined && listWidth < TABLE_MIN_WIDTH + 2;
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    if (!toolbar.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setListWidth(entry.contentRect.width);
+    });
+    observer.observe(toolbar.current);
+    return () => observer.disconnect();
+  }, []);
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 768px)");
@@ -123,62 +141,124 @@ function CronJobsPage() {
   }, []);
   const [scheduleTypeFilter, setScheduleTypeFilter] =
     useState<ScheduleTypeFilter>("all");
-  const [calendarMonth, setCalendarMonth] = useState(dayjs());
-  const [activePopoverDate, setActivePopoverDate] = useState<string | null>(
-    null,
-  );
+  // An explicit month is a civil date, independent of the timezone request.
+  const [browsedMonth, setBrowsedMonth] = useState<string>();
+  const [fromTemplate, setFromTemplate] = useState(false);
+  const followUp = useRef<CronJob | null>(null);
+  const historyOpener = useRef<HTMLElement | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyRecords, setHistoryRecords] = useState<
     CronJobExecutionRecord[]
   >([]);
-  const [historyJobName, setHistoryJobName] = useState("");
-  const [expandedHistoryErrors, setExpandedHistoryErrors] = useState<
-    Set<string>
-  >(new Set());
+  const [historyJob, setHistoryJob] = useState<CronJob | null>(null);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const historyRegion = useRef<HTMLDivElement>(null);
+  const historyRequest = useRef(0);
   const [userTimezone, setUserTimezone] = useState("UTC");
+  const calendarMonth = useMemo(
+    () =>
+      browsedMonth
+        ? dayjs.tz(browsedMonth, userTimezone)
+        : dayjs().tz(userTimezone),
+    [browsedMonth, userTimezone],
+  );
   const [form] = Form.useForm<CronJob>();
   const userTimezoneRef = useRef("UTC");
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [targetItems, setTargetItems] = useState<CronDispatchTargetItem[]>([]);
   const [targetChannels, setTargetChannels] = useState<string[]>(["console"]);
+  const targetRequest = useRef(0);
+  const [chatState, setChatState] = useState<"loading" | "ready" | "failed">(
+    "ready",
+  );
+  const [targetsFailed, setTargetsFailed] = useState(false);
   const [targetsLoading, setTargetsLoading] = useState(false);
 
   const isOneTimeJob = (job: CronJob): job is OneTimeCronJob =>
     job.schedule?.type === "once" && typeof job.schedule?.run_at === "string";
 
   useEffect(() => {
+    let current = true;
     api
       .getUserTimezone()
       .then((res) => {
-        if (res.timezone) {
+        if (current && res.timezone) {
+          // Reject an invalid zone before publishing it to the calendar.
+          dayjs().tz(res.timezone);
           userTimezoneRef.current = res.timezone;
           setUserTimezone(res.timezone);
-          setCalendarMonth(dayjs().tz(res.timezone));
         }
       })
       .catch((err) => console.error("Failed to fetch user timezone:", err));
+    return () => {
+      current = false;
+    };
   }, []);
 
-  const loadDispatchTargets = useCallback(async () => {
+  const loadDispatchTargets = useCallback(async (withNames = true) => {
+    const request = ++targetRequest.current;
     setTargetsLoading(true);
+    setTargetsFailed(false);
+    setChatState(withNames ? "loading" : "ready");
+    if (withNames) {
+      // Routes and archive metadata arrive independently. Never offer a
+      // raw session ID while its archive status is still being resolved.
+      void api
+        .listChats()
+        .then((chats) => {
+          if (request !== targetRequest.current) return;
+          setConversations(
+            chats.map(
+              ({
+                id,
+                name,
+                channel,
+                user_id,
+                session_id,
+                archived,
+                archived_at,
+              }) => ({
+                id,
+                name,
+                channel,
+                user_id,
+                session_id,
+                archived: archived ?? Boolean(archived_at),
+              }),
+            ),
+          );
+          setChatState("ready");
+        })
+        .catch(() => {
+          if (request !== targetRequest.current) return;
+          setConversations([]);
+          setChatState("failed");
+        });
+    }
     try {
       const res = await api.listCronDispatchTargets();
+      if (request !== targetRequest.current) return;
       setTargetItems(res?.items || []);
       setTargetChannels(res?.channels?.length ? res.channels : ["console"]);
     } catch (error) {
+      if (request !== targetRequest.current) return;
+      setTargetsFailed(true);
       console.error("Failed to fetch cron dispatch targets", error);
       setTargetItems([]);
       setTargetChannels(["console"]);
     } finally {
-      setTargetsLoading(false);
+      if (request === targetRequest.current) setTargetsLoading(false);
     }
   }, []);
 
+  const hasJobs = jobs.length > 0;
   useEffect(() => {
-    loadDispatchTargets();
-  }, [loadDispatchTargets]);
+    void loadDispatchTargets(hasJobs);
+  }, [loadDispatchTargets, hasJobs]);
 
   const handleCreate = () => {
+    drawerOpener.current = document.activeElement as HTMLElement;
     drawerSession.current += 1;
     setSaving(false);
     setEditingJob(null);
@@ -194,6 +274,7 @@ function CronJobsPage() {
   };
 
   const handleOpenTemplateModal = () => {
+    drawerOpener.current = document.activeElement as HTMLElement;
     setTemplateModalOpen(true);
   };
 
@@ -201,6 +282,7 @@ function CronJobsPage() {
     drawerSession.current += 1;
     setSaving(false);
     setTemplateModalOpen(false);
+    setFromTemplate(true);
     setEditingJob(null);
     form.resetFields();
     form.setFieldsValue({
@@ -214,53 +296,8 @@ function CronJobsPage() {
     setDrawerOpen(true);
   };
 
-  const formatSchedule = (job: CronJob) => {
-    if (job.schedule?.type === "once") {
-      return job.schedule?.run_at
-        ? dayjs(job.schedule.run_at).format("YYYY-MM-DD HH:mm")
-        : "-";
-    }
-    const cron = job.schedule?.cron || "-";
-    const parts = parseCron(cron);
-    switch (parts.type) {
-      case "minutes":
-        return t("cronJobs.everyMinutes", { count: parts.intervalMinutes });
-      case "monthly":
-        return `${t("cronJobs.cronTypeMonthly")} · ${
-          parts.dayOfMonth
-        } · ${String(parts.hour).padStart(2, "0")}:${String(
-          parts.minute,
-        ).padStart(2, "0")}`;
-      case "hourly":
-        return t("cronJobs.cronTypeHourly");
-      case "daily":
-        return `${t("cronJobs.cronTypeDaily")} ${String(parts.hour).padStart(
-          2,
-          "0",
-        )}:${String(parts.minute).padStart(2, "0")}`;
-      case "weekly": {
-        const dayNames = (parts.daysOfWeek || [])
-          .map((d) => {
-            const dayMap: Record<string, string> = {
-              mon: t("cronJobs.cronDayMon"),
-              tue: t("cronJobs.cronDayTue"),
-              wed: t("cronJobs.cronDayWed"),
-              thu: t("cronJobs.cronDayThu"),
-              fri: t("cronJobs.cronDayFri"),
-              sat: t("cronJobs.cronDaySat"),
-              sun: t("cronJobs.cronDaySun"),
-            };
-            return dayMap[d] || d;
-          })
-          .join(",");
-        return `${t("cronJobs.cronTypeWeekly")} ${dayNames}`;
-      }
-      default:
-        return cron;
-    }
-  };
-
   const handleEdit = (job: CronJob) => {
+    drawerOpener.current = document.activeElement as HTMLElement;
     drawerSession.current += 1;
     setSaving(false);
     setEditingJob(job);
@@ -323,70 +360,132 @@ function CronJobsPage() {
     setDrawerOpen(true);
   };
 
-  const handleDelete = (jobId: string) => {
-    Modal.confirm({
-      title: t("cronJobs.confirmDelete"),
-      content: t("cronJobs.deleteConfirm"),
-      okText: t("confirmation.deleteJob"),
-      okType: "danger",
-      autoFocusButton: "cancel",
-      cancelText: t("cronJobs.cancelText"),
-      onOk: async () => {
-        await deleteJob(jobId);
-      },
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [notes, setNotes] = useState(new Map<string, string>());
+  const actionOpener = useRef<HTMLElement | null>(null);
+  const activeDecision = useRef<Decision | null>(null);
+  function note(id: string, text?: string) {
+    setNotes((prev) => {
+      const next = new Map(prev);
+      if (text) next.set(id, text);
+      else next.delete(id);
+      return next;
     });
-  };
-
+  }
+  function ask(next: Decision, opener = document.activeElement as HTMLElement) {
+    if (pending.has(next.job.id)) return;
+    actionOpener.current = opener;
+    if (next.again) next.previous = uncertain.get(next.job.id);
+    activeDecision.current = next;
+    setDecision(next);
+  }
+  function dismiss(fallback?: string) {
+    activeDecision.current = null;
+    setDecision(null);
+    const trigger = actionOpener.current;
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const focus = fallback
+        ? document.querySelector<HTMLElement>(fallback)
+        : trigger;
+      (focus?.isConnected ? focus : activeView.current)?.focus();
+    });
+  }
   const handleToggleEnabled = async (job: CronJob) => {
-    await toggleEnabled(job);
+    if (pending.has(job.id)) return;
+    note(job.id);
+    if (!(await toggleEnabled(job))) note(job.id, "rollback");
   };
+  const submitting = useRef(new Set<string>());
+  async function accept(current: Decision) {
+    const { job, kind, again } = current;
+    const id = job.id;
+    if (pending.has(id) || submitting.current.has(id)) return;
+    submitting.current.add(id);
+    try {
+      const ok =
+        kind === "run"
+          ? await (again ? executeNow(id, true) : executeNow(id))
+          : kind === "review"
+          ? await promoteImportedJob(id)
+          : await deleteJob(id);
+      const error =
+        kind === "run"
+          ? "rejected"
+          : kind === "review"
+          ? "reviewFailed"
+          : "deleteFailed";
+      note(id, ok ? undefined : error);
+      if (activeDecision.current !== current) return;
+      if (!ok) {
+        const failed = { ...current, error };
+        activeDecision.current = failed;
+        setDecision(failed);
+        return;
+      }
+      if (kind === "delete") {
+        const i = filteredListJobs.findIndex((j) => j.id === id);
+        const neighbour = filteredListJobs[i + 1] ?? filteredListJobs[i - 1];
+        dismiss(
+          neighbour
+            ? '[data-job-edit="' + CSS.escape(neighbour.id) + '"]'
+            : "[data-empty-action]",
+        );
+      } else
+        dismiss(
+          kind === "review"
+            ? '[data-job-switch="' + CSS.escape(id) + '"]'
+            : undefined,
+        );
+    } finally {
+      submitting.current.delete(id);
+    }
+  }
+  useEffect(() => {
+    if (
+      decision?.kind === "run" &&
+      uncertain.has(decision.job.id) &&
+      uncertain.get(decision.job.id) !== decision.previous
+    )
+      dismiss();
+  }, [decision, uncertain]);
 
-  const handleExecuteNow = async (job: CronJob) => {
-    Modal.confirm({
-      title: t("cronJobs.executeNowTitle"),
-      content: t("cronJobs.executeNowContent", { name: job.name }),
-      okText: t("cronJobs.executeNowConfirm"),
-      okType: "primary",
-      cancelText: t("cronJobs.cancelText"),
-      onOk: async () => {
-        await executeNow(job.id);
-      },
-    });
-  };
-
-  const handlePromoteImported = (job: CronJob) => {
-    Modal.confirm({
-      title: t("cronJobs.importReviewTitle"),
-      content: t("cronJobs.importReviewContent", { name: job.name }),
-      okText: t("cronJobs.importReviewApprove"),
-      okType: "primary",
-      cancelText: t("cronJobs.cancelText"),
-      onOk: async () => {
-        await promoteImportedJob(job.id);
-      },
-    });
-  };
-
-  const handleDrawerClose = () => {
+  const handleDrawerClose = (saved = false) => {
     drawerSession.current += 1;
     setSaving(false);
     setDrawerOpen(false);
+    if (fromTemplate && !saved) setTemplateModalOpen(true);
+    setFromTemplate(false);
+    if (isMobile && (!fromTemplate || saved)) {
+      const opener = drawerOpener.current;
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          (opener?.isConnected ? opener : activeView.current)?.focus();
+        }
+      });
+    }
     setEditingJob(null);
   };
 
   const handleViewHistory = async (job: CronJob) => {
-    setHistoryJobName(job.name);
+    if (!historyModalOpen)
+      historyOpener.current = document.activeElement as HTMLElement;
+    const request = ++historyRequest.current;
+    setHistoryJob(job);
+    setHistoryFailed(false);
     setHistoryModalOpen(true);
-    setExpandedHistoryErrors(new Set());
+
     setHistoryLoading(true);
     try {
       const records = await api.getCronJobHistory(job.id);
-      setHistoryRecords(records || []);
+      if (request === historyRequest.current) setHistoryRecords(records || []);
     } catch (error) {
+      if (request !== historyRequest.current) return;
+      setHistoryFailed(true);
       console.error("Failed to fetch cron history", error);
       setHistoryRecords([]);
     } finally {
-      setHistoryLoading(false);
+      if (request === historyRequest.current) setHistoryLoading(false);
     }
   };
 
@@ -512,52 +611,60 @@ function CronJobsPage() {
       }
     }
     if (success && drawerSession.current === sessionId) {
-      handleDrawerClose();
+      handleDrawerClose(true);
     }
     return success;
   };
 
-  const columns = createColumns({
+  function editFromRow(event: MouseEvent<HTMLElement>, job: CronJob) {
+    const { target, currentTarget } = event;
+    // Portaled menus and details still bubble through the React row.
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      pending.has(job.id) ||
+      !(target instanceof Element) ||
+      !currentTarget.contains(target) ||
+      target.closest(
+        "button, a, input, label, select, textarea, summary, [role=button], [role=switch], [role=menu], [contenteditable=true]",
+      ) ||
+      window.getSelection()?.toString()
+    )
+      return;
+    currentTarget
+      .querySelector<HTMLElement>("[data-job-edit]")
+      ?.focus({ preventScroll: true });
+    handleEdit(job);
+  }
+
+  const handlers: ColumnHandlers = {
     onToggleEnabled: handleToggleEnabled,
-    onExecuteNow: handleExecuteNow,
-    onPromoteImported: handlePromoteImported,
+    onExecuteNow: (job) => {
+      if (uncertain.has(job.id)) void handleViewHistory(job);
+      else ask({ job, kind: "run" });
+    },
+    onPromoteImported: (job) => ask({ job, kind: "review" }),
     onViewHistory: handleViewHistory,
     onEdit: handleEdit,
-    onDelete: handleDelete,
-    promotingJobIds,
+    onDelete: (id) => {
+      const job = jobs.find((j) => j.id === id);
+      if (job) ask({ job, kind: "delete" });
+    },
+    historyInMenu:
+      listWidth === undefined
+        ? isMobile
+        : listWidth <= COMPACT_ACTIONS_MAX_WIDTH,
+    pending,
+    uncertain,
+    notes,
+    conversations,
     t,
-  });
-
-  const HISTORY_ERROR_PREVIEW_LINES = 4;
-  const HISTORY_ERROR_PREVIEW_CHARS = 280;
-
-  const shouldShowErrorToggle = (errorText: string) => {
-    const lineCount = errorText.split("\n").length;
-    return (
-      lineCount > HISTORY_ERROR_PREVIEW_LINES ||
-      errorText.length > HISTORY_ERROR_PREVIEW_CHARS
-    );
   };
-
-  const toggleHistoryError = (recordKey: string) => {
-    setExpandedHistoryErrors((prev) => {
-      const next = new Set(prev);
-      if (next.has(recordKey)) {
-        next.delete(recordKey);
-      } else {
-        next.add(recordKey);
-      }
-      return next;
-    });
-  };
-
-  const parseAtInTimezone = (timeText: string, timezoneName: string) => {
-    const hasOffset = /([zZ]|[+-]\d{2}:?\d{2})$/.test(timeText);
-    if (hasOffset) {
-      return dayjs(timeText).tz(timezoneName);
-    }
-    return dayjs.tz(timeText, timezoneName);
-  };
+  const columns = createColumns(handlers);
 
   const oneTimeJobs = useMemo(() => jobs.filter(isOneTimeJob).slice(), [jobs]);
 
@@ -566,9 +673,56 @@ function CronJobsPage() {
     return jobs.filter((job) => job.schedule?.type === scheduleTypeFilter);
   }, [jobs, scheduleTypeFilter]);
 
+  const empty = (
+    <div className={styles.emptyState} role="status">
+      <CalendarOutlined size={28} aria-hidden />
+      {t("cronJobs.emptyList")}
+      <Button
+        data-empty-action
+        onClick={() => {
+          if (jobs.length) {
+            setPage(1);
+            setScheduleTypeFilter("all");
+            activeView.current?.focus();
+          } else handleCreate();
+        }}
+      >
+        {t(jobs.length ? "common.all" : "cronJobs.createJob")}
+      </Button>
+    </div>
+  );
+  const filterLabel = (label: string, count: number) => (
+    <>
+      {label}
+      <span className={styles.count}>
+        {loading || loadFailed ? "—" : count}
+      </span>
+    </>
+  );
+  const currentPage = Math.min(
+    page,
+    Math.ceil(filteredListJobs.length / PAGE_SIZE) || 1,
+  );
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const cardJobs = isMobile
+    ? filteredListJobs
+    : filteredListJobs.slice(pageStart, pageStart + PAGE_SIZE);
+  const pagination = {
+    current: currentPage,
+    pageSize: PAGE_SIZE,
+    onChange: setPage,
+    showSizeChanger: false,
+    hideOnSinglePage: true,
+  };
+
+  const calendarLocale = useContext(ConfigProvider.ConfigContext).locale
+    ?.locale;
   const calendarDays = useMemo(() => {
-    return getCalendarDays(calendarMonth);
-  }, [calendarMonth]);
+    // A month selected before a language change retains its original locale.
+    return getCalendarDays(
+      calendarMonth.locale(calendarLocale ?? dayjs.locale()),
+    );
+  }, [calendarMonth, calendarLocale]);
 
   const oneTimeJobEvents = useMemo<OneTimeJobEvent[]>(() => {
     if (calendarDays.length === 0) return [];
@@ -665,7 +819,7 @@ function CronJobsPage() {
   }, [oneTimeJobEvents]);
 
   return (
-    <div className={styles.cronJobsPage}>
+    <div className={styles.cronJobsPage} data-settings-frame="">
       <PageHeader
         items={[{ title: t("cronJobs.title") }]}
         extra={
@@ -684,6 +838,7 @@ function CronJobsPage() {
             </motion.div>
             <Button
               type="primary"
+              className={actionPaint.primary}
               data-press
               icon={<Plus size={16} />}
               onClick={handleCreate}
@@ -693,21 +848,40 @@ function CronJobsPage() {
           </div>
         }
       />
-      <div className={styles.toolbar}>
+      <div ref={toolbar} className={styles.toolbar}>
         {viewMode === "list" ? (
           <Segmented<ScheduleTypeFilter>
             aria-label={t("cronJobs.scheduleType")}
             value={scheduleTypeFilter}
-            onChange={setScheduleTypeFilter}
+            onChange={(filter) => {
+              setPage(1);
+              setScheduleTypeFilter(filter);
+            }}
             options={[
-              { label: t("cronJobs.scheduleFilterAll"), value: "all" },
-              { label: t("cronJobs.scheduleTypeRecurring"), value: "cron" },
-              { label: t("cronJobs.scheduleTypeOnce"), value: "once" },
+              {
+                label: filterLabel(t("common.all"), jobs.length),
+                value: "all",
+              },
+              {
+                label: filterLabel(
+                  t("cronJobs.editor.recurring"),
+                  jobs.filter((j) => j.schedule.type === "cron").length,
+                ),
+                value: "cron",
+              },
+              {
+                label: filterLabel(
+                  t("cronJobs.editor.date"),
+                  oneTimeJobs.length,
+                ),
+                value: "once",
+              },
             ]}
           />
         ) : (
           <span className={styles.calendarScope}>
             {t("cronJobs.calendarScope")}
+            <span className={styles.calendarZone}>{userTimezone}</span>
           </span>
         )}
         <div
@@ -719,6 +893,7 @@ function CronJobsPage() {
             type="button"
             data-press
             className={styles.viewToggleBtn}
+            ref={viewMode === "list" ? activeView : null}
             aria-pressed={viewMode === "list"}
             onClick={() => setViewMode("list")}
             title={t("cronJobs.listView")}
@@ -730,6 +905,7 @@ function CronJobsPage() {
             type="button"
             data-press
             className={styles.viewToggleBtn}
+            ref={viewMode === "calendar" ? activeView : null}
             aria-pressed={viewMode === "calendar"}
             onClick={() => setViewMode("calendar")}
             title={t("cronJobs.calendarView")}
@@ -740,118 +916,52 @@ function CronJobsPage() {
         </div>
       </div>
 
-      {viewMode === "list" ? (
-        isMobile ? (
+      {loadFailed && (
+        <div className={styles.emptyState} role="alert">
+          {t("cronJobs.readFailed")}
+          <Button
+            onClick={async (event) => {
+              const retry = event.currentTarget;
+              const loaded = await fetchJobs();
+              if (loaded && document.activeElement === retry)
+                activeView.current?.focus();
+            }}
+            loading={loading}
+          >
+            {t("common.retry")}
+          </Button>
+        </div>
+      )}
+      {loadFailed && !jobs.length ? null : viewMode === "list" ? (
+        isMobile || narrowList ? (
           <Spin spinning={loading}>
             <div className={styles.mobileCardList}>
-              {!loading && filteredListJobs.length === 0 && (
-                <div className={styles.emptyState} role="status">
-                  <CalendarOutlined size={28} aria-hidden />
-                  <span>{t("cronJobs.emptyList")}</span>
-                </div>
-              )}
-              {filteredListJobs.map((job) => (
+              {!loading && !filteredListJobs.length && empty}
+              {cardJobs.map((job) => (
                 <Card
                   key={job.id}
                   className={styles.mobileJobCard}
+                  onClick={(event) => editFromRow(event, job)}
                   size="small"
                   styles={{ body: { padding: 16 } }}
                 >
                   <div className={styles.mobileJobHeader}>
-                    <button
-                      className={styles.mobileJobName}
-                      onClick={() => handleEdit(job)}
-                    >
-                      {job.name}
-                    </button>
-                    <span
-                      className={`${styles.mobileJobStatus} ${
-                        requiresCronImportReview(job)
-                          ? styles.importReview
-                          : job.enabled
-                          ? styles.enabled
-                          : ""
-                      }`}
-                    >
-                      <span
-                        className={`${styles.statusDot} ${
-                          job.enabled ? styles.enabled : styles.disabled
-                        }`}
-                      />
-                      {requiresCronImportReview(job)
-                        ? t("cronJobs.importReviewBadge")
-                        : job.enabled
-                        ? t("common.enabled")
-                        : t("common.disabled")}
-                    </span>
-                  </div>
-                  <div className={styles.mobileJobSchedule}>
-                    {formatSchedule(job)}
+                    <Identity job={job} h={handlers} />
+                    <StateControl job={job} h={handlers} />
                   </div>
                   <div className={styles.mobileJobActions}>
-                    {requiresCronImportReview(job) && (
-                      <Button
-                        size="small"
-                        type="primary"
-                        className={styles.mobileActionBtn}
-                        loading={promotingJobIds.has(job.id)}
-                        onClick={() => handlePromoteImported(job)}
-                      >
-                        {t("cronJobs.importReviewApprove")}
-                      </Button>
-                    )}
-                    <Button
-                      size="small"
-                      className={styles.mobileActionBtn}
-                      disabled={requiresCronImportReview(job)}
-                      onClick={() => toggleEnabled(job)}
-                    >
-                      {job.enabled ? t("cronJobs.disable") : t("common.enable")}
-                    </Button>
-                    <Button
-                      size="small"
-                      className={styles.mobileActionBtn}
-                      disabled={requiresCronImportReview(job)}
-                      onClick={() => executeNow(job.id as string)}
-                    >
-                      {t("cronJobs.executeNow")}
-                    </Button>
-                    <Button
-                      size="small"
-                      className={styles.mobileActionBtn}
-                      onClick={() => handleViewHistory(job)}
-                    >
-                      {t("cronJobs.executionHistory")}
-                    </Button>
-                    <Dropdown
-                      menu={{
-                        items: [
-                          {
-                            key: "edit",
-                            label: t("cronJobs.edit"),
-                            onClick: () => handleEdit(job),
-                          },
-                          {
-                            key: "delete",
-                            label: t("cronJobs.delete"),
-                            danger: true,
-                            onClick: () => handleDelete(job.id as string),
-                          },
-                        ],
-                      }}
-                      placement="bottomRight"
-                    >
-                      <Button
-                        type="text"
-                        size="small"
-                        aria-label={`${job.name} · ${t("cronJobs.action")}`}
-                        className={styles.mobileMoreBtn}
-                        icon={<MoreOutlined size="1em" />}
-                      />
-                    </Dropdown>
+                    <ScheduleSummary job={job} mobile={isMobile} />
+                    <Commands job={job} h={handlers} />
                   </div>
                 </Card>
               ))}
+              {!isMobile && (
+                <Pagination
+                  {...pagination}
+                  total={filteredListJobs.length}
+                  size="small"
+                />
+              )}
             </div>
           </Spin>
         ) : (
@@ -861,172 +971,86 @@ function CronJobsPage() {
               dataSource={filteredListJobs}
               loading={loading}
               rowKey="id"
-              locale={{ emptyText: t("cronJobs.emptyList") }}
-              scroll={{ x: 680 }}
-              pagination={{
-                pageSize: 10,
-                showSizeChanger: false,
-                hideOnSinglePage: true,
-              }}
+              onRow={(job) => ({
+                onClick: (event) => editFromRow(event, job),
+                className: pending.has(job.id) ? undefined : styles.editableRow,
+              })}
+              locale={{ emptyText: loading ? null : empty }}
+              tableLayout="fixed"
+              pagination={pagination}
             />
           </Card>
         )
       ) : (
-        <Card className={styles.calendarCard} styles={{ body: { padding: 0 } }}>
-          <div className={styles.calendarHeader}>
-            <Button
-              type="text"
-              icon={<LeftOutlined size={18} />}
-              aria-label={t("cronJobs.previousMonth")}
-              data-press
-              onClick={() =>
-                setCalendarMonth((prev) => prev.subtract(1, "month"))
-              }
-            />
-            <div className={styles.calendarTitle}>
-              {new Intl.DateTimeFormat(i18n.language, {
-                year: "numeric",
-                month: "long",
-                timeZone: userTimezone,
-              }).format(calendarMonth.toDate())}
-            </div>
-            <Button
-              type="text"
-              icon={<RightOutlined size={18} />}
-              aria-label={t("cronJobs.nextMonth")}
-              data-press
-              onClick={() => setCalendarMonth((prev) => prev.add(1, "month"))}
-            />
-          </div>
-
-          {oneTimeJobs.length === 0 && (
-            <div className={styles.calendarEmptyHint}>
-              {t("cronJobs.calendarEmptyHint")}
-            </div>
-          )}
-
-          <div className={styles.calendarWeekHeader}>
-            {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(
-              (day, index) => (
-                <div key={index} className={styles.calendarWeekCell}>
-                  {t(`cronJobs.cronDay${day}`)}
-                </div>
-              ),
-            )}
-          </div>
-          <div className={styles.calendarGrid}>
-            {calendarDays.map((day) => {
-              const dateKey = day.format("YYYY-MM-DD");
-              const dayEvents = oneTimeJobsByDate[dateKey] || [];
-              const isCurrentMonth = day.month() === calendarMonth.month();
-              const isToday = day.isSame(dayjs().tz(userTimezone), "day");
-              const visibleEvents = dayEvents.slice(0, 3);
-              const hiddenCount = Math.max(dayEvents.length - 3, 0);
-              const popoverContent = (
-                <div className={styles.dayJobPopover}>
-                  <div className={styles.dayJobPopoverHeader}>
-                    <span className={styles.dayJobPopoverDay}>
-                      {day.format("D")}
-                    </span>
-                    <span className={styles.dayJobPopoverWeek}>
-                      {new Intl.DateTimeFormat(i18n.language, {
-                        weekday: "long",
-                        timeZone: userTimezone,
-                      }).format(day.toDate())}
-                    </span>
-                  </div>
-                  <div className={styles.dayJobList}>
-                    {dayEvents.map(({ job, runAtInUserTimezone }) => (
-                      <button
-                        type="button"
-                        key={job.id}
-                        className={`${styles.dayJobItem} ${
-                          job.enabled ? "" : styles.dayJobItemDisabled
-                        }`}
-                        onClick={() => {
-                          setActivePopoverDate(null);
-                          handleEdit(job);
-                        }}
-                      >
-                        <span className={styles.dayJobItemTime}>
-                          {runAtInUserTimezone.format("HH:mm")}
-                        </span>
-                        <span className={styles.dayJobItemName}>
-                          {job.name}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-              return (
-                <div
-                  key={dateKey}
-                  className={`${styles.calendarCell} ${
-                    !isCurrentMonth ? styles.calendarCellMuted : ""
-                  } ${isToday ? styles.calendarCellToday : ""}`}
-                >
-                  <div className={styles.calendarCellDate}>{day.date()}</div>
-                  <div className={styles.calendarEvents}>
-                    {visibleEvents.map(({ job, runAtInUserTimezone }) => (
-                      <button
-                        type="button"
-                        key={job.id}
-                        className={`${styles.calendarEvent} ${
-                          job.enabled ? "" : styles.calendarEventDisabled
-                        }`}
-                        title={`${runAtInUserTimezone.format("HH:mm")} ${
-                          job.name
-                        }`}
-                        onClick={() => handleEdit(job)}
-                      >
-                        <span className={styles.calendarEventDot} />
-                        <span className={styles.calendarEventText}>
-                          {runAtInUserTimezone.format("HH:mm")} {job.name}
-                        </span>
-                      </button>
-                    ))}
-                    {hiddenCount > 0 && (
-                      <Popover
-                        trigger="click"
-                        placement="rightTop"
-                        open={activePopoverDate === dateKey}
-                        onOpenChange={(open) =>
-                          setActivePopoverDate(open ? dateKey : null)
-                        }
-                        classNames={{ root: styles.dayJobPopoverOverlay }}
-                        content={popoverContent}
-                      >
-                        <button className={styles.calendarMoreBtn}>
-                          {t("cronJobs.calendarMoreItems", {
-                            count: hiddenCount,
-                          })}
-                        </button>
-                      </Popover>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </Card>
+        <JobCalendar
+          month={calendarMonth}
+          days={calendarDays}
+          events={oneTimeJobsByDate}
+          zone={userTimezone}
+          compact={isMobile || narrowList}
+          editing={drawerOpen}
+          empty={!oneTimeJobs.length}
+          onMonth={(date) => setBrowsedMonth(date.format("YYYY-MM-01"))}
+          onEdit={handleEdit}
+        />
       )}
 
+      {decision && (
+        <JobAction
+          decision={
+            decision.kind === "run" && identityFailed
+              ? { ...decision, error: "identityFailed" }
+              : decision
+          }
+          chats={conversations}
+          busy={
+            pending.has(decision.job.id) ||
+            (decision.kind === "run" && !!identityLoading)
+          }
+          onClose={() => dismiss()}
+          onAccept={() =>
+            decision.kind === "run" && identityFailed
+              ? retryIdentity()
+              : void accept(decision)
+          }
+          onEdit={() => {
+            const missing =
+              decision.kind === "review" &&
+              requiresCronLocalProjectMapping(decision.job) &&
+              !getCronLocalProjectDir(decision.job);
+            activeDecision.current = null;
+            setDecision(null);
+            handleEdit(decision.job);
+            drawerOpener.current = actionOpener.current;
+            if (missing)
+              requestAnimationFrame(() =>
+                form.scrollToField(
+                  ["request", "request_context", "project_dir"],
+                  { block: "center", focus: true },
+                ),
+              );
+          }}
+        />
+      )}
       <JobDrawer
         open={drawerOpen}
         editingJob={editingJob}
         form={form}
         saving={saving}
+        conversations={conversations}
         targetItems={targetItems}
         targetChannels={targetChannels}
-        targetsLoading={targetsLoading}
+        targetsLoading={targetsLoading || chatState === "loading"}
+        targetsFailed={targetsFailed || chatState === "failed"}
         onReloadTargets={loadDispatchTargets}
-        onClose={handleDrawerClose}
+        fromTemplate={fromTemplate}
+        onClose={() => handleDrawerClose()}
         onSubmit={handleSubmit}
       />
 
       <TemplatePickerModal
         open={templateModalOpen}
+        editingTemplate={fromTemplate}
         surfaceId={templateSurfaceId}
         timezone={userTimezoneRef.current}
         onCancel={() => setTemplateModalOpen(false)}
@@ -1036,82 +1060,97 @@ function CronJobsPage() {
       <SharedModal
         closeIcon={<X size={18} />}
         open={historyModalOpen}
-        title={t("cronJobs.historyTitle", { name: historyJobName })}
+        width={576}
+        title={
+          <>
+            {t("cronJobs.executionHistory")}
+            <div className={styles.historySub}>
+              {historyJob?.name} · {userTimezone}
+            </div>
+          </>
+        }
+        afterClose={() => {
+          if (followUp.current) {
+            const job = followUp.current;
+            followUp.current = null;
+            ask(
+              { job, kind: "run", again: true },
+              historyOpener.current ?? document.body,
+            );
+            return;
+          }
+          if (document.activeElement === document.body) {
+            const opener = historyOpener.current;
+            (opener?.isConnected ? opener : activeView.current)?.focus();
+          }
+        }}
         footer={null}
-        onCancel={() => setHistoryModalOpen(false)}
+        onCancel={() => {
+          historyRequest.current++;
+          setHistoryModalOpen(false);
+        }}
       >
-        <div className={styles.historyList}>
+        <div
+          ref={historyRegion}
+          className={styles.historyList}
+          tabIndex={0}
+          role="region"
+          aria-label={t("cronJobs.executionHistory")}
+        >
+          {historyJob && uncertain.has(historyJob.id) && (
+            <div className={styles.checkRun}>
+              {t("cronJobs.list.requestTime")}{" "}
+              {dayjs(uncertain.get(historyJob.id))
+                .tz(userTimezone)
+                .format("YYYY-MM-DD HH:mm:ss")}{" "}
+              · {t("cronJobs.list.unknown")}
+              {!historyLoading && !historyFailed && (
+                <div className={styles.checkActions}>
+                  {historyRecords.length > 0 && (
+                    <Button
+                      onClick={() => {
+                        followUp.current = historyJob;
+                        historyRequest.current++;
+                        setHistoryModalOpen(false);
+                      }}
+                    >
+                      {t("cronJobs.list.checked")}
+                    </Button>
+                  )}
+                  <Button
+                    onClick={() => {
+                      historyRegion.current?.focus();
+                      void handleViewHistory(historyJob);
+                    }}
+                  >
+                    {t("common.refresh")}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
           {historyLoading ? (
-            <div className={styles.historyEmpty}>{t("common.loading")}</div>
+            <div className={styles.historyEmpty} role="status">
+              <Spin size="small" /> {t("common.loading")}
+            </div>
+          ) : historyFailed && historyJob ? (
+            <div className={styles.emptyState} role="alert">
+              {t("cronJobs.readFailed")}
+              <Button
+                onClick={() => {
+                  historyRegion.current?.focus();
+                  void handleViewHistory(historyJob);
+                }}
+              >
+                {t("common.retry")}
+              </Button>
+            </div>
           ) : historyRecords.length === 0 ? (
             <div className={styles.historyEmpty}>
               {t("cronJobs.historyEmpty")}
             </div>
           ) : (
-            historyRecords.map((record, index) => (
-              <div
-                key={`${record.run_at}-${index}`}
-                className={styles.historyItem}
-              >
-                <div className={styles.historyItemMain}>
-                  <span className={styles.historyItemTime}>
-                    {dayjs(record.run_at)
-                      .tz(userTimezone)
-                      .format("YYYY-MM-DD HH:mm:ss")}
-                  </span>
-                  <span
-                    className={`${styles.historyItemStatus} ${
-                      record.status === "success"
-                        ? styles.historyItemStatusSuccess
-                        : styles.historyItemStatusError
-                    }`}
-                  >
-                    {record.status === "success"
-                      ? t("cronJobs.historyStatusSuccess")
-                      : record.status === "running"
-                      ? t("cronJobs.historyStatusRunning")
-                      : record.status === "cancelled"
-                      ? t("cronJobs.historyStatusCancelled")
-                      : t("cronJobs.historyStatusFailed")}
-                  </span>
-                </div>
-                <div className={styles.historyItemMeta}>
-                  {record.trigger === "manual"
-                    ? t("cronJobs.historyTriggerManual")
-                    : t("cronJobs.historyTriggerScheduled")}
-                </div>
-                {record.error &&
-                  (() => {
-                    const recordKey = `${record.run_at}-${index}`;
-                    const expanded = expandedHistoryErrors.has(recordKey);
-                    const showToggle = shouldShowErrorToggle(record.error);
-                    return (
-                      <div>
-                        <div
-                          className={`${styles.historyItemError} ${
-                            !expanded && showToggle
-                              ? styles.historyItemErrorCollapsed
-                              : ""
-                          }`}
-                        >
-                          {record.error}
-                        </div>
-                        {showToggle && (
-                          <button
-                            type="button"
-                            className={styles.historyItemErrorToggle}
-                            onClick={() => toggleHistoryError(recordKey)}
-                          >
-                            {expanded
-                              ? t("cronJobs.historyCollapse")
-                              : t("cronJobs.historyExpand")}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })()}
-              </div>
-            ))
+            <HistoryList records={historyRecords} zone={userTimezone} />
           )}
         </div>
       </SharedModal>
@@ -1119,4 +1158,7 @@ function CronJobsPage() {
   );
 }
 
-export default CronJobsPage;
+export default function AgentCronJobs() {
+  const { selectedAgent } = useAgentStore();
+  return <CronJobsPage key={selectedAgent} />;
+}

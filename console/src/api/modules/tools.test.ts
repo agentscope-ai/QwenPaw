@@ -126,3 +126,17 @@ describe("tool config agent ownership", () => {
     });
   });
 });
+
+it("pins both mutations to the initiating agent", async () => {
+  await toolsApi.toggleTool("ns/tool", "agent-a");
+  await toolsApi.updateAsyncExecution("ns/tool", true, "agent-a");
+  for (const suffix of ["toggle", "async-execution"]) {
+    expect(request).toHaveBeenCalledWith(
+      "/tools/ns%2Ftool/" + suffix,
+      expect.objectContaining({
+        method: "PATCH",
+        headers: { "X-Agent-Id": "agent-a" },
+      }),
+    );
+  }
+});

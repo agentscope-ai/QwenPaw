@@ -42,6 +42,8 @@ interface MCPAccessModalProps {
   onRefreshConnection?: (client: MCPClientInfo) => Promise<void>;
   onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
   onClose: () => void;
+  afterClose?: () => void;
+  onReadError?: (error: unknown) => void;
   onSave: (policy: MCPAccessPolicy) => Promise<boolean>;
 }
 
@@ -51,10 +53,23 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
   onRefreshConnection,
   onReconnect,
   onClose,
+  afterClose,
+  onReadError,
   onSave,
 }) => {
   const { t } = useTranslation();
   const { message } = useAppMessage();
+  const panel = useRef<HTMLDivElement>(null);
+  const retryFocus = useRef<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
+    if (!open) retryFocus.current = null;
+    if (retryFocus.current && !retryFocus.current.isConnected) {
+      retryFocus.current = null;
+      if (document.activeElement === document.body)
+        panel.current?.focus({ preventScroll: true });
+    }
+  });
+
   const [policy, setPolicy] = useState<MCPAccessPolicy | null>(null);
   const [tools, setTools] = useState<MCPToolInfo[]>([]);
   const [principalOptions, setPrincipalOptions] = useState<
@@ -91,17 +106,20 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
           );
         }
 
+        if (cancelled) return;
         try {
           const principals = await api.listMCPAccessPrincipals();
           if (!cancelled) {
             setPrincipalOptions(principals);
           }
-        } catch {
+        } catch (error) {
+          onReadError?.(error);
           if (!cancelled) {
             setPrincipalOptions([]);
           }
         }
-      } catch {
+      } catch (error) {
+        onReadError?.(error);
         if (!cancelled) {
           setPolicy(null);
           setInitialPolicySignature("");
@@ -116,7 +134,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, client.key]);
+  }, [open, client.key, onReadError]);
 
   const status = client.connection_status;
   const connecting = status === "connecting";
@@ -158,6 +176,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
         syncAfterStartup();
       },
       (error: unknown) => {
+        onReadError?.(error);
         if (cancelled) return;
         setLoadingTools(false);
         syncAfterStartup();
@@ -181,6 +200,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     failed,
     syncAfterStartup,
     retryGeneration,
+    onReadError,
     t,
   ]);
 
@@ -287,6 +307,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
       title={`${client.name} - ${t("mcp.tools")}`}
       open={open}
       onCancel={handleClose}
+      afterClose={afterClose}
       width="min(1040px, calc(100vw - 32px))"
       footer={null}
     >
@@ -295,7 +316,13 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
           <Spin />
         </div>
       ) : policy ? (
-        <div className={styles.accessModalBody}>
+        <div
+          className={styles.accessModalBody}
+          ref={panel}
+          tabIndex={-1}
+          role="group"
+          aria-label={t("mcp.tools")}
+        >
           <MCPAccessClientPanel
             policy={policy}
             principalOptions={principalOptions}
@@ -327,6 +354,12 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
               {client.enabled && onReconnect && (
                 <Button
                   type="link"
+                  onFocus={(event) => {
+                    retryFocus.current = event.currentTarget;
+                  }}
+                  onBlur={() => {
+                    retryFocus.current = null;
+                  }}
                   onClick={async () => {
                     const next = await onReconnect(client.key);
                     if (status === "active" && next === "active") {

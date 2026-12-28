@@ -18,6 +18,7 @@ vi.mock("@/components/MCPFeatureStatus", () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  confirm: vi.fn(),
   mcpStatus: vi.fn(),
   getACPConfig: vi.fn(),
   updateACPConfig: vi.fn(),
@@ -68,7 +69,10 @@ vi.mock("../../../stores/agentStore", () => ({
 }));
 
 vi.mock("../../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({ message: mocks.message }),
+  useAppMessage: () => ({
+    message: mocks.message,
+    modal: { confirm: mocks.confirm },
+  }),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -107,10 +111,6 @@ vi.mock("@/components/InlineHelp", () => ({
 
 vi.mock("@number-flow/react", () => ({
   default: ({ value }: { value: number }) => <span>{value}</span>,
-}));
-
-vi.mock("@/components/interaction/Cascade", () => ({
-  Cascade: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock("@/components/interaction/SharedModal", () => ({
@@ -265,6 +265,7 @@ describe("ACP load guard", () => {
     expect(mocks.updateACPConfig).not.toHaveBeenCalled();
   });
   beforeEach(() => {
+    mocks.confirm.mockReset();
     mocks.getACPConfig.mockReset();
     mocks.updateACPConfig.mockReset();
     mocks.updateACPAgentConfig.mockReset();
@@ -288,6 +289,31 @@ describe("ACP load guard", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("keeps the custom editor available when deletion fails and retries", async () => {
+    mocks.getACPConfig
+      .mockReset()
+      .mockResolvedValueOnce(loadedConfig)
+      .mockResolvedValue({ ...loadedConfig, agents: {} });
+    mocks.updateACPConfig.mockRejectedValueOnce(new Error("offline"));
+    render(<ACPPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "edit-existing-custom" }),
+    );
+    actions.remove?.();
+    const confirmation = mocks.confirm.mock.calls[0][0];
+    expect(confirmation.autoFocusButton).toBe("cancel");
+    await expect(confirmation.onOk()).rejects.toThrow("offline");
+    expect(mocks.message.error).toHaveBeenCalledWith("acp.deleteFailed");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await act(async () => confirmation.onOk());
+    expect(mocks.updateACPConfig).toHaveBeenCalledTimes(2);
+    expect(mocks.updateACPConfig).toHaveBeenLastCalledWith(
+      { ...loadedConfig, agents: {} },
+      "default",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("blocks mutations after load failure and retries into complete state", async () => {

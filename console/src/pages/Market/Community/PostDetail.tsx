@@ -18,7 +18,7 @@ import {
   type CommunityConnectionStatus,
 } from "@/api/modules/community";
 import { openExternalLink } from "@/utils/openExternalLink";
-import { communityErrorKey } from "@/utils/communityError";
+import { communityErrorKey, communityAccessLost } from "@/utils/communityError";
 import { communityPostsApi, type Post } from "./api";
 import AuthorBadges from "./AuthorBadges";
 import { PostBody } from "./PostBody";
@@ -57,6 +57,10 @@ export function PostDetail({ id }: { id: string }) {
   const { message, modal } = App.useApp();
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const backLink = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    backLink.current?.focus({ preventScroll: true });
+  }, []);
   const backParams = new URLSearchParams(params);
   backParams.delete("post");
   const [post, setPost] = useState<Post>();
@@ -152,7 +156,7 @@ export function PostDetail({ id }: { id: string }) {
         try {
           await communityPostsApi.remove(id, accountId);
           message.success(t("communityPage.deleted"));
-          navigate(`/market?${backParams}`, { replace: true });
+          navigate(`?${backParams}`, { replace: true });
         } catch (err) {
           setActionError(communityErrorKey(err));
           message.error(t(communityErrorKey(err)));
@@ -181,7 +185,9 @@ export function PostDetail({ id }: { id: string }) {
         }
       })
       .catch((err) => {
-        if (!controller.signal.aborted) setError(communityErrorKey(err));
+        if (controller.signal.aborted) return;
+        if (communityAccessLost(err)) setPost(undefined);
+        setError(communityErrorKey(err));
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -256,7 +262,7 @@ export function PostDetail({ id }: { id: string }) {
   return (
     <>
       <div className={styles.detailHeader}>
-        <Link className={styles.backLink} to={`/market?${backParams}`}>
+        <Link ref={backLink} className={styles.backLink} to={`?${backParams}`}>
           <ArrowLeft size={16} aria-hidden="true" />
           {t("communityPage.back")}
         </Link>
@@ -267,9 +273,14 @@ export function PostDetail({ id }: { id: string }) {
           <Alert
             type="error"
             message={t(error)}
-            description={t("communityPage.loadErrorHelp")}
+            description={post ? t("communityPage.loadErrorHelp") : undefined}
             action={
-              <Button onClick={() => setReload((v) => v + 1)}>
+              <Button
+                onClick={() => {
+                  backLink.current?.focus();
+                  setReload((v) => v + 1);
+                }}
+              >
                 {t("communityPage.retry")}
               </Button>
             }

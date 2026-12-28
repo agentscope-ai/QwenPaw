@@ -34,7 +34,7 @@
  */
 import { describe, it, expect } from "vitest";
 import dayjs from "dayjs";
-import { lineChartChrome } from "./lineChartChrome";
+import { lineChartChrome, reportLineChart } from "./lineChartChrome";
 import { formatCompact } from "../../../../utils/formatNumber";
 
 type ChromeOptions = Parameters<typeof lineChartChrome>[0];
@@ -234,4 +234,25 @@ describe("lineChartChrome tooltip item builder", () => {
       expect(build({ model: "m", value }).value).toBe(formatCompact(value));
     }
   });
+});
+
+describe("report chart contrast", () => {
+  it.each([true, false])(
+    "overrides both opacity layers and preserves the supplied palette, dark=%s",
+    (isDark) => {
+      const colors = ["#123456", "#fedcba"];
+      const chart = reportLineChart({
+        isDark,
+        colors,
+        tickCount: 3,
+        startDate: dayjs("2026-12-01"),
+        endDate: dayjs("2026-12-03"),
+        seriesField: "model",
+      });
+      expect(chart.scale.color.range).toEqual(colors);
+      for (const axis of [chart.axis.x, chart.axis.y])
+        expect(axis).toMatchObject({ labelOpacity: 1, labelFillOpacity: 1 });
+      expect(chart.legend.color.itemLabelFillOpacity).toBe(1);
+    },
+  );
 });

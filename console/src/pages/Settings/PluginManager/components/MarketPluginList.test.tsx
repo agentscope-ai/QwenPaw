@@ -118,6 +118,16 @@ describe("MarketPluginList", () => {
     delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
 
+  it("waits for installed identities before allowing a forced market install", () => {
+    hoisted.plugins.push(makePlugin("https://example.invalid/demo"));
+    const props = { onInstalled: vi.fn() };
+    const view = render(<MarketPluginList {...props} installedReady={false} />);
+    const button = () =>
+      screen.getByText("pluginManager.catalogInstall").closest("button");
+    expect(button()).toBeDisabled();
+    view.rerender(<MarketPluginList {...props} installedReady />);
+    expect(button()).toBeEnabled();
+  });
   it("opens plugin details through the shared external-link guard", () => {
     hoisted.plugins.push(
       makePlugin("https://platform.agentscope.io/plugins/agentscope/demo"),
@@ -154,6 +164,25 @@ describe("MarketPluginList", () => {
     render(<MarketPluginList onInstalled={vi.fn()} />);
 
     expect(screen.getByText("QwenPaw 1.x, 2.x")).toBeInTheDocument();
+  });
+
+  it("keeps the full long title and compatibility labels available on focus", async () => {
+    const name = "QwenPawWorkspaceVariableInspector";
+    hoisted.plugins.push({
+      ...makePlugin("https://platform.agentscope.io/plugins/agentscope/demo", [
+        "1.x",
+        "2.x",
+      ]),
+      display_name: name,
+    });
+    render(<MarketPluginList onInstalled={vi.fn()} />);
+    const card = screen.getByRole("article", { name });
+    const button = card.querySelector("strong")?.closest("button");
+    expect(button).toBeTruthy();
+    fireEvent.focus(button!);
+    const hint = await screen.findByRole("tooltip");
+    expect(hint).toHaveTextContent(name);
+    expect(hint).toHaveTextContent("QwenPaw 1.x, 2.x");
   });
 
   it("renders cards by default and keeps the existing list view available", () => {

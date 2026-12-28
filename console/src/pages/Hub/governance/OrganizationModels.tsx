@@ -1,3 +1,4 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import { motion, useReducedMotion } from "motion/react";
 import { DefaultModelPicker } from "./DefaultModelPicker";
 import { SharedModal } from "@/components/interaction/SharedModal";
@@ -12,7 +13,6 @@ import {
   Tooltip,
   Button,
   Form,
-  InputNumber,
   Switch,
   Tabs,
   Skeleton,

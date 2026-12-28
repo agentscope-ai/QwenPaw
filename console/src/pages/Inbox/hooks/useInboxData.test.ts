@@ -4,6 +4,7 @@
  * lifecycle (read state must stay consistent with unread counters).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import i18next from "i18next";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
@@ -34,7 +35,7 @@ vi.mock("../../../stores/agentStore", () => ({
     selector ? selector({ agents: mocks.agents }) : { agents: mocks.agents },
 }));
 
-import { useInboxData } from "./useInboxData";
+import { mapEventToPushMessage, useInboxData } from "./useInboxData";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -49,6 +50,7 @@ function deferred<T>() {
 function event(overrides: Record<string, unknown> = {}) {
   return {
     id: "e-1",
+    source_id: "source-1",
     source_type: "cron",
     event_type: "cron",
     title: "Job done",
@@ -70,7 +72,7 @@ beforeEach(() => {
     unread_count: 0,
   });
   mocks.markInboxRead.mockReset().mockResolvedValue({});
-  mocks.deleteInboxEvent.mockReset().mockResolvedValue({});
+  mocks.deleteInboxEvent.mockReset().mockResolvedValue({ deleted: true });
   mocks.agents = [];
 });
 
@@ -79,6 +81,98 @@ afterEach(() => {
 });
 
 describe("useInboxData", () => {
+  it.each(["read", "all", "delete"])(
+    "does not debit a newer poll twice after %s",
+    async (action) => {
+      const pending = deferred<{ deleted: boolean }>();
+      mocks.getInboxEvents.mockResolvedValueOnce({
+        events: [event({ id: "a" }), event({ id: "b" })],
+        total: 2,
+        unread_count: 2,
+      });
+      const { result } = renderHook(() => useInboxData({}));
+      await waitFor(() =>
+        expect(result.current.summary.pushMessages.unread).toBe(2),
+      );
+      mocks.markInboxRead.mockReturnValueOnce(pending.promise);
+      mocks.deleteInboxEvent.mockReturnValueOnce(pending.promise);
+      const write =
+        action === "delete"
+          ? result.current.deleteMessages(["a"])
+          : action === "all"
+          ? result.current.markAllMessagesAsRead()
+          : result.current.markMessageAsRead("a");
+      const events =
+        action === "delete"
+          ? [event({ id: "b" })]
+          : [
+              event({ id: "a", read: true }),
+              event({ id: action === "all" ? "new" : "b" }),
+            ];
+      mocks.getInboxEvents.mockResolvedValueOnce({
+        events,
+        total: events.length,
+        unread_count: 1,
+      });
+      await act(async () => {
+        await result.current.refreshPushMessages();
+      });
+      mocks.getInboxEvents.mockRejectedValueOnce(new Error("offline"));
+      await act(async () => {
+        pending.resolve({ deleted: true });
+        await write;
+      });
+      expect(result.current.summary.pushMessages).toEqual({
+        total: events.length,
+        unread: 1,
+      });
+      expect(
+        result.current.pushMessages.filter((row) => !row.read),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("retains offline data but revokes rows, counts and writes until a successful read", async () => {
+    mocks.getInboxEvents.mockResolvedValue({
+      events: [event({ id: "a", read: false })],
+      total: 1,
+      unread_count: 1,
+    });
+    const { result, rerender } = renderHook(
+      (agentId: string) => useInboxData({ agentId }),
+      { initialProps: "agent1" },
+    );
+    await waitFor(() => expect(result.current.pushMessages).toHaveLength(1));
+    const refresh = async () =>
+      act(async () => {
+        await result.current.refreshPushMessages();
+      });
+    mocks.getInboxEvents.mockRejectedValueOnce(new Error("offline"));
+    await refresh();
+    expect(result.current.pushMessages).toHaveLength(1);
+    mocks.getInboxEvents.mockRejectedValueOnce(
+      Object.assign(new Error("denied"), { status: 403 }),
+    );
+    await refresh();
+    expect(result.current.accessLost).toBe(true);
+    expect(result.current.pushMessages).toHaveLength(0);
+    expect(result.current.summary.pushMessages).toEqual({
+      total: 0,
+      unread: 0,
+    });
+    await result.current.markAllMessagesAsRead();
+    await result.current.deleteMessages(["a"]);
+    expect(mocks.deleteInboxEvent).not.toHaveBeenCalled();
+    await refresh();
+    expect(result.current.accessLost).toBe(false);
+    expect(result.current.summary.pushMessages.unread).toBe(1);
+    mocks.getInboxEvents.mockRejectedValueOnce(new Error("offline"));
+    rerender("agent2");
+    expect(result.current.summary.pushMessages.unread).toBe(0);
+    await waitFor(() => expect(result.current.error).toBe("offline"));
+    await result.current.markAllMessagesAsRead();
+    expect(mocks.markInboxRead).not.toHaveBeenCalled();
+  });
   it("keeps local messages and reports an isolated community source failure until recovery", async () => {
     mocks.getInboxEvents.mockResolvedValue({
       events: [event({ id: "local-cron" })],
@@ -108,6 +202,43 @@ describe("useInboxData", () => {
     });
     expect(result.current.error).toBeNull();
     expect(result.current.pushMessages[0].id).toBe("local-cron");
+  });
+
+  it("never exposes an idle zero total while the next page is pending", async () => {
+    const next = deferred<unknown>();
+    mocks.getInboxEvents
+      .mockResolvedValueOnce({ events: [event()], total: 420 })
+      .mockReturnValueOnce(next.promise);
+    const frames: Array<[boolean, number]> = [];
+    const { result, rerender } = renderHook(
+      (page: number) => {
+        const data = useInboxData({ page, pageSize: 5 });
+        if (page === 84)
+          frames.push([
+            data.pushMessagesLoading,
+            data.summary.pushMessages.total,
+          ]);
+        return data;
+      },
+      { initialProps: 1 },
+    );
+    await waitFor(() =>
+      expect(result.current.summary.pushMessages.total).toBe(420),
+    );
+    rerender(84);
+    expect(frames[0]).toEqual([true, 0]);
+    expect(mocks.getInboxEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 415 }),
+    );
+    await act(async () => next.reject(new Error("offline")));
+    expect(result.current.pushMessagesLoading).toBe(false);
+    expect(result.current.error).toBe("offline");
+    mocks.getInboxEvents.mockResolvedValueOnce({ events: [], total: 410 });
+    await act(async () => {
+      await result.current.refreshPushMessages();
+    });
+    expect(result.current.summary.pushMessages.total).toBe(410);
+    expect(result.current.pushMessagesLoading).toBe(false);
   });
 
   it("requests the selected server page and preserves totals beyond the old 200-message window", async () => {
@@ -228,6 +359,37 @@ describe("useInboxData", () => {
     expect(result.current.pushMessages[0].id).toBe("community");
   });
 
+  it("acknowledges a notification outside this page once and reconciles from the server", async () => {
+    mocks.getInboxEvents.mockResolvedValue({
+      events: [event()],
+      total: 2,
+      unread_count: 2,
+    });
+    mocks.markInboxRead.mockImplementation(async () => {
+      mocks.getInboxEvents.mockResolvedValue({
+        events: [event()],
+        total: 2,
+        unread_count: 1,
+      });
+      return {};
+    });
+    const { result } = renderHook(() => useInboxData());
+    await waitFor(() => expect(result.current.pushMessages).toHaveLength(1));
+    await act(async () => {
+      await Promise.all([
+        result.current.markMessageAsRead("outside"),
+        result.current.markMessageAsRead("outside"),
+      ]);
+    });
+    expect(mocks.markInboxRead).toHaveBeenCalledTimes(1);
+    expect(mocks.markInboxRead).toHaveBeenCalledWith({
+      event_ids: ["outside"],
+    });
+    await waitFor(() =>
+      expect(result.current.summary.pushMessages.unread).toBe(1),
+    );
+    expect(result.current.pushMessages[0].read).toBe(false);
+  });
   it("does not mark a message locally when the server rejects the read", async () => {
     mocks.getInboxEvents.mockResolvedValue({
       events: [event()],
@@ -283,6 +445,38 @@ describe("useInboxData", () => {
       expect(result.current.pushMessages.length).toBe(1);
     });
     expect(result.current.pushMessages[0].id).toBe("keep");
+  });
+
+  it.each([undefined, NaN, 0, Infinity, -1, 1797995769670])(
+    "does not invent a creation time for %s",
+    (created_at) => {
+      const mapped = mapEventToPushMessage(
+        event({ created_at }),
+        (name) => name,
+        i18next.t,
+      );
+      expect(mapped.createdAt).toBeNull();
+    },
+  );
+  it("localizes only the scheduler-generated agent success body", async () => {
+    const body = "Agent cron task finished successfully.";
+    mocks.getInboxEvents.mockResolvedValue({
+      events: ["agent", "text"].map((task_type) =>
+        event({
+          id: task_type,
+          event_type: "cron_result",
+          body,
+          payload: { task_type, save_result_to_inbox: true },
+        }),
+      ),
+    });
+    const { result } = renderHook(() => useInboxData());
+    await waitFor(() => expect(result.current.pushMessages).toHaveLength(2));
+    const messages = result.current.pushMessages;
+    expect(messages.find((m) => m.id === "agent")?.content).toMatch(
+      /^inbox[.]cronAgentSuccess:/,
+    );
+    expect(messages.find((m) => m.id === "text")?.content).toBe(body);
   });
 
   it("maps heartbeat events to a status-specific summary", async () => {
@@ -548,6 +742,25 @@ describe("useInboxData", () => {
     expect(result.current.pushMessages.map((m) => m.id)).toEqual(["b"]);
   });
 
+  it("does not drop an unconfirmed deletion or report a list load failure", async () => {
+    mocks.getInboxEvents.mockResolvedValue({
+      events: [event({ id: "a" })],
+      total: 1,
+      unread_count: 1,
+    });
+    const { result } = renderHook(() => useInboxData());
+    await waitFor(() => expect(result.current.pushMessages).toHaveLength(1));
+    mocks.deleteInboxEvent.mockResolvedValueOnce({ deleted: false });
+    await act(async () => {
+      expect(await result.current.deleteMessages(["a"])).toEqual([]);
+    });
+    expect(result.current.summary.pushMessages).toEqual({
+      total: 1,
+      unread: 1,
+    });
+    expect(result.current.pushMessages[0].id).toBe("a");
+    expect(result.current.pushMessagesError).toBeNull();
+  });
   it("identifies the successful IDs after a partial deletion", async () => {
     mocks.getInboxEvents.mockResolvedValue({
       events: [event({ id: "a" }), event({ id: "b" })],

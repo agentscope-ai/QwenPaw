@@ -1,20 +1,195 @@
+@import (reference) "../../../styles/controlStates.less";
+
 .page {
+  .console-switches();
+
+  .preference button[role="switch"]:disabled {
+    opacity: var(--app-disabled-opacity);
+    filter: grayscale(70%);
+  }
+
+  --gutter: var(--app-space-6);
+  @media (max-width: 768px) {
+    --gutter: var(--app-space-4);
+  }
+  :global([data-core-settings="true"]) & {
+    --gutter: 0px;
+  }
+  --settings-page-max-width: 880px;
+  --settings-header-inset: 0px;
+  width: min(100%, calc(var(--settings-page-max-width) + 2 * var(--gutter)));
+  margin-inline: auto;
+  [data-page-header] {
+    padding-inline: var(--gutter);
+  }
   min-height: 100%;
+  color: var(--app-text);
+  font-size: var(--app-font-body);
+  line-height: 1.55;
 }
 .content {
-  display: flex;
-  padding: 24px;
-  max-width: 920px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-space-4);
+  padding: var(--app-page-start) var(--gutter);
 }
-.fullWidth {
-  width: 100%;
+:global([data-core-settings="true"]) .content {
+  padding-inline: 0;
+}
+.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-space-4);
+  border: 1px solid var(--app-border-subtle);
+  border-radius: var(--app-radius-card);
+  background: var(--app-surface);
+  padding: clamp(var(--app-space-4), 2vw, var(--app-space-5))
+    clamp(var(--app-space-4), 2vw, var(--app-space-6));
+  overflow-wrap: anywhere;
+  min-width: 0;
+  h2,
+  .identity strong {
+    font-size: var(--app-font-subtitle);
+    font-weight: 600;
+  }
+  h2 {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-2);
+    margin: 0;
+  }
+  p {
+    margin: var(--app-space-1) 0 0;
+  }
+  .meta,
+  p {
+    font-size: var(--app-font-secondary);
+    color: var(--app-text-secondary);
+  }
+  p:not(.impact, .meta) {
+    font-size: var(--app-font-caption);
+    line-height: 1.45;
+  }
+  .impact {
+    color: var(--app-accent-text);
+  }
+  button:not([role="switch"]) {
+    min-height: var(--app-control-md);
+    height: auto;
+    max-width: 100%;
+    padding-inline: var(--app-space-2);
+    white-space: normal;
+    line-height: 1.4;
+    > span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+}
+.row,
+.actions,
+.identity,
+.type,
+.preference {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.row,
+.type {
+  justify-content: space-between;
+}
+.identity {
+  flex: 1 1 13rem;
+  flex-wrap: nowrap;
+  gap: var(--app-space-3);
+  > span {
+    flex: none;
+    background: var(--app-fill-subtle);
+    color: var(--app-text);
+  }
+  > div {
+    min-width: 0;
+  }
+}
+.online {
+  color: var(--app-text);
+  margin-right: var(--app-space-2);
+  &::before {
+    content: "";
+    display: inline-block;
+    background: var(--app-success);
+    width: var(--app-space-2);
+    height: var(--app-space-2);
+    border-radius: 50%;
+    margin-right: var(--app-space-1);
+  }
+}
+.line {
+  border-top: 1px solid var(--app-border);
+  padding-top: var(--app-space-4);
+}
+.type {
+  min-height: var(--app-row-default);
+  &:not(:last-child) {
+    border-bottom: 1px solid var(--app-border-subtle);
+  }
+}
+.preference {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+  min-height: var(--app-hit-touch);
+  button {
+    flex: none;
+    &::before {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      height: var(--app-hit-touch);
+      transform: translateY(-50%);
+    }
+  }
+}
+.failure {
+  display: block;
+  color: var(--app-error-text);
+  font-size: var(--app-font-secondary);
+}
+.confirm {
+  overflow-wrap: anywhere;
+  > div {
+    margin-top: var(--app-space-2);
+    font-size: var(--app-font-body);
+  }
 }
 .passwordForm {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-space-2);
   max-width: 460px;
-  padding-top: 20px;
-  margin-top: 8px;
-  border-top: 1px solid var(--border-color, #eee);
+  margin-top: var(--app-space-2);
+  label,
+  .actions {
+    margin-top: var(--app-space-1);
+  }
+}
+@media (any-pointer: coarse) {
+  .panel button:not([role="switch"]) {
+    min-height: var(--app-hit-touch);
+  }
+}
+
+/* Override dark shell danger paint only on the account removal trigger. */
+button.disconnect:not(:disabled),
+:global(html.dark-mode) button.disconnect:not(:disabled) {
+  color: var(--app-error-text) !important;
+  background: transparent !important;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--app-fill-subtle) !important;
+  }
 }

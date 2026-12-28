@@ -161,7 +161,7 @@ describe("OfficialPluginList", () => {
 
   it.each(["card", "list"])(
     "updates and uninstalls the actual installed channel in %s view",
-    (view) => {
+    async (view) => {
       const installed: PluginInfo = {
         id: "matrix",
         name: "Matrix",
@@ -205,9 +205,12 @@ describe("OfficialPluginList", () => {
       );
       expect(hoisted.handleInstall).toHaveBeenCalledWith(latest);
       const uninstall = screen.getByRole("button", {
-        name: /pluginManager.uninstall/,
+        name: /models.moreActions/,
       });
+      expect(screen.queryByText("pluginManager.uninstall")).toBeNull();
       fireEvent.click(uninstall);
+      expect(onUninstall).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByText("pluginManager.uninstall"));
       expect(onUninstall).toHaveBeenCalledWith(installed);
 
       rerender(<OfficialPluginList {...props} uninstallingId="matrix" />);
@@ -218,7 +221,7 @@ describe("OfficialPluginList", () => {
 
       rerender(<OfficialPluginList {...props} installedPlugins={[]} />);
       expect(
-        screen.queryByRole("button", { name: /pluginManager.uninstall/ }),
+        screen.queryByRole("button", { name: /models.moreActions/ }),
       ).toBeNull();
     },
   );
@@ -240,13 +243,13 @@ describe("OfficialPluginList", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows the version selector for an uninstalled single version", () => {
+  it("shows a static version for an uninstalled single version", () => {
     hoisted.plugins.push(makeEntry("1.0.0"));
 
     render(<OfficialPluginList onInstalled={vi.fn()} />);
     const article = screen.getByRole("article", { name: "Creator" });
 
-    expect(within(article).getByRole("combobox")).toBeInTheDocument();
+    expect(within(article).queryByRole("combobox")).not.toBeInTheDocument();
     expect(within(article).getByText("v1.0.0")).toBeInTheDocument();
     expect(
       within(article).getByRole("button", {
@@ -354,7 +357,7 @@ describe("OfficialPluginList", () => {
     expect(hoisted.handleInstall).toHaveBeenCalledWith(oldVersion);
   });
 
-  it("shows the selector when the only catalog version is installed", () => {
+  it("shows a static version when the only catalog version is installed", () => {
     hoisted.plugins.push(
       makeEntry("1.0.0", {
         installed: true,
@@ -365,8 +368,9 @@ describe("OfficialPluginList", () => {
     render(<OfficialPluginList onInstalled={vi.fn()} />);
     const article = screen.getByRole("article", { name: "Creator" });
 
-    expect(within(article).getByRole("combobox")).toBeInTheDocument();
+    expect(within(article).queryByRole("combobox")).not.toBeInTheDocument();
     expect(within(article).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(article).getByText("v1.0.0")).toBeVisible();
   });
 
   it("shows a catalog-external installed version as the current selection", () => {

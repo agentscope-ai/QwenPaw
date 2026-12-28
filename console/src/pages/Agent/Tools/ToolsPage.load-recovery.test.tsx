@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfigProvider } from "antd";
 import type { ToolInfo } from "../../../api/modules/tools";
 
 const harness = vi.hoisted(() => ({
@@ -54,10 +55,18 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: harness.t }),
 }));
 
-// Use the real antd form methods through Vitest's module interop.
+// Focus and loading need a ref-forwarding button and the real switch DOM.
 vi.mock("@agentscope-ai/design", async (importOriginal) => {
-  const { Form, Input, Select } = await import("antd");
-  return { ...(await importOriginal<object>()), Form, Input, Select };
+  const { Button, Switch, Form, Input, Select, Popover } = await import("antd");
+  return {
+    ...(await importOriginal<object>()),
+    Button,
+    Switch,
+    Form,
+    Input,
+    Select,
+    Popover,
+  };
 });
 
 import ToolsPage from "./index";
@@ -104,6 +113,134 @@ describe("ToolsPage load recovery", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["switch", "round trip", "elsewhere", "other agent"])(
+    "hands off a lost switch only while it owns focus (%s)",
+    async (owner) => {
+      let reject!: () => void;
+      harness.listTools.mockResolvedValue(POPULATED);
+      harness.toggleTool.mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = () => fail(new Error("lost"));
+        }),
+      );
+      const { rerender } = render(<ToolsPage />);
+      const toggle = await screen.findByRole("switch");
+      act(() => toggle.focus());
+      fireEvent.click(toggle);
+      if (owner === "round trip") {
+        act(() => screen.getByRole("textbox").focus());
+        act(() => toggle.focus());
+      } else if (owner === "elsewhere") {
+        act(() => screen.getByRole("textbox").focus());
+      } else if (owner === "other agent") {
+        harness.selectedAgent = "agent-b";
+        rerender(<ToolsPage />);
+        await screen.findByRole("switch");
+        act(() => screen.getByRole("textbox").focus());
+      }
+      await act(async () => reject());
+      if (owner === "other agent") {
+        expect(screen.queryByRole("alert")).toBeNull();
+      } else {
+        const refresh = screen.getByRole("button", { name: "common.refresh" });
+        if (owner === "switch" || owner === "round trip")
+          expect(refresh).toHaveFocus();
+      }
+      if (owner === "elsewhere" || owner === "other agent")
+        expect(screen.getByRole("textbox")).toHaveFocus();
+    },
+  );
+
+  it("shows the first verification, failure and recovery without a second write", async () => {
+    let fail!: () => void;
+    harness.listTools.mockImplementation(async () => {
+      if (harness.listTools.mock.calls.length === 1) return POPULATED;
+      if (harness.listTools.mock.calls.length === 2) {
+        return new Promise((_, reject) => {
+          fail = () => reject(new Error("offline"));
+        });
+      }
+      return [{ ...POPULATED[0], enabled: false }];
+    });
+    harness.toggleTool.mockRejectedValueOnce(new Error("lost"));
+    render(<ToolsPage />);
+    fireEvent.click(await screen.findByRole("switch"));
+    const refresh = await screen.findByRole("button", {
+      name: "common.refresh",
+    });
+    fireEvent.click(refresh);
+    expect(refresh).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(refresh);
+    expect(harness.listTools).toHaveBeenCalledTimes(2);
+    await act(async () => fail());
+    expect(screen.getByRole("alert")).toHaveTextContent("tools.loadError");
+    expect(screen.getByRole("alert")).toHaveTextContent("tools.batchUnknown");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(refresh).toBeEnabled();
+    fireEvent.click(refresh);
+    expect(await screen.findByRole("switch")).not.toBeChecked();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(harness.listTools).toHaveBeenCalledTimes(3);
+    expect(harness.toggleTool).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["busy button", "filter", "blur"])(
+    "returns focus only when verification removes the focused action (%s)",
+    async (owner) => {
+      let finish!: (rows: ToolInfo[]) => void;
+      harness.listTools.mockResolvedValueOnce(POPULATED).mockReturnValueOnce(
+        new Promise<ToolInfo[]>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      harness.toggleTool.mockRejectedValueOnce(new Error("lost"));
+      render(<ToolsPage />);
+      fireEvent.click(await screen.findByRole("switch"));
+      const refresh = await screen.findByRole("button", {
+        name: "common.refresh",
+      });
+      fireEvent.click(refresh);
+      act(() => refresh.focus());
+      expect(refresh).toHaveFocus();
+      const filter = screen.getAllByRole("button", { pressed: true })[0];
+      if (owner === "filter") act(() => filter.focus());
+      if (owner === "blur") act(() => refresh.blur());
+      await act(async () => finish(POPULATED));
+      expect(refresh).not.toBeInTheDocument();
+      if (owner === "busy button")
+        expect(screen.getByRole("textbox")).toHaveFocus();
+      if (owner === "filter") expect(filter).toHaveFocus();
+      if (owner === "blur") expect(document.body).toHaveFocus();
+      expect(harness.toggleTool).toHaveBeenCalledTimes(1);
+      expect(harness.listTools).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("explains the configure icon on keyboard focus without opening settings", async () => {
+    harness.listTools.mockResolvedValueOnce([configurableTool]);
+    // jsdom does not dispatch the CSS exit animation's end event.
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <ToolsPage />
+      </ConfigProvider>,
+    );
+    const configure = await screen.findByRole("button", {
+      name: "tools.configure plugin_tool",
+    });
+    act(() => configure.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "tools.configure",
+    );
+    expect(fireEvent.keyDown(configure, { key: "Escape" })).toBe(false);
+    expect(fireEvent.keyDown(configure, { key: "Escape" })).toBe(true);
+    await waitFor(() =>
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument(),
+    );
+    expect(configure).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(harness.toggleTool).not.toHaveBeenCalled();
+  });
+
   it.each([
     { label: "empty", recoveredTools: [] as ToolInfo[] },
     { label: "populated", recoveredTools: POPULATED },
@@ -133,8 +270,10 @@ describe("ToolsPage load recovery", () => {
       fireEvent.click(retry);
 
       if (recoveredTools.length === 0) {
-        expect(await screen.findByRole("status")).toHaveTextContent(
-          "tools.emptyState",
+        await waitFor(() =>
+          expect(screen.getByRole("status")).toHaveTextContent(
+            "tools.emptyState",
+          ),
         );
         expect(screen.queryByRole("switch")).toBeNull();
       } else {
@@ -257,7 +396,7 @@ describe("ToolsPage load recovery", () => {
     fireEvent.click(
       screen.getByRole("switch", { name: "common.enable plugin_tool" }),
     );
-    expect(harness.toggleTool).toHaveBeenCalledWith("plugin_tool");
+    expect(harness.toggleTool).toHaveBeenCalledWith("plugin_tool", "agent-a");
     expect(await screen.findByRole("switch")).toBeChecked();
     expect(screen.queryByRole("dialog")).toBeNull();
   });

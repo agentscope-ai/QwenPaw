@@ -27,9 +27,6 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("../../../api", () => ({ default: apiMocks }));
 
-// t and message must be stable references: fetchData/fetchTrend list them in
-// their dependency arrays and a fresh function per render would refetch
-// forever.
 const stableT = vi.hoisted(
   () => (key: string, fallback?: string) =>
     typeof fallback === "string" && !fallback.includes("{") ? fallback : key,
@@ -66,8 +63,19 @@ vi.mock("../../../stores/agentStore", () => ({
 }));
 
 vi.mock("@/components/PageHeader", () => ({
-  PageHeader: ({ current }: { current: string }) =>
-    React.createElement("div", { "data-testid": "page-header" }, current),
+  PageHeader: ({
+    current,
+    extra,
+  }: {
+    current: string;
+    extra: React.ReactNode;
+  }) =>
+    React.createElement(
+      "div",
+      { "data-testid": "page-header" },
+      current,
+      extra,
+    ),
 }));
 
 const capturedProps = vi.hoisted(() => ({
@@ -223,6 +231,29 @@ describe("TokenUsagePage", () => {
     setupDefaultMocks();
   });
 
+  it("requests the last seven calendar days including today for both series", async () => {
+    const today = dayjs();
+    render(<TokenUsagePage />);
+    await screen.findByTestId("summary-cards");
+    const range = {
+      start_date: today.subtract(6, "day").format("YYYY-MM-DD"),
+      end_date: today.format("YYYY-MM-DD"),
+    };
+    expect(apiMocks.getTokenUsageDetails).toHaveBeenCalledWith(range, {
+      signal: expect.any(AbortSignal),
+    });
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledWith(
+      range,
+      expect.anything(),
+    );
+    const presets = datePickerMock.rangeProps?.presets as {
+      value: [Dayjs, Dayjs];
+    }[];
+    expect(
+      presets.map(({ value: [from, to] }) => to.diff(from, "day") + 1),
+    ).toEqual([7, 30, 90, 365]);
+  });
+
   it("scopes the responsive calendar layout to this range picker", async () => {
     render(<TokenUsagePage />);
     await screen.findByTestId("summary-cards");
@@ -247,10 +278,13 @@ describe("TokenUsagePage", () => {
     expect(
       screen.getByRole("button", { name: /Model ranking/ }),
     ).toHaveAttribute("aria-expanded", "true");
-    expect(apiMocks.getTokenUsageDetails).toHaveBeenLastCalledWith({
-      start_date: dayjs().startOf("year").format("YYYY-MM-DD"),
-      end_date: dayjs().format("YYYY-MM-DD"),
-    });
+    expect(apiMocks.getTokenUsageDetails).toHaveBeenLastCalledWith(
+      {
+        start_date: dayjs().startOf("year").format("YYYY-MM-DD"),
+        end_date: dayjs().format("YYYY-MM-DD"),
+      },
+      { signal: expect.any(AbortSignal) },
+    );
     await userEvent.click(screen.getByRole("button", { name: "Trends" }));
     expect(await screen.findByTestId("model-trend-chart")).toBeInTheDocument();
   });
@@ -263,10 +297,13 @@ describe("TokenUsagePage", () => {
     apiMocks.getTokenUsageDetails.mockResolvedValue([]);
     act(() => datePickerMock.yearChange?.(dayjs("2024-01-01")));
     await waitFor(() =>
-      expect(apiMocks.getTokenUsageDetails).toHaveBeenLastCalledWith({
-        start_date: "2024-01-01",
-        end_date: "2024-12-31",
-      }),
+      expect(apiMocks.getTokenUsageDetails).toHaveBeenLastCalledWith(
+        {
+          start_date: "2024-01-01",
+          end_date: "2024-12-31",
+        },
+        { signal: expect.any(AbortSignal) },
+      ),
     );
     expect(
       await screen.findByRole("button", { name: "2024-02-29 · 0 tokens" }),
@@ -280,6 +317,311 @@ describe("TokenUsagePage", () => {
     apiMocks.getTokenUsageDetails.mockReturnValue(new Promise(() => {}));
     render(<TokenUsagePage />);
     expect(screen.getByTestId("loading-state")).toBeInTheDocument();
+  });
+
+  it("keeps the current breakdown and focus while the details are pending", async () => {
+    let done!: (rows: ReturnType<typeof makeRecord>[]) => void;
+    apiMocks.getTokenUsageDetails.mockReturnValueOnce(
+      new Promise((r) => {
+        done = r;
+      }),
+    );
+    const { container } = render(<TokenUsagePage />);
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(screen.queryByTestId("summary-cards")).not.toBeInTheDocument();
+    expect(
+      container.querySelector("canvas,number-flow-react,[data-day]"),
+    ).toBeNull();
+    expect(screen.queryByTestId("model-trend-chart")).not.toBeInTheDocument();
+    const compare = screen.getByRole("button", {
+      name: "tokenUsage.compareSeries",
+    });
+    // The summary precedes the same live control during and after loading.
+    expect(screen.getByTestId("loading-state")).toAppearBefore(compare);
+    await userEvent.click(compare);
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(screen.queryByTestId("model-trend-chart")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("token-type-chart")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("llm-tool-line")).toBeInTheDocument();
+    await act(async () => done([makeRecord()]));
+    expect(compare).toHaveFocus();
+    expect(screen.getByTestId("summary-cards")).toAppearBefore(compare);
+    expect(compare).toAppearBefore(screen.getByTestId("model-trend-chart"));
+    expect(
+      screen.getByRole("button", { name: "tokenUsage.compareSeries" }),
+    ).toBe(compare);
+    expect(compare).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("token-type-chart")).toBeInTheDocument();
+    expect(screen.getByTestId("model-trend-chart")).toBeInTheDocument();
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(1);
+  });
+
+  it("never paints invented activity cells while the year is loading", async () => {
+    apiMocks.getTokenUsageDetails.mockReturnValue(new Promise(() => {}));
+    const { container } = render(<TokenUsagePage />);
+    await userEvent.click(screen.getByRole("button", { name: "Activity" }));
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(
+      container.querySelector("[data-day], canvas, number-flow-react"),
+    ).toBeNull();
+    expect(screen.queryByTestId("empty-state")).not.toBeInTheDocument();
+  });
+
+  it("ignores late responses from an intermediate range after returning to the original dates", async () => {
+    const { container } = render(<TokenUsagePage />);
+    await screen.findByTestId("summary-cards");
+    await userEvent.click(
+      screen.getByRole("button", { name: "tokenUsage.callSeries" }),
+    );
+    let stale!: (rows: ReturnType<typeof makeRecord>[]) => void;
+    let staleTrend!: (rows: unknown[]) => void;
+    apiMocks.getTokenUsageDetails.mockReturnValueOnce(
+      new Promise((r) => {
+        stale = r;
+      }),
+    );
+    apiMocks.getGlobalLlmToolTrend.mockReturnValueOnce(
+      new Promise((r) => {
+        staleTrend = r;
+      }),
+    );
+    act(() => datePickerMock.onChange!([dayjs().subtract(12, "day"), dayjs()]));
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(screen.queryByTestId("summary-cards")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("llm-tool-line")).not.toBeInTheDocument();
+    await act(async () =>
+      datePickerMock.onChange!([dayjs().subtract(6, "day"), dayjs()]),
+    );
+    await screen.findByTestId("llm-tool-line");
+    for (const fetch of [
+      apiMocks.getTokenUsageDetails,
+      apiMocks.getGlobalLlmToolTrend,
+    ]) {
+      expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+      expect(fetch.mock.calls[2][1].signal.aborted).toBe(false);
+    }
+    await act(async () => {
+      stale([makeRecord({ call_count: 700 })]);
+      staleTrend([]);
+    });
+    expect(capturedProps.summary?.totalCalls).toBe(3);
+    expect(screen.getByTestId("llm-tool-line")).toBeInTheDocument();
+    expect(screen.queryByTestId("empty-state")).not.toBeInTheDocument();
+  });
+
+  it.each(["retry", "empty", "populated"])(
+    "keeps confirmed empty details while calls are pending after %s",
+    async (previous) => {
+      let finish!: () => void;
+      apiMocks.getTokenUsageDetails.mockResolvedValue([]);
+      const trend = apiMocks.getGlobalLlmToolTrend;
+      if (previous === "retry")
+        trend.mockRejectedValueOnce(new Error("offline"));
+      else
+        trend.mockResolvedValueOnce(
+          previous === "empty"
+            ? []
+            : [{ date: "2026-09-01", agent_llm_calls: 1, tool_calls: 1 }],
+        );
+      trend.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve([]);
+        }),
+      );
+      render(<TokenUsagePage />);
+      await screen.findByText("tokenUsage.noData");
+      if (previous === "retry")
+        await userEvent.click(screen.getByTestId("retry"));
+      else
+        await act(async () => {
+          datePickerMock.onChange!([dayjs().subtract(14, "day"), dayjs()]);
+        });
+      expect(trend).toHaveBeenCalledTimes(2);
+      expect(apiMocks.getTokenUsageDetails).toHaveBeenCalledTimes(
+        previous === "retry" ? 1 : 2,
+      );
+      expect(screen.getByTestId("loading-state")).toBeInTheDocument();
+      expect(screen.getByText("tokenUsage.noData")).toBeInTheDocument();
+      await act(async () => finish());
+      expect(screen.queryByTestId("loading-state")).not.toBeInTheDocument();
+      expect(screen.getByText("tokenUsage.noData")).toBeInTheDocument();
+    },
+  );
+
+  it.each(["model", "compare", "empty", "moved", "inverse"])(
+    "tracks the calls retry action across details recovery (%s)",
+    async (mode) => {
+      let finish!: () => void;
+      apiMocks.getGlobalLlmToolTrend.mockRejectedValueOnce(
+        new Error("offline"),
+      );
+      const details = apiMocks.getTokenUsageDetails;
+      let fail!: () => void;
+      if (mode !== "inverse")
+        details.mockReturnValueOnce(
+          new Promise((_, reject) => {
+            fail = () => reject(new Error("offline"));
+          }),
+        );
+      details.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            mode === "inverse"
+              ? reject(new Error("offline"))
+              : resolve(mode === "empty" ? [] : [makeRecord()]);
+        }),
+      );
+      const user = userEvent.setup();
+      render(<TokenUsagePage />);
+      if (mode === "compare")
+        await user.click(
+          screen.getByRole("button", { name: "tokenUsage.compareSeries" }),
+        );
+      if (mode !== "inverse") {
+        await act(async () => fail());
+        await screen.findByText("tokenUsage.loadFailed");
+        await user.click(screen.getAllByTestId("retry")[0]);
+      }
+      const retry =
+        mode === "inverse"
+          ? await screen.findByText("common.retry")
+          : await screen.findByTestId("retry");
+      retry.focus();
+      const picker = screen.getByTestId("range-picker");
+      if (mode === "moved") picker.focus();
+      await act(async () => finish());
+      const target =
+        mode === "moved"
+          ? picker
+          : mode === "model"
+          ? screen.getByText("common.retry")
+          : mode === "inverse"
+          ? screen.getAllByTestId("retry")[1]
+          : retry;
+      expect(target).toHaveFocus();
+      expect(details).toHaveBeenCalledTimes(mode === "inverse" ? 1 : 2);
+      expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("cancels both in-flight requests on unmount", () => {
+    apiMocks.getTokenUsageDetails.mockReturnValueOnce(new Promise(() => {}));
+    apiMocks.getGlobalLlmToolTrend.mockReturnValueOnce(new Promise(() => {}));
+    const { unmount } = render(<TokenUsagePage />);
+    unmount();
+    expect(apiMocks.getTokenUsageDetails.mock.calls[0][1].signal.aborted).toBe(
+      true,
+    );
+    expect(apiMocks.getGlobalLlmToolTrend.mock.calls[0][1].signal.aborted).toBe(
+      true,
+    );
+  });
+
+  it("retains the calls chart during an independent details retry", async () => {
+    let resolve!: (rows: []) => void;
+    apiMocks.getTokenUsageDetails
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(
+        new Promise((r) => {
+          resolve = r;
+        }),
+      );
+    render(<TokenUsagePage />);
+    const chart = await screen.findByTestId("llm-tool-line");
+    await userEvent.click(screen.getByTestId("retry"));
+    expect(screen.getByTestId("range-picker")).toHaveFocus();
+    expect(screen.getByTestId("loading-state")).toBeInTheDocument();
+    expect(screen.queryByTestId("llm-tool-line") === chart).toBe(true);
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(1);
+    await act(async () => resolve([]));
+    expect(screen.getByTestId("llm-tool-line") === chart).toBe(true);
+    expect(screen.getByText("tokenUsage.noData")).toBeInTheDocument();
+  });
+
+  it.each(["empty", "failed", "moved"])(
+    "handles a removed breakdown without stealing focus (%s)",
+    async (mode) => {
+      let finish!: () => void;
+      apiMocks.getTokenUsageDetails.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            mode === "failed" ? reject(new Error("offline")) : resolve([]);
+        }),
+      );
+      render(<TokenUsagePage />);
+      const picker = screen.getByRole("button", {
+        name: "tokenUsage.compareSeries",
+      });
+      await userEvent.click(picker);
+      const trends = screen.getByRole("button", { name: "Trends" });
+      if (mode === "moved") trends.focus();
+      await act(async () => finish());
+      expect(picker).not.toBeInTheDocument();
+      expect(
+        mode === "moved" ? trends : screen.getByTestId("range-picker"),
+      ).toHaveFocus();
+    },
+  );
+
+  it.each(["empty", "failed", "moved", "retained"])(
+    "preserves keyboard focus after reaching the calls title (%s)",
+    async (mode) => {
+      let finish!: () => void;
+      apiMocks.getGlobalLlmToolTrend.mockResolvedValueOnce([]);
+      apiMocks.getTokenUsageDetails.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            mode === "failed"
+              ? reject(new Error("offline"))
+              : resolve(mode === "retained" ? [makeRecord()] : []);
+        }),
+      );
+      render(<TokenUsagePage />);
+      const user = userEvent.setup();
+      await user.click(
+        screen.getByRole("button", { name: "tokenUsage.compareSeries" }),
+      );
+      await user.tab();
+      const title = screen.getByText("tokenUsage.llmAndToolTrend");
+      expect(title).toHaveFocus();
+      const trends = screen.getByRole("button", { name: "Trends" });
+      if (mode === "moved") trends.focus();
+      await act(async () => finish());
+      const target =
+        mode === "retained"
+          ? title
+          : mode === "moved"
+          ? trends
+          : screen.getByTestId("range-picker");
+      expect(target).toHaveFocus();
+    },
+  );
+
+  it("distinguishes empty calls from pending details in comparison mode", async () => {
+    let done!: (rows: ReturnType<typeof makeRecord>[]) => void;
+    apiMocks.getTokenUsageDetails.mockReturnValueOnce(
+      new Promise((r) => {
+        done = r;
+      }),
+    );
+    apiMocks.getGlobalLlmToolTrend.mockResolvedValueOnce([]);
+    const { container } = render(<TokenUsagePage />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "tokenUsage.compareSeries" }),
+    );
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(screen.queryByTestId("model-trend-chart")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("token-type-chart")).not.toBeInTheDocument();
+    expect(screen.getByTestId("empty-state")).toBeInTheDocument();
+    expect(screen.getByTestId("loading-state")).toBeInTheDocument();
+    expect(capturedProps.line).toBeNull();
+    expect(screen.getByText("tokenUsage.callsEmpty")).toBeInTheDocument();
+    expect(screen.queryByText("tokenUsage.noData")).not.toBeInTheDocument();
+    await act(async () => done([makeRecord()]));
+    expect(screen.getByTestId("summary-cards")).toBeInTheDocument();
+    expect(screen.getByText("tokenUsage.callsEmpty")).toBeInTheDocument();
+    expect(screen.queryByText("tokenUsage.noData")).not.toBeInTheDocument();
   });
 
   it("renders the dashboard with aggregated data", async () => {
@@ -296,7 +638,20 @@ describe("TokenUsagePage", () => {
     });
     expect(screen.getByTestId("data-tables")).toBeInTheDocument();
     expect(screen.getByTestId("model-trend-chart")).toBeInTheDocument();
+    expect(screen.queryByTestId("token-type-chart")).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "tokenUsage.typeSeries" }),
+    );
     expect(screen.getByTestId("token-type-chart")).toBeInTheDocument();
+    expect(screen.queryByTestId("model-trend-chart")).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "tokenUsage.compareSeries" }),
+    );
+    expect(screen.getByTestId("token-type-chart")).toBeInTheDocument();
+    expect(screen.getByTestId("model-trend-chart")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-tool-line")).toBeInTheDocument();
+    expect(apiMocks.getTokenUsageDetails).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(1);
   });
 
   it("builds model and agent table rows from the records", async () => {
@@ -335,7 +690,9 @@ describe("TokenUsagePage", () => {
       const state = screen.getByTestId("loading-state");
       expect(state).toHaveAttribute("data-error", "true");
     });
-    expect(stableMessage.error).toHaveBeenCalledWith("tokenUsage.loadFailed");
+    expect(screen.getByText("tokenUsage.loadFailed")).toBeInTheDocument();
+    expect(stableMessage.error).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId("loading-state")).toHaveLength(1);
     expect(capturedProps.tables).toBeNull();
 
     apiMocks.getTokenUsageDetails.mockResolvedValueOnce([makeRecord()]);
@@ -343,6 +700,56 @@ describe("TokenUsagePage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("summary-cards")).toBeInTheDocument(),
     );
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows one empty state when both sources have no data", async () => {
+    apiMocks.getTokenUsageDetails.mockResolvedValue([]);
+    apiMocks.getGlobalLlmToolTrend.mockResolvedValue([]);
+    render(<TokenUsagePage />);
+    await screen.findByText("tokenUsage.noData");
+    expect(screen.getAllByTestId("empty-state")).toHaveLength(1);
+    expect(screen.queryByTestId("model-trend-chart")).not.toBeInTheDocument();
+  });
+
+  it("retains the range and ignores late details when switching views", async () => {
+    let resolve!: (items: ReturnType<typeof makeRecord>[]) => void;
+    apiMocks.getTokenUsageDetails.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    render(<TokenUsagePage />);
+    const [range] = apiMocks.getTokenUsageDetails.mock.calls[0];
+    await userEvent.click(screen.getByRole("button", { name: "Activity" }));
+    await screen.findByRole("region", { name: "Activity" });
+    await act(async () => resolve([makeRecord({ call_count: 900 })]));
+    expect(capturedProps.summary?.totalCalls).toBe(3);
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Trends" }));
+    await screen.findByTestId("model-trend-chart");
+    expect(apiMocks.getTokenUsageDetails).toHaveBeenLastCalledWith(range, {
+      signal: expect.any(AbortSignal),
+    });
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(2);
+  });
+
+  it("moves through a leap year with one tab stop and selects a date", async () => {
+    render(<TokenUsagePage />);
+    await screen.findByTestId("summary-cards");
+    await userEvent.click(screen.getByRole("button", { name: "Activity" }));
+    await screen.findByRole("region", { name: "Activity" });
+    act(() => datePickerMock.yearChange?.(dayjs("2024-01-01")));
+    const first = await screen.findByRole("button", { name: /2024-01-01/ });
+    first.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowDown}{Enter}");
+    expect(document.activeElement).toHaveAccessibleName(/2024-01-09/);
+    expect(document.activeElement).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{End}");
+    expect(document.activeElement).toHaveAccessibleName(/2024-12-31/);
+    await userEvent.tab();
+    expect(document.activeElement).toHaveAttribute("aria-expanded", "false");
   });
 
   it("shows the empty state when there are no records", async () => {
@@ -358,6 +765,9 @@ describe("TokenUsagePage", () => {
   it("shows the trend loading state until the trend arrives", async () => {
     apiMocks.getGlobalLlmToolTrend.mockReturnValue(new Promise(() => {}));
     render(<TokenUsagePage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "tokenUsage.callSeries" }),
+    );
     await waitFor(() =>
       expect(screen.getByTestId("summary-cards")).toBeInTheDocument(),
     );
@@ -366,10 +776,25 @@ describe("TokenUsagePage", () => {
     expect(capturedProps.line).toBeNull();
   });
 
+  it("recovers keyboard focus after retrying the calls warning", async () => {
+    apiMocks.getGlobalLlmToolTrend.mockRejectedValueOnce(new Error("offline"));
+    render(<TokenUsagePage />);
+    const retry = await screen.findByText("common.retry");
+    retry.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByTestId("range-picker")).toHaveFocus();
+    expect(apiMocks.getGlobalLlmToolTrend).toHaveBeenCalledTimes(2);
+    expect(apiMocks.getTokenUsageDetails).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("model-trend-chart")).toBeInTheDocument();
+  });
+
   it("shows the trend error state with a working retry", async () => {
     apiMocks.getGlobalLlmToolTrend.mockRejectedValueOnce(new Error("down"));
     const user = userEvent.setup();
     render(<TokenUsagePage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "tokenUsage.callSeries" }),
+    );
     await waitFor(() =>
       expect(
         screen.getByText("tokenUsage.llmAndToolTrendLoadFailed"),
@@ -380,9 +805,27 @@ describe("TokenUsagePage", () => {
       { date: "2026-09-01", agent_llm_calls: 1, tool_calls: 1 },
     ]);
     await user.click(screen.getByTestId("retry"));
+    expect(screen.getByTestId("range-picker")).toHaveFocus();
+    expect(apiMocks.getTokenUsageDetails).toHaveBeenCalledTimes(1);
     await waitFor(() =>
       expect(screen.getByTestId("llm-tool-line")).toBeInTheDocument(),
     );
+  });
+
+  it("keeps a real zero-valued row distinct from missing details", async () => {
+    apiMocks.getTokenUsageDetails.mockResolvedValueOnce([
+      makeRecord({
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        cache_read_tokens: 0,
+        call_count: 0,
+      }),
+    ]);
+    render(<TokenUsagePage />);
+    await screen.findByTestId("summary-cards");
+    expect(capturedProps.summary?.totalCalls).toBe(0);
+    expect(capturedProps.tables?.byDateData).toHaveLength(1);
+    expect(screen.queryByText("tokenUsage.noData")).not.toBeInTheDocument();
   });
 
   it("shows the trend empty state when every day is zero", async () => {
@@ -391,14 +834,20 @@ describe("TokenUsagePage", () => {
       { date: "2026-09-02", agent_llm_calls: 0, tool_calls: 0 },
     ]);
     render(<TokenUsagePage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "tokenUsage.callSeries" }),
+    );
     await waitFor(() =>
-      expect(screen.getByText("tokenUsage.noData")).toBeInTheDocument(),
+      expect(screen.getByText("tokenUsage.callsEmpty")).toBeInTheDocument(),
     );
     expect(capturedProps.line).toBeNull();
   });
 
   it("feeds the llm/tool line chart with labelled series", async () => {
     render(<TokenUsagePage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "tokenUsage.callSeries" }),
+    );
     await waitFor(() =>
       expect(screen.getByTestId("llm-tool-line")).toBeInTheDocument(),
     );
@@ -414,6 +863,9 @@ describe("TokenUsagePage", () => {
 
   it("refetches both endpoints when the date range changes", async () => {
     render(<TokenUsagePage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "tokenUsage.callSeries" }),
+    );
     await waitFor(() =>
       expect(screen.getByTestId("llm-tool-line")).toBeInTheDocument(),
     );
@@ -438,6 +890,9 @@ describe("TokenUsagePage", () => {
 
   it("ignores null date selections", async () => {
     render(<TokenUsagePage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "tokenUsage.callSeries" }),
+    );
     await waitFor(() =>
       expect(screen.getByTestId("llm-tool-line")).toBeInTheDocument(),
     );

@@ -1,7 +1,8 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import { ProviderApiKeyLink } from "../../Settings/Models/components/ProviderApiKeyLink";
 import { CircleHelp } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Form, Input, InputNumber, Select, Switch } from "antd";
+import { Form, Input, Select, Switch } from "antd";
 import { ProviderConnectionFields } from "../../Settings/Models/components/modals/ProviderConnectionFields";
 import { ProviderIcon } from "../../Settings/Models/components/ProviderIconComponent";
 import { getValidApiKeyPrefixes } from "../../Settings/Models/apiKeyValidation";

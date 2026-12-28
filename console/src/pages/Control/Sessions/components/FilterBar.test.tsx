@@ -1,52 +1,5 @@
 // @vitest-environment jsdom
-/**
- * FilterBar - the three-control filter row of Control > Sessions, rendered from
- * `pages/Control/Sessions/index.tsx:225` (imported at `:8`) inside the page
- * header's `extra` slot.
- *
- * Visible contract under test:
- *
- *   1. the row has exactly three controls in a fixed order - title input, user
- *      id input, channel select - each asking for its own translated
- *      placeholder, so a swapped pair of inputs is caught by the placeholder
- *      and not only by the value;
- *   2. every control is controlled: what it shows is exactly the prop it was
- *      given, and typing reports the raw event value through its own callback
- *      (no trim, no lowercasing, no cross-talk between the two inputs);
- *   3. `isMobile` is the ONLY thing that changes layout, and it changes all
- *      three controls at once: mobile gives every control a full-width style,
- *      desktop gives the two inputs a fixed 200px width with an 8px right
- *      margin and the select a fixed 180px width;
- *   4. the channel select normalises in BOTH directions - an empty
- *      `filterChannel` is handed to the widget as `undefined` (so the
- *      placeholder shows instead of a blank option) while a real channel is
- *      handed through untouched, and the widget reporting nothing (`undefined`)
- *      reaches the caller as the empty string, never as `undefined`;
- *   5. the option list mirrors `uniqueChannels` one-for-one and in order, an
- *      empty list renders no option at all, and picking an option reports that
- *      option's own value.
- *
- * Harness notes (measured, not assumed):
- *
- * - The shared `src/test/design-mock.ts` stub does NOT export `Select` (probed:
- *   it exports IconButton / Dropdown / Button / Input / Switch / Modal / Tag /
- *   Tooltip / Form / InputNumber / Spin / Tabs), and this product uses
- *   `Select.Option`, so this file overrides the design module with
- *   `importActual`: `Input` is wrapped by a recorder that then delegates to the
- *   real stub (a genuine `<input>`, so its inline style is observable), and
- *   `Select` becomes a widget that exposes the props it received plus one
- *   button per option. The shared stub is untouched.
- * - `allowClear` cannot be read off the DOM (React drops the camelCase
- *   attribute), which is exactly why the Input props are recorded rather than
- *   scraped: the assertions in (1) and (3) read the recorded props.
- * - `t` returns the key verbatim and records its call order. Keys checked
- *   present in `src/locales/en.json`: `sessions.filterTitle`,
- *   `sessions.filterUserId`, `sessions.filterChannel`.
- * - The product also puts the stable class names `sessions-filter-input` (twice)
- *   and `sessions-filter-select` on the controls; those are asserted because
- *   they are the only hooks a browser-level test could use, and they are what
- *   keeps the two inputs distinguishable for callers.
- */
+/** Title filters immediately. The two popover controls commit together. */
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -133,6 +86,25 @@ vi.mock("@agentscope-ai/design", async () => {
   return { ...actual, Input, Select };
 });
 
+vi.mock("antd", () => ({
+  Popover: ({
+    open,
+    children,
+    content,
+    onOpenChange,
+  }: {
+    open: boolean;
+    children: React.ReactElement<{ onClick: () => void }>;
+    content: React.ReactNode;
+    onOpenChange: (next: boolean) => void;
+  }) => (
+    <>
+      {React.cloneElement(children, { onClick: () => onOpenChange(!open) })}
+      {open && content}
+    </>
+  ),
+}));
+
 import { FilterBar } from "./FilterBar";
 import styles from "../index.module.less";
 
@@ -144,8 +116,7 @@ function propsOf(overrides: Partial<Props> = {}): Props {
     filterChannel: "",
     filterTitle: "",
     uniqueChannels: [],
-    onUserIdChange: vi.fn(),
-    onChannelChange: vi.fn(),
+    onApply: vi.fn(),
     onTitleChange: vi.fn(),
     ...overrides,
   } as Props;
@@ -154,6 +125,9 @@ function propsOf(overrides: Partial<Props> = {}): Props {
 function renderBar(overrides: Partial<Props> = {}) {
   const props = propsOf(overrides);
   const utils = render(<FilterBar {...props} />);
+  expect(utils.container.querySelectorAll("input")).toHaveLength(1);
+  h.inputProps.length = 0;
+  fireEvent.click(utils.getByRole("button", { name: "skills.refine" }));
   return { props, ...utils };
 }
 
@@ -180,11 +154,9 @@ describe("FilterBar controls", () => {
     expect(getByTestId("channel-select").dataset.placeholder).toBe(
       "sessions.filterChannel",
     );
-    expect(h.tCalls).toEqual([
-      "sessions.filterTitle",
-      "sessions.filterUserId",
-      "sessions.filterChannel",
-    ]);
+    expect(title.getAttribute("aria-label")).toBe("sessions.filterTitle");
+    expect(userId.getAttribute("aria-label")).toBe("sessions.filterUserId");
+    expect(h.selectProps?.["aria-label"]).toBe("sessions.filterChannel");
   });
 
   it("keeps the stable class names callers rely on", () => {
@@ -222,57 +194,80 @@ describe("FilterBar controlled values", () => {
 
   it("reports the raw title value through onTitleChange only", () => {
     const onTitleChange = vi.fn();
-    const onUserIdChange = vi.fn();
-    const { container } = renderBar({ onTitleChange, onUserIdChange });
+    const onApply = vi.fn();
+    const { container } = renderBar({ onTitleChange, onApply });
     fireEvent.change(inputsOf(container)[0], {
       target: { value: "  Padded Title " },
     });
     expect(onTitleChange).toHaveBeenCalledTimes(1);
     expect(onTitleChange.mock.calls[0][0]).toBe("  Padded Title ");
-    expect(onUserIdChange).not.toHaveBeenCalled();
+    expect(onApply).not.toHaveBeenCalled();
   });
 
-  it("reports the raw user id value through onUserIdChange only", () => {
+  it("reports the raw user id value through onApply only", () => {
     const onTitleChange = vi.fn();
-    const onUserIdChange = vi.fn();
-    const { container } = renderBar({ onTitleChange, onUserIdChange });
+    const onApply = vi.fn();
+    const { container } = renderBar({ onTitleChange, onApply });
     fireEvent.change(inputsOf(container)[1], { target: { value: "MiXeD" } });
-    expect(onUserIdChange).toHaveBeenCalledTimes(1);
-    expect(onUserIdChange.mock.calls[0][0]).toBe("MiXeD");
+    expect(onApply).not.toHaveBeenCalled();
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onApply).toHaveBeenCalledWith({ user: "MiXeD", channel: "" });
     expect(onTitleChange).not.toHaveBeenCalled();
   });
 
   it("does not report anything before the user types", () => {
     const onTitleChange = vi.fn();
-    const onUserIdChange = vi.fn();
-    const onChannelChange = vi.fn();
-    renderBar({ onTitleChange, onUserIdChange, onChannelChange });
+    const onApply = vi.fn();
+    renderBar({ onTitleChange, onApply });
     expect(onTitleChange).not.toHaveBeenCalled();
-    expect(onUserIdChange).not.toHaveBeenCalled();
-    expect(onChannelChange).not.toHaveBeenCalled();
+    expect(onApply).not.toHaveBeenCalled();
   });
 });
 
 describe("FilterBar layout switch", () => {
   it("gives every control a full width style on mobile", () => {
-    renderBar({ isMobile: true });
+    renderBar();
     expect(h.inputProps[0].style).toEqual({ width: "100%" });
     expect(h.inputProps[1].style).toEqual({ width: "100%" });
     expect(h.selectProps!.style).toEqual({ width: "100%" });
   });
 
-  it("gives the inputs a fixed width plus a right margin on desktop", () => {
-    renderBar({ isMobile: false });
-    expect(h.inputProps[0].style).toEqual({ width: 200, marginRight: 8 });
-    expect(h.inputProps[1].style).toEqual({ width: 200, marginRight: 8 });
-    expect(h.selectProps!.style).toEqual({ width: 180 });
+  it("keeps the title in the toolbar and both advanced fields in the form", () => {
+    const { container } = renderBar();
+    const [title, user] = inputsOf(container);
+    expect(title.closest("form")).toBeNull();
+    expect(user.closest("form")).toContainElement(
+      container.querySelector(".sessions-filter-select"),
+    );
+    expect(title.style.width).toBe("100%");
   });
 
-  it("defaults to the desktop layout when isMobile is omitted", () => {
-    const { container } = renderBar();
-    const [title] = inputsOf(container);
-    expect(title.style.width).toBe("200px");
-    expect(title.style.marginRight).toBe("8px");
+  it("routes Tab and Escape while the popover is opening", () => {
+    const { getByRole, container } = renderBar();
+    const button = getByRole("button", { name: "skills.refine" });
+    button.focus();
+    fireEvent.keyDown(button, { key: "Tab" });
+    expect(inputsOf(container)[1]).toHaveFocus();
+    button.focus();
+    fireEvent.keyDown(button, { key: "Escape" });
+    expect(inputsOf(container)).toHaveLength(1);
+    expect(button).toHaveFocus();
+  });
+
+  it("discards a draft on Escape and restores focus to the trigger", () => {
+    const { getByRole, container, props } = renderBar({
+      filterUserId: "original",
+    });
+    const input = inputsOf(container)[1];
+    fireEvent.change(input, { target: { value: "draft" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    const button = getByRole("button", { name: "skills.refine" });
+    expect(button).toHaveFocus();
+    expect(inputsOf(container)).toHaveLength(1);
+    fireEvent.click(button);
+    expect(inputsOf(container)[1].value).toBe("original");
+    expect(props.onApply).not.toHaveBeenCalled();
   });
 });
 
@@ -288,27 +283,31 @@ describe("FilterBar channel select", () => {
   });
 
   it("reports the picked option's own value", () => {
-    const onChannelChange = vi.fn();
-    const { getByTestId } = renderBar({
+    const onApply = vi.fn();
+    const { getByTestId, container } = renderBar({
       filterChannel: "",
       uniqueChannels: ["console", "dingtalk"],
-      onChannelChange,
+      onApply,
     });
     fireEvent.click(getByTestId("channel-option-dingtalk"));
-    expect(onChannelChange).toHaveBeenCalledTimes(1);
-    expect(onChannelChange.mock.calls[0][0]).toBe("dingtalk");
+    expect(onApply).not.toHaveBeenCalled();
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onApply).toHaveBeenCalledWith({ user: "", channel: "dingtalk" });
   });
 
   it("normalises a cleared selection to the empty string", () => {
-    const onChannelChange = vi.fn();
-    const { getByTestId } = renderBar({
+    const onApply = vi.fn();
+    const { getByTestId, container } = renderBar({
       filterChannel: "console",
       uniqueChannels: ["console"],
-      onChannelChange,
+      onApply,
     });
     fireEvent.click(getByTestId("channel-select-clear"));
-    expect(onChannelChange).toHaveBeenCalledTimes(1);
-    expect(onChannelChange.mock.calls[0][0]).toBe("");
+    expect(onApply).not.toHaveBeenCalled();
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect(onApply).toHaveBeenCalledWith({ user: "", channel: "" });
   });
 
   it("marks the select as clearable", () => {
@@ -327,9 +326,9 @@ describe("FilterBar option list", () => {
     );
     expect(options).toHaveLength(3);
     expect(options.map((option) => option.textContent)).toEqual([
-      "console",
-      "dingtalk",
-      "web",
+      "channels.channelNames.console",
+      "channels.channelNames.dingtalk",
+      "channels.channelNames.web",
     ]);
     expect(queryAllByTestId("channel-option-console")).toHaveLength(1);
   });

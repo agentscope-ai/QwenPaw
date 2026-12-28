@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useRef, useState, useEffect, useCallback } from "react";
 import api from "../../../api";
 import type { ProviderInfo, ActiveModelsInfo } from "../../../api/types";
 import { useAgentStore } from "../../../stores/agentStore";
@@ -13,17 +13,20 @@ export function useProviders() {
   const [warning, setWarning] = useState<string | null>(null);
   const { selectedAgent } = useAgentStore();
 
+  const latest = useRef(0);
   const fetchAll = useCallback(async (showLoading = true) => {
+    const id = ++latest.current;
     if (showLoading) {
       setLoading(true);
     }
-    setError(null);
-    setWarning(null);
+
     try {
       const [providerResult, activeResult] = await Promise.allSettled([
         api.listProviders(),
         api.getActiveModels({ scope: "global" }),
       ]);
+      if (id !== latest.current) return;
+      setError(null);
       if (providerResult.status === "rejected") throw providerResult.reason;
       const provData = providerResult.value;
       if (!Array.isArray(provData)) {
@@ -47,12 +50,13 @@ export function useProviders() {
             : null),
       );
     } catch (err) {
+      if (id !== latest.current) return;
       const msg =
         err instanceof Error ? err.message : "Failed to load provider data";
       console.error("Failed to load providers:", err);
       setError(msg);
     } finally {
-      if (showLoading) {
+      if (id === latest.current) {
         setLoading(false);
       }
     }
@@ -66,13 +70,13 @@ export function useProviders() {
   }, [fetchAll, selectedAgent]);
 
   useEffect(() => {
-    if (!providers.some((provider) => provider.models_syncing)) return;
+    if (error || !providers.some((provider) => provider.models_syncing)) return;
 
-    const timer = window.setInterval(() => {
+    const timer = window.setTimeout(() => {
       void fetchAll(false);
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [fetchAll, providers]);
+    return () => window.clearTimeout(timer);
+  }, [fetchAll, providers, error]);
 
   return {
     providers,

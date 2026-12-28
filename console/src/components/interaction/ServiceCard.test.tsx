@@ -8,6 +8,55 @@ vi.mock("react-i18next", () => ({
 }));
 
 describe("ServiceCard", () => {
+  it("keeps recovery, menu and enablement separate in a compact row", () => {
+    const configure = vi.fn(),
+      toggle = vi.fn(),
+      renew = vi.fn(),
+      menu = vi.fn();
+    render(
+      <ServiceCard
+        name="Remote"
+        enabled
+        compact={{
+          icon: null,
+          list: true,
+          notice: <button onClick={renew}>Renew</button>,
+        }}
+        actions={<button onClick={menu}>More</button>}
+        onConfigure={configure}
+        onToggle={toggle}
+      />,
+    );
+    const action = screen.getByText("More");
+    expect(action.nextElementSibling).toBe(screen.getByRole("switch"));
+    fireEvent.click(screen.getByText("Renew"));
+    fireEvent.click(action);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(menu).toHaveBeenCalledTimes(1);
+    expect(configure).not.toHaveBeenCalled();
+    expect(toggle).not.toHaveBeenCalled();
+  });
+  it("exposes one compact configuration button and a separate switch", () => {
+    const onConfigure = vi.fn(),
+      onToggle = vi.fn(() => new Promise<void>(() => {}));
+    render(
+      <ServiceCard
+        name="codex"
+        compact={{ icon: null, source: "Preset" }}
+        metadata="2 arguments"
+        enabled
+        onConfigure={onConfigure}
+        onToggle={onToggle}
+      />,
+    );
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByText("2 arguments"));
+    const sw = screen.getByRole("switch");
+    fireEvent.click(sw);
+    fireEvent.click(sw);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(onConfigure).toHaveBeenCalledTimes(1);
+  });
   it("opens configuration from the card surface without swallowing independent actions", () => {
     const configure = vi.fn();
     const remove = vi.fn();

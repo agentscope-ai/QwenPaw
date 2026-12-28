@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 /**
  * Shown when importing a zip whose ID already exists in the store (HTTP 409).
  * Presents the conflicting backup's metadata and lets the user choose to
@@ -9,6 +10,9 @@ import dayjs from "dayjs";
 import type { BackupMeta } from "@/api/types/backup";
 
 interface Props {
+  pending?: boolean;
+  failed?: boolean;
+  fileName?: string;
   conflictMeta: BackupMeta | null;
   onChoice: () => void;
   onCancel: () => void;
@@ -16,29 +20,53 @@ interface Props {
 
 export default function ImportConflictModal({
   conflictMeta,
+  pending,
+  failed,
+  fileName,
   onChoice,
   onCancel,
 }: Props) {
   const { t } = useTranslation();
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (failed && !pending) cancel.current?.focus();
+  }, [failed, pending]);
 
   return (
     <Modal
       open={!!conflictMeta}
       title={t("backup.importConflictTitle")}
-      onCancel={onCancel}
+      closable={!pending}
+      onCancel={() => {
+        if (!pending) onCancel();
+      }}
       footer={[
-        <Button key="cancel" onClick={onCancel}>
-          {t("common.cancel")}
+        <Button key="cancel" ref={cancel} disabled={pending} onClick={onCancel}>
+          {t(failed ? "common.close" : "common.cancel")}
         </Button>,
-        <Button key="replace" type="primary" danger onClick={() => onChoice()}>
+        <Button
+          key="replace"
+          disabled={failed}
+          loading={pending}
+          type="primary"
+          danger
+          onClick={() => onChoice()}
+        >
           {t("confirmation.overwriteBackup")}
         </Button>,
       ]}
     >
       <p>{t("backup.importConflictDesc")}</p>
+      {fileName && (
+        <p style={{ overflowWrap: "anywhere" }}>
+          {t("backup.incoming")} · <strong>{fileName}</strong>
+        </p>
+      )}
+      {failed && <p role="alert">{t("backup.overwriteFailed")}</p>}
       {conflictMeta && (
         <div
           style={{
+            overflowWrap: "anywhere",
             background: "var(--app-fill-faint)",
             padding: 12,
             borderRadius: 6,

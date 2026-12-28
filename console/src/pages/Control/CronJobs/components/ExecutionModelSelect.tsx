@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Select } from "antd";
+import { Alert, Button, Select } from "antd";
 import { useTranslation } from "react-i18next";
 import { providerApi } from "../../../../api/modules/provider";
 import {
@@ -22,7 +22,10 @@ export function ExecutionModelSelect({ value, onChange, id }: Props) {
   const [providers, setProviders] = useState<EligibleProvider[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
   useEffect(() => {
+    setLoading(true);
+    setFailed(false);
     let active = true;
     providerApi
       .listProviders()
@@ -43,7 +46,7 @@ export function ExecutionModelSelect({ value, onChange, id }: Props) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [attempt]);
   const slot =
     typeof value === "string"
       ? {
@@ -80,7 +83,9 @@ export function ExecutionModelSelect({ value, onChange, id }: Props) {
       ]),
     ).values(),
   ];
-  if (modelId && !modelOptions.some((model) => model.value === modelId)) {
+  const missingModel =
+    !!modelId && !modelOptions.some((model) => model.value === modelId);
+  if (missingModel) {
     modelOptions.push({ value: modelId, label: modelId });
   }
   if (!providerId) {
@@ -94,21 +99,13 @@ export function ExecutionModelSelect({ value, onChange, id }: Props) {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+          gridTemplateColumns: providerId
+            ? "repeat(2,minmax(0,1fr))"
+            : "minmax(0,1fr)",
           gap: 16,
         }}
       >
         <div>
-          <label
-            htmlFor={id}
-            style={{
-              display: "block",
-              marginBottom: 8,
-              color: "var(--ant-color-text-secondary, #888)",
-            }}
-          >
-            {t("models.provider")}
-          </label>
           <Select
             id={id}
             aria-label={t("models.provider")}
@@ -131,17 +128,7 @@ export function ExecutionModelSelect({ value, onChange, id }: Props) {
             }}
           />
         </div>
-        <div>
-          <label
-            htmlFor={id ? `${id}_model` : undefined}
-            style={{
-              display: "block",
-              marginBottom: 8,
-              color: "var(--ant-color-text-secondary, #888)",
-            }}
-          >
-            {t("models.model")}
-          </label>
+        <div hidden={!providerId}>
           <Select
             id={id ? `${id}_model` : undefined}
             aria-label={t("models.model")}
@@ -158,8 +145,19 @@ export function ExecutionModelSelect({ value, onChange, id }: Props) {
           />
         </div>
       </div>
+      {!failed && !loading && missingModel && (
+        <Alert type="warning" message={t("cronJobs.editor.unknownModel")} />
+      )}
       {failed && (
-        <Alert type="error" message={t("cronJobs.executionModelsLoadFailed")} />
+        <Alert
+          type="error"
+          message={t("cronJobs.executionModelsLoadFailed")}
+          action={
+            <Button size="small" onClick={() => retry((n) => n + 1)}>
+              {t("common.retry")}
+            </Button>
+          }
+        />
       )}
     </>
   );

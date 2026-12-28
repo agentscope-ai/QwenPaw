@@ -1,3 +1,86 @@
+.page {
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 16px
+    calc(24px + env(safe-area-inset-bottom, 0px));
+  background: var(--app-bg);
+  color: var(--app-text);
+}
+
+.card {
+  box-sizing: border-box;
+  flex: none;
+  width: min(100%, 408px);
+  margin: auto;
+  padding: clamp(18px, 5vw, 32px);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-panel);
+  background: var(--app-surface);
+  box-shadow: var(--app-shadow-md);
+  overflow-wrap: anywhere;
+
+  :global(.qwenpaw-input-affix-wrapper) {
+    min-height: var(--app-hit-touch);
+    :global(.qwenpaw-input-prefix) {
+      margin-inline-end: var(--app-space-2);
+      color: var(--app-text-secondary);
+    }
+  }
+  :global(.qwenpaw-form-item-explain-error) {
+    padding-block: var(--app-space-1);
+    line-height: 1.5;
+  }
+  :global(.qwenpaw-form-item-has-error) {
+    padding-bottom: var(--app-space-2);
+  }
+  .submit {
+    height: 44px;
+    font-weight: 600;
+    border-radius: var(--app-radius);
+  }
+
+  .switchMode {
+    margin-top: var(--app-space-2);
+    min-height: 36px;
+    @media (pointer: coarse) {
+      min-height: var(--app-hit-touch);
+    }
+    color: var(--app-accent-text);
+  }
+}
+
+.header {
+  text-align: center;
+  margin-bottom: 24px;
+}
+
+.logo {
+  display: block;
+  margin: 0 auto 14px;
+  width: min(100%, 172px);
+}
+
+.retry {
+  display: grid;
+  gap: 12px;
+  text-align: center;
+}
+
+.error {
+  margin-bottom: var(--app-space-4);
+  border-inline-start: 3px solid var(--app-error-text);
+  padding: var(--app-space-2) var(--app-space-3);
+  background: var(--app-error-bg);
+  border-radius: var(--app-space-1);
+  line-height: 1.5;
+  font-size: var(--app-font-secondary);
+  color: var(--app-error-text);
+}
+
 .loginTitle {
   margin: 0;
   font-size: var(--app-font-title);
@@ -11,18 +94,12 @@
 }
 
 .hubDisclaimer {
-  --login-disclaimer-border: #f1d5bc;
-  --login-disclaimer-text: #5c4030;
-  --login-disclaimer-bg: #fff9f4;
-  --login-disclaimer-muted: #72594a;
-  --login-disclaimer-accent: #9b4b13;
-
   margin: 2px 0 16px;
   padding: 13px 14px;
-  border: 1px solid var(--login-disclaimer-border);
+  border: 1px solid var(--app-border);
   border-radius: 9px;
-  color: var(--login-disclaimer-text);
-  background: var(--login-disclaimer-bg);
+  color: var(--app-text);
+  background: var(--app-surface-subtle);
 
   :global(.ant-checkbox) {
     margin-top: 2px;
@@ -34,7 +111,7 @@
   gap: 4px;
   margin: 8px 0 10px;
   padding-left: 18px;
-  color: var(--login-disclaimer-muted);
+  color: var(--app-text-secondary);
   font-size: var(--app-font-caption);
   line-height: 1.55;
 }
@@ -48,7 +125,7 @@
   button {
     padding: 0;
     border: 0;
-    color: var(--login-disclaimer-accent);
+    color: var(--app-accent-text);
     background: none;
     cursor: pointer;
     font: inherit;
@@ -61,39 +138,36 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  color: var(--login-disclaimer-accent);
+  color: var(--app-accent-text);
   font-size: var(--app-font-secondary);
   font-weight: 600;
 }
 
 .hubLinks {
-  --login-links-border: rgba(41, 24, 13, 0.09);
-  --login-links-divider: rgba(41, 24, 13, 0.14);
-  --login-links-text: #776c64;
-  --login-links-hover: #d95300;
-
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  margin-top: 22px;
-  padding-top: 17px;
-  border-top: 1px solid var(--login-links-border);
+  flex-wrap: wrap;
+  gap: clamp(6px, 3vw, 14px);
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--app-border);
 
   > span {
     width: 1px;
     height: 12px;
-    background: var(--login-links-divider);
+    background: var(--app-border);
   }
 
   a,
   button {
     display: inline-flex;
     align-items: center;
+    min-height: 32px;
     gap: 6px;
     padding: 0;
     border: 0;
-    color: var(--login-links-text);
+    color: var(--app-text-secondary);
     background: none;
     cursor: pointer;
     font-family: inherit;
@@ -102,7 +176,7 @@
 
     &:hover,
     &:focus-visible {
-      color: var(--login-links-hover);
+      color: var(--app-accent-text);
     }
   }
 }
@@ -123,27 +197,7 @@
   }
 }
 
-:global(html.dark-mode) .hubDisclaimer {
-  --login-disclaimer-border: rgba(255, 157, 86, 0.25);
-  --login-disclaimer-text: rgba(255, 255, 255, 0.78);
-  --login-disclaimer-bg: rgba(255, 122, 26, 0.08);
-  --login-disclaimer-muted: rgba(255, 255, 255, 0.58);
-  --login-disclaimer-accent: #ff9d56;
-}
-
-:global(html.dark-mode) .hubLinks {
-  --login-links-border: rgba(255, 255, 255, 0.09);
-  --login-links-divider: rgba(255, 255, 255, 0.14);
-  --login-links-text: rgba(255, 255, 255, 0.48);
-  --login-links-hover: #ff9d56;
-}
-
 .termsModal {
-  --login-terms-body: #4e443e;
-  --login-terms-heading: #29180d;
-  --login-terms-lead: #72594a;
-  --login-terms-accent: #9b4b13;
-
   :global(.ant-modal-content) {
     padding: 24px;
     border-radius: 12px;
@@ -160,9 +214,14 @@
   padding: 0 16px 18px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  color: var(--login-terms-body);
+  color: var(--app-text);
   font-size: var(--app-font-secondary);
   scrollbar-gutter: stable;
+
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 3px;
+  }
 
   section {
     margin-top: 20px;
@@ -170,7 +229,7 @@
 
   h3 {
     margin: 0 0 7px;
-    color: var(--login-terms-heading);
+    color: var(--app-text);
     font-size: var(--app-font-body);
   }
 
@@ -182,7 +241,7 @@
 }
 
 .termsLead {
-  color: var(--login-terms-lead);
+  color: var(--app-text-secondary);
 }
 
 .termsEnd {
@@ -192,16 +251,9 @@
 
 .scrollHint {
   margin: 12px 0 0;
-  color: var(--login-terms-accent);
+  color: var(--app-accent-text);
   font-size: var(--app-font-caption);
   text-align: right;
-}
-
-:global(html.dark-mode) .termsModal {
-  --login-terms-body: rgba(255, 255, 255, 0.66);
-  --login-terms-heading: rgba(255, 255, 255, 0.9);
-  --login-terms-lead: rgba(255, 255, 255, 0.58);
-  --login-terms-accent: #ff9d56;
 }
 
 @media (max-width: 520px) {

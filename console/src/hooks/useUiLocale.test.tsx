@@ -20,7 +20,9 @@ describe("UI locale loading", () => {
     ["ru_RU", "ru"],
     ["ID-id", "id"],
     ["en-US", "en"],
-    ["pt-BR", "en"],
+    ["pt-BR", "pt-br"],
+    ["vi-VN", "vi"],
+    ["unknown", "en"],
   ])(
     "loads %s without importing other languages",
     async (language, expected) => {

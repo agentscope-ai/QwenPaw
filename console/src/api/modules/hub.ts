@@ -239,11 +239,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error("Authentication expired");
   }
   if (!response.ok) {
-    throw new Error(
-      await responseErrorMessage(
-        response,
-        `Request failed with ${response.status}`,
+    throw Object.assign(
+      new Error(
+        await responseErrorMessage(
+          response,
+          `Request failed with ${response.status}`,
+        ),
       ),
+      { status: response.status },
     );
   }
   if (response.status === 204) return undefined as T;

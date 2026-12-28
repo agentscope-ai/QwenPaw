@@ -87,7 +87,10 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("../../../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({ message: h.message }),
+  useAppMessage: () => ({
+    message: h.message,
+    modal: { confirm: h.confirmSpy },
+  }),
 }));
 
 vi.mock("../../../../contexts/ThemeContext", () => ({
@@ -249,6 +252,10 @@ vi.mock("@agentscope-ai/design", () => {
   Modal.confirm = (...args: unknown[]) => h.confirmSpy(...args);
   return { Card, Tag, Tooltip, Empty, Button, InputNumber, Table, Tabs, Modal };
 });
+
+vi.mock("@/components/interaction/LocalizedInputNumber", async () => ({
+  InputNumber: (await import("@agentscope-ai/design")).InputNumber,
+}));
 
 import { SkillScannerSection } from "./SkillScannerSection";
 
@@ -743,6 +750,8 @@ describe("SkillScannerSection - blocked history tab", () => {
         ) as HTMLElement,
       ).getByRole("button"),
     );
+    expect(h.scanner.addToWhitelist).not.toHaveBeenCalled();
+    await confirmArg().onOk?.();
     await flush();
     expect(h.scanner.addToWhitelist).toHaveBeenCalledWith(
       "skill-alpha",
@@ -766,6 +775,7 @@ describe("SkillScannerSection - blocked history tab", () => {
         ) as HTMLElement,
       ).getByRole("button"),
     );
+    await confirmArg().onOk?.();
     await flush();
     expect(h.message.error).toHaveBeenCalledWith(
       "security.skillScanner.whitelist.addFailed",
@@ -1064,7 +1074,7 @@ describe("SkillScannerSection - whitelist tab", () => {
       "security.skillScanner.whitelist.removeConfirm",
     );
     expect(confirmArg().content).toBe(
-      "security.skillScanner.whitelist.removeWillDisable",
+      "wl-skill — security.skillScanner.whitelist.removeWillDisable",
     );
     expect(h.scanner.removeFromWhitelist).not.toHaveBeenCalled();
   });

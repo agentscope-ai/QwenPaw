@@ -1,4 +1,9 @@
+@import (reference) "../../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".agentsPage");
+
 .agentsPage {
+  container: agents-page / inline-size;
   height: 100%;
   padding: 0;
   display: flex;
@@ -6,6 +11,9 @@
   overflow: hidden;
 }
 
+.headerRight > button {
+  min-height: var(--collection-action-height);
+}
 .headerRight {
   display: flex;
   align-items: center;
@@ -17,21 +25,33 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 4px;
+  padding: var(--app-page-start) var(--collection-inset) var(--app-space-3);
 }
 
+@container agents-page (width < 300px) {
+  .agentsPage > :global([data-page-header]),
+  .galleryContainer {
+    --collection-inset: min(var(--collection-gutter), var(--app-space-2));
+  }
+}
 .pickerGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: 8px;
   max-height: 240px;
   overflow-y: auto;
-  padding: 2px;
+  padding: calc(var(--app-focus-ring-width) + var(--app-focus-ring-offset));
 }
 
 .pickerCard {
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  min-width: 0;
   position: relative;
   padding: 8px 12px;
+  // Reserve a 16px check, 6px inset and 6px text gap in both states.
+  padding-inline-end: calc(var(--app-space-6) + var(--app-space-1));
   border: 1.5px solid var(--app-border);
   border-radius: 8px;
   cursor: pointer;
@@ -73,5 +93,5 @@
   font-size: 13px;
   font-weight: 500;
   color: var(--app-text);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }

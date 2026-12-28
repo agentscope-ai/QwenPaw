@@ -1,5 +1,10 @@
+@import (reference) "../../styles/workspaceCanvas.less";
 .card {
   cursor: pointer;
+  &:hover,
+  &:focus-within {
+    border-color: var(--app-accent-border);
+  }
   padding: var(--app-space-5);
   height: 100%;
   border: 1px solid var(--app-border-subtle);
@@ -37,7 +42,7 @@
   }
 }
 .metadata {
-  min-height: 40px;
+  min-height: var(--service-card-meta-height, 40px);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -81,5 +86,200 @@
 
   .trailing > button:not(:global(.ant-switch)):not(:global(.qwenpaw-switch)) {
     min-width: var(--app-hit-touch);
+  }
+}
+
+.compact {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-height: calc(86px * var(--app-font-scale));
+  gap: var(--app-space-3);
+  padding-inline-end: var(--app-space-4);
+  border: 1px solid var(--app-border);
+  border-radius: @workspace-card-radius;
+  background: var(--app-surface);
+
+  @media (hover: hover) {
+    &:hover {
+      border-color: var(--app-accent-border);
+    }
+  }
+
+  &:focus-within {
+    border-color: var(--app-accent-border);
+  }
+}
+.configure {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  padding: var(--app-space-3) 0 var(--app-space-3) var(--app-space-4);
+  gap: var(--app-space-3);
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: var(--app-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  &:disabled {
+    cursor: not-allowed;
+  }
+  > svg {
+    color: var(--app-text-secondary);
+    flex: none;
+  }
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  }
+  &:hover .glyph {
+    background: var(--app-accent-soft);
+    color: var(--app-accent-text);
+  }
+}
+.glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--app-radius);
+  color: color-mix(in srgb, var(--app-info-text) 76%, var(--app-text));
+  background: color-mix(in srgb, var(--app-info-text) 10%, var(--app-surface));
+}
+.identity {
+  flex: 1;
+  min-width: 0;
+}
+.title {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-1);
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  strong {
+    font-size: calc(15px * var(--app-font-scale));
+    font-weight: 600;
+  }
+  small {
+    font-size: var(--app-font-caption);
+    color: var(--app-readable-muted);
+    background: var(--app-surface-subtle);
+    padding: 0 var(--app-space-1);
+    border-radius: var(--app-radius);
+  }
+}
+.detail {
+  display: block;
+  margin-top: var(--app-space-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, monospace;
+  font-size: var(--app-font-caption);
+  color: var(--app-readable-muted);
+}
+@container service-page (width < 620px) {
+  .compact {
+    gap: var(--app-space-1);
+    padding-inline-end: var(--app-space-3);
+  }
+  .configure {
+    gap: var(--app-space-2);
+    padding-inline-start: var(--app-space-3);
+    padding-block: var(--app-space-2);
+  }
+  .glyph {
+    width: 32px;
+    height: 32px;
+  }
+  .identity {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--app-space-1);
+  }
+  .title {
+    display: contents;
+  }
+  .title strong {
+    width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .title small {
+    overflow-wrap: anywhere;
+    padding: 0;
+    background: none;
+  }
+  .detail {
+    margin: 0;
+  }
+}
+
+.compact[data-list] {
+  min-height: 72px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.summary {
+  display: none;
+}
+@container service-page (min-width:720px) {
+  .summary {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--app-readable-muted);
+    font-size: var(--app-font-secondary);
+  }
+  .compact[data-list] {
+    display: grid;
+    grid-template-columns: minmax(0, 34%) minmax(0, 1fr) auto auto;
+    .summary {
+      grid-area: 1/2;
+    }
+    > :last-child {
+      grid-area: 1/4;
+    }
+    > button:not(.configure) {
+      grid-area: 1/3;
+    }
+  }
+}
+@container service-page (max-width:400px) {
+  .compact:has(.configure + button:not(.configure)) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-block: var(--app-space-1);
+    .configure {
+      flex-basis: 100%;
+    }
+    > button {
+      margin-inline: var(--app-space-3) auto;
+    }
+  }
+}
+
+.compact[data-service] {
+  .detail {
+    font-family: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .configure {
+    overflow-wrap: anywhere;
+  }
+  .configure:focus-visible {
+    outline-offset: -2px;
+  }
+  @container service-page (max-width:300px) {
+    .glyph {
+      display: none;
+    }
   }
 }

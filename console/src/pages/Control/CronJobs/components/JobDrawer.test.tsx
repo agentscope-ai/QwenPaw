@@ -54,7 +54,7 @@ vi.mock("antd", async () => {
     ...actual,
     AutoComplete: (props: Record<string, unknown>) => {
       capturedSelects.set(
-        String(props.placeholder ?? ""),
+        String(props.id ?? props.placeholder ?? ""),
         (props.options ?? []) as unknown[],
       );
       return React.createElement(
@@ -201,14 +201,17 @@ vi.mock("@/components/interaction/SettingsDrawer", () => ({
 }));
 vi.mock("@/components/interaction/DurationWheel", () => ({
   DurationWheel: ({
+    compact,
     value,
     onChange,
   }: {
+    compact?: boolean;
     value: number;
     onChange: (value: number) => void;
   }) => (
     <input
       data-testid="time-picker"
+      data-compact={compact}
       type="number"
       value={value}
       onChange={(event) => onChange(Number(event.target.value))}
@@ -287,7 +290,24 @@ function renderDrawer(overrides: DrawerOverrides = {}) {
 // ---- Tests -----------------------------------------------------------------
 
 describe("JobDrawer open lifecycle", () => {
-  it("opens the requested task tab without submitting or changing its type", async () => {
+  it("explains hidden output modes without changing the message task", async () => {
+    const { getForm, onSubmit } = renderDrawer({
+      searchTarget: {
+        page: "cron-jobs",
+        label: "cronJobs.dispatchMode",
+        targetId: "cronJobs.dispatchMode",
+        tabId: "delivery",
+        surface: "cron-job",
+      },
+    });
+    act(() => getForm().setFieldValue("task_type", "text"));
+    expect(
+      await screen.findByText("settingsCenter.searchAgentTaskOnly"),
+    ).toBeVisible();
+    expect(getForm().getFieldValue("task_type")).toBe("text");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+  it("opens the requested model field without submitting or changing its type", async () => {
     const { getForm, onSubmit } = renderDrawer({
       searchTarget: {
         page: "cron-jobs",
@@ -299,8 +319,10 @@ describe("JobDrawer open lifecycle", () => {
     });
     await waitFor(() =>
       expect(
-        screen.getByRole("tab", { name: "heartbeat.target" }),
-      ).toHaveAttribute("aria-selected", "true"),
+        document.querySelector(
+          '[data-settings-target="cronJobs.executionModel"]',
+        ),
+      ).toBeVisible(),
     );
     act(() => getForm().setFieldValue("task_type", "text"));
     expect(
@@ -313,8 +335,10 @@ describe("JobDrawer open lifecycle", () => {
   it("renders the create title, base fields and reloads targets on open", async () => {
     const { onReloadTargets } = renderDrawer();
     expect(await screen.findByText("cronJobs.createJob")).toBeInTheDocument();
-    expect(screen.getByText("cronJobs.name")).toBeInTheDocument();
-    expect(screen.getByText("cronJobs.enabled")).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText("cronJobs.jobNamePlaceholder"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("cronJobs.editor.enabled")).toBeInTheDocument();
     expect(screen.getByText("cronJobs.saveResultToInbox")).toBeInTheDocument();
     await waitFor(() => expect(onReloadTargets).toHaveBeenCalledTimes(1));
   });
@@ -359,19 +383,53 @@ describe("JobDrawer open lifecycle", () => {
   });
 });
 
-describe("JobDrawer schedule blocks", () => {
-  it("shows the daily cron time picker by default and weekly day checkboxes after switching", async () => {
+describe("JobDrawer advanced settings", () => {
+  it("keeps the payload timeout precise above the former slider range", async () => {
     const { getForm } = renderDrawer();
-    expect(await screen.findByTestId("time-picker")).toBeInTheDocument();
-
-    act(() => {
-      getForm().setFieldValue("cronType", "weekly");
+    fireEvent.click(await screen.findByText("cronJobs.editor.advanced"));
+    const input = screen.getByRole("spinbutton", {
+      name: /cronJobs.runtimeTimeoutSeconds/,
     });
-    await waitFor(() =>
-      expect(screen.getByText("cronJobs.cronDaysOfWeek")).toBeInTheDocument(),
+    fireEvent.change(input, { target: { value: "3700" } });
+    fireEvent.blur(input);
+    expect(getForm().getFieldValue(["runtime", "timeout_seconds"])).toBe(3700);
+  });
+
+  it("explains approval inline and retains the accessible timeout hint", async () => {
+    renderDrawer();
+    fireEvent.click(await screen.findByText("cronJobs.editor.advanced"));
+    const hint = await screen.findByText("cronJobs.toolSafetyTooltip");
+    expect(hint).toBeVisible();
+    expect(
+      document.querySelector(`[aria-describedby="${hint.id}"]`),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("spinbutton", {
+        name: /cronJobs.runtimeTimeoutSeconds.*cronJobs.timeoutSecondsTooltip/,
+      }),
+    ).toBeTruthy();
+  });
+});
+
+describe("JobDrawer schedule blocks", () => {
+  it("opens a compact daily picker and exposes weekday toggle buttons after switching", async () => {
+    const { getForm } = renderDrawer();
+    fireEvent.click(await screen.findByText("09:00"));
+    expect(await screen.findByTestId("time-picker")).toHaveAttribute(
+      "data-compact",
+      "true",
     );
-    expect(screen.getByText("cronJobs.cronDayMon")).toBeInTheDocument();
-    expect(screen.getByText("cronJobs.cronDaySun")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("common.confirm"));
+    act(() => getForm().setFieldValue("cronType", "weekly"));
+    expect(
+      await screen.findByRole("group", { name: "cronJobs.cronDaysOfWeek" }),
+    ).toBeVisible();
+    const mon = screen.getByRole("button", { name: "Monday" });
+    fireEvent.click(mon);
+    fireEvent.click(screen.getByRole("button", { name: "Sunday" }));
+    expect(mon).toHaveAttribute("aria-pressed", "true");
+    expect(getForm().getFieldValue("cronDaysOfWeek")).toEqual(["mon", "sun"]);
   });
 
   it("keeps custom cron syntax available without inline explanation", async () => {
@@ -401,7 +459,7 @@ describe("JobDrawer schedule blocks", () => {
       getForm().setFieldsValue({ onceRepeatEnabled: true });
     });
     await waitFor(() =>
-      expect(screen.getByText("cronJobs.repeatFrequency")).toBeInTheDocument(),
+      expect(screen.getByText("cronJobs.repeatEveryDays")).toBeInTheDocument(),
     );
     expect(screen.getByText("cronJobs.repeatEndType")).toBeInTheDocument();
 
@@ -422,14 +480,15 @@ describe("JobDrawer schedule blocks", () => {
 
   it("hides the cron-only time picker in once mode", async () => {
     const { getForm } = renderDrawer();
-    await screen.findByTestId("time-picker");
+    expect(await screen.findByText("09:00")).toBeVisible();
     act(() => {
       getForm().setFieldsValue({ scheduleType: "once" });
     });
     await waitFor(() =>
       expect(screen.getByText("cronJobs.onceRunAt")).toBeInTheDocument(),
     );
-    expect(screen.queryByTestId("time-picker")).not.toBeInTheDocument();
+    expect(screen.queryByText("09:00")).not.toBeInTheDocument();
+    expect(screen.getByTestId("date-picker")).toBeVisible();
   });
 });
 
@@ -468,8 +527,13 @@ describe("JobDrawer save_result_to_inbox auto default", () => {
     await waitFor(() =>
       expect(getForm().getFieldValue("save_result_to_inbox")).toBe(false),
     );
+    expect(
+      screen.getByText("cronJobs.editor.delivery").closest("button"),
+    ).toHaveAttribute("aria-expanded", "true");
     // click the switch under the save_result_to_inbox field: the stub
     // renders it as a checkbox input inside the ant form item
+    const hint = screen.getByText("cronJobs.editor.fallback");
+    expect(hint).toBeVisible();
     const label = screen.getByText("cronJobs.saveResultToInbox");
     const item = label.closest(".ant-form-item") as HTMLElement;
     const checkbox = item.querySelector('input[type="checkbox"]');
@@ -480,6 +544,7 @@ describe("JobDrawer save_result_to_inbox auto default", () => {
     await waitFor(() =>
       expect(getForm().getFieldValue("save_result_to_inbox")).toBe(true),
     );
+    expect(hint).toBeVisible();
     // even though text+cron would force it off, the touched flag wins
     await new Promise((r) => setTimeout(r, 50));
     expect(getForm().getFieldValue("save_result_to_inbox")).toBe(true);
@@ -496,9 +561,35 @@ describe("JobDrawer dispatch target options", () => {
     capturedSelects.clear();
   });
 
+  it("locates ID settings without switching away from conversation delivery", async () => {
+    const { onSubmit } = renderDrawer({
+      searchTarget: {
+        page: "cron-jobs",
+        label: "User ID",
+        targetId: "cronJobs.dispatchTargetUserId",
+        tabId: "delivery",
+        surface: "cron-job",
+      },
+    });
+    await waitFor(() =>
+      expect(document.querySelector("[data-conversation]")).toBeVisible(),
+    );
+    expect(
+      screen.queryByRole("combobox", { name: /cronJobs.dispatchTargetUserId/ }),
+    ).toBeNull();
+    expect(
+      screen
+        .getByText("cronJobs.editor.manual")
+        .closest("[data-settings-target]"),
+    ).toHaveAttribute("data-settings-target", "cronJobs.dispatchTargetUserId");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
   it("accepts typed user and session IDs without selecting an option", async () => {
     const { getForm } = renderDrawer();
-    fireEvent.click(screen.getByRole("tab", { name: "heartbeat.target" }));
+    expect(
+      screen.getByText("cronJobs.editor.delivery").closest("button"),
+    ).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByText("cronJobs.editor.manual"));
     fireEvent.change(
       screen.getByRole("combobox", { name: /cronJobs.dispatchTargetUserId/ }),
       {
@@ -531,7 +622,10 @@ describe("JobDrawer dispatch target options", () => {
 
   it("selects an existing ID from the real autocomplete menu", async () => {
     const { getForm } = renderDrawer();
-    fireEvent.click(screen.getByRole("tab", { name: "heartbeat.target" }));
+    expect(
+      screen.getByText("cronJobs.editor.delivery").closest("button"),
+    ).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByText("cronJobs.editor.manual"));
     fireEvent.mouseDown(
       screen.getByRole("combobox", { name: /cronJobs.dispatchTargetUserId/ }),
     );
@@ -551,18 +645,74 @@ describe("JobDrawer dispatch target options", () => {
     );
   });
 
+  it("isolates conversation and manual IDs by channel even after folding", async () => {
+    const { getForm } = renderDrawer({
+      targetChannels: ["console", "telegram"],
+    });
+    const getTarget = () => getForm().getFieldValue(["dispatch", "target"]);
+    const selectChannel = (value: string) =>
+      fireEvent.change(
+        screen.getByRole("combobox", { name: /cronJobs.editor.channel/ }),
+        { target: { value } },
+      );
+    act(() =>
+      getForm().setFieldsValue({
+        dispatch: { target: { user_id: "u1", session_id: "s1" } },
+      }),
+    );
+    fireEvent.click(screen.getByText("cronJobs.editor.manual"));
+    expect(getTarget()).toEqual({ user_id: "", session_id: "" });
+    fireEvent.change(
+      screen.getByRole("combobox", { name: /cronJobs.dispatchTargetUserId/ }),
+      { target: { value: "operator" } },
+    );
+    fireEvent.change(
+      screen.getByRole("combobox", {
+        name: /cronJobs.dispatchTargetSessionId/,
+      }),
+      { target: { value: "pending" } },
+    );
+    fireEvent.click(screen.getByText("cronJobs.editor.delivery"));
+    fireEvent.click(screen.getByText("cronJobs.editor.delivery"));
+    selectChannel("telegram");
+    expect(getTarget()).toEqual({ user_id: "", session_id: "" });
+    selectChannel("console");
+    expect(getTarget()).toEqual({ user_id: "u1", session_id: "s1" });
+    fireEvent.click(screen.getByText("cronJobs.editor.manual"));
+    expect(getTarget()).toEqual({ user_id: "operator", session_id: "pending" });
+  });
+
+  it("shows ID fields directly when no chats exist and hides inactive modes", async () => {
+    const { getForm } = renderDrawer({ targetItems: [] });
+    expect(await screen.findByText("cronJobs.editor.noTargets")).toBeVisible();
+    expect(screen.getByText("cronJobs.dispatchTargetUserId")).toBeVisible();
+    act(() => getForm().setFieldValue(["dispatch", "silent"], true));
+    expect(screen.getByText("cronJobs.dispatchMode")).not.toBeVisible();
+    act(() => getForm().setFieldValue("task_type", "text"));
+    expect(screen.getByText("cronJobs.silentDelivery")).not.toBeVisible();
+    expect(screen.getByText("cronJobs.dispatchMode")).not.toBeVisible();
+  });
+
   it("lists backend channels in the channel select", async () => {
     renderDrawer();
     await screen.findByText("cronJobs.createJob");
-    await waitFor(() => expect(optionLabels("console")).toContain("console"));
+    await waitFor(() =>
+      expect(optionLabels("dispatch_channel")).toContain(
+        "channels.channelNames.console",
+      ),
+    );
   });
 
   it("filters user options by the selected channel", async () => {
     renderDrawer();
     await screen.findByText("cronJobs.createJob");
-    await waitFor(() => expect(capturedSelects.get("admin")).toBeDefined());
-    expect(optionLabels("admin")).toEqual(expect.arrayContaining(["u1", "u2"]));
-    expect(optionLabels("admin")).not.toContain("u3");
+    await waitFor(() =>
+      expect(capturedSelects.get("dispatch_target_user_id")).toBeDefined(),
+    );
+    expect(optionLabels("dispatch_target_user_id")).toEqual(
+      expect.arrayContaining(["u1", "u2"]),
+    );
+    expect(optionLabels("dispatch_target_user_id")).not.toContain("u3");
   });
 
   it("filters session options by channel and selected user", async () => {
@@ -571,7 +721,9 @@ describe("JobDrawer dispatch target options", () => {
     act(() => {
       getForm().setFieldValue(["dispatch", "target", "user_id"], "u1");
     });
-    await waitFor(() => expect(optionLabels("default")).toEqual(["s1"]));
+    await waitFor(() =>
+      expect(optionLabels("dispatch_target_session_id")).toEqual(["s1"]),
+    );
   });
 
   it("keeps a user-typed channel option merged into the list", async () => {
@@ -581,23 +733,25 @@ describe("JobDrawer dispatch target options", () => {
       getForm().setFieldValue(["dispatch", "channel"], "my-custom-channel");
     });
     await waitFor(() =>
-      expect(optionLabels("console")).toContain("my-custom-channel"),
+      expect(optionLabels("dispatch_channel")).toContain("my-custom-channel"),
     );
   });
 
   it("merges a typed search term into the channel option list", async () => {
     renderDrawer();
     await screen.findByText("cronJobs.createJob");
-    fireEvent.click(screen.getByRole("tab", { name: "heartbeat.target" }));
+    expect(
+      screen.getByText("cronJobs.editor.delivery").closest("button"),
+    ).toHaveAttribute("aria-expanded", "true");
     // Free text is a committed form value, not an uncommitted search query.
     const searchInput = screen.getByRole("combobox", {
-      name: /cronJobs.dispatchChannel/,
+      name: /cronJobs.editor.channel/,
     });
     act(() => {
       fireEvent.change(searchInput, { target: { value: "typed-channel" } });
     });
     await waitFor(() =>
-      expect(optionLabels("console")).toContain("typed-channel"),
+      expect(optionLabels("dispatch_channel")).toContain("typed-channel"),
     );
   });
 });
@@ -684,14 +838,12 @@ describe("JobDrawer task type effects", () => {
 });
 
 describe("JobDrawer footer actions", () => {
-  it("reveals required fields on hidden tabs when creation is blocked", async () => {
+  it("reveals required fields on collapsed sections when creation is blocked", async () => {
     const { getForm, onSubmit } = renderDrawer();
     act(() => getForm().setFieldValue("name", "new task"));
     fireEvent.click(screen.getByText("common.create"));
     await waitFor(() =>
-      expect(
-        screen.getByRole("tab", { name: "cronJobs.taskType" }),
-      ).toHaveAttribute("aria-selected", "true"),
+      expect(screen.getByText("cronJobs.pleaseInputRequest")).toBeVisible(),
     );
     expect(onSubmit).not.toHaveBeenCalled();
     act(() =>
@@ -700,8 +852,13 @@ describe("JobDrawer footer actions", () => {
     fireEvent.click(screen.getByText("common.create"));
     await waitFor(() =>
       expect(
-        screen.getByRole("tab", { name: "heartbeat.target" }),
-      ).toHaveAttribute("aria-selected", "true"),
+        screen.getByText("cronJobs.editor.find").closest("select"),
+      ).toBeVisible(),
+    );
+    expect(screen.getByText("cronJobs.pleaseInputUserId")).not.toBeVisible();
+    fireEvent.click(screen.getByText("cronJobs.editor.manual"));
+    await waitFor(() =>
+      expect(screen.getByText("cronJobs.pleaseInputUserId")).toBeVisible(),
     );
     expect(onSubmit).not.toHaveBeenCalled();
     act(() =>
@@ -776,10 +933,14 @@ describe("JobDrawer explicit edits", () => {
         },
       }),
     );
-    fireEvent.change(screen.getByTestId("time-picker"), {
+    fireEvent.click(await screen.findByText("08:30"));
+    fireEvent.change(await screen.findByTestId("time-picker"), {
       target: { value: "585" },
     });
-    fireEvent.click(screen.getByRole("tab", { name: "cronJobs.taskType" }));
+    fireEvent.click(screen.getByText("common.confirm"));
+    expect(
+      screen.getByPlaceholderText("cronJobs.requestTextPlaceholder"),
+    ).toBeVisible();
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 1100));
     });
@@ -817,7 +978,9 @@ describe("JobDrawer explicit edits", () => {
       act(() =>
         getForm().setFieldsValue({ name: "Before", request: { input: "" } }),
       );
-      fireEvent.click(screen.getByRole("tab", { name: "cronJobs.taskType" }));
+      expect(
+        screen.getByPlaceholderText("cronJobs.requestTextPlaceholder"),
+      ).toBeVisible();
       fireEvent.click(screen.getByText("cronJobs.jsonMode"));
       fireEvent.change(
         screen.getByPlaceholderText("cronJobs.requestTextPlaceholder"),
@@ -825,12 +988,14 @@ describe("JobDrawer explicit edits", () => {
       );
       await screen.findByText("cronJobs.invalidJsonFormat");
       fireEvent.click(screen.getByRole("button", { name: action }));
-      expect(onClose).toHaveBeenCalledOnce();
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByText("common.discardAndClose"));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
       expect(onSubmit).not.toHaveBeenCalled();
     },
   );
 
-  it("reveals an invalid content tab when Save is clicked", async () => {
+  it("reveals an invalid content field when Save is clicked", async () => {
     const { getForm, onSubmit } = renderDrawer({
       editingJob: { id: "existing", name: "Before" } as CronJobSpecOutput,
     });
@@ -839,9 +1004,7 @@ describe("JobDrawer explicit edits", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
     await waitFor(() =>
-      expect(
-        screen.getByRole("tab", { name: "cronJobs.taskType" }),
-      ).toHaveAttribute("aria-selected", "true"),
+      expect(screen.getByText("cronJobs.pleaseInputRequest")).toBeVisible(),
     );
     await waitFor(() =>
       expect(screen.getByText("cronJobs.pleaseInputRequest")).toBeVisible(),
@@ -854,19 +1017,77 @@ describe("visual recurring schedules", () => {
   it("offers intervals and monthly dates without exposing a Cron input", async () => {
     const { getForm } = renderDrawer();
     expect(screen.queryByPlaceholderText("0 9 * * *")).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("radio", { name: "cronJobs.cronTypeMinutes" }),
+    fireEvent.change(
+      screen.getByText("cronJobs.cronTypeMinutes").closest("select")!,
+      { target: { value: "minutes" } },
     );
     expect(
       await screen.findByText("cronJobs.intervalMinutes"),
     ).toBeInTheDocument();
     expect(getForm().getFieldValue("cronInterval")).toBe(5);
-    fireEvent.click(
-      screen.getByRole("radio", { name: "cronJobs.cronTypeMonthly" }),
+    fireEvent.change(
+      screen.getByText("cronJobs.cronTypeMonthly").closest("select")!,
+      { target: { value: "monthly" } },
     );
     expect(await screen.findByText("cronJobs.monthDay")).toBeInTheDocument();
-    expect(screen.getByText("cronJobs.shortMonthHint")).toBeInTheDocument();
+    expect(screen.queryByText("cronJobs.shortMonthHint")).toBeNull();
     expect(getForm().getFieldValue("cronMonthDay")).toBe(1);
+    act(() => getForm().setFieldValue("cronMonthDay", 31));
+    expect(await screen.findByText("cronJobs.shortMonthHint")).toBeVisible();
     expect(screen.queryByPlaceholderText("0 9 * * *")).not.toBeInTheDocument();
+  });
+});
+describe("JobDrawer split editor", () => {
+  it("cancels the temporary clock value and keeps the schedule draft", async () => {
+    const { getForm, onSubmit } = renderDrawer();
+    fireEvent.click(await screen.findByText("09:00"));
+    const input = await screen.findByTestId("time-picker");
+    fireEvent.change(input, { target: { value: "0" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(getForm().getFieldValue("cronTime").format("HH:mm")).toBe("09:00");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+  it("keeps the active schedule and delivery in the summary without claiming a server run", async () => {
+    const { getForm } = renderDrawer();
+    act(() =>
+      getForm().setFieldsValue({
+        cronType: "monthly",
+        cronMonthDay: 31,
+        dispatch: {
+          channel: "telegram",
+          target: { user_id: "person", session_id: "session" },
+        },
+      }),
+    );
+    const live = document.querySelector('[aria-live="polite"]')!;
+    expect(live).toHaveTextContent("cronJobs.editor.skip");
+    expect(live).toHaveTextContent("channels.channelNames.telegram · session");
+    expect(live).not.toHaveTextContent("person /");
+    expect(live).not.toHaveTextContent("cronJobs.nextRun");
+    act(() => getForm().setFieldValue(["dispatch", "silent"], true));
+    expect(live).toHaveTextContent("cronJobs.editor.silent");
+    expect(live).not.toHaveTextContent("session");
+  });
+  it("keeps exact limits beyond the initial slider range and omits defaults", async () => {
+    const { getForm } = renderDrawer();
+    const toggle = screen
+      .getByText("cronJobs.editor.advanced")
+      .closest("button")!;
+    expect(toggle).not.toHaveTextContent("120");
+    act(() =>
+      getForm().setFieldsValue({
+        runtime: { timeout_seconds: 4800, misfire_grace_seconds: 7200 },
+      }),
+    );
+    expect(toggle).toHaveTextContent("4800");
+    expect(toggle).toHaveTextContent("7200");
+    fireEvent.click(toggle);
+    const fields = screen.getAllByRole("spinbutton");
+    expect(fields.map((el) => el.getAttribute("aria-valuenow"))).toEqual([
+      "4800",
+      "7200",
+    ]);
+    fireEvent.click(screen.getAllByLabelText("common.increase")[0]);
+    expect(getForm().getFieldValue(["runtime", "timeout_seconds"])).toBe(4801);
   });
 });

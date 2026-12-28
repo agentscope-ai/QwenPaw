@@ -150,7 +150,10 @@ export default function NotificationSettings() {
   } else if (permission === "default" && preferences.enabled) {
     permissionMessage = t("systemNotifications.permissionRequired");
   }
-  const permissionDescription = permissionMessage ? permissionId : undefined;
+  const disabledHint =
+    !preferences.enabled && !permissionMessage && permission !== "checking";
+  const permissionDescription =
+    permissionMessage || disabledHint ? permissionId : undefined;
   const openSettings = () => {
     void openSystemNotificationSettings().catch(() =>
       message.error(t("systemNotifications.openFailed")),
@@ -167,6 +170,13 @@ export default function NotificationSettings() {
       <div className={styles.card}>
         <SettingRow
           icon={<Bell size={20} />}
+          description={
+            disabledHint && (
+              <span id={permissionId}>
+                {t("systemNotifications.enableHint")}
+              </span>
+            )
+          }
           title={
             <span className={styles.title}>
               {t("systemNotifications.enabled")}

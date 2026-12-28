@@ -1,0 +1,81 @@
+.inline {
+  display: flex;
+  gap: clamp(2px, 1vw, 5px);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  width: 100%;
+  button {
+    border: 1px solid var(--app-border);
+    background: var(--app-surface);
+    padding: 5px 4px;
+    min-width: 28px;
+    min-height: 30px;
+    border-radius: 50px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--app-text-secondary);
+    cursor: pointer;
+    &[aria-pressed="true"] {
+      background: var(--app-accent-soft);
+      border-color: var(--app-accent-border);
+      color: var(--app-control-ink);
+    }
+    &:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    &:focus-visible {
+      outline: 2px solid var(--app-control-ink);
+    }
+  }
+}
+
+.grid button {
+  font: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-control-ink);
+    outline-offset: 2px;
+  }
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--app-space-1);
+}
+.grid button {
+  display: grid;
+  place-items: center;
+  min-height: var(--app-control-sm);
+  border-radius: var(--app-radius);
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+  span {
+    display: grid;
+    place-items: center;
+    min-height: calc(var(--app-control-sm) - var(--app-space-1));
+    min-width: min(var(--app-control-sm), 100%);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    border-radius: var(--app-radius);
+    padding-inline: var(--app-space-1);
+  }
+  &:hover span {
+    background: var(--app-fill);
+  }
+  &[aria-pressed="true"] span {
+    color: var(--app-control-ink);
+    background: var(--app-accent-soft);
+    font-weight: 500;
+  }
+}
+
+@media (pointer: coarse) {
+  .grid button {
+    min-height: var(--app-hit-touch);
+  }
+}

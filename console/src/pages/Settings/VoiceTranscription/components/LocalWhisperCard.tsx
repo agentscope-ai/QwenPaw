@@ -1,8 +1,11 @@
-import { Alert, Button, Descriptions, Space, Typography } from "antd";
+import { PluginNotice } from "@/components/PluginNotice";
+import { Button, Descriptions, Space } from "antd";
+import { CircleAlert } from "lucide-react";
+import styles from "../index.module.less";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import type { LocalWhisperStatus } from "../../../../api/modules/agent";
-import { pluginErrorMessage } from "@/utils/pluginError";
+import { whisperError } from "../whisperError";
 
 export function LocalWhisperCard({
   status,
@@ -25,18 +28,45 @@ export function LocalWhisperCard({
       status.state === "inactive");
   const canInstall = !status.plugin_installed || repair || preparing || review;
   const installedText = (installed: boolean) =>
-    t(
-      `voiceTranscription.localWhisperDependency_${
-        installed ? "installed" : "missing"
-      }`,
+    installed ? (
+      t("voiceTranscription.localWhisperDependency_installed")
+    ) : (
+      <span className={styles.missingDependency}>
+        <CircleAlert size={14} aria-hidden />
+        {t("voiceTranscription.localWhisperDependency_missing")}
+      </span>
     );
 
   return (
     <section style={{ marginTop: 16 }} aria-label="Local Whisper">
-      <Alert
-        showIcon
+      <PluginNotice
+        action={
+          canInstall || !status.plugin_enabled ? (
+            <Space wrap>
+              {" "}
+              {canInstall && (
+                <Button loading={preparing} onClick={onInstall}>
+                  {t(
+                    review
+                      ? "voiceTranscription.localWhisperReview"
+                      : repair || status.error
+                      ? "common.retry"
+                      : "voiceTranscription.localWhisperInstall",
+                  )}
+                </Button>
+              )}
+              {status.plugin_installed &&
+                !status.plugin_enabled &&
+                !preparing && (
+                  <Button onClick={onEnable}>
+                    {t("voiceTranscription.localWhisperEnable")}
+                  </Button>
+                )}
+            </Space>
+          ) : undefined
+        }
         type={
-          preparing
+          preparing || (status.state === "missing" && !status.error)
             ? "info"
             : status.available
             ? "success"
@@ -53,11 +83,7 @@ export function LocalWhisperCard({
         )}
         description={
           (status.error &&
-            pluginErrorMessage(
-              status.error,
-              t("pluginManager.installFailed"),
-              t,
-            )) ||
+            whisperError(status.error, t("pluginManager.installFailed"), t)) ||
           (status.available
             ? t("voiceTranscription.localWhisperModelHint")
             : status.state === "missing" && status.whisper_installed
@@ -66,17 +92,19 @@ export function LocalWhisperCard({
         }
       />
       <Descriptions column={1} size="small" style={{ marginTop: 16 }}>
-        <Descriptions.Item label={t("voiceTranscription.localWhisperPlugin")}>
-          {t(
-            `voiceTranscription.localWhisperPlugin_${
-              !status.plugin_installed
-                ? "missing"
-                : !status.plugin_enabled
-                ? "disabled"
-                : status.plugin_status
-            }`,
-          )}
-        </Descriptions.Item>
+        {status.state !== "missing" && status.state !== "disabled" && (
+          <Descriptions.Item label={t("voiceTranscription.localWhisperPlugin")}>
+            {t(
+              `voiceTranscription.localWhisperPlugin_${
+                !status.plugin_installed
+                  ? "missing"
+                  : !status.plugin_enabled
+                  ? "disabled"
+                  : status.plugin_status
+              }`,
+            )}
+          </Descriptions.Item>
+        )}
         <Descriptions.Item label="openai-whisper">
           {installedText(status.whisper_installed)}
         </Descriptions.Item>
@@ -84,38 +112,25 @@ export function LocalWhisperCard({
           {installedText(status.ffmpeg_installed)}
         </Descriptions.Item>
       </Descriptions>
-      <Space wrap style={{ marginTop: 12 }}>
-        {canInstall && (
-          <Button type="primary" loading={preparing} onClick={onInstall}>
-            {t(
-              review
-                ? "voiceTranscription.localWhisperReview"
-                : repair || status.error
-                ? "common.retry"
-                : "voiceTranscription.localWhisperInstall",
-            )}
-          </Button>
-        )}
-        {status.plugin_installed && !status.plugin_enabled && !preparing && (
-          <Button type={canInstall ? "default" : "primary"} onClick={onEnable}>
-            {t("voiceTranscription.localWhisperEnable")}
-          </Button>
-        )}
-        {!status.ffmpeg_installed && (
-          <Typography.Link
-            href="https://ffmpeg.org/download.html"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {t("voiceTranscription.localWhisperFfmpegHelp")}
-          </Typography.Link>
-        )}
-        {status.plugin_installed && (
-          <Button onClick={() => navigate("/market?tab=plugins")}>
-            {t("voiceTranscription.localWhisperManage")}
-          </Button>
-        )}
-      </Space>
+      {(!status.ffmpeg_installed || status.plugin_installed) && (
+        <Space wrap style={{ marginTop: 12 }}>
+          {!status.ffmpeg_installed && (
+            <a
+              className={styles.installGuide}
+              href="https://ffmpeg.org/download.html"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t("voiceTranscription.localWhisperFfmpegHelp")}
+            </a>
+          )}
+          {status.plugin_installed && (
+            <Button onClick={() => navigate("/market?tab=plugins")}>
+              {t("voiceTranscription.localWhisperManage")}
+            </Button>
+          )}
+        </Space>
+      )}
     </section>
   );
 }

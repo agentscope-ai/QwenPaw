@@ -1,3 +1,9 @@
+@import (reference) "../../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".skillsPage");
+
+@import (reference) "../../../styles/controlStates.less";
+@import (reference) "./components/skillLayout.less";
 @import (reference) "../../../styles/pageHeader.less";
 
 @import (reference) "../../../styles/skillPresentation.less";
@@ -7,6 +13,7 @@
 @import (reference) "../../../styles/scaledTypography.less";
 
 .skillsPage {
+  .console-switches();
   .scaled-control-typography();
   padding: 0;
   font-size: var(--app-font-body);
@@ -156,6 +163,7 @@
 
 /* ─── Skill Card ──────────────────────────────────────────────────────────── */
 .skillCard {
+  cursor: pointer;
   min-height: max(180px, calc(180px * var(--app-font-scale)));
   height: auto;
   display: flex;
@@ -185,7 +193,6 @@
     }
   }
   &:hover {
-    border-color: var(--app-border-hover);
     box-shadow: var(--app-shadow-md);
   }
 }
@@ -206,11 +213,6 @@
   gap: 8px;
   min-width: 0;
   flex: 1;
-}
-.cardFeedback {
-  display: flex;
-  justify-content: flex-end;
-  flex-basis: 100%;
 }
 
 /* Status badge: dot + text */
@@ -817,7 +819,12 @@
   }
 }
 
+.dropOutside {
+  align-self: flex-start;
+}
+
 .pickerSection {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -825,6 +832,7 @@
 
 .pickerHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
 }
@@ -833,6 +841,28 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.transferResults {
+  overflow-wrap: anywhere;
+  font-size: var(--app-font-secondary);
+  display: grid;
+  gap: var(--app-space-2);
+
+  p {
+    margin: 0;
+  }
+}
+
+.transferRejection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-2);
+
+  button {
+    flex-shrink: 0;
+  }
 }
 
 .modalCancelButton {
@@ -849,6 +879,7 @@
 
 .bulkActions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }
@@ -881,7 +912,7 @@
   gap: 8px;
   max-height: 280px;
   overflow-y: auto;
-  padding: 2px;
+  padding: calc(var(--app-focus-ring-width) + var(--app-focus-ring-offset));
   margin-bottom: 12px;
 }
 
@@ -949,12 +980,22 @@
 }
 
 .compactPickerGrid {
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
   gap: 6px;
-  max-height: 360px;
+  max-height: min(360px, 32dvh);
 }
 
 .compactPickerCard {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
   min-height: 44px;
   padding: 8px 10px;
   display: flex;
@@ -971,6 +1012,10 @@
 }
 
 .compactPickerTitle {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
   font-size: var(--app-font-caption);
   line-height: 1.25;
   width: 100%;
@@ -1144,11 +1189,6 @@
   &:hover {
     color: var(--app-text);
     background: var(--app-fill-subtle);
-  }
-
-  &.viewToggleBtnActive {
-    color: var(--app-text);
-    background: var(--app-fill);
   }
 }
 
@@ -1981,32 +2021,160 @@
   }
 }
 
-// A skill is identified by its name; repeated document icons add no information.
+.collectionDescription {
+  font-size: var(--app-font-body);
+  line-height: 1.55;
+  color: var(--app-text-secondary);
+  overflow-wrap: anywhere;
+}
+.skillsPage .skillsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: var(--app-space-3);
+  flex: none;
+  padding: 0;
+}
 .skillsPage .skillCard {
-  min-height: 0;
+  .skill-card();
+  // The dark component-library surface forces a neutral border.
+  &:not(.selectedCard):is(:hover, :focus-within) {
+    border-color: var(--app-accent-border) !important;
+  }
+  border-radius: @workspace-card-radius;
+  box-shadow: none;
 
   :global(.qwenpaw-spark-content) {
     display: flex;
     flex-direction: column;
-    flex: 1;
     min-width: 0;
   }
 
   .titleRow {
+    align-items: center;
     flex-wrap: nowrap;
-    align-items: flex-start;
-    min-height: 28px;
-    margin-top: 0;
+    gap: 8px;
+    min-height: 36px;
+    margin: 0;
   }
 
   .skillTitle {
     flex: 1;
     min-width: 0;
     width: auto;
+    overflow: visible;
   }
 
   .skillSummaryMeta {
+    align-items: center;
     gap: 8px;
-    margin: 8px 0 12px;
+    margin: 6px 0 0;
+  }
+}
+.cardActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.skillsPage .skillNameButton {
+  display: block;
+  white-space: normal;
+  max-width: 100%;
+  font-size: var(--app-font-body);
+  line-height: 1.35;
+  min-width: 0;
+}
+.collectionDescription {
+  .skill-copy();
+}
+.skillsPage .skillListItem {
+  .skill-row(collectionDescription);
+  .channelBadge {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+.collectionBody {
+  margin-inline: var(--collection-inset);
+  padding-block: var(--app-page-start) var(--app-space-6);
+  min-width: 0;
+  flex: none;
+  container-type: inline-size;
+}
+.skillsPage .headerRight {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.selectionIcon {
+  display: none;
+}
+@media (max-width: 360px) {
+  .skillsPage .headerRight {
+    gap: 4px;
+    > button[data-selection-menu] {
+      width: 44px;
+      padding-inline: 0;
+    }
+  }
+  .selectionIcon {
+    display: block;
+  }
+  .selectionText {
+    display: none;
+  }
+}
+.skillsPage .headerRight > button[data-selection-menu][aria-pressed="true"] {
+  color: var(--app-accent-text);
+  background: var(--app-accent-soft);
+  border-color: var(--app-accent-border);
+}
+// Keep the discard prompt inside the visible part of the snapped sheet.
+:global([data-vaul-drawer]):has([data-skill-editor])
+  :global(.qwenpaw-modal-wrap) {
+  bottom: var(--snap-point-height, 0px);
+}
+.skillsPage .headerRight > button {
+  height: var(--collection-action-height);
+  width: auto;
+  flex: none;
+}
+.skillsPage .skillCard :global(.qwenpaw-card-body),
+.skillsPage .skillCard :global(.ant-card-body) {
+  padding: var(--app-space-3) var(--app-space-4) !important;
+}
+.skillsPage:has(> .collectionBody) {
+  overflow: hidden;
+}
+.skillsPage > .collectionBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.skillsPage [data-selection-return]:focus {
+  outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  outline-offset: var(--app-focus-ring-offset);
+}
+
+.skillsPage :is(.cardActions, .listItemRight) [role="switch"] {
+  &::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block: calc((100% - var(--app-hit-touch)) / 2);
+  }
+}
+@container (max-width:280px) {
+  .skillsPage .skillCard .titleRow {
+    gap: 4px;
+  }
+  .skillsPage .skillCard .cardActions {
+    gap: 2px;
   }
 }

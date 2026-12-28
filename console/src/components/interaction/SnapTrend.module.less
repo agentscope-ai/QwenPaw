@@ -10,7 +10,7 @@
   min-height: 58px;
   padding: 4px 4px 16px;
   border-bottom: 1px solid var(--app-border-subtle);
-  time {
+  .sampleDate {
     color: var(--app-text-secondary);
     font-size: 12px;
   }
@@ -37,6 +37,10 @@
 }
 .plot {
   touch-action: pan-y;
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 2px;
+  }
 }
 .scrubber {
   display: block;

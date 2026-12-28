@@ -55,6 +55,34 @@ const WORKSPACES: WorkspaceSkillSummary[] = [
 ];
 
 describe("BroadcastModal cancel handling", () => {
+  it("reviews preselected skills before expanding the catalog and preserves the target", async () => {
+    const user = userEvent.setup();
+    const confirm = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BroadcastModal
+        open
+        skills={[...SKILLS, { name: "second", source: "builtin" }]}
+        workspaces={WORKSPACES}
+        initialSkillNames={["demo-skill"]}
+        onCancel={vi.fn()}
+        onConfirm={confirm}
+      />,
+    );
+    expect(screen.queryByText("second")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "skillPool.allWorkspaces" }),
+    );
+    await user.click(screen.getByRole("button", { name: "common.edit" }));
+    await user.click(screen.getByText("second"));
+    await user.click(
+      screen.getByRole("button", {
+        name: "confirmation.loadSkillsToAgents (2)",
+      }),
+    );
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith(["demo-skill", "second"], ["ws-a"]),
+    );
+  });
   it("routes the cancel click to the job canceller while a download runs", async () => {
     const user = userEvent.setup();
     const onCancel = vi.fn();
@@ -78,7 +106,9 @@ describe("BroadcastModal cancel handling", () => {
       screen.getByRole("button", { name: "skillPool.allWorkspaces" }),
     );
     await user.click(
-      screen.getByRole("button", { name: "confirmation.loadSkillsToAgents" }),
+      screen.getByRole("button", {
+        name: "confirmation.loadSkillsToAgents (1)",
+      }),
     );
     await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
 

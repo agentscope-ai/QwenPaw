@@ -1,3 +1,4 @@
+import { reserveUpdates, releaseUpdates } from "../pluginOperations";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +60,40 @@ beforeEach(() => {
 });
 
 describe("useOfficialPlugins catalog load", () => {
+  it("excludes remote MCP before grouping and again on submission", async () => {
+    const remote = {
+      ...ENTRY,
+      plugin_id: "qwenpaw-mcp",
+      version: "4.0.0",
+      upgrade_available: true,
+    };
+    const local = {
+      ...remote,
+      version: "1.0.1",
+      install_url: "bundled:qwenpaw-mcp",
+    };
+    h.fetchPluginCatalog.mockResolvedValue({ plugins: [remote, local, ENTRY] });
+    h.installPlugin.mockResolvedValue({ ...RESULT, id: local.plugin_id });
+    const { result } = renderHook(() =>
+      useOfficialPlugins({
+        onInstalled: async () => {
+          throw new Error("reload");
+        },
+      }),
+    );
+    await waitFor(() => expect(result.current.plugins).toEqual([local, ENTRY]));
+    await act(async () => await result.current.handleInstall(remote));
+    expect(h.installPlugin).not.toHaveBeenCalled();
+    await act(async () => await result.current.handleInstall(local));
+    expect(h.installPlugin).toHaveBeenCalledExactlyOnceWith(local.install_url, {
+      force: true,
+    });
+    expect(h.message.success).not.toHaveBeenCalled();
+    expect(h.message.error).toHaveBeenCalledWith(
+      "mcp.plugin.frontendRefreshFailed",
+    );
+  });
+
   it("starts loading and then exposes the catalog", async () => {
     const { result } = renderHook(() =>
       useOfficialPlugins({ onInstalled: vi.fn() }),
@@ -68,6 +103,29 @@ describe("useOfficialPlugins catalog load", () => {
     expect(result.current.plugins).toEqual([ENTRY]);
     expect(result.current.catalogError).toBeNull();
     expect(result.current.installingId).toBeNull();
+  });
+
+  it("keeps the last refresh and unsubscribes on unmount", async () => {
+    let finish!: (value: typeof CATALOG) => void;
+    h.fetchPluginCatalog.mockReturnValueOnce(
+      new Promise<typeof CATALOG>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { result, unmount } = renderHook(() =>
+      useOfficialPlugins({ onInstalled: vi.fn() }),
+    );
+    await act(async () => {
+      await result.current.loadCatalog();
+    });
+    expect(result.current.plugins).toEqual([ENTRY]);
+    await act(async () => {
+      finish({ ...CATALOG, plugins: [] });
+    });
+    expect(result.current.plugins).toEqual([ENTRY]);
+    unmount();
+    notifyPluginChange();
+    expect(h.fetchPluginCatalog).toHaveBeenCalledTimes(2);
   });
 
   it("loads the catalog once on mount", async () => {
@@ -171,6 +229,21 @@ describe("useOfficialPlugins catalog load", () => {
 });
 
 describe("useOfficialPlugins handleInstall", () => {
+  it("does not update a reserved catalog plugin by its alternate entry id", async () => {
+    const { result } = renderHook(() =>
+      useOfficialPlugins({ onInstalled: vi.fn() }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(reserveUpdates(["other", ENTRY.plugin_id], true)).toBe(true);
+    try {
+      await act(async () =>
+        result.current.handleInstall({ ...ENTRY, upgrade_available: true }),
+      );
+      expect(h.installPlugin).not.toHaveBeenCalled();
+    } finally {
+      releaseUpdates();
+    }
+  });
   it("installs without force for a fresh plugin, then notifies and reloads", async () => {
     const onInstalled = vi.fn();
     const { result } = renderHook(() => useOfficialPlugins({ onInstalled }));

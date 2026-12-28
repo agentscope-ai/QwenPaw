@@ -18,6 +18,9 @@ const registration = sdk.route.wrap(pluginId, "core.mcp", (Inner) => {
     const [error, setError] = useState("");
     const [revision, setRevision] = useState(0);
 
+    const unavailable = chinese
+      ? "当前 Agent 暂时无法连接 MCP 管理服务。"
+      : "MCP management is temporarily unavailable for this agent.";
     useEffect(() => {
       const controller = new AbortController();
       setAdmitted("");
@@ -28,30 +31,23 @@ const registration = sdk.route.wrap(pluginId, "core.mcp", (Inner) => {
           { signal: controller.signal },
         )
         .then(async (response) => {
-          if (!response.ok) {
-            throw new Error(
-              chinese
-                ? "当前 Agent 暂时无法连接 MCP 管理服务。"
-                : "MCP management is temporarily unavailable for this agent.",
-            );
-          }
+          if (!response.ok) throw new Error(unavailable);
           const result = await response.json();
           if (
             result.workspace_id !== agent.id ||
             result.plugin_id !== pluginId
           ) {
-            throw new Error("MCP workspace changed");
+            if (!controller.signal.aborted)
+              setError(chinese ? "MCP 工作区已更改" : "MCP workspace changed");
+            return;
           }
           if (!controller.signal.aborted) setAdmitted(agent.id);
         })
-        .catch((failure: unknown) => {
-          if (!controller.signal.aborted)
-            setError(
-              failure instanceof Error ? failure.message : String(failure),
-            );
+        .catch(() => {
+          if (!controller.signal.aborted) setError(unavailable);
         });
       return () => controller.abort();
-    }, [agent.id, chinese, revision]);
+    }, [agent.id, chinese, revision, unavailable]);
 
     return (
       <>
@@ -67,7 +63,11 @@ const registration = sdk.route.wrap(pluginId, "core.mcp", (Inner) => {
             }
           />
         )}
-        <Inner managementMounted managementAvailable={admitted === agent.id} />
+        <Inner
+          admissionFailed={!!error}
+          managementMounted
+          managementAvailable={admitted === agent.id}
+        />
       </>
     );
   }

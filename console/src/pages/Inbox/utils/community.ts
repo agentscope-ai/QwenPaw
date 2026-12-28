@@ -1,3 +1,4 @@
+import { receivedTime } from "./messageTime";
 import type { PushMessage } from "../types";
 
 export const COMMUNITY_EVENT_LABEL_KEYS: Record<string, string> = {
@@ -38,21 +39,12 @@ export function getCommunityMessageDetail(message: PushMessage | null) {
   const payload = message.metadata.payload || {};
   const readString = (key: string) =>
     typeof payload[key] === "string" ? (payload[key] as string) : "";
-  const received = payload.received_at;
-  const receivedAt =
-    typeof received === "number"
-      ? new Date(received * 1000)
-      : typeof received === "string"
-      ? new Date(received)
-      : message.createdAt;
   return {
     discussionUrl: safeCommunityDiscussionUrl(payload.discussion_url),
     resourceName: readString("resource_name"),
     resourceType: readString("resource_type"),
     resourceId: readString("resource_id"),
-    receivedAt: Number.isNaN(receivedAt.getTime())
-      ? message.createdAt
-      : receivedAt,
+    receivedAt: receivedTime(payload.received_at),
     eventLabelKey:
       COMMUNITY_EVENT_LABEL_KEYS[message.metadata.eventType || ""] ||
       "communityInbox.notification",

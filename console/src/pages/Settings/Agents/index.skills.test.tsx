@@ -24,6 +24,10 @@ const mocks = vi.hoisted(() => ({
   loadAgents: vi.fn(),
 }));
 
+vi.mock("ahooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("ahooks")>()),
+  useSize: () => ({ width: 390, height: 844 }),
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string) => key,
@@ -81,6 +85,27 @@ describe("agent skill creation workflow", () => {
     mocks.loadAgents.mockResolvedValue(undefined);
   });
 
+  it("retries an unavailable pool without losing the draft or installing skills", async () => {
+    mocks.listSkillPoolSkills.mockRejectedValueOnce(new Error("offline"));
+    const user = userEvent.setup();
+    renderWithProviders(<AgentsPage />);
+    await user.click(screen.getByRole("button", { name: "agent.create" }));
+    expect(await screen.findByText("skills.loadFailed")).toBeVisible();
+    expect(screen.queryByText("agent.noPoolSkills")).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("agent.name"), "Draft");
+    await user.click(screen.getByRole("button", { name: "common.retry" }));
+    const skill = await screen.findByRole("button", { name: "browser" });
+    expect(
+      screen.getByRole("group", { name: "agent.initialSkills" }),
+    ).toHaveFocus();
+    skill.focus();
+    await user.keyboard(" ");
+    expect(skill).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("agent.name")).toHaveValue("Draft");
+    expect(mocks.createAgent).not.toHaveBeenCalled();
+    expect(mocks.downloadSkillPoolSkill).not.toHaveBeenCalled();
+  });
+
   it("keeps skill selection and installation available during creation", async () => {
     const user = userEvent.setup();
     renderWithProviders(<AgentsPage />);
@@ -130,7 +155,9 @@ describe("agent skill creation workflow", () => {
   it("hides skills and updates only agent configuration when editing", async () => {
     const user = userEvent.setup();
     renderWithProviders(<AgentsPage />);
-    await user.click(screen.getByRole("button", { name: "common.edit" }));
+    await user.click(
+      screen.getByRole("button", { name: "common.edit Existing Agent" }),
+    );
     await screen.findByText("agent.editTitle");
 
     expect(
@@ -165,12 +192,18 @@ describe("agent skill creation workflow", () => {
     renderWithProviders(<AgentsPage />);
     await user.click(
       screen.getByRole("button", {
-        name: /Existing Agent.*agent.modelPlaceholder/,
+        name: "Existing Agent",
       }),
     );
 
-    const preview = within(await screen.findByRole("dialog"));
-    expect(preview.getByText("Existing description")).toBeVisible();
+    const preview = within(
+      (await screen.findByText("Existing description")).closest(
+        '[role="tooltip"], [role="dialog"]',
+      ) as HTMLElement,
+    );
+    await waitFor(() =>
+      expect(preview.getByText("Existing description")).toBeVisible(),
+    );
     expect(preview.queryByText("agent.initialSkills")).not.toBeInTheDocument();
     expect(
       preview.queryByText("agent.addSkillsToAgent"),

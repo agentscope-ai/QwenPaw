@@ -72,6 +72,22 @@ describe("useImportJob", () => {
     );
   });
 
+  it("shows the source error once and clears it on retry", async () => {
+    vi.mocked(portabilityImportApi.sources).mockRejectedValueOnce(
+      new Error('Unavailable - {"detail":"Source offline"}'),
+    );
+    const { result } = renderHook(() => useImportJob());
+    await act(async () => {
+      await result.current.detect().catch(() => undefined);
+    });
+    expect(result.current.detectError).toBe("Source offline");
+    await act(async () => {
+      await result.current.detect();
+    });
+    expect(result.current.detectError).toBe("");
+    expect(result.current.sources).toEqual([]);
+  });
+
   it("recovers the current job when browser storage is empty", async () => {
     vi.mocked(portabilityImportApi.current).mockResolvedValue(
       job("agent-a", "import-current"),

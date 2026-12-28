@@ -1,20 +1,27 @@
 .form {
   :global(.ant-form-item),
   :global(.qwenpaw-form-item) {
-    margin-bottom: 20px;
+    margin-bottom: var(--app-space-4);
   }
 }
-.formTopActions {
+.drawerTitle {
   display: flex;
-  justify-content: flex-end;
-  margin-bottom: 16px;
-}
-.docs {
-  font-size: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  button.docs {
+    display: inline-flex;
+    width: auto;
+    height: auto;
+    border-radius: var(--app-radius);
+    color: var(--app-accent-text);
+    font-size: var(--app-font-caption);
+  }
 }
 .trustHint {
-  margin: -10px 0 20px;
-  font-size: 12px;
+  margin: 4px 0 0;
+  font-size: var(--app-font-caption);
   line-height: 1.6;
   color: var(--app-text-secondary);
 }
@@ -30,7 +37,7 @@
   }
   :global(.ant-collapse-header),
   :global(.qwenpaw-collapse-header) {
-    padding: 16px 0 !important;
+    padding: 12px 0 !important;
     align-items: center !important;
   }
   :global(.ant-collapse-content-box),
@@ -44,6 +51,47 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: var(--app-space-4);
   min-height: 32px;
+}
+
+.footer,
+.saveStatus {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  flex-wrap: wrap;
+}
+.footer {
+  justify-content: space-between;
+  > :last-child {
+    margin-inline-start: auto;
+  }
+}
+.saveStatus {
+  min-height: max(var(--app-control-md), var(--app-hit-target));
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-caption);
+  &[data-failed="true"] {
+    color: var(--app-text);
+  }
+  [role="status"] {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-1);
+    text-align: start;
+    svg {
+      flex: none;
+    }
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-control-ink);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+  }
+  button {
+    min-height: var(--app-hit-target);
+  }
+}
+:global([data-vaul-drawer]):has(.drawerTitle) :global(.qwenpaw-modal-wrap) {
+  bottom: var(--snap-point-height, 0px);
 }

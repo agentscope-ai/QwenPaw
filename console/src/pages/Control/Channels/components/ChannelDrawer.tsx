@@ -1,14 +1,15 @@
+import {
+  reserveCatalog,
+  releaseCatalog,
+  useCatalogBusy,
+} from "../../../Settings/PluginManager/pluginOperations";
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
+import { SettingsField } from "@/components/interaction/SettingsField";
+import { NumberStepper } from "@/components/interaction/NumberStepper";
 import { NumberSlider } from "@/components/interaction/NumberSlider";
 import { useAutoSave } from "@/hooks/useAutoSave";
 import { SettingsDrawer as Drawer } from "@/components/interaction/SettingsDrawer";
-import {
-  Form,
-  Input,
-  InputNumber,
-  Switch,
-  Button,
-  Select,
-} from "@agentscope-ai/design";
+import { Form, Input, Switch, Button, Select } from "@agentscope-ai/design";
 import { useAppMessage } from "../../../../hooks/useAppMessage";
 import { Alert, Collapse, ConfigProvider } from "antd";
 import { Link as LinkOutlined } from "lucide-react";
@@ -185,6 +186,7 @@ export function ChannelDrawer({
   open,
   activeKey,
   activeLabel,
+  saving,
   form,
   initialValues,
   isBuiltin,
@@ -197,8 +199,21 @@ export function ChannelDrawer({
 }: ChannelDrawerProps) {
   const { t, i18n } = useTranslation();
   const searchRequest = useSettingsSearchSurface("channels", open);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [repairing, setRepairing] = useState(false);
+  const pluginBusy = useCatalogBusy();
+  const pluginId =
+    channelSchema?.plugin_id ||
+    channelSchema?.update?.source.replace(/^bundled:/, "") ||
+    "";
   const [updating, setUpdating] = useState(false);
+  const optionalConfigured = Form.useWatch(
+    (values: Record<string, unknown>) =>
+      ["encrypt_key", "verification_token", "media_dir"].some((name) =>
+        Boolean(values[name]),
+      ),
+    form,
+  );
   const [expandedSections, setExpandedSections] = useState<string[]>([]);
   useEffect(() => {
     if (open)
@@ -226,6 +241,7 @@ export function ChannelDrawer({
     custody: ChannelQrcodeCustody;
   }>();
   const pendingValidation = useRef<Promise<boolean>>();
+  useEffect(() => setSaveFailed(false), [activeKey, agentId, open]);
   const invalidateScope = useCallback(() => {
     scopeGeneration.current += 1;
     formRevision.current += 1;
@@ -304,7 +320,7 @@ export function ChannelDrawer({
 
   const renderAccessControlFields = () => (
     <>
-      <Form.Item
+      <SettingsField
         name="access_control_dm"
         data-settings-target="channels.accessControlDm"
         label={t("channels.accessControlDm")}
@@ -312,8 +328,8 @@ export function ChannelDrawer({
         tooltip={t("channels.accessControlDmTooltip")}
       >
         <Switch />
-      </Form.Item>
-      <Form.Item
+      </SettingsField>
+      <SettingsField
         name="access_control_group"
         data-settings-target="channels.accessControlGroup"
         label={t("channels.accessControlGroup")}
@@ -321,8 +337,8 @@ export function ChannelDrawer({
         tooltip={t("channels.accessControlGroupTooltip")}
       >
         <Switch />
-      </Form.Item>
-      <Form.Item
+      </SettingsField>
+      <SettingsField
         name="require_mention"
         data-settings-target="channels.requireMention"
         label={t("channels.requireMention")}
@@ -330,7 +346,7 @@ export function ChannelDrawer({
         tooltip={t("channels.requireMentionTooltip")}
       >
         <Switch />
-      </Form.Item>
+      </SettingsField>
     </>
   );
 
@@ -348,7 +364,7 @@ export function ChannelDrawer({
             >
               <Input placeholder="https://matrix.org" />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="user_id"
               label={t("channels.userId")}
               tooltip={t("channels.matrixUserHelp")}
@@ -362,7 +378,7 @@ export function ChannelDrawer({
               ]}
             >
               <Input placeholder="@bot:matrix.org" />
-            </Form.Item>
+            </SettingsField>
             <Form.Item
               name="auth_method"
               label={t("channels.fieldAuthMethod")}
@@ -405,7 +421,7 @@ export function ChannelDrawer({
             >
               <Input.Password placeholder={t("channels.fieldPassword")} />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="encryption"
               label={t("channels.fieldEnableEndtoEndEncryption")}
               tooltip={t("channels.matrixEncryptionHelp")}
@@ -413,38 +429,38 @@ export function ChannelDrawer({
               hidden={!isMatrixPasswordAuth}
             >
               <Switch />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="device_name"
               label={t("channels.fieldDeviceName")}
               tooltip={t("channels.matrixDeviceHelp")}
             >
               <Input placeholder="qwenpaw-worker" />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="dm_disabled"
               label={t("channels.dmDisabled")}
               valuePropName="checked"
               tooltip={t("channels.dmDisabledTooltip")}
             >
               <Switch />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="group_disabled"
               label={t("channels.groupDisabled")}
               valuePropName="checked"
               tooltip={t("channels.groupDisabledTooltip")}
             >
               <Switch />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="share_session_in_group"
               label={t("channels.shareSessionInGroup")}
               valuePropName="checked"
               tooltip={t("channels.shareSessionInGroupTooltip")}
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
@@ -494,14 +510,14 @@ export function ChannelDrawer({
             >
               <Input placeholder="user:password" />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="accept_bot_messages"
               label={t("channels.acceptBotMessages")}
               valuePropName="checked"
               tooltip={t("channels.acceptBotMessagesTooltip")}
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
             <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
               <Input placeholder={defaultMediaDir} />
             </Form.Item>
@@ -511,14 +527,9 @@ export function ChannelDrawer({
       case "dingtalk":
         return (
           <>
-            <ConfigProvider prefixCls="ant">
-              <Alert
-                type="info"
-                showIcon
-                message={t("channels.dingtalkSetupGuide")}
-                style={{ marginBottom: 16 }}
-              />
-            </ConfigProvider>
+            <p className={styles.setupNote}>
+              {t("channels.dingtalkSetupGuide")}
+            </p>
             <QrcodeAuthBlock
               {...qrcodeAuthProps}
               agentId={agentId}
@@ -552,6 +563,7 @@ export function ChannelDrawer({
             <Collapse
               {...disclosureProps}
               ghost
+              className={styles.channelDisclosure}
               items={[
                 {
                   key: "credentials",
@@ -559,7 +571,6 @@ export function ChannelDrawer({
                   forceRender: true,
                   children: (
                     <div className={styles.presentationGrid}>
-                      {" "}
                       <Form.Item
                         name="client_id"
                         label={t("channels.fieldClientID")}
@@ -583,8 +594,7 @@ export function ChannelDrawer({
                   forceRender: true,
                   children: (
                     <div className={styles.presentationGrid}>
-                      {" "}
-                      <Form.Item
+                      <SettingsField
                         name="message_type"
                         label={t("channels.fieldMessageType")}
                         tooltip={t("channels.messageTypeHelp")}
@@ -595,8 +605,8 @@ export function ChannelDrawer({
                             { label: "card", value: "card" },
                           ]}
                         />
-                      </Form.Item>
-                      <Form.Item
+                      </SettingsField>
+                      <SettingsField
                         name="cron_message_type"
                         label={t("channels.fieldCronMessageType")}
                         tooltip={t("channels.scheduledMessageTypeHelp")}
@@ -607,7 +617,7 @@ export function ChannelDrawer({
                             { label: "card", value: "card" },
                           ]}
                         />
-                      </Form.Item>
+                      </SettingsField>
                       <Form.Item
                         noStyle
                         shouldUpdate={(prev, cur) =>
@@ -635,55 +645,55 @@ export function ChannelDrawer({
                               >
                                 <Input placeholder="dt_card_template_xxx" />
                               </Form.Item>
-                              <Form.Item
+                              <SettingsField
                                 name="card_template_key"
                                 label={t("channels.fieldCardTemplateKey")}
                                 tooltip={t("channels.cardVariableHelp")}
                               >
                                 <Input placeholder="content" />
-                              </Form.Item>
-                              <Form.Item
+                              </SettingsField>
+                              <SettingsField
                                 name="card_auto_layout"
                                 label={t("channels.cardAutoLayout")}
                                 tooltip={t("channels.cardAutoLayoutTooltip")}
                                 valuePropName="checked"
                               >
                                 <Switch />
-                              </Form.Item>
+                              </SettingsField>
                             </>
                           );
                         }}
                       </Form.Item>
-                      <Form.Item
+                      <SettingsField
                         name="robot_code"
                         label={t("channels.fieldRobotCode")}
                         tooltip={t("channels.robotCodeHelp")}
                       >
                         <Input placeholder="robot code (default client_id)" />
-                      </Form.Item>
-                      <Form.Item
+                      </SettingsField>
+                      <SettingsField
                         name="endpoint"
                         label={t("channels.dingtalkEndpoint")}
                         tooltip={t("channels.dingtalkEndpointTooltip")}
                       >
                         <Input placeholder="https://api.dingtalk.com" />
-                      </Form.Item>
-                      <Form.Item
+                      </SettingsField>
+                      <SettingsField
                         name="at_sender_on_reply"
                         label={t("channels.atSenderOnReply")}
                         tooltip={t("channels.atSenderOnReplyTooltip")}
                         valuePropName="checked"
                       >
                         <Switch />
-                      </Form.Item>
-                      <Form.Item
+                      </SettingsField>
+                      <SettingsField
                         name="share_session_in_group"
                         label={t("channels.shareSessionInGroup")}
                         valuePropName="checked"
                         tooltip={t("channels.shareSessionInGroupTooltip")}
                       >
                         <Switch />
-                      </Form.Item>
+                      </SettingsField>
                     </div>
                   ),
                 },
@@ -695,7 +705,7 @@ export function ChannelDrawer({
       case "feishu":
         return (
           <>
-            <Form.Item
+            <SettingsField
               name="domain"
               label={t("channels.feishuRegion")}
               initialValue="feishu"
@@ -709,46 +719,45 @@ export function ChannelDrawer({
                   {t("channels.feishuInternational")}
                 </Select.Option>
               </Select>
-            </Form.Item>
-            <ConfigProvider prefixCls="ant">
-              <Alert
-                type="info"
-                showIcon
-                message={t("channels.feishuScanGuide")}
-                style={{ marginBottom: 16 }}
+            </SettingsField>
+            {(qrcodeAuthProps.available || qrcodeAuthProps.unavailableText) && (
+              <QrcodeAuthBlock
+                {...qrcodeAuthProps}
+                agentId={agentId}
+                label={t("channels.feishuScanLogin")}
+                buttonText={t("channels.feishuGetQrcode")}
+                imageAlt="Feishu QR Code"
+                hintText={t("channels.feishuScanHint")}
+                channel="feishu"
+                successStatus="success"
+                successCredentialKey="app_id"
+                pollInterval={2000}
+                params={{ domain: feishuDomain }}
+                onSuccess={(credentials, provenance, custody) => {
+                  acceptCredentials(
+                    {
+                      app_id: credentials.app_id,
+                      app_secret: credentials.app_secret,
+                    },
+                    provenance,
+                    custody,
+                  );
+                  message.success(t("channels.feishuAuthSuccess"));
+                }}
+                onError={(type) => {
+                  if (type === "expired") {
+                    message.warning(t("channels.feishuQrcodeExpired"));
+                  } else {
+                    message.error(t("channels.feishuQrcodeFailed"));
+                  }
+                }}
               />
-            </ConfigProvider>
-            <QrcodeAuthBlock
-              {...qrcodeAuthProps}
-              agentId={agentId}
-              label={t("channels.feishuScanLogin")}
-              buttonText={t("channels.feishuGetQrcode")}
-              imageAlt="Feishu QR Code"
-              hintText={t("channels.feishuScanHint")}
-              channel="feishu"
-              successStatus="success"
-              successCredentialKey="app_id"
-              pollInterval={2000}
-              params={{ domain: feishuDomain }}
-              onSuccess={(credentials, provenance, custody) => {
-                acceptCredentials(
-                  {
-                    app_id: credentials.app_id,
-                    app_secret: credentials.app_secret,
-                  },
-                  provenance,
-                  custody,
-                );
-                message.success(t("channels.feishuAuthSuccess"));
-              }}
-              onError={(type) => {
-                if (type === "expired") {
-                  message.warning(t("channels.feishuQrcodeExpired"));
-                } else {
-                  message.error(t("channels.feishuQrcodeFailed"));
-                }
-              }}
-            />
+            )}
+            {qrcodeAuthProps.available && (
+              <h3 className={styles.manualTitle}>
+                {t("channels.manualCredentials")}
+              </h3>
+            )}
             <Form.Item
               name="app_id"
               label={t("channels.fieldAppID")}
@@ -763,40 +772,61 @@ export function ChannelDrawer({
             >
               <Input.Password placeholder="App Secret" />
             </Form.Item>
-            <Form.Item name="encrypt_key" label={t("channels.fieldEncryptKey")}>
-              <Input placeholder="Optional, for event encryption" />
-            </Form.Item>
-            <Form.Item
-              name="verification_token"
-              label={t("channels.fieldVerificationToken")}
-            >
-              <Input placeholder="Optional" />
-            </Form.Item>
-            <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
-              <Input placeholder={defaultMediaDir} />
-            </Form.Item>
-            <Form.Item
+            <Collapse
+              {...disclosureProps}
+              className={styles.channelDisclosure}
+              ghost
+              items={[
+                {
+                  key: "connection",
+                  forceRender: true,
+                  label: t("channels.optionalConnection"),
+                  extra: optionalConfigured ? (
+                    <span className={styles.configured}>
+                      {t("channels.valuesPresent")}
+                    </span>
+                  ) : undefined,
+                  children: (
+                    <>
+                      {" "}
+                      <Form.Item
+                        name="encrypt_key"
+                        label={t("channels.fieldEncryptKey")}
+                      >
+                        <Input placeholder={t("channels.eventEncryption")} />
+                      </Form.Item>
+                      <Form.Item
+                        name="verification_token"
+                        label={t("channels.fieldVerificationToken")}
+                      >
+                        <Input />
+                      </Form.Item>
+                      <Form.Item
+                        name="media_dir"
+                        label={t("channels.wechatMediaDir")}
+                      >
+                        <Input placeholder={defaultMediaDir} />
+                      </Form.Item>
+                    </>
+                  ),
+                },
+              ]}
+            />
+            <SettingsField
               name="share_session_in_group"
               label={t("channels.shareSessionInGroup")}
               valuePropName="checked"
               tooltip={t("channels.shareSessionInGroupTooltip")}
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
       case "qq":
         return (
           <>
-            <ConfigProvider prefixCls="ant">
-              <Alert
-                type="info"
-                showIcon
-                message={t("channels.qqSetupGuide")}
-                style={{ marginBottom: 16 }}
-              />
-            </ConfigProvider>
+            <p className={styles.setupNote}>{t("channels.qqSetupGuide")}</p>
             <QrcodeAuthBlock
               {...qrcodeAuthProps}
               agentId={agentId}
@@ -847,13 +877,13 @@ export function ChannelDrawer({
             <Form.Item name="user_openid" hidden>
               <Input />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="ack_message"
               label={t("channels.ackMessage")}
               tooltip={t("channels.ackMessageTooltip")}
             >
               <Input placeholder={t("channels.ackMessagePlaceholder")} />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
@@ -879,42 +909,42 @@ export function ChannelDrawer({
             >
               <Input placeholder="user:password" />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="show_typing"
               label={t("channels.fieldShowTyping")}
               valuePropName="checked"
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
       case "slack":
         return (
           <>
-            <Form.Item
+            <SettingsField
               name="bot_token"
               label={t("channels.wechatBotToken")}
               rules={[{ required: true }]}
               tooltip={t("channels.slackBotTokenTooltip")}
             >
               <Input.Password placeholder="xoxb-..." />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="app_token"
               label={t("channels.slackAppToken")}
               rules={[{ required: true }]}
               tooltip={t("channels.slackAppTokenTooltip")}
             >
               <Input.Password placeholder="xapp-..." />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="proxy"
               label={t("channels.fieldHTTPProxy")}
               tooltip={t("channels.slackProxyTooltip")}
             >
               <Input placeholder="http://127.0.0.1:18118" />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
@@ -960,13 +990,13 @@ export function ChannelDrawer({
                 </Select.Option>
               </Select>
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="clean_session"
               label={t("channels.fieldCleanSession")}
               valuePropName="checked"
             >
               <Switch defaultChecked />
-            </Form.Item>
+            </SettingsField>
             <Form.Item
               name="qos"
               label={t("channels.fieldQoS")}
@@ -998,13 +1028,13 @@ export function ChannelDrawer({
             >
               <Input placeholder="client/{client_id}/down" />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="tls_enabled"
               label={t("channels.fieldTLSEnabled")}
               valuePropName="checked"
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
             <Form.Item
               name="tls_ca_certs"
               label={t("channels.fieldTLSCACerts")}
@@ -1043,34 +1073,27 @@ export function ChannelDrawer({
             <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
               <Input placeholder={defaultMediaDir} />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="show_typing"
               label={t("channels.fieldShowTyping")}
               valuePropName="checked"
             >
               <Switch />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="thread_follow_without_mention"
               label={t("channels.fieldThreadFollowWithoutMention")}
               valuePropName="checked"
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
       case "voice":
         return (
           <>
-            <ConfigProvider prefixCls="ant">
-              <Alert
-                type="info"
-                showIcon
-                message={t("channels.voiceSetupGuide")}
-                style={{ marginBottom: 16 }}
-              />
-            </ConfigProvider>
+            <p className={styles.setupNote}>{t("channels.voiceSetupGuide")}</p>
             <Form.Item
               name="twilio_account_sid"
               label={t("channels.twilioAccountSid")}
@@ -1088,13 +1111,13 @@ export function ChannelDrawer({
             <Form.Item name="phone_number" label={t("channels.phoneNumber")}>
               <Input placeholder="+15551234567" />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="phone_number_sid"
               label={t("channels.phoneNumberSid")}
               tooltip={t("channels.phoneNumberSidHelp")}
             >
               <Input placeholder="PNxxxxxxxx" />
-            </Form.Item>
+            </SettingsField>
             <Form.Item name="tts_provider" label={t("channels.ttsProvider")}>
               <Input placeholder="google" />
             </Form.Item>
@@ -1119,15 +1142,8 @@ export function ChannelDrawer({
       case "sip":
         return (
           <>
-            <ConfigProvider prefixCls="ant">
-              <Alert
-                type="info"
-                showIcon
-                message={t("channels.sipSetupGuide")}
-                style={{ marginBottom: 16 }}
-              />
-            </ConfigProvider>
-            <Form.Item
+            <p className={styles.setupNote}>{t("channels.sipSetupGuide")}</p>
+            <SettingsField
               name="sip_mode"
               label={t("channels.sipMode")}
               tooltip={t("channels.sipModeTooltip")}
@@ -1138,7 +1154,7 @@ export function ChannelDrawer({
                   { value: "livekit", label: t("channels.productionMode") },
                 ]}
               />
-            </Form.Item>
+            </SettingsField>
             <Form.Item
               shouldUpdate={(
                 prev: Record<string, unknown>,
@@ -1195,13 +1211,13 @@ export function ChannelDrawer({
                 ]}
               />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="dashscope_api_key"
               label={t("channels.sipDashscopeApiKey")}
               tooltip={t("channels.sipDashscopeApiKeyTooltip")}
             >
               <Input.Password placeholder="sk-..." />
-            </Form.Item>
+            </SettingsField>
             <Form.Item name="tts_provider" label={t("channels.ttsProvider")}>
               <Input placeholder="aliyun" />
             </Form.Item>
@@ -1255,13 +1271,13 @@ export function ChannelDrawer({
                     >
                       <Input placeholder="ST_xxxx" />
                     </Form.Item>
-                    <Form.Item
+                    <SettingsField
                       name="livekit_room_name"
                       label={t("channels.livekitRoomName")}
                       tooltip={t("channels.livekitRoomNameTooltip")}
                     >
                       <Input placeholder="sip-inbound" />
-                    </Form.Item>
+                    </SettingsField>
                   </>
                 );
               }}
@@ -1337,35 +1353,28 @@ export function ChannelDrawer({
             <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
               <Input placeholder={defaultMediaDir} />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="welcome_text"
               label={t("channels.welcomeText")}
               tooltip={t("channels.welcomeTextTooltip")}
             >
               <Input placeholder={t("channels.welcomeTextPlaceholder")} />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="share_session_in_group"
               label={t("channels.shareSessionInGroup")}
               valuePropName="checked"
               tooltip={t("channels.shareSessionInGroupTooltip")}
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
       case "xiaoyi":
         return (
           <>
-            <ConfigProvider prefixCls="ant">
-              <Alert
-                type="info"
-                showIcon
-                message={t("channels.xiaoyiSetupGuide")}
-                style={{ marginBottom: 16 }}
-              />
-            </ConfigProvider>
+            <p className={styles.setupNote}>{t("channels.xiaoyiSetupGuide")}</p>
             <Form.Item
               name="ak"
               label={t("channels.fieldAccessKeyAK")}
@@ -1414,20 +1423,6 @@ export function ChannelDrawer({
       case "wechat":
         return (
           <>
-            <ConfigProvider prefixCls="ant">
-              <Alert
-                type="info"
-                showIcon
-                message={t("channels.wechatSetupGuide")}
-                style={{ marginBottom: 16 }}
-              />
-              <Alert
-                type="warning"
-                showIcon
-                message={t("channels.wechatContextTokenLimit")}
-                style={{ marginBottom: 16 }}
-              />
-            </ConfigProvider>
             <QrcodeAuthBlock
               {...qrcodeAuthProps}
               agentId={agentId}
@@ -1462,81 +1457,90 @@ export function ChannelDrawer({
                 }
               }}
             />
-            <Form.Item
+            <SettingsField
               name="bot_token"
               label={t("channels.wechatBotToken")}
               tooltip={t("channels.wechatBotTokenTooltip")}
+              extra={t("channels.wechatSetupGuide")}
             >
               <Input.Password
                 placeholder={t("channels.wechatBotTokenPlaceholder")}
               />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="bot_token_file"
               label={t("channels.wechatBotTokenFile")}
               tooltip={t("channels.wechatBotTokenFileTooltip")}
             >
               <Input placeholder="<workspace>/wechat/wechat_bot_token" />
-            </Form.Item>
+            </SettingsField>
             <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
               <Input placeholder={defaultMediaDir} />
             </Form.Item>
-            <Form.Item
-              name="message_merge_enabled"
-              label={t("channels.wechatMessageMerge")}
-              valuePropName="checked"
-              tooltip={t("channels.wechatMessageMergeTooltip")}
-            >
-              <Switch />
-            </Form.Item>
-            <Form.Item
-              noStyle
-              shouldUpdate={(prev, cur) =>
-                prev.message_merge_enabled !== cur.message_merge_enabled
-              }
-            >
-              {({ getFieldValue }) =>
-                getFieldValue("message_merge_enabled") ? (
-                  <Form.Item
-                    name="message_merge_delay_ms"
-                    label={t("channels.wechatMessageMergeDelayMs")}
-                    tooltip={t("channels.wechatMessageMergeDelayMsTooltip")}
-                    initialValue={0}
-                    rules={[
-                      {
-                        validator: (_: unknown, value: unknown) => {
-                          if (
-                            value === null ||
-                            value === undefined ||
-                            value === ""
-                          ) {
-                            return Promise.resolve();
-                          }
-                          const num = Number(value);
-                          if (!Number.isInteger(num) || num < 0) {
-                            return Promise.reject(
-                              new Error(
-                                t(
-                                  "channels.wechatMessageMergeDelayMsValidation",
+            <div className={styles.mergeGroup}>
+              <SettingsField
+                name="message_merge_enabled"
+                label={t("channels.wechatMessageMerge")}
+                valuePropName="checked"
+              >
+                <Switch
+                  aria-label={t("channels.wechatMessageMerge")}
+                  aria-describedby="wechat-merge-limit"
+                />
+              </SettingsField>
+              <p className={styles.setupNote} id="wechat-merge-limit">
+                {t("channels.wechatContextTokenLimit")}
+              </p>
+              <Form.Item
+                noStyle
+                shouldUpdate={(prev, cur) =>
+                  prev.message_merge_enabled !== cur.message_merge_enabled
+                }
+              >
+                {({ getFieldValue }) =>
+                  getFieldValue("message_merge_enabled") ? (
+                    <SettingsField
+                      name="message_merge_delay_ms"
+                      label={t("channels.wechatMessageMergeDelayMs")}
+                      extra={t("channels.wechatMessageMergeDelayMsTooltip")}
+                      className={styles.mergeDelay}
+                      initialValue={0}
+                      rules={[
+                        {
+                          validator: (_: unknown, value: unknown) => {
+                            if (
+                              value === null ||
+                              value === undefined ||
+                              value === ""
+                            ) {
+                              return Promise.resolve();
+                            }
+                            const num = Number(value);
+                            if (!Number.isInteger(num) || num < 0) {
+                              return Promise.reject(
+                                new Error(
+                                  t(
+                                    "channels.wechatMessageMergeDelayMsValidation",
+                                  ),
                                 ),
-                              ),
-                            );
-                          }
-                          return Promise.resolve();
+                              );
+                            }
+                            return Promise.resolve();
+                          },
                         },
-                      },
-                    ]}
-                  >
-                    <InputNumber
-                      min={0}
-                      step={100}
-                      style={{ width: "100%" }}
-                      placeholder="0"
-                    />
-                  </Form.Item>
-                ) : null
-              }
-            </Form.Item>
+                      ]}
+                    >
+                      <NumberStepper
+                        min={0}
+                        step={100}
+                        style={{ width: "100%" }}
+                        placeholder="0"
+                      />
+                    </SettingsField>
+                  ) : null
+                }
+              </Form.Item>
+            </div>
           </>
         );
 
@@ -1571,37 +1575,37 @@ export function ChannelDrawer({
             >
               <Input.Password placeholder="App Secret from Yuanbao platform" />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="api_domain"
               label={t("channels.fieldAPIDomain")}
               tooltip={t("channels.apiDomainHelp")}
             >
               <Input placeholder="bot.yuanbao.tencent.com" />
-            </Form.Item>
+            </SettingsField>
             <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
               <Input placeholder={defaultMediaDir} />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="accept_bot_messages"
               label={t("channels.acceptBotMessages")}
               valuePropName="checked"
               tooltip={t("channels.acceptBotMessagesTooltip")}
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
       case "onebot":
         return (
           <>
-            <Form.Item
+            <SettingsField
               name="ws_host"
               label={t("channels.fieldWebSocketHost")}
               tooltip={t("channels.onebotWsHostTooltip")}
             >
               <Input placeholder="127.0.0.1" />
-            </Form.Item>
+            </SettingsField>
             <Form.Item
               name="ws_port"
               label={t("channels.fieldWebSocketPort")}
@@ -1622,7 +1626,7 @@ export function ChannelDrawer({
                 placeholder="6199"
               />
             </Form.Item>
-            <Form.Item
+            <SettingsField
               name="access_token"
               label={t("channels.fieldAccessToken")}
               tooltip={t("channels.onebotAccessTokenTooltip")}
@@ -1639,15 +1643,15 @@ export function ChannelDrawer({
               }
             >
               <Input.Password placeholder="Access token for authentication" />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="media_dir"
               label={t("channels.onebotMediaDir")}
               tooltip={t("channels.onebotMediaDirTooltip")}
             >
               <Input placeholder={defaultMediaDir} />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="media_download_max_mb"
               label={t("channels.onebotMediaDownloadMaxMb")}
               tooltip={t("channels.onebotMediaDownloadMaxMbTooltip")}
@@ -1663,23 +1667,23 @@ export function ChannelDrawer({
                 },
               ]}
             >
-              <InputNumber
+              <NumberStepper
                 min={1}
                 precision={0}
                 style={{ width: "100%" }}
-                addonAfter="MB"
+                suffix="MB"
               />
-            </Form.Item>
-            <Form.Item
+            </SettingsField>
+            <SettingsField
               name="media_base64"
               label={t("channels.onebotMediaBase64")}
               valuePropName="checked"
               tooltip={t("channels.onebotMediaBase64Tooltip")}
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
             {onebotMediaBase64 && (
-              <Form.Item
+              <SettingsField
                 name="media_base64_max_mb"
                 label={t("channels.onebotMediaBase64MaxMb")}
                 tooltip={t("channels.onebotMediaBase64MaxMbTooltip")}
@@ -1695,22 +1699,22 @@ export function ChannelDrawer({
                   },
                 ]}
               >
-                <InputNumber
+                <NumberStepper
                   min={1}
                   precision={0}
                   style={{ width: "100%" }}
-                  addonAfter="MB"
+                  suffix="MB"
                 />
-              </Form.Item>
+              </SettingsField>
             )}
-            <Form.Item
+            <SettingsField
               name="share_session_in_group"
               label={t("channels.shareSessionInGroup")}
               valuePropName="checked"
               tooltip={t("channels.shareSessionInGroupTooltip")}
             >
               <Switch />
-            </Form.Item>
+            </SettingsField>
           </>
         );
 
@@ -1806,7 +1810,7 @@ export function ChannelDrawer({
                   );
                 case "password":
                   return (
-                    <Form.Item
+                    <SettingsField
                       key={field.name}
                       name={field.name}
                       label={fieldLabel}
@@ -1815,11 +1819,11 @@ export function ChannelDrawer({
                       initialValue={field.default}
                     >
                       <Input.Password placeholder={fieldPlaceholder} />
-                    </Form.Item>
+                    </SettingsField>
                   );
                 case "number":
                   return (
-                    <Form.Item
+                    <SettingsField
                       key={field.name}
                       name={field.name}
                       label={fieldLabel}
@@ -1831,11 +1835,11 @@ export function ChannelDrawer({
                         style={{ width: "100%" }}
                         placeholder={fieldPlaceholder}
                       />
-                    </Form.Item>
+                    </SettingsField>
                   );
                 case "switch":
                   return (
-                    <Form.Item
+                    <SettingsField
                       key={field.name}
                       name={field.name}
                       label={fieldLabel}
@@ -1844,11 +1848,11 @@ export function ChannelDrawer({
                       initialValue={field.default}
                     >
                       <Switch />
-                    </Form.Item>
+                    </SettingsField>
                   );
                 case "select":
                   return (
-                    <Form.Item
+                    <SettingsField
                       key={field.name}
                       name={field.name}
                       label={fieldLabel}
@@ -1863,11 +1867,11 @@ export function ChannelDrawer({
                           value: opt,
                         }))}
                       />
-                    </Form.Item>
+                    </SettingsField>
                   );
                 default:
                   return (
-                    <Form.Item
+                    <SettingsField
                       key={field.name}
                       name={field.name}
                       label={fieldLabel}
@@ -1876,7 +1880,7 @@ export function ChannelDrawer({
                       initialValue={field.default}
                     >
                       <Input placeholder={fieldPlaceholder} />
-                    </Form.Item>
+                    </SettingsField>
                   );
               }
             })}
@@ -1921,6 +1925,14 @@ export function ChannelDrawer({
 
   // ── Drawer title ─────────────────────────────────────────────────────────
 
+  const availability = channelSchema?.availability;
+  const runtimeLabel =
+    availability &&
+    t("channels.runtime." + availability, availability.replace(/_/g, " "));
+  const quietStatus =
+    (availability === "running" || availability === "validated") &&
+    !channelSchema?.repair &&
+    !channelSchema?.diagnostic;
   const drawerTitle = (
     <div className={styles.drawerTitle}>
       <span>
@@ -1949,9 +1961,8 @@ export function ChannelDrawer({
               openExternalLink(finalUrl);
             }}
             className={styles.dingtalkDocBtn}
-            style={{ color: "var(--app-accent)" }}
           >
-            {label} Doc
+            {t("header.docs")}
           </Button>
         )}
       {/* Plugin channels: doc button driven by schema.doc_url.
@@ -1970,9 +1981,8 @@ export function ChannelDrawer({
             icon={<LinkOutlined size="1em" />}
             onClick={() => openExternalLink(url)}
             className={styles.dingtalkDocBtn}
-            style={{ color: "var(--app-accent)" }}
           >
-            {label} Doc
+            {t("header.docs")}
           </Button>
         );
       })()}
@@ -1988,6 +1998,24 @@ export function ChannelDrawer({
           {t("channels.voiceSetupLink")}
         </Button>
       )}
+      <div className={styles.saveLine} role="status">
+        {quietStatus && <span>{runtimeLabel}</span>}
+        {saveFailed ? (
+          <span className={styles.failedSave}>
+            {label} · {t("common.autoSaveFailed")}
+            <Button
+              type="link"
+              size="small"
+              loading={saving}
+              onClick={() => void flush()}
+            >
+              {t("common.retry")}
+            </Button>
+          </span>
+        ) : (
+          t("channels.autoSaveRule")
+        )}
+      </div>
     </div>
   );
 
@@ -2077,7 +2105,7 @@ export function ChannelDrawer({
     });
     // Validation transfers custody to this immutable task. Later navigation,
     // unmount or retry must not reread the form or discard the validated write.
-    const save = async () => {
+    const submit = async () => {
       const committed = capturedAuthorization?.receipt.credentials;
       const alreadyCommitted =
         committed &&
@@ -2119,6 +2147,19 @@ export function ChannelDrawer({
     // an owned QR session or a validated task already in the existing queue.
     if (capturedAuthorization && !capturedAuthorization.custody.take())
       return undefined;
+    // Keep failed edits and Retry inside the owning drawer. A detached
+    // job still uses the shared hook's captured retry after navigation.
+    const save = async () => {
+      try {
+        const result = await submit();
+        if (currentScope() && result) setSaveFailed(false);
+        return result;
+      } catch (error) {
+        if (!currentScope()) throw error;
+        if (revision === formRevision.current) setSaveFailed(true);
+        return false;
+      }
+    };
     enqueue?.(save);
     return save;
   };
@@ -2127,6 +2168,7 @@ export function ChannelDrawer({
     return save ? save() : false;
   });
   const validateAndSchedule = () => {
+    setSaveFailed(false);
     pendingValidation.current = prepareSave(schedule)
       .then((save) => !!save)
       .catch(() => {
@@ -2195,8 +2237,9 @@ export function ChannelDrawer({
           action={
             <Button
               loading={updating}
-              disabled={repairing}
+              disabled={repairing || !pluginId || pluginBusy(pluginId)}
               onClick={async () => {
+                if (!pluginId || !reserveCatalog(pluginId)) return;
                 setUpdating(true);
                 try {
                   const result = await runPluginInstall(
@@ -2210,6 +2253,7 @@ export function ChannelDrawer({
                     error instanceof Error ? error.message : String(error),
                   );
                 } finally {
+                  releaseCatalog(pluginId);
                   setUpdating(false);
                 }
               }}
@@ -2219,14 +2263,11 @@ export function ChannelDrawer({
           }
         />
       )}
-      {channelSchema?.availability && (
+      {channelSchema?.availability && !quietStatus && (
         <Alert
           type="info"
           showIcon
-          message={t(
-            `channels.runtime.${channelSchema.availability}`,
-            channelSchema.availability.replace(/_/g, " "),
-          )}
+          message={runtimeLabel}
           description={
             channelSchema.diagnostic &&
             pluginErrorMessage(
@@ -2281,6 +2322,7 @@ export function ChannelDrawer({
           onFinishFailed={() =>
             setExpandedSections([
               "credentials",
+              "connection",
               "delivery",
               "presentation",
               "advanced",
@@ -2289,15 +2331,18 @@ export function ChannelDrawer({
           onValuesChange={scheduleSnapshot}
           onFinish={() => void flush()}
         >
-          <Form.Item
-            className={styles.channelEnabled}
+          <SettingsField
             hidden={activeKey === "console"}
             name="enabled"
-            label={t("common.enabled")}
+            label={t("channels.enableChannel")}
+            className={styles.activation}
             valuePropName="checked"
           >
-            <Switch disabled={activeKey === "console"} />
-          </Form.Item>
+            <Switch
+              aria-label={t("channels.enableChannel")}
+              disabled={activeKey === "console"}
+            />
+          </SettingsField>
 
           {renderKnownChannelFields(channelSchema?.form_kind ?? activeKey) ??
             (isBuiltin ? null : renderCustomExtraFields(initialValues))}
@@ -2316,7 +2361,6 @@ export function ChannelDrawer({
                 forceRender: true,
                 children: (
                   <div className={styles.presentationGrid}>
-                    {" "}
                     {activeKey !== "voice" && (
                       <Form.Item
                         name="bot_prefix"
@@ -2326,16 +2370,16 @@ export function ChannelDrawer({
                       </Form.Item>
                     )}
                     <>
-                      <Form.Item
+                      <SettingsField
                         name="show_tool_calls"
                         label={t("channels.showToolCalls")}
                         valuePropName="checked"
                         tooltip={t("channels.showToolCallsTooltip")}
                       >
                         <Switch />
-                      </Form.Item>
+                      </SettingsField>
                       {showToolCalls && (
-                        <Form.Item
+                        <SettingsField
                           name="tool_call_max_length"
                           label={t("channels.toolCallMaxLength")}
                           tooltip={t("channels.toolMaxLengthTooltip")}
@@ -2343,20 +2387,24 @@ export function ChannelDrawer({
                           <NumberSlider
                             min={0}
                             max={2000}
+                            stepper={{
+                              id: "tool_call_max_length",
+                              sliderOnlyMax: true,
+                            }}
                             label={t("channels.toolCallMaxLength")}
                           />
-                        </Form.Item>
+                        </SettingsField>
                       )}
-                      <Form.Item
+                      <SettingsField
                         name="show_tool_results"
                         label={t("channels.showToolResults")}
                         valuePropName="checked"
                         tooltip={t("channels.showToolResultsTooltip")}
                       >
                         <Switch />
-                      </Form.Item>
+                      </SettingsField>
                       {showToolResults && (
-                        <Form.Item
+                        <SettingsField
                           name="tool_result_max_length"
                           label={t("channels.toolResultMaxLength")}
                           tooltip={t("channels.toolMaxLengthTooltip")}
@@ -2364,19 +2412,23 @@ export function ChannelDrawer({
                           <NumberSlider
                             min={0}
                             max={2000}
+                            stepper={{
+                              id: "tool_result_max_length",
+                              sliderOnlyMax: true,
+                            }}
                             label={t("channels.toolResultMaxLength")}
                           />
-                        </Form.Item>
+                        </SettingsField>
                       )}
                       {activeKey !== "console" && (
-                        <Form.Item
+                        <SettingsField
                           name="show_thinking"
                           label={t("channels.showThinking")}
                           valuePropName="checked"
                           tooltip={t("channels.showThinkingTooltip")}
                         >
                           <Switch />
-                        </Form.Item>
+                        </SettingsField>
                       )}
                     </>
                     {(activeKey === "wecom" ||
@@ -2389,7 +2441,7 @@ export function ChannelDrawer({
                       activeKey === "matrix" ||
                       activeKey === "xiaoyi") && (
                       <>
-                        <Form.Item
+                        <SettingsField
                           name="streaming_enabled"
                           label={t("channels.streamingEnabled")}
                           valuePropName="checked"
@@ -2404,16 +2456,16 @@ export function ChannelDrawer({
                           }
                         >
                           <Switch />
-                        </Form.Item>
+                        </SettingsField>
                         {activeKey === "feishu" && streamingEnabled && (
-                          <Form.Item
+                          <SettingsField
                             name="auto_collapse_thinking"
                             label={t("channels.autoCollapseThinking")}
                             valuePropName="checked"
                             tooltip={t("channels.autoCollapseThinkingTooltip")}
                           >
                             <Switch />
-                          </Form.Item>
+                          </SettingsField>
                         )}
                       </>
                     )}
@@ -2448,21 +2500,20 @@ export function ChannelDrawer({
                   forceRender: true,
                   children: (
                     <>
-                      {" "}
                       {CHANNELS_WITH_ACCESS_CONTROL.includes(activeKey) &&
                         renderAccessControlFields()}
                       {activeKey === "feishu" && (
-                        <Form.Item
+                        <SettingsField
                           name="ignore_mention_all"
                           label={t("channels.ignoreMentionAll")}
                           valuePropName="checked"
                           tooltip={t("channels.ignoreMentionAllTooltip")}
                         >
                           <Switch />
-                        </Form.Item>
+                        </SettingsField>
                       )}
                       {activeKey !== "console" && (
-                        <Form.Item
+                        <SettingsField
                           className={styles.noTextDebounceItem}
                           name="no_text_debounce"
                           label={t("channels.noTextDebounce")}
@@ -2470,7 +2521,7 @@ export function ChannelDrawer({
                           tooltip={t("channels.noTextDebounceTooltip")}
                         >
                           <Switch />
-                        </Form.Item>
+                        </SettingsField>
                       )}
                     </>
                   ),

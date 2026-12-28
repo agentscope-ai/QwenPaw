@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import dayjs, { type Dayjs } from "dayjs";
 import { Tooltip } from "antd";
 import { ChevronDown } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { formatCompact } from "@/utils/formatNumber";
+
 import type { TokenUsageRecord } from "@/api/types/tokenUsage";
 import { buildActivity } from "../usageActivityData";
 import styles from "./UsageActivity.module.less";
@@ -19,7 +19,12 @@ export function UsageActivity({
   startDate: Dayjs;
   endDate: Dayjs;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const formatCompact = new Intl.NumberFormat(i18n.language, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format;
+  const grid = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion();
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -41,6 +46,46 @@ export function UsageActivity({
       dayjs().startOf("day").diff(startDate.startOf("day"), "day") + 1,
     ),
   );
+  const firstDay = days.findIndex((day) => day.inRange);
+  const lastDay = firstDay + elapsedDays - 1;
+  const [cursor, setCursor] = useState(firstDay);
+  useLayoutEffect(() => {
+    const calendar = grid.current;
+    const viewport = calendar?.parentElement;
+    if (!calendar || !viewport || viewport.scrollWidth <= viewport.clientWidth)
+      return;
+    // Reveal the latest active week without scrolling the report or taking focus.
+    const latest = days
+      .slice(0, lastDay + 1)
+      .reverse()
+      .find((day) => day.inRange && day.value > 0);
+    const cell =
+      latest &&
+      calendar.querySelector<HTMLElement>(
+        `[data-day="${days.indexOf(latest)}"]`,
+      );
+    if (cell)
+      viewport.scrollLeft +=
+        cell.getBoundingClientRect().right -
+        viewport.getBoundingClientRect().right +
+        cell.offsetWidth;
+  }, [days, lastDay]);
+  const move = (event: React.KeyboardEvent, index: number) => {
+    const next: Record<string, number> = {
+      ArrowUp: index - 1,
+      ArrowDown: index + 1,
+      ArrowLeft: index - 7,
+      ArrowRight: index + 7,
+      Home: firstDay,
+      End: lastDay,
+    };
+    if (!(event.key in next)) return;
+    event.preventDefault();
+    const target = Math.max(firstDay, Math.min(lastDay, next[event.key]));
+    grid.current
+      ?.querySelector<HTMLButtonElement>(`[data-day="${target}"]`)
+      ?.focus();
+  };
   const cellLabel = (day: (typeof days)[number]) =>
     `${day.date} · ${day.value.toLocaleString()} tokens`;
   return (
@@ -57,7 +102,8 @@ export function UsageActivity({
           </h3>
         </div>
         <span>
-          {startDate.format("YYYY/MM/DD")} — {endDate.format("YYYY/MM/DD")}
+          {startDate.format("YYYY/MM/DD")} —{" "}
+          {startDate.add(elapsedDays - 1, "day").format("YYYY/MM/DD")}
         </span>
       </header>
       <div className={styles.activityBody}>
@@ -74,6 +120,7 @@ export function UsageActivity({
           <div className={styles.scroll}>
             <div
               className={styles.calendar}
+              ref={grid}
               style={{ "--weeks": days.length / 7 } as CSSProperties}
             >
               {days.map((day, index) => (
@@ -92,9 +139,19 @@ export function UsageActivity({
                     </span>
                   )}
                   {day.inRange ? (
-                    <Tooltip title={cellLabel(day)}>
+                    <Tooltip
+                      title={
+                        index > lastDay
+                          ? t("tokenUsage.futureDate", "Future date")
+                          : cellLabel(day)
+                      }
+                    >
                       <button
                         type="button"
+                        data-day={index}
+                        tabIndex={index === cursor ? 0 : -1}
+                        onFocus={() => setCursor(index)}
+                        onKeyDown={(event) => move(event, index)}
                         aria-label={
                           dayjs(day.date).isAfter(dayjs(), "day")
                             ? `${day.date} · ${t(

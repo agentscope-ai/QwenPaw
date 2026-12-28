@@ -1,3 +1,4 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import {
   useEffect,
   useMemo,
@@ -6,7 +7,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { InputNumber, Slider, Tooltip } from "antd";
+import { Slider, Tooltip } from "antd";
 import NumberFlow from "@number-flow/react";
 import { LockKeyhole, RotateCcw, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";

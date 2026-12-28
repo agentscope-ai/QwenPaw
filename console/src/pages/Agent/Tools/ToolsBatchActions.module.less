@@ -1,0 +1,148 @@
+.trigger,
+.footer > button {
+  min-block-size: var(--app-hit-target);
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.trigger {
+  &[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+
+  &[aria-disabled="true"] {
+    cursor: not-allowed;
+    color: var(--app-disabled-text);
+  }
+}
+
+.menu {
+  inline-size: min(228px, var(--app-overlay-popover-width));
+}
+
+.scope,
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-3);
+  overflow-wrap: anywhere;
+}
+
+.scope {
+  color: color-mix(in srgb, var(--app-text-secondary), var(--app-text) 25%);
+}
+
+.menuItem {
+  min-block-size: calc(var(--app-hit-target) - var(--app-space-2));
+  justify-content: space-between;
+
+  > span {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.dialog {
+  overflow-wrap: anywhere;
+}
+
+.summary p {
+  margin: 0 0 var(--app-space-2);
+  color: color-mix(in srgb, var(--app-text-secondary), var(--app-text) 25%);
+}
+
+.summary strong {
+  display: block;
+  margin-block: var(--app-space-3);
+  padding: var(--app-space-2) var(--app-space-3);
+  border-inline-start: 3px solid var(--app-warning-text);
+  border-radius: 4px;
+  background: var(--app-accent-faint);
+  font-variant-numeric: tabular-nums;
+  color: var(--app-text);
+}
+
+.disclosure {
+  inline-size: fit-content;
+  font-weight: 500;
+  min-block-size: var(--app-hit-target);
+  align-content: center;
+  cursor: pointer;
+  color: var(--app-text);
+}
+
+.targetList {
+  max-block-size: min(15rem, 30dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--app-surface-sunken);
+  border-radius: var(--app-radius);
+  padding: var(--app-space-3);
+}
+
+.disclosure:focus-visible,
+.targetList:focus-visible {
+  outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  outline-offset: var(--app-focus-ring-offset);
+}
+
+.group {
+  & + & {
+    border-block-start: 1px solid var(--app-border);
+    margin-block-start: var(--app-space-2);
+    padding-block-start: var(--app-space-2);
+  }
+
+  h3 {
+    margin: 0 0 var(--app-space-1);
+    font-size: inherit;
+    font-weight: 600;
+    color: color-mix(in srgb, var(--app-text-secondary), var(--app-text) 25%);
+  }
+
+  ul {
+    margin: 0;
+    padding-inline-start: var(--app-space-4);
+  }
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
+}
+
+.menuItem[data-danger="true"] {
+  color: var(--app-error-text);
+}
+.footer > button.disable,
+.footer > button.enable {
+  background: var(--action-bg);
+  border-color: var(--action-bg);
+  color: var(--app-surface);
+  &:hover,
+  &:active {
+    background: color-mix(in srgb, var(--action-bg), var(--app-text) 15%);
+    border-color: transparent;
+    color: var(--app-surface);
+  }
+}
+.disable {
+  // The shared dark danger rule uses --app-error as foreground.
+  --app-error: var(--app-error-text);
+  --action-bg: var(--app-error-text);
+}
+.enable {
+  --action-bg: color-mix(in srgb, var(--app-accent-text), var(--app-text) 38%);
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .footer > button,
+  .disclosure {
+    min-block-size: 44px;
+  }
+  .menuItem {
+    min-block-size: 36px;
+  }
+}

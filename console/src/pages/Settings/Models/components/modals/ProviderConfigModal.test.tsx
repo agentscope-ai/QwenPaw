@@ -212,9 +212,14 @@ describe("ProviderConfigModal", () => {
       }
     });
 
-    it("falls back to the generic endpoint hint for unknown providers", () => {
+    it("keeps the generic endpoint example in the placeholder only", () => {
       renderModal(makeProvider({ id: "unknown-builtin", is_custom: false }));
-      expect(screen.getByText("models.apiEndpointHint")).toBeInTheDocument();
+      expect(
+        screen.getByPlaceholderText("https://api.example.com"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("models.apiEndpointHint"),
+      ).not.toBeInTheDocument();
     });
 
     it("uses the anthropic hint for custom providers with anthropic protocol", () => {

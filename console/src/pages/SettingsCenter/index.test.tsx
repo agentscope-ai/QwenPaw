@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Grid } from "antd";
 import { useContext, type ComponentType } from "react";
-import { Route, Routes, useLocation } from "react-router-dom";
+import { Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/common_setup";
@@ -50,6 +50,7 @@ const registry = vi.hoisted(() => ({
     id: string;
     path: string;
     Component: ComponentType;
+    source?: string;
   }>,
   agentMenu: [] as MenuItem[],
   settingsMenu: [] as MenuItem[],
@@ -106,6 +107,126 @@ describe("SettingsCenter", () => {
       hiddenPluginItemIds: [],
     });
   });
+
+  it("exposes only available operational routes in search and drops them on revocation", async () => {
+    const inbox = {
+      id: "core.inbox",
+      path: "/inbox",
+      source: "core",
+      Component: () => null,
+    };
+    registry.routes = [inbox];
+    const view = () => (
+      <>
+        <SettingsCenter />
+        <LocationProbe />
+      </>
+    );
+    const { rerender } = renderWithProviders(view(), {
+      initialEntries: ["/settings/general"],
+    });
+    const search = screen.getByPlaceholderText("Search settings");
+    const command = "Inbox · Command approvals";
+    expect(screen.queryByText(command)).toBeNull();
+    await userEvent.type(search, "approvals");
+    expect(screen.queryByText(command)).toBeNull();
+    registry.agentMenu = [
+      {
+        id: inbox.id,
+        route: inbox.id,
+        location: "primary.agentScoped",
+        label: "Inbox",
+      },
+    ];
+    rerender(view());
+    expect(screen.getByRole("button", { name: command })).toBeVisible();
+    expect(screen.getByText("Inbox → Mail Access Control")).toBeVisible();
+    registry.routes = [{ ...inbox, source: "other" }];
+    rerender(view());
+    expect(screen.queryByText(command)).toBeNull();
+    registry.routes = [inbox];
+    rerender(view());
+    await userEvent.click(screen.getByRole("button", { name: command }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/inbox");
+  });
+
+  it("hides the statistics shortcut when switching to an unsupported backend", async () => {
+    registry.routes = [
+      {
+        id: "core.agent-stats",
+        path: "/agent-stats",
+        source: "core",
+        Component: () => null,
+      },
+    ];
+    registry.agentMenu = [
+      {
+        id: "core.agent-stats",
+        route: "core.agent-stats",
+        location: "primary.agentScoped",
+        label: "Agent Statistics",
+      },
+    ];
+    renderWithProviders(<SettingsCenter />, {
+      initialEntries: ["/settings/general"],
+    });
+    await userEvent.type(
+      screen.getByPlaceholderText("Search settings"),
+      "Agent Statistics",
+    );
+    expect(screen.getByText("Agent Statistics")).toBeVisible();
+    act(() => useAgentStore.setState({ selectedAgent: "codex" }));
+    expect(screen.queryByText("Agent Statistics")).toBeNull();
+    act(() => useAgentStore.setState({ selectedAgent: "native" }));
+    expect(screen.getByText("Agent Statistics")).toBeVisible();
+  });
+
+  it.each([
+    { top: 321, height: 250, expected: 15 },
+    { top: 303, height: 250, expected: 0 },
+    { top: 420, height: 0, expected: 0 },
+  ])(
+    "only reveals a clipped current item inside the settings menu ($top, $height)",
+    async ({ top, height, expected }) => {
+      registry.routes = [
+        {
+          id: "core.token-usage",
+          path: "/token-usage",
+          Component: () => <div>Report contents</div>,
+        },
+      ];
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+        function (this: Element) {
+          return this.tagName === "NAV" ? height : 0;
+        },
+      );
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+        function (this: Element) {
+          return this.tagName === "NAV"
+            ? new DOMRect(0, 100, 200, height)
+            : new DOMRect(0, top, 150, 44);
+        },
+      );
+      renderWithProviders(<SettingsCenter />, {
+        initialEntries: ["/settings/token-usage"],
+      });
+      const nav = screen.getByRole("navigation");
+      expect(nav.querySelector('[aria-current="page"]')).toHaveTextContent(
+        /Token/i,
+      );
+      expect(nav.scrollTop).toBe(expected);
+      // A late import capability must not undo manual navigation.
+      nav.scrollTop = 72;
+      act(() => useAgentStore.setState({ selectedAgent: "codex" }));
+      act(() => useAgentStore.setState({ selectedAgent: "native" }));
+      expect(nav.scrollTop).toBe(72);
+      const search = screen.getByPlaceholderText("Search settings");
+      await userEvent.type(search, "Token");
+      expect(search).toHaveFocus();
+      expect(nav.scrollTop).toBe(72);
+      expect(screen.getByRole("main").scrollTop).toBe(0);
+    },
+  );
 
   it("opens model configuration when searching the legacy maximum-input-length name", async () => {
     registry.routes = [
@@ -293,7 +414,9 @@ describe("SettingsCenter", () => {
     );
 
     expect(container.querySelector('[data-theme="dark"]')).not.toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Custom theme" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit Custom theme" }),
+    );
     await userEvent.click(
       screen.getByRole("combobox", { name: "Theme palette" }),
     );
@@ -328,7 +451,9 @@ describe("SettingsCenter", () => {
     await waitFor(() =>
       expect(screen.getByTestId("theme-preview")).toHaveTextContent("8px"),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Custom theme" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit Custom theme" }),
+    );
     const radius = screen.getByRole("spinbutton", { name: "Corner radius" });
     await userEvent.clear(radius);
     await userEvent.type(radius, "9");
@@ -339,6 +464,32 @@ describe("SettingsCenter", () => {
     );
     await waitFor(() => expect(update).toHaveBeenCalledWith({ radius: "9px" }));
     expect(screen.getByTestId("theme-preview")).toHaveTextContent("9px");
+  });
+
+  it("does not reset a theme when the pending edit fails", async () => {
+    vi.spyOn(themeApi, "get").mockResolvedValue({ radius: "8px" });
+    const update = vi
+      .spyOn(themeApi, "update")
+      .mockRejectedValue(new Error("offline"));
+    const reset = vi.spyOn(themeApi, "reset").mockResolvedValue(undefined);
+    renderWithProviders(
+      <ThemeProvider>
+        <SettingsCenter />
+      </ThemeProvider>,
+      { initialEntries: ["/settings/general"] },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit Custom theme" }),
+    );
+    const radius = screen.getByRole("spinbutton", { name: "Corner radius" });
+    await userEvent.clear(radius);
+    await userEvent.type(radius, "9");
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Reset" }),
+    );
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ radius: "9px" }));
+    expect(reset).not.toHaveBeenCalled();
+    expect(radius).toHaveDisplayValue("9");
   });
 
   it("persists the standard and wide message widths", async () => {
@@ -387,7 +538,9 @@ describe("SettingsCenter", () => {
       initialEntries: ["/settings/general"],
     });
 
-    await userEvent.click(screen.getByRole("button", { name: "Custom theme" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit Custom theme" }),
+    );
     const palette = screen.getByRole("combobox", {
       name: "Theme palette",
     });
@@ -450,6 +603,49 @@ describe("SettingsCenter", () => {
     expect(storedMode).toBe("process-collapsed");
   });
 
+  it("carries the plugin entry after a child changes only the query", async () => {
+    function Child() {
+      const [, setParams] = useSearchParams();
+      const here = useLocation();
+      return (
+        <button
+          data-href={here.pathname + here.search}
+          onClick={() => setParams({ tab: "memory" })}
+        >
+          query {here.state?.pluginListEntry}
+        </button>
+      );
+    }
+    renderWithProviders(
+      <>
+        <SettingsCenter />
+        <LocationProbe />
+        <Child />
+      </>,
+      {
+        initialEntries: [
+          {
+            pathname: "/settings/general",
+            state: {
+              settingsReturnTo: "/market?tab=plugins",
+              pluginListEntry: "origin",
+            },
+          },
+        ],
+      },
+    );
+    await userEvent.click(screen.getByRole("button", { name: "query origin" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "query origin" }),
+      ).toHaveAttribute("data-href", "/settings/general?tab=memory"),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    expect(
+      screen.getByRole("button", { name: "query origin" }),
+    ).toHaveAttribute("data-href", "/market?tab=plugins");
+    expect(screen.getByRole("button", { name: "query origin" })).toBeVisible();
+  });
   it("returns to the page that opened settings", async () => {
     renderWithProviders(
       <>
@@ -1082,6 +1278,31 @@ describe("SettingsCenter", () => {
     ).toBeInTheDocument();
   });
 
+  it("retries the channel catalog without navigating to missing channels", async () => {
+    vi.spyOn(channelApi, "listChannelSchemas")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({});
+    vi.spyOn(channelApi, "listChannelTypes").mockResolvedValue(["telegram"]);
+    registry.routes = [
+      { id: "core.channels", path: "/channels", Component: () => null },
+    ];
+    renderWithProviders(<SettingsCenter />, {
+      initialEntries: ["/settings/general"],
+    });
+    const search = screen.getByPlaceholderText("Search settings");
+    await userEvent.type(search, "WeChat");
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Retry/i }),
+    );
+    expect(
+      await screen.findByRole("button", { name: /WeChat.*unavailable/i }),
+    ).toBeDisabled();
+    await userEvent.clear(search);
+    await userEvent.type(search, "Telegram");
+    expect(
+      await screen.findByRole("button", { name: /Telegram/ }),
+    ).toBeEnabled();
+  });
   it("indexes custom channel labels from metadata and drops the previous agent's names", async () => {
     vi.spyOn(channelApi, "listChannelSchemas").mockResolvedValue({
       custom_bus: {

@@ -1,4 +1,5 @@
-import InlineHelp from "@/components/InlineHelp";
+import actionPaint from "@/styles/primaryAction.module.less";
+import { useState } from "react";
 import { SettingsField } from "@/components/interaction/SettingsField";
 import {
   Form,
@@ -58,29 +59,35 @@ export function ToolGuardTab({
   toggleShellEvasionCheck,
 }: ToolGuardTabProps) {
   const { t } = useTranslation();
+  const [showChecks, setShowChecks] = useState(false);
 
   return (
     <div className={styles.tabContent}>
-      <div className={styles.sectionConfigureContainer}>
-        <Card className={styles.formCard}>
-          <Form
-            onValuesChange={onValuesChange}
-            form={form}
-            layout="vertical"
-            className={styles.form}
-            initialValues={{
-              enabled: config?.enabled ?? true,
-              guarded_tools: config?.guarded_tools ?? [],
-              denied_tools: config?.denied_tools ?? [],
-            }}
-          >
+      <Card className={styles.formCard}>
+        <Form
+          onValuesChange={onValuesChange}
+          form={form}
+          layout="vertical"
+          className={styles.form}
+          initialValues={{
+            enabled: config?.enabled ?? true,
+            guarded_tools: config?.guarded_tools ?? [],
+            denied_tools: config?.denied_tools ?? [],
+          }}
+        >
+          <h2 className={styles.sectionTitle}>
+            {t("security.basicProtection")}
+          </h2>
+          <div className={styles.basicControls}>
             <SettingsField
               label={t("security.enabled")}
               name="enabled"
               valuePropName="checked"
-              tooltip={t("security.enabledTooltip")}
             >
-              <Switch onChange={(val) => setEnabled(val)} />
+              <Switch
+                aria-label={t("security.enabled")}
+                onChange={(val) => setEnabled(val)}
+              />
             </SettingsField>
             <SettingsField
               label={t("security.sandboxEnabled")}
@@ -88,70 +95,73 @@ export function ToolGuardTab({
               tooltip={t("security.sandboxEnabledTooltip")}
             >
               <Switch
+                aria-label={t("security.sandboxEnabled")}
                 checked={sandboxEnabled}
                 onChange={(val) => setSandboxEnabled(val)}
               />
             </SettingsField>
-            {sandboxEnabled && sandboxReason === null && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginBottom: 16 }}
-                message={t("security.sandboxElevatedWarning")}
-                description={t("security.sandboxElevatedDescription")}
+          </div>
+          {sandboxEnabled && sandboxReason === null && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message={t("security.sandboxElevatedWarning")}
+              description={t("security.sandboxElevatedDescription")}
+            />
+          )}
+          {sandboxEnabled && sandboxReason === "unelevated" && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message={t("security.sandboxUnelevatedWarning")}
+              description={t("security.sandboxUnelevatedDescription")}
+            />
+          )}
+          <h2 className={styles.sectionTitle}>{t("security.guardScope")}</h2>
+          <div className={styles.toolGuardRow}>
+            <SettingsField
+              label={t("security.guardedTools")}
+              name="guarded_tools"
+              tooltip={t("security.guardedToolsTooltip")}
+              style={{ marginBottom: 0 }}
+            >
+              <Select
+                mode="tags"
+                options={toolOptions}
+                placeholder={t("security.guardedToolsPlaceholder")}
+                disabled={!enabled}
+                allowClear
+                style={{ width: "100%" }}
               />
-            )}
-            {sandboxEnabled && sandboxReason === "unelevated" && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginBottom: 16 }}
-                message={t("security.sandboxUnelevatedWarning")}
-                description={t("security.sandboxUnelevatedDescription")}
-              />
-            )}
-            <div className={styles.toolGuardRow}>
-              <SettingsField
-                label={t("security.guardedTools")}
-                name="guarded_tools"
-                tooltip={t("security.guardedToolsTooltip")}
-                style={{ marginBottom: 0 }}
-              >
-                <Select
-                  mode="tags"
-                  options={toolOptions}
-                  placeholder={t("security.guardedToolsPlaceholder")}
-                  disabled={!enabled}
-                  allowClear
-                  style={{ width: "100%" }}
-                />
-              </SettingsField>
+            </SettingsField>
 
-              <SettingsField
-                label={t("security.deniedTools")}
-                name="denied_tools"
-                tooltip={t("security.deniedToolsTooltip")}
-                style={{ marginBottom: 0 }}
-              >
-                <Select
-                  mode="tags"
-                  options={toolOptions}
-                  placeholder={t("security.deniedToolsPlaceholder")}
-                  disabled={!enabled}
-                  allowClear
-                  style={{ width: "100%" }}
-                />
-              </SettingsField>
-            </div>
-          </Form>
-        </Card>
-      </div>
+            <SettingsField
+              label={t("security.deniedTools")}
+              name="denied_tools"
+              tooltip={t("security.deniedToolsTooltip")}
+              style={{ marginBottom: 0 }}
+            >
+              <Select
+                mode="tags"
+                options={toolOptions}
+                placeholder={t("security.deniedToolsPlaceholder")}
+                disabled={!enabled}
+                allowClear
+                style={{ width: "100%" }}
+              />
+            </SettingsField>
+          </div>
+        </Form>
+      </Card>
 
       <div className={styles.sectionContainer}>
         <div className={styles.sectionHeader}>
           <h2 className={styles.sectionTitle}>{t("security.rules.title")}</h2>
           <Button
             type="primary"
+            className={actionPaint.primary}
             icon={<PlusCircleOutlined />}
             iconSize={16}
             onClick={openAddRule}
@@ -179,18 +189,31 @@ export function ToolGuardTab({
         <div className={styles.sectionHeader}>
           <h2 className={styles.sectionTitle}>
             {t("security.shellEvasion.title")}
-            <InlineHelp subject={t("security.shellEvasion.title")}>
-              {t("security.shellEvasion.description")}
-            </InlineHelp>
           </h2>
+          <Button
+            type="text"
+            size="small"
+            aria-expanded={showChecks}
+            onClick={() => setShowChecks(!showChecks)}
+          >
+            {t(
+              showChecks
+                ? "security.shellEvasion.hideHelp"
+                : "security.shellEvasion.showHelp",
+            )}
+          </Button>
         </div>
-        <div className={styles.sectionConfigureContainer}>
-          <ShellEvasionSection
-            checks={shellEvasionChecks}
-            onToggle={toggleShellEvasionCheck}
-            disabled={!enabled}
-          />
-        </div>
+        {showChecks && (
+          <p className={styles.checkNote}>
+            {t("security.shellEvasion.description")}
+          </p>
+        )}
+        <ShellEvasionSection
+          showChecks={showChecks}
+          checks={shellEvasionChecks}
+          onToggle={toggleShellEvasionCheck}
+          disabled={!enabled}
+        />
       </div>
     </div>
   );

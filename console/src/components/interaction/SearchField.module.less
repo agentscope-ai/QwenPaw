@@ -1,0 +1,21 @@
+.clear {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-block: -2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: var(--app-radius);
+  color: var(--app-text-secondary);
+  cursor: pointer;
+  &:hover {
+    color: var(--app-text);
+    background: var(--app-fill-subtle);
+  }
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-control-ink);
+    outline-offset: -2px;
+  }
+}

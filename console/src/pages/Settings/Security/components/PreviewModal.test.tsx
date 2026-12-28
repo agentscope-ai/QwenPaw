@@ -277,7 +277,20 @@ describe("PreviewModal - labelled fields", () => {
     expect(screen.getByText("security.rules.allParams")).toBeInTheDocument();
   });
 
-  it("always shows the approval action with its own orange tag", () => {
+  it("shows automatic denial instead of approval for an auto-denied rule", () => {
+    render(
+      <PreviewModal
+        rule={{ ...makeRule(), autoDeny: true }}
+        onClose={vi.fn()}
+      />,
+    );
+    const tag = tagByLabel("security.rules.actionLabel:");
+    expect(tag).toHaveTextContent("security.rules.autoDeny");
+    expect(tag.getAttribute("data-color")).toBe("red");
+    expect(screen.queryByText("security.rules.actionApproval")).toBeNull();
+  });
+
+  it("shows the default approval action with its own orange tag", () => {
     render(
       <PreviewModal rule={makeRule({ severity: "LOW" })} onClose={vi.fn()} />,
     );

@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
     info: vi.fn(),
   },
   invalidateSkillCache: vi.fn(),
+  readWorkspaceSkills: vi.fn(),
   showScanErrorModal: vi.fn(),
   checkScanWarnings: vi.fn(),
 }));
@@ -115,6 +116,7 @@ vi.mock("../../../stores/uploadLimitStore", () => ({
 }));
 
 vi.mock("../../../api/modules/skill", () => ({
+  readWorkspaceSkills: mocks.readWorkspaceSkills,
   invalidateSkillCache: (...a: unknown[]) => mocks.invalidateSkillCache(...a),
 }));
 
@@ -139,6 +141,8 @@ vi.mock("./useSkills", () => ({
     cancelImport: mocks.cancelImport,
     captureMutationOwner: (...a: unknown[]) => mocks.captureMutationOwner(...a),
     ownsMutationOwner: (...a: unknown[]) => mocks.ownsMutationOwner(...a),
+    ownsReceipt: (owner: { agentId: string }) =>
+      owner.agentId === mocks.selectedAgent,
     toggleEnabled: (...a: unknown[]) => mocks.toggleEnabled(...a),
     deleteSkill: (...a: unknown[]) => mocks.deleteSkill(...a),
     refreshSkills: (...a: unknown[]) => mocks.refreshSkills(...a),
@@ -220,6 +224,7 @@ beforeEach(() => {
   mocks.listChannelSchemas.mockReset().mockResolvedValue({});
   mocks.refreshSkills.mockResolvedValue(undefined);
   mocks.listSkillPoolSkills.mockResolvedValue([]);
+  mocks.readWorkspaceSkills.mockReset().mockResolvedValue([]);
 });
 
 describe("selection and batch mode", () => {
@@ -231,6 +236,19 @@ describe("selection and batch mode", () => {
     expect(result.current.selectedSkills.has("alpha")).toBe(false);
   });
 
+  it("inverts only visible matches and preserves selection across reset", () => {
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => result.current.selectAll());
+    act(() => result.current.collection.setStatus("enabled"));
+    act(() => result.current.invertMatches());
+    expect([...result.current.selectedSkills]).toEqual(["beta"]);
+    act(() => result.current.selectAll());
+    act(() => result.current.collection.reset());
+    expect(result.current.selectedSkills).toEqual(new Set(["alpha", "beta"]));
+    act(() => result.current.invertMatches());
+    expect(result.current.selectedSkills.size).toBe(0);
+    expect(result.current.batchModeEnabled).toBe(true);
+  });
   it("selects all filtered skills and clears", async () => {
     const { result } = renderHook(() => useSkillsPage());
     act(() => result.current.selectAll());
@@ -249,7 +267,7 @@ describe("selection and batch mode", () => {
     expect(result.current.selectedSkills.size).toBe(0);
   });
 
-  it("sorts enabled skills first, then by name", () => {
+  it("keeps name order independent of enabled state", () => {
     const { result } = renderHook(() => useSkillsPage());
     expect(result.current.sortedSkills.map((s) => s.name)).toEqual([
       "alpha",
@@ -802,6 +820,44 @@ describe("pool modal", () => {
 });
 
 describe("upload workspace skill to pool", () => {
+  it("previews exactly the chosen row and cancels without writing", async () => {
+    mocks.uploadWorkspaceSkillToPool.mockResolvedValue({});
+    autoCancel();
+    const { result } = renderHook(() => useSkillsPage());
+    await act(async () => result.current.uploadSingle("beta"));
+    expect(mocks.uploadWorkspaceSkillToPool.mock.calls).toEqual([
+      [{ workspace_id: "agent-1", skill_name: "beta", preview_only: true }],
+    ]);
+    expect(mocks.modalConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        autoFocusButton: "cancel",
+        okButtonProps: { danger: false },
+      }),
+    );
+  });
+  it("requires only one overwrite decision and ignores stale confirmations", async () => {
+    mocks.uploadWorkspaceSkillToPool
+      .mockRejectedValueOnce(new Error('x - {"reason":"conflict"}'))
+      .mockResolvedValue({});
+    autoConfirm();
+    const { result } = renderHook(() => useSkillsPage());
+    await act(async () => result.current.uploadSingle("alpha"));
+    expect(mocks.modalConfirm).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadWorkspaceSkillToPool).toHaveBeenLastCalledWith({
+      workspace_id: "agent-1",
+      skill_name: "alpha",
+      overwrite: true,
+    });
+    mocks.modalConfirm.mockImplementationOnce((cfg) => {
+      mocks.selectedAgent = "other";
+      cfg.onOk();
+    });
+    await act(async () => result.current.uploadSingle("beta"));
+    expect(mocks.uploadWorkspaceSkillToPool).toHaveBeenCalledTimes(3);
+    expect(mocks.uploadWorkspaceSkillToPool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ preview_only: true }),
+    );
+  });
   it("is a no-op for empty selection", async () => {
     const { result } = renderHook(() => useSkillsPage());
     await act(async () => {
@@ -845,6 +901,27 @@ describe("upload workspace skill to pool", () => {
     expect(mocks.message.success).not.toHaveBeenCalled();
   });
 
+  it("reloads the pool without replaying a write after a lost response", async () => {
+    autoConfirm();
+    mocks.uploadWorkspaceSkillToPool
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("disconnected"));
+    mocks.listSkillPoolSkills.mockResolvedValue([
+      { name: "beta", source: "customized" },
+    ]);
+    const { result } = renderHook(() => useSkillsPage());
+    await act(async () => result.current.uploadSingle("beta"));
+    expect(mocks.invalidateSkillCache).toHaveBeenCalledWith({
+      pool: true,
+      agentId: "agent-1",
+    });
+    expect(result.current.poolSkills[0].name).toBe("beta");
+    expect(mocks.uploadWorkspaceSkillToPool).toHaveBeenCalledTimes(2);
+    expect(mocks.message.success).not.toHaveBeenCalled();
+    expect(mocks.message.warning).toHaveBeenCalledWith(
+      expect.stringContaining("skills.uploadUnknown"),
+    );
+  });
   it("reports non-conflict preview failures", async () => {
     mocks.uploadWorkspaceSkillToPool.mockRejectedValue(new Error("boom"));
     const { result } = renderHook(() => useSkillsPage());
@@ -856,6 +933,281 @@ describe("upload workspace skill to pool", () => {
 });
 
 describe("download pool skill to workspace", () => {
+  const receipt = (name: string) => ({
+    downloaded: [{ name, workspace_id: "agent-1" }],
+  });
+
+  it.each([
+    null,
+    { name: "pool-1", workspace_id: "agent-2" },
+    { name: "other", workspace_id: "agent-1" },
+  ])("treats inconsistent download results as unconfirmed %j", async (item) => {
+    mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockResolvedValueOnce({ downloaded: [] })
+      .mockResolvedValueOnce({ downloaded: item ? [item] : [] });
+    const { result } = renderHook(() => useSkillsPage());
+    await act(async () => {
+      await result.current.handleDownloadFromPool(["pool-1"]);
+    });
+    expect(result.current.transfer.uncertain).toEqual(["pool-1"]);
+    expect(mocks.message.success).not.toHaveBeenCalled();
+  });
+
+  it("ignores double clicks and revokes pending previews on close", async () => {
+    let resolve!: () => void;
+    mocks.downloadSkillPoolSkill.mockReset().mockReturnValueOnce(
+      new Promise<void>((done) => {
+        resolve = done;
+      }),
+    );
+    const { result } = renderHook(() => useSkillsPage());
+    await act(async () => {
+      const pending = result.current.handleDownloadFromPool(["a"]);
+      const duplicate = result.current.handleDownloadFromPool(["a"]);
+      result.current.closePoolModal();
+      resolve();
+      await Promise.all([pending, duplicate]);
+    });
+    expect(mocks.downloadSkillPoolSkill).toHaveBeenCalledTimes(1);
+    expect(mocks.message.success).not.toHaveBeenCalled();
+  });
+
+  it("never commits a preview after switching workspace", async () => {
+    const { result, rerender } = renderHook(() => useSkillsPage());
+    mocks.downloadSkillPoolSkill.mockReset().mockResolvedValue({});
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.handleDownloadFromPool(["a"]);
+    });
+    mocks.selectedAgent = "agent-2";
+    rerender();
+    await act(async () => {
+      await pending;
+    });
+    expect(mocks.downloadSkillPoolSkill).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([404, 409])(
+    "locks a failed rollback even on %i and keeps unattempted skills independent",
+    async (status) => {
+      const { result } = renderHook(() => useSkillsPage());
+      act(() => result.current.setPoolModal("download"));
+      const call = mocks.downloadSkillPoolSkill
+        .mockReset()
+        .mockImplementation(async ({ skill_name, preview_only }) => {
+          if (preview_only) return {};
+          if (skill_name === "b") {
+            const raw = JSON.stringify({
+              detail: {
+                restore_failures: [
+                  { workspace_id: "agent-1", step: "restore", error: "a - b" },
+                ],
+              },
+            });
+            throw Object.assign(new Error(raw + " - " + raw), { status });
+          }
+          return receipt(skill_name);
+        });
+      const send = () => result.current.handleDownloadFromPool(["a", "b", "c"]);
+      await act(send);
+      expect(result.current.transfer.uncertain).toEqual(["b"]);
+      expect(result.current.transfer.rejected).toEqual([]);
+      await act(send);
+      expect(
+        call.mock.calls
+          .filter(([x]) => !x.preview_only)
+          .map(([x]) => x.skill_name),
+      ).toEqual(["a", "b", "c"]);
+      expect(mocks.message.success).not.toHaveBeenCalled();
+    },
+  );
+
+  it("separates a rejected write from the unattempted tail, including repeated failure", async () => {
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => result.current.setPoolModal("download"));
+    let fail = true;
+    const call = mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockImplementation(async ({ skill_name, preview_only }) => {
+        if (preview_only) return {};
+        if (skill_name === "b" && fail)
+          throw Object.assign(new Error("rejected"), { status: 409 });
+        return receipt(skill_name);
+      });
+    const send = () => result.current.handleDownloadFromPool(["a", "b", "c"]);
+    const writes = () =>
+      call.mock.calls
+        .filter(([x]) => !x.preview_only)
+        .map(([x]) => x.skill_name);
+    await act(send);
+    expect(result.current.transfer.rejected).toEqual(["b"]);
+    expect(result.current.transfer.unattempted).toEqual(["c"]);
+    await act(send);
+    expect(writes()).toEqual(["a", "b", "b"]);
+    fail = false;
+    await act(send);
+    expect(writes()).toEqual(["a", "b", "b", "b"]);
+    expect(result.current.poolModal).toBe("download");
+    expect(mocks.message.success).not.toHaveBeenCalled();
+    await act(send);
+    expect(writes()).toEqual(["a", "b", "b", "b", "c"]);
+    expect(result.current.poolModal).toBeNull();
+  });
+
+  it.each([401, 403])("blocks further writes after %i", async (status) => {
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => result.current.setPoolModal("download"));
+    const call = mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(Object.assign(new Error("denied"), { status }));
+    await act(() => result.current.handleDownloadFromPool(["a"]));
+    await act(() => result.current.handleDownloadFromPool(["b"]));
+    expect(result.current.transfer.accessLost).toBe(true);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(mocks.message.success).not.toHaveBeenCalled();
+  });
+
+  it("drops a rejected response from an old workspace after a switch", async () => {
+    const { result, rerender } = renderHook(() => useSkillsPage());
+    const late = deferred<never>();
+    const call = mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(late.promise);
+    let job!: Promise<void>;
+    await act(async () => {
+      job = result.current.handleDownloadFromPool(["a"]);
+      await Promise.resolve();
+    });
+    expect(call).toHaveBeenCalledTimes(2);
+    mocks.selectedAgent = "agent-2";
+    rerender();
+    await act(async () => {
+      late.reject(Object.assign(new Error("old"), { status: 403 }));
+      await job;
+    });
+    expect(result.current.transfer.accessLost).toBe(false);
+    expect(result.current.transfer.rejected).toEqual([]);
+    expect(mocks.message.success).not.toHaveBeenCalled();
+  });
+
+  it.each(["refresh", "empty", "denied"])(
+    "keeps a late receipt safe during %s",
+    async (mode) => {
+      const { result } = renderHook(() => useSkillsPage());
+      act(() => result.current.setPoolModal("download"));
+      if (mode === "denied")
+        mocks.readWorkspaceSkills.mockRejectedValueOnce(
+          Object.assign(new Error("forbidden"), { status: 403 }),
+        );
+      const call = mocks.downloadSkillPoolSkill
+        .mockReset()
+        .mockImplementation(async ({ skill_name, preview_only }) => {
+          if (preview_only) return {};
+          if (skill_name === "b") {
+            if (mode === "refresh")
+              mocks.ownsMutationOwner.mockReturnValue(false);
+            if (mode === "empty")
+              throw Object.assign(new Error("missing"), {
+                status: 409,
+                bodyUnavailable: true,
+              });
+            throw Object.assign(new Error("timeout"), { status: 503 });
+          }
+          return receipt(skill_name);
+        });
+      await act(() => result.current.handleDownloadFromPool(["a", "b", "c"]));
+      expect(result.current.transfer.uncertain).toEqual(["b"]);
+      mocks.ownsMutationOwner.mockReturnValue(true);
+      const denied = mode === "denied";
+      expect(result.current.transfer.accessLost).toBe(denied);
+      await act(() => result.current.handleDownloadFromPool(["b", "c"]));
+      expect(
+        call.mock.calls
+          .filter(([x]) => !x.preview_only)
+          .map(([x]) => x.skill_name),
+      ).toEqual(denied ? ["a", "b"] : ["a", "b", "c"]);
+      expect(mocks.message.success).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops an outstanding continuation preview on a late verification denial", async () => {
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => result.current.setPoolModal("download"));
+    const read = deferred<{ name: string }[]>(),
+      preview = deferred<object>();
+    mocks.readWorkspaceSkills.mockReturnValueOnce(read.promise);
+    const call = mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(preview.promise)
+      .mockResolvedValue(receipt("c"));
+    await act(() => result.current.handleDownloadFromPool(["b"]));
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = result.current.handleDownloadFromPool(["c"]);
+    });
+    await act(async () =>
+      read.reject(Object.assign(new Error("denied"), { status: 401 })),
+    );
+    await act(async () => {
+      preview.resolve({});
+      await pending;
+    });
+    expect(result.current.transfer.accessLost).toBe(true);
+    expect(call.mock.calls.filter(([x]) => !x.preview_only)).toHaveLength(1);
+    expect(mocks.message.success).not.toHaveBeenCalled();
+  });
+
+  it("retries only the rejected skill after partial success", async () => {
+    const { result } = renderHook(() => useSkillsPage());
+    const api = mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockResolvedValue(receipt("b"));
+    api
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce(receipt("a"))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("conflict"), { status: 409 }),
+      );
+    await act(async () => {
+      await result.current.handleDownloadFromPool(["a", "b"]);
+    });
+    expect(mocks.refreshSkills).not.toHaveBeenCalled();
+    expect(result.current.transfer.completed).toEqual(["a"]);
+    await act(async () => {
+      await result.current.handleDownloadFromPool(["a", "b"]);
+    });
+    expect(
+      api.mock.calls
+        .filter(([arg]) => !arg.preview_only)
+        .map(([arg]) => arg.skill_name),
+    ).toEqual(["a", "b", "b"]);
+  });
+
+  it("holds an unconfirmed write until the workspace is checked", async () => {
+    const { result } = renderHook(() => useSkillsPage());
+    const api = mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await result.current.handleDownloadFromPool(["a"]);
+    });
+    expect(result.current.transfer.uncertain).toEqual(["a"]);
+    await act(async () => {
+      await result.current.handleDownloadFromPool(["a"]);
+    });
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshSkills).not.toHaveBeenCalled();
+    act(() => result.current.closePoolModal());
+    expect(mocks.refreshSkills).toHaveBeenCalledTimes(1);
+  });
+
   it("is a no-op for empty selection", async () => {
     const { result } = renderHook(() => useSkillsPage());
     await act(async () => {
@@ -864,8 +1216,68 @@ describe("download pool skill to workspace", () => {
     expect(mocks.downloadSkillPoolSkill).not.toHaveBeenCalled();
   });
 
+  it.each([408, 503])(
+    "keeps unknown receipts locked across continuation and independent reads (%i)",
+    async (status) => {
+      const { result } = renderHook(() => useSkillsPage());
+      act(() => result.current.setPoolModal("download"));
+      const call = mocks.downloadSkillPoolSkill
+        .mockReset()
+        .mockImplementation(async ({ skill_name, preview_only }) => {
+          if (preview_only) return {};
+          if (skill_name === "b") throw Object.assign(new Error(), { status });
+          return receipt(skill_name);
+        });
+      mocks.readWorkspaceSkills.mockRejectedValueOnce(new Error("offline"));
+      const send = () => result.current.handleDownloadFromPool(["a", "b", "c"]);
+      await act(send);
+      expect(result.current.transfer.verification).toBe("error");
+      await act(send);
+      expect(result.current.transfer.completed).toEqual(["a", "c"]);
+      expect(result.current.transfer.uncertain).toEqual(["b"]);
+      expect(result.current.poolModal).toBe("download");
+      expect(mocks.message.success).not.toHaveBeenCalled();
+      expect(
+        call.mock.calls
+          .filter(([arg]) => !arg.preview_only)
+          .map(([arg]) => arg.skill_name),
+      ).toEqual(["a", "b", "c"]);
+      for (const names of [[], ["b"]]) {
+        mocks.readWorkspaceSkills.mockResolvedValueOnce(
+          names.map((name) => ({ name })),
+        );
+        await act(async () => result.current.transfer.recheck());
+        expect(result.current.transfer.verification).toEqual(new Set(names));
+        expect(result.current.transfer.uncertain).toEqual(["b"]);
+      }
+      await act(send);
+      expect(call).toHaveBeenCalledTimes(7);
+      expect(mocks.readWorkspaceSkills).toHaveBeenCalledWith(
+        "agent-1",
+        expect.any(AbortSignal),
+      );
+    },
+  );
+
+  it("drops a late workspace check on explicit exit", async () => {
+    const check = deferred<{ name: string }[]>();
+    mocks.readWorkspaceSkills.mockReturnValueOnce(check.promise);
+    mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("offline"));
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => result.current.setPoolModal("download"));
+    await act(() => result.current.handleDownloadFromPool(["a"]));
+    act(() => result.current.closePoolModal());
+    expect(mocks.readWorkspaceSkills.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => check.resolve([{ name: "a" }]));
+    expect(result.current.transfer.uncertain).toEqual([]);
+    expect(result.current.poolModal).toBeNull();
+  });
+
   it("downloads after a clean preview", async () => {
-    mocks.downloadSkillPoolSkill.mockResolvedValue({});
+    mocks.downloadSkillPoolSkill.mockResolvedValue(receipt("pool-1"));
     const { result } = renderHook(() => useSkillsPage());
     await act(async () => {
       await result.current.handleDownloadFromPool(["pool-1"]);
@@ -876,6 +1288,24 @@ describe("download pool skill to workspace", () => {
     );
   });
 
+  it("rejects preview conflicts belonging to a different workspace", async () => {
+    mocks.downloadSkillPoolSkill
+      .mockReset()
+      .mockRejectedValueOnce(
+        new Error(
+          'x - {"conflicts":[{"skill_name":"pool-1","workspace_id":"agent-2"}]}',
+        ),
+      );
+    autoConfirm();
+    const { result } = renderHook(() => useSkillsPage());
+    await act(async () => {
+      await result.current.handleDownloadFromPool(["pool-1"]);
+    });
+    expect(mocks.modalConfirm).not.toHaveBeenCalled();
+    expect(mocks.downloadSkillPoolSkill).toHaveBeenCalledTimes(1);
+    expect(mocks.message.error).toHaveBeenCalled();
+  });
+
   it("confirms and overwrites on builtin_upgrade conflicts", async () => {
     mocks.downloadSkillPoolSkill
       .mockRejectedValueOnce(
@@ -883,7 +1313,7 @@ describe("download pool skill to workspace", () => {
           'x - {"conflicts": [{"reason": "builtin_upgrade", "skill_name": "pool-1", "current_version_text": "1.0", "source_version_text": "2.0"}]}',
         ),
       )
-      .mockResolvedValue({});
+      .mockResolvedValue(receipt("pool-1"));
     autoConfirm();
     const { result } = renderHook(() => useSkillsPage());
     await act(async () => {
@@ -904,7 +1334,7 @@ describe("download pool skill to workspace", () => {
           'x - {"conflicts": [{"reason": "language_switch", "skill_name": "pool-1", "source_language": "en", "current_language": "zh"}]}',
         ),
       )
-      .mockResolvedValue({});
+      .mockResolvedValue(receipt("pool-1"));
     autoConfirm();
     const { result } = renderHook(() => useSkillsPage());
     await act(async () => {
@@ -937,6 +1367,31 @@ describe("download pool skill to workspace", () => {
 });
 
 describe("batch enable/disable/delete", () => {
+  it("serializes writes and keeps the selection when the response is lost", async () => {
+    let reject!: (err: Error) => void;
+    mocks.batchEnableSkills.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+    );
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => result.current.selectAll());
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.handleBatchEnable(["beta"]);
+    });
+    expect(result.current.batchBusy).toBe(true);
+    await act(async () => {
+      await result.current.handleBatchDisable(["alpha"]);
+    });
+    expect(mocks.batchDisableSkills).not.toHaveBeenCalled();
+    await act(async () => {
+      reject(new Error("lost"));
+      await pending;
+    });
+    expect(result.current.batchBusy).toBe(false);
+    expect([...result.current.selectedSkills]).toEqual(["alpha", "beta"]);
+  });
   it("enables selected skills and checks scan warnings", async () => {
     mocks.batchEnableSkills.mockResolvedValue({
       results: { alpha: { success: true }, beta: { success: true } },
@@ -953,6 +1408,28 @@ describe("batch enable/disable/delete", () => {
     expect(result.current.selectedSkills.size).toBe(0);
   });
 
+  it("only changes reviewed targets and keeps the skipped selection", async () => {
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => result.current.selectAll());
+    mocks.batchEnableSkills.mockResolvedValue({
+      results: { beta: { success: true } },
+    });
+    await act(async () => result.current.handleBatchEnable(["beta"]));
+    expect(mocks.batchEnableSkills).toHaveBeenCalledWith(["beta"]);
+    expect([...result.current.selectedSkills]).toEqual(["alpha"]);
+  });
+  it("retains hidden selections when adding matches and can drop them without writing", () => {
+    const { result } = renderHook(() => useSkillsPage());
+    act(() => {
+      result.current.toggleSelect("alpha");
+      result.current.collection.setStatus("disabled");
+    });
+    act(() => result.current.selectAll());
+    expect([...result.current.selectedSkills]).toEqual(["alpha", "beta"]);
+    act(() => result.current.deselectHidden());
+    expect([...result.current.selectedSkills]).toEqual(["beta"]);
+    expect(mocks.batchDeleteSkills).not.toHaveBeenCalled();
+  });
   it("warns on partial enable failure and shows scan error modals", async () => {
     mocks.batchEnableSkills.mockResolvedValue({
       results: {
@@ -969,6 +1446,7 @@ describe("batch enable/disable/delete", () => {
     await act(async () => {
       await result.current.handleBatchEnable();
     });
+    expect([...result.current.selectedSkills]).toEqual(["beta"]);
     expect(mocks.showScanErrorModal).toHaveBeenCalledTimes(1);
     expect(mocks.message.warning).toHaveBeenCalledWith(
       "skills.batchEnablePartial:" + JSON.stringify({ enabled: 1, failed: 1 }),
@@ -1021,6 +1499,38 @@ describe("batch enable/disable/delete", () => {
         JSON.stringify({ disabled: 0, failed: 1 }),
     );
   });
+
+  it.each([true, false])(
+    "waits for refresh and dialog close (close first: %s)",
+    async (early) => {
+      const restore = vi.fn();
+      const refresh = deferred<void>();
+      mocks.refreshSkills.mockReturnValueOnce(refresh.promise);
+      mocks.batchDeleteSkills.mockResolvedValue({
+        results: { alpha: { success: true } },
+      });
+      autoConfirm();
+      const { result } = renderHook(() => useSkillsPage());
+      act(() => result.current.toggleSelect("alpha"));
+      let pending!: Promise<void>;
+      await act(async () => {
+        pending = result.current.handleBatchDelete(restore);
+      });
+      const dialog = mocks.modalConfirm.mock.calls[0][0];
+      if (early) dialog.afterClose();
+      expect(restore).not.toHaveBeenCalled();
+      await act(async () => {
+        refresh.resolve();
+        await pending;
+      });
+      if (!early) {
+        expect(restore).not.toHaveBeenCalled();
+        await act(async () => dialog.afterClose());
+      }
+      expect(result.current.batchModeEnabled).toBe(false);
+      expect(restore).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("deletes after confirm and reports partial failures", async () => {
     mocks.batchDeleteSkills.mockResolvedValue({

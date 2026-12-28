@@ -1,34 +1,36 @@
+import slot from "@/components/interaction/SwitchSlot.module.less";
+import { ResponsiveDetail } from "@/components/interaction/ResponsiveDetail";
+import { CopyableValue } from "@/components/interaction/CopyableValue";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import detailStyle from "@/components/interaction/RecordDetail.module.less";
+import { CollectionToolbar } from "../CollectionToolbar";
 import { useAgentStore } from "@/stores/agentStore";
 import { useAutoSave } from "@/hooks/useAutoSave";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import {
   CircleAlert,
-  CircleHelp,
+  ChevronRight,
   RefreshCw,
   TriangleAlert,
   Search,
   Wrench,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Spin, Popover, Segmented } from "antd";
-import { Switch, Button, Form, Input } from "@agentscope-ai/design";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Alert, Button as ConfigButton, Spin, Tooltip } from "antd";
+import { Switch, Button, Form } from "@agentscope-ai/design";
 import api from "../../../api";
-import {
-  Zap as ThunderboltOutlined,
-  Clock as ClockCircleOutlined,
-  Settings as SettingOutlined,
-} from "lucide-react";
+import { SlidersHorizontal as SettingOutlined } from "lucide-react";
+import { ToolsBatchActions } from "./ToolsBatchActions";
 import { useTools } from "./useTools";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { ToolInfo } from "../../../api/modules/tools";
-import { PageHeader } from "@/components/PageHeader";
+import { CollectionPageShell } from "@/components/PageShell";
 import { ConfigFields } from "@/components/ConfigFields";
 import { WebSearchConfigModal } from "./WebSearchConfigModal";
 import styles from "./index.module.less";
 import { InteractiveCard } from "@/components/interaction/InteractiveCard";
-import { Cascade } from "@/components/interaction/Cascade";
 import { TOOL_GROUPS, TOOL_PRESENTATION, toolGroup } from "./toolPresentation";
 
 const BROWSER_TOOL_NAMES = new Set(["browser"]);
@@ -68,10 +70,12 @@ function browserRestartPending(tool: ToolInfo): boolean {
 export function BrowserExperimentalToggle({
   toolName,
   experimental,
+  disabled,
   onChange,
 }: {
   toolName: string;
   experimental: boolean;
+  disabled?: boolean;
   onChange: (experimental: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -83,18 +87,65 @@ export function BrowserExperimentalToggle({
       <Button
         data-press
         className={styles.toggleButton}
+        disabled={disabled}
         onClick={() => onChange(!experimental)}
-        icon={
-          experimental ? (
-            <ThunderboltOutlined size="1em" />
-          ) : (
-            <ClockCircleOutlined size="1em" />
-          )
-        }
+        type="text"
+        aria-pressed={experimental}
       >
         {browserModeButtonLabel(experimental, t)}
       </Button>
     </div>
+  );
+}
+
+function ToolConfigAction({
+  name,
+  label,
+  compact,
+  disabled,
+  onConfigure,
+}: {
+  name: string;
+  label: string;
+  compact: boolean;
+  disabled: boolean;
+  onConfigure: () => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const action = t("tools.configure");
+  return (
+    <Tooltip
+      destroyOnHidden
+      title={action}
+      trigger={["hover", "focus"]}
+      open={!compact && !disabled && open}
+      onOpenChange={setOpen}
+    >
+      <ConfigButton
+        data-settings-open={
+          WEBSEARCH_TOOL_NAMES.has(name) ? "web-search" : undefined
+        }
+        data-press
+        type="text"
+        className={styles.configButton}
+        aria-label={`${action} ${label}`}
+        disabled={disabled}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && open && !compact) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+          }
+        }}
+        onClick={() => {
+          setOpen(false);
+          onConfigure();
+        }}
+      >
+        {compact ? action : <SettingOutlined size={16} aria-hidden />}
+      </ConfigButton>
+    </Tooltip>
   );
 }
 
@@ -169,10 +220,32 @@ function ToolConfigModal({
   );
 }
 
+const VIEW_KEY = "qwenpaw.tools.view";
+
 export default function ToolsPage() {
   const { t } = useTranslation();
-  const { selectedAgent } = useAgentStore();
-  const entered = useRef(false);
+  const { selectedAgent, agents = [] } = useAgentStore();
+  const agentId = selectedAgent || "default";
+  const agentName =
+    agents.find((agent) => agent.id === agentId)?.name || agentId;
+  const searchArea = useRef<HTMLInputElement>(null);
+  const [list, setList] = useState(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === "list";
+    } catch {
+      return false;
+    }
+  });
+  const compact = useIsMobile();
+  const ToolSurface = list ? "div" : InteractiveCard;
+  const changeView = (next: boolean) => {
+    setList(next);
+    try {
+      localStorage.setItem(VIEW_KEY, next ? "list" : "card");
+    } catch {
+      /* Storage may be blocked in a private browser. */
+    }
+  };
   const {
     tools,
     loading,
@@ -182,16 +255,41 @@ export default function ToolsPage() {
     batchLoading,
     toggleEnabled,
     toggleAsyncExecution,
-    enableAll,
-    disableAll,
+    applyBatch,
+    batchBlocked,
+    recovery,
+    retryBatch,
+    retryCount,
+    needsRefresh,
+    unverified = [],
     loadTools,
     saveToolConfig,
   } = useTools();
-  useEffect(() => {
-    if (tools.length > 0) entered.current = true;
-  }, [tools.length]);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
+  const focusSearch = () => searchArea.current?.focus();
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  // The user may leave and re-enter either trigger while its request runs.
+  // Keep identity separate from focus, which can be lost on DOM removal.
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const focusedButton = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const owner = trigger.current;
+    trigger.current = null;
+    if (
+      owner &&
+      owner === focusedButton.current &&
+      (!owner.isConnected || owner.disabled) &&
+      (document.activeElement === document.body ||
+        document.activeElement === owner)
+    ) {
+      (needsRefresh ? refreshButton : searchArea).current?.focus();
+    }
+  }, [agentId, needsRefresh]);
+  const clearFilters = () => {
+    setQuery("");
+    setFilter("all");
+  };
   const toolLabel = (tool: ToolInfo) =>
     tool.source_plugin_id
       ? tool.name
@@ -236,11 +334,10 @@ export default function ToolsPage() {
     await loadTools();
   };
 
-  const { enabledTools, disabledTools } = useMemo(() => {
-    const enabled = tools.filter((tool) => tool.enabled);
-    const disabled = tools.filter((tool) => !tool.enabled);
-    return { enabledTools: enabled, disabledTools: disabled };
-  }, [tools]);
+  // An optimistic switch value is not a verified category after a failed read.
+  const uncertain = useMemo(() => new Set(unverified), [unverified]);
+  const matchesStatus = (tool: ToolInfo, enabled: boolean) =>
+    !uncertain.has(tool.name) && tool.enabled === enabled;
 
   const isToolConfigured = (tool: ToolInfo) =>
     !tool.requires_config ||
@@ -257,7 +354,7 @@ export default function ToolsPage() {
   const visibleTools = tools.filter(
     (tool) =>
       matchesQuery(tool) &&
-      (filter === "all" || tool.enabled === (filter === "enabled")),
+      (filter === "all" || matchesStatus(tool, filter === "enabled")),
   );
   const groups = TOOL_GROUPS.map((key) => ({
     key,
@@ -267,13 +364,24 @@ export default function ToolsPage() {
 
   if (error) {
     return (
-      <div className={styles.toolsPage}>
-        <PageHeader items={[{ title: t("tools.title") }]} />
+      <CollectionPageShell
+        title={t("tools.title")}
+        className={styles.toolsPage}
+      >
         <div className={styles.loadError}>
           <Alert
             type="error"
             showIcon
-            message={t("tools.loadError")}
+            message={
+              error &&
+              typeof error === "object" &&
+              "status" in error &&
+              error.status === 403
+                ? t("tools.accessDenied")
+                : error instanceof TypeError || !navigator.onLine
+                ? t("tools.networkFailure")
+                : t("tools.loadError")
+            }
             action={
               <Button type="primary" onClick={() => void loadTools()}>
                 {t("common.retry")}
@@ -281,27 +389,59 @@ export default function ToolsPage() {
             }
           />
         </div>
-      </div>
+      </CollectionPageShell>
     );
   }
 
   if (loading || !ready) {
     return (
-      <div className={styles.toolsPage}>
-        <PageHeader items={[{ title: t("tools.title") }]} />
+      <CollectionPageShell
+        title={t("tools.title")}
+        className={styles.toolsPage}
+      >
         <div className={styles.empty} role="status">
           <Spin />
           <span>{t("common.loading")}</span>
         </div>
-      </div>
+      </CollectionPageShell>
     );
   }
 
+  const denied =
+    recovery?.names.filter((name) => recovery.denied.includes(name)) ?? [];
+  const failed =
+    recovery?.failed.filter(
+      (name) => !uncertain.has(name) && !denied.includes(name),
+    ) ?? [];
+  const labels = (names: string[]) =>
+    names
+      .map((name) => {
+        const tool = tools.find((item) => item.name === name);
+        const label = tool ? toolLabel(tool) : name;
+        return label === name ? name : `${label} (${name})`;
+      })
+      .join(", ");
+
   return (
-    <div className={styles.toolsPage}>
-      <PageHeader items={[{ title: t("tools.title") }]} />
-      <div className={styles.toolsContainer}>
-        {refreshState !== "idle" && (
+    <CollectionPageShell title={t("tools.title")} className={styles.toolsPage}>
+      <div
+        className={styles.toolsContainer}
+        onFocusCapture={({ target }) => {
+          focusedButton.current =
+            target instanceof HTMLButtonElement ? target : null;
+        }}
+        onBlurCapture={({ target }: React.FocusEvent<HTMLElement>) => {
+          const focused = focusedButton.current;
+          if (
+            focused &&
+            target === focused &&
+            focused.isConnected &&
+            !focused.disabled
+          )
+            focusedButton.current = null;
+        }}
+      >
+        {refreshState && refreshState !== "idle" && !needsRefresh && (
           <Alert
             className={styles.refreshError}
             type="warning"
@@ -321,50 +461,111 @@ export default function ToolsPage() {
             }
           />
         )}
-        <div className={styles.toolbar}>
-          <Segmented
-            aria-label={t("tools.title")}
-            value={filter}
-            onChange={(value) => setFilter(String(value))}
-            options={[
-              { value: "all", label: t("tools.filterAll") },
-              { value: "enabled", label: t("tools.filterEnabled") },
-              { value: "disabled", label: t("tools.filterDisabled") },
-            ]}
+        {(recovery || needsRefresh) && (
+          <Alert
+            className={styles.refreshError}
+            type="warning"
+            showIcon
+            message={
+              needsRefresh || !recovery
+                ? t("tools.batchUncertain")
+                : t("tools.batchResult", {
+                    action: t(
+                      recovery.enabled ? "tools.enableAll" : "tools.disableAll",
+                    ),
+                    done: recovery.total - recovery.names.length,
+                    total: recovery.total,
+                  })
+            }
+            description={
+              <div className={styles.remaining}>
+                {needsRefresh && refreshState === "failed" && (
+                  <div>{t("tools.loadError")}</div>
+                )}
+                {failed.length > 0 && (
+                  <div>
+                    {t("tools.batchFailed", { count: failed.length })} ·{" "}
+                    {labels(failed)}
+                  </div>
+                )}
+                {denied.length > 0 && (
+                  <div>
+                    {t("tools.batchFailed", { count: denied.length })} ·{" "}
+                    {t("tools.accessDenied")} · {labels(denied)}
+                  </div>
+                )}
+                {unverified.length > 0 && (
+                  <div>
+                    {t("tools.batchUnknown", { count: unverified.length })} ·{" "}
+                    {labels(unverified)}
+                  </div>
+                )}
+              </div>
+            }
+            action={
+              <div className={styles.recoveryActions}>
+                {retryBatch && (
+                  <Button
+                    disabled={batchBlocked}
+                    onClick={() => {
+                      focusSearch();
+                      void retryBatch();
+                    }}
+                  >
+                    {t("tools.batchRetry", { count: retryCount })}
+                  </Button>
+                )}
+                {(needsRefresh ||
+                  (recovery && retryCount < recovery.names.length)) && (
+                  <Button
+                    ref={refreshButton}
+                    aria-busy={refreshState === "retrying"}
+                    disabled={batchBlocked && !needsRefresh}
+                    loading={refreshState === "retrying" || batchLoading}
+                    onClick={() => {
+                      if (needsRefresh) trigger.current = refreshButton.current;
+                      focusSearch();
+                      void loadTools({ background: true });
+                    }}
+                  >
+                    {t("common.refresh")}
+                  </Button>
+                )}
+              </div>
+            }
           />
-          <Input
-            className={styles.search}
-            aria-label={t("tools.search", "Search tools")}
-            placeholder={t("tools.search", "Search tools")}
-            prefix={<Search size={16} aria-hidden />}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </div>
-        <div className={styles.summary}>
-          <span>
-            {t("tools.enabledCount", {
-              enabled: enabledTools.length,
-              total: tools.length,
-            })}
-          </span>
-          <div className={styles.batchActions}>
-            <Button
-              data-press
-              disabled={batchLoading || loading || disabledTools.length === 0}
-              onClick={enableAll}
-            >
-              {t("tools.enableAll")}
-            </Button>
-            <Button
-              data-press
-              disabled={batchLoading || loading || enabledTools.length === 0}
-              onClick={disableAll}
-            >
-              {t("tools.disableAll")}
-            </Button>
-          </div>
-        </div>
+        )}
+        <CollectionToolbar
+          counts={[
+            tools.length,
+            tools.filter((tool) => matchesStatus(tool, true)).length,
+            tools.filter((tool) => matchesStatus(tool, false)).length,
+          ]}
+          status={filter}
+          onStatus={setFilter}
+          searchRef={searchArea}
+          placeholder={t("tools.search")}
+          query={query}
+          onQuery={setQuery}
+          view={list ? "list" : "card"}
+          onView={(mode) => changeView(mode === "list")}
+          matched={visibleTools.length}
+          onReset={clearFilters}
+          action={
+            <div className={styles.actions}>
+              <ToolsBatchActions
+                key={agentId}
+                tools={tools}
+                visibleTools={visibleTools}
+                agentId={agentId}
+                agentName={agentName}
+                disabled={batchBlocked || batchLoading || needsRefresh}
+                label={toolLabel}
+                onConfirm={applyBatch}
+              />
+            </div>
+          }
+        />
         {tools.length === 0 || visibleTools.length === 0 ? (
           <div className={styles.empty} role="status">
             <Search size={24} aria-hidden />
@@ -388,8 +589,11 @@ export default function ToolsPage() {
                     {group.label}
                     <span className={styles.count}>{group.tools.length}</span>
                   </h2>
-                  <div className={styles.toolList}>
-                    {group.tools.map((tool, index) => {
+                  <div
+                    className={styles.toolList}
+                    data-view={list ? "list" : "card"}
+                  >
+                    {group.tools.map((tool) => {
                       const Icon = tool.source_plugin_id
                         ? Wrench
                         : TOOL_PRESENTATION[tool.name]?.Icon ?? Wrench;
@@ -404,18 +608,17 @@ export default function ToolsPage() {
                             "delegate_external_agent",
                           ].includes(tool.name));
                       return (
-                        <Cascade
-                          key={tool.name}
-                          index={index}
-                          animate={!entered.current}
-                        >
-                          <InteractiveCard
+                        <div key={tool.name}>
+                          <ToolSurface
                             className={styles.toolCard}
-                            tilt={2}
+                            {...(list ? {} : { tilt: 2 })}
                             data-settings-target={`tool:${tool.name}`}
                           >
                             <div className={styles.cardHeader}>
-                              <span className={styles.toolIcon}>
+                              <span
+                                className={styles.toolIcon}
+                                data-tool={tool.name}
+                              >
                                 <Icon
                                   size={20}
                                   strokeWidth={1.75}
@@ -423,51 +626,135 @@ export default function ToolsPage() {
                                 />
                               </span>
                               <h3 className={styles.toolName}>
-                                {toolLabel(tool)}
-                              </h3>
-                              <Popover
-                                trigger={["hover", "focus", "click"]}
-                                content={
-                                  <div className={styles.helpContent}>
-                                    <code>{tool.name}</code>
-                                    <p>
-                                      {tool.name === "browser"
-                                        ? browserTrackLabel(tool, t)
-                                        : toolDescription(tool)}
-                                    </p>
-                                  </div>
-                                }
-                              >
-                                <button
-                                  type="button"
-                                  data-press
-                                  className={styles.helpButton}
-                                  aria-label={`${toolLabel(tool)} · ${t(
-                                    "common.help",
-                                  )}`}
-                                >
-                                  <CircleHelp
-                                    size={16}
-                                    strokeWidth={1.75}
-                                    aria-hidden
-                                  />
-                                </button>
-                              </Popover>
-                              <span className={styles.switchTarget}>
-                                <Switch
-                                  aria-label={`${t(
-                                    tool.enabled
-                                      ? "common.disable"
-                                      : "common.enable",
-                                  )} ${toolLabel(tool)}`}
-                                  checked={tool.enabled}
-                                  disabled={batchLoading}
-                                  onChange={() =>
-                                    tool.enabled
-                                      ? toggleEnabled(tool)
-                                      : handleAvailableItemClick(tool)
+                                <ResponsiveDetail
+                                  compact={compact}
+                                  title={toolLabel(tool)}
+                                  triggerTitle={
+                                    toolLabel(tool) +
+                                    " · " +
+                                    t("skills.itemDetails")
                                   }
-                                />
+                                  triggerClassName={styles.toolDetailTrigger}
+                                  bodyClassName={`${detailStyle.body} ${styles.toolDetails}`}
+                                  trigger={
+                                    <>
+                                      <span>{toolLabel(tool)}</span>
+                                      <ChevronRight size={14} aria-hidden />
+                                    </>
+                                  }
+                                >
+                                  <div className={detailStyle.description}>
+                                    {toolDescription(tool)}
+                                  </div>
+                                  <dl>
+                                    {BROWSER_TOOL_NAMES.has(tool.name) && (
+                                      <div>
+                                        <dt>{t("skills.statusLabel")}</dt>
+                                        <dd>{browserTrackLabel(tool, t)}</dd>
+                                      </div>
+                                    )}
+                                    <div>
+                                      <dt>ID</dt>
+                                      <dd>
+                                        <CopyableValue
+                                          label="ID"
+                                          value={tool.name}
+                                        />
+                                      </dd>
+                                    </div>
+                                  </dl>
+                                </ResponsiveDetail>
+                              </h3>
+                              <span className={slot.slot}>
+                                {canConfigure && (
+                                  <ToolConfigAction
+                                    name={tool.name}
+                                    label={toolLabel(tool)}
+                                    compact={compact}
+                                    disabled={batchLoading || needsRefresh}
+                                    onConfigure={() => handleConfigure(tool)}
+                                  />
+                                )}
+                                {hasActions && (
+                                  <>
+                                    {BROWSER_TOOL_NAMES.has(tool.name) ? (
+                                      <BrowserExperimentalToggle
+                                        toolName={tool.name}
+                                        experimental={
+                                          tool.config_values?.experimental !==
+                                          false
+                                        }
+                                        disabled={batchLoading || needsRefresh}
+                                        onChange={handleExperimentalChange}
+                                      />
+                                    ) : (
+                                      <Button
+                                        data-press
+                                        className={styles.toggleButton}
+                                        aria-pressed={tool.async_execution}
+                                        data-settings-target="tools.asyncExecution"
+                                        onClick={() =>
+                                          toggleAsyncExecution(tool)
+                                        }
+                                        disabled={batchLoading || needsRefresh}
+                                        type="text"
+                                        aria-label={
+                                          t("tools.asyncExecution") +
+                                          " · " +
+                                          toolLabel(tool)
+                                        }
+                                        title={t("tools.asyncExecution")}
+                                      >
+                                        {t(
+                                          tool.async_execution
+                                            ? "tools.asyncShort"
+                                            : "tools.syncShort",
+                                        )}
+                                      </Button>
+                                    )}
+                                  </>
+                                )}
+
+                                {uncertain.has(tool.name) ? (
+                                  <span
+                                    role="status"
+                                    className={styles.unverified}
+                                    aria-label={
+                                      labels([tool.name]) +
+                                      " · " +
+                                      t("tools.unverified")
+                                    }
+                                  >
+                                    {t("tools.unverified")}
+                                  </span>
+                                ) : (
+                                  <Switch
+                                    aria-label={`${t(
+                                      tool.enabled
+                                        ? "common.disable"
+                                        : "common.enable",
+                                    )} ${toolLabel(tool)}`}
+                                    checked={tool.enabled}
+                                    disabled={batchLoading || needsRefresh}
+                                    data-tool-switch={tool.name}
+                                    onChange={() => {
+                                      const active = document.activeElement;
+                                      if (
+                                        active instanceof HTMLButtonElement &&
+                                        active.dataset.toolSwitch === tool.name
+                                      )
+                                        trigger.current = active;
+                                      if (
+                                        filter !== "all" &&
+                                        (tool.enabled || isToolConfigured(tool))
+                                      )
+                                        focusSearch();
+                                      if (tool.enabled)
+                                        void toggleEnabled(tool);
+                                      else handleAvailableItemClick(tool);
+                                    }}
+                                  />
+                                )}
                               </span>
                             </div>
                             <p className={styles.description}>
@@ -485,7 +772,9 @@ export default function ToolsPage() {
                                   })}
                                 </span>
                               )}
-                            {(canConfigure || tool.source_plugin_id) && (
+                            {(tool.source_plugin_id ||
+                              (tool.requires_config &&
+                                !isToolConfigured(tool))) && (
                               <div className={styles.cardFooter}>
                                 {tool.source_plugin_id && (
                                   <span className={styles.pluginSource}>
@@ -500,69 +789,10 @@ export default function ToolsPage() {
                                       {t("tools.requiresConfig")}
                                     </span>
                                   )}
-                                <div className={styles.rowActions}>
-                                  {canConfigure && (
-                                    <Button
-                                      data-settings-open={
-                                        WEBSEARCH_TOOL_NAMES.has(tool.name)
-                                          ? "web-search"
-                                          : undefined
-                                      }
-                                      data-press
-                                      className={styles.toggleButton}
-                                      aria-label={`${t(
-                                        "tools.configure",
-                                      )} ${toolLabel(tool)}`}
-                                      onClick={() => handleConfigure(tool)}
-                                      icon={
-                                        <SettingOutlined
-                                          size={16}
-                                          aria-hidden
-                                        />
-                                      }
-                                    >
-                                      {t("tools.configure")}
-                                    </Button>
-                                  )}
-                                </div>
                               </div>
                             )}
-                            {hasActions && (
-                              <div className={styles.extraActions}>
-                                {BROWSER_TOOL_NAMES.has(tool.name) ? (
-                                  <BrowserExperimentalToggle
-                                    toolName={tool.name}
-                                    experimental={
-                                      tool.config_values?.experimental !== false
-                                    }
-                                    onChange={handleExperimentalChange}
-                                  />
-                                ) : (
-                                  <Button
-                                    data-press
-                                    className={styles.toggleButton}
-                                    aria-pressed={tool.async_execution}
-                                    data-settings-target="tools.asyncExecution"
-                                    onClick={() => toggleAsyncExecution(tool)}
-                                    disabled={batchLoading}
-                                    icon={
-                                      <ClockCircleOutlined
-                                        size={16}
-                                        aria-hidden
-                                      />
-                                    }
-                                  >
-                                    {t(
-                                      tool.async_execution
-                                        ? "tools.asyncExecutionEnabled"
-                                        : "tools.asyncExecutionDisabled",
-                                    )}
-                                  </Button>
-                                )}
-                              </div>
-                            )}
-                          </InteractiveCard>
-                        </Cascade>
+                          </ToolSurface>
+                        </div>
                       );
                     })}
                   </div>
@@ -592,6 +822,6 @@ export default function ToolsPage() {
           />
         )
       )}
-    </div>
+    </CollectionPageShell>
   );
 }

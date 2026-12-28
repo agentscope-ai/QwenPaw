@@ -36,6 +36,7 @@ export interface SkillRequirements {
 }
 
 export interface PoolSkillSpec {
+  latest_version_text?: string;
   installation_origin?: InstallationOrigin | null;
   name: string;
   description?: string;

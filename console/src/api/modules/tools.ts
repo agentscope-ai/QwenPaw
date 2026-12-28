@@ -40,19 +40,25 @@ export const toolsApi = {
   /**
    * Toggle tool enabled status
    */
-  toggleTool: (toolName: string) =>
+  toggleTool: (toolName: string, agentId?: string) =>
     request<ToolInfo>(`/tools/${encodeURIComponent(toolName)}/toggle`, {
       method: "PATCH",
+      ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
     }),
 
   /**
    * Update tool async_execution setting
    */
-  updateAsyncExecution: (toolName: string, asyncExecution: boolean) =>
+  updateAsyncExecution: (
+    toolName: string,
+    asyncExecution: boolean,
+    agentId?: string,
+  ) =>
     request<ToolInfo>(
       `/tools/${encodeURIComponent(toolName)}/async-execution`,
       {
         method: "PATCH",
+        ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
         body: JSON.stringify({ async_execution: asyncExecution }),
       },
     ),

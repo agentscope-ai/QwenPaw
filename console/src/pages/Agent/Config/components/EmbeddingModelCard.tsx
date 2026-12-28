@@ -1,16 +1,8 @@
-import { NumberStepper as InputNumber } from "@/components/interaction/NumberStepper";
+import { NumberStepper } from "@/components/interaction/NumberStepper";
 import { SettingsField } from "@/components/interaction/SettingsField";
-import InlineHelp from "@/components/InlineHelp";
-import {
-  Card,
-  Collapse,
-  Form,
-  Input,
-  Select,
-  Switch,
-} from "@agentscope-ai/design";
+import { Collapse, Form, Input, Select, Switch } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
-import { BadgeCheck, ChevronRight, Cpu, Database, Power } from "lucide-react";
+import { BadgeCheck, RefreshCw } from "lucide-react";
 
 import { api, agentsApi } from "@/api";
 import type { EmbeddingModelConfig } from "@/api/types/agent";
@@ -234,477 +226,397 @@ export function EmbeddingModelCard() {
     }
   };
 
+  const [indexStatus, indexHint] = reindexing
+    ? [
+        t("agentConfig.embeddingIndexRebuilding"),
+        t("agentConfig.embeddingIndexRebuildingHint"),
+      ]
+    : !embeddingEnabled
+    ? [
+        t("agentConfig.embeddingIndexDisabled"),
+        t("agentConfig.embeddingIndexEnableFirst"),
+      ]
+    : hasUnsavedEmbeddingChanges
+    ? [
+        t("agentConfig.embeddingIndexSaveFirst"),
+        t("agentConfig.embeddingIndexUnsavedHint"),
+      ]
+    : needsReindex
+    ? [
+        t("agentConfig.embeddingIndexNeedsRebuild"),
+        t("agentConfig.rebuildMemoryIndexRequired"),
+      ]
+    : [
+        t("agentConfig.embeddingIndexAvailable"),
+        t("agentConfig.embeddingIndexMatchesConfig"),
+      ];
+
   return (
-    <Card className={styles.formCard}>
-      <section className={styles.memoryOverview}>
-        <div className={styles.memoryOverviewHeader}>
-          <div className={styles.embeddingTitle}>
-            <h3>{t("agentConfig.embeddingOverviewTitle")}</h3>
-            <InlineHelp>
-              {t("agentConfig.embeddingStatusDescription")}
-            </InlineHelp>
-          </div>
-        </div>
-
-        <div className={styles.memoryOverviewGrid}>
-          <div className={styles.memoryOverviewItem}>
-            <span className={styles.memoryOverviewLabel}>
-              <Power size={14} aria-hidden="true" />
-              {t("agentConfig.embeddingConfigStatus")}
-            </span>
-            <strong
-              className={
-                embeddingEnabled
-                  ? styles.embeddingStatusValueEnabled
-                  : styles.embeddingStatusValueDisabled
-              }
-            >
-              <i />
-              {t(
-                embeddingEnabled
-                  ? "agentConfig.embeddingCapabilityEnabled"
-                  : "agentConfig.embeddingCapabilityDisabled",
-              )}
-            </strong>
-            <small>
-              {t(
-                !embeddingEnabled
-                  ? "agentConfig.embeddingSearchModeBm25"
-                  : needsReindex
-                  ? "agentConfig.embeddingSearchModeBm25Pending"
-                  : "agentConfig.embeddingSearchModeHybrid",
-              )}
-            </small>
-          </div>
-          <div className={styles.memoryOverviewItem}>
-            <span className={styles.memoryOverviewLabel}>
-              <Cpu size={14} aria-hidden="true" />
-              {t("agentConfig.embeddingCurrentModel")}
-            </span>
-            <strong title={modelName}>{modelName || "—"}</strong>
-            <small>
-              {normalizedBackend || "—"}
-              {embeddingConfig?.dimensions
-                ? ` · ${embeddingConfig.dimensions} ${t(
-                    "agentConfig.embeddingDimensionsUnit",
-                  )}`
-                : ""}
-            </small>
-          </div>
-          <button
-            type="button"
-            className={`${styles.memoryOverviewItem} ${styles.memoryOverviewClickableItem} ${styles.embeddingVerificationAction}`}
-            onClick={testEmbedding}
-            disabled={!embeddingEnabled || testingEmbedding}
-            aria-busy={testingEmbedding}
-            aria-label={t("agentConfig.embeddingTestConnection")}
-          >
-            <span className={styles.memoryOverviewLabel}>
-              <BadgeCheck size={14} aria-hidden="true" />
-              {t("agentConfig.embeddingVerificationStatus")}
-            </span>
-            {testedEmbeddingIsCurrent && testedEmbedding ? (
-              <>
-                <strong className={styles.embeddingStatusValueVerified}>
-                  {t("agentConfig.embeddingVerified")}
-                </strong>
-                <small>
-                  {t("agentConfig.embeddingVerificationMetrics", {
-                    dimensions: testedEmbedding.dimensions,
-                    latency: testedEmbedding.latency,
-                  })}
-                </small>
-              </>
-            ) : (
-              <>
-                <strong className={styles.embeddingStatusValuePending}>
-                  {t("agentConfig.embeddingNotVerified")}
-                </strong>
-                <small>{t("agentConfig.embeddingVerificationHint")}</small>
-              </>
-            )}
-            <ChevronRight size={16} aria-hidden="true" />
-          </button>
-          <div
-            className={`${styles.embeddingIndexItem} ${
+    <div className={styles.workspace}>
+      <section>
+        <div className={styles.modelHeading}>
+          <h2>{t("agentConfig.embeddingOverviewTitle")}</h2>
+          <span>
+            {t(
               !embeddingEnabled
-                ? styles.embeddingIndexDisabled
-                : reindexing || hasUnsavedEmbeddingChanges
-                ? styles.embeddingIndexRebuildRequired
+                ? "agentConfig.embeddingSearchModeBm25"
                 : needsReindex
-                ? styles.embeddingIndexRebuildRequired
-                : styles.embeddingIndexReady
-            }`}
-          >
-            <button
-              type="button"
-              className={`${styles.memoryOverviewItem} ${styles.memoryOverviewClickableItem} ${styles.embeddingIndexPrimaryAction}`}
-              onClick={rebuildEmbeddingIndex}
-              disabled={
-                !embeddingEnabled || reindexing || hasUnsavedEmbeddingChanges
-              }
-              aria-busy={reindexing}
-              aria-label={t("agentConfig.rebuildEmbeddingIndex")}
-            >
-              <span className={styles.memoryOverviewLabel}>
-                <Database size={14} aria-hidden="true" />
-                {t("agentConfig.embeddingIndexStatus")}
-              </span>
-              <strong
-                className={
-                  !embeddingEnabled
-                    ? styles.embeddingStatusValueDisabled
-                    : reindexing || hasUnsavedEmbeddingChanges
-                    ? styles.embeddingStatusValuePending
-                    : needsReindex
-                    ? styles.embeddingStatusValuePending
-                    : styles.embeddingStatusValueVerified
-                }
-              >
-                {t(
-                  !embeddingEnabled
-                    ? "agentConfig.embeddingIndexDisabled"
-                    : reindexing
-                    ? "agentConfig.embeddingIndexRebuilding"
-                    : hasUnsavedEmbeddingChanges
-                    ? "agentConfig.embeddingIndexSaveFirst"
-                    : needsReindex
-                    ? "agentConfig.embeddingIndexNeedsRebuild"
-                    : "agentConfig.embeddingIndexAvailable",
-                )}
-              </strong>
-              <small
-                title={t(
-                  !embeddingEnabled
-                    ? "agentConfig.embeddingIndexEnableFirst"
-                    : reindexing
-                    ? "agentConfig.embeddingIndexRebuildingHint"
-                    : hasUnsavedEmbeddingChanges
-                    ? "agentConfig.embeddingIndexUnsavedHint"
-                    : needsReindex
-                    ? "agentConfig.rebuildMemoryIndexRequired"
-                    : "agentConfig.embeddingIndexReady",
-                )}
-              >
-                {t(
-                  !embeddingEnabled
-                    ? "agentConfig.embeddingIndexEnableFirst"
-                    : reindexing
-                    ? "agentConfig.embeddingIndexRebuildingHint"
-                    : hasUnsavedEmbeddingChanges
-                    ? "agentConfig.embeddingIndexUnsavedHint"
-                    : needsReindex
-                    ? "agentConfig.embeddingIndexBm25Fallback"
-                    : "agentConfig.embeddingIndexMatchesConfig",
-                )}
-              </small>
-              <ChevronRight size={16} aria-hidden="true" />
-            </button>
-            {undoEmbeddingAvailable && (
-              <button
-                type="button"
-                className={styles.embeddingIndexUndoAction}
-                disabled={reindexing}
-                onClick={undoEmbeddingChange}
-              >
-                {t("agentConfig.undoEmbeddingChange")}
-              </button>
+                ? "agentConfig.embeddingSearchModeBm25Pending"
+                : "agentConfig.embeddingSearchModeHybrid",
             )}
-          </div>
+          </span>
         </div>
-      </section>
-
-      <div className={styles.memoryConfigGrid}>
-        <section
-          className={`${styles.memoryConfigPanel} ${styles.embeddingConnection}`}
-        >
-          <div className={styles.memorySectionHeader}>
-            <div className={styles.embeddingTitle}>
-              <h3>{t("agentConfig.embeddingServiceTitle")}</h3>
-              <InlineHelp>
-                {t("agentConfig.embeddingServiceDescription")}
-              </InlineHelp>
-            </div>
-          </div>
-
-          <SettingsField
-            label={t("agentConfig.embeddingBackend")}
-            name={[
-              "reme_light_memory_config",
-              "embedding_model_config",
-              "backend",
-            ]}
-            tooltip={t("agentConfig.embeddingBackendTooltip")}
+        <div className={styles.runtimeRows}>
+          <section
+            className={styles.memoryConfigPanel}
+            aria-label={t("agentConfig.embeddingOverviewTitle")}
           >
-            <Select
-              disabled={reindexing}
-              options={EMBEDDING_BACKEND_OPTIONS}
-              placeholder={t("agentConfig.embeddingBackendPlaceholder")}
-              style={{ width: "100%" }}
-            />
-          </SettingsField>
-
-          {showBaseUrl && (
             <SettingsField
-              label={
-                baseUrlIsHost
-                  ? t("agentConfig.embeddingHost")
-                  : t("agentConfig.embeddingBaseUrl")
-              }
+              label={t("agentConfig.embeddingBackend")}
               name={[
                 "reme_light_memory_config",
                 "embedding_model_config",
-                "base_url",
+                "backend",
               ]}
-              tooltip={
-                baseUrlIsHost
-                  ? t("agentConfig.embeddingHostTooltip")
-                  : t("agentConfig.embeddingBaseUrlTooltip")
-              }
+            >
+              <Select
+                className={styles.runtimeTextField}
+                disabled={reindexing}
+                options={EMBEDDING_BACKEND_OPTIONS}
+                placeholder={t("agentConfig.embeddingBackendPlaceholder")}
+                style={{ width: "100%" }}
+              />
+            </SettingsField>
+
+            {showBaseUrl && (
+              <SettingsField
+                label={
+                  baseUrlIsHost
+                    ? t("agentConfig.embeddingHost")
+                    : t("agentConfig.embeddingBaseUrl")
+                }
+                name={[
+                  "reme_light_memory_config",
+                  "embedding_model_config",
+                  "base_url",
+                ]}
+              >
+                <Input
+                  className={styles.runtimeTextField}
+                  disabled={reindexing}
+                  placeholder={
+                    baseUrlIsHost
+                      ? t("agentConfig.embeddingHostPlaceholder")
+                      : t("agentConfig.embeddingBaseUrlPlaceholder")
+                  }
+                />
+              </SettingsField>
+            )}
+
+            <SettingsField
+              label={t("agentConfig.embeddingModelName")}
+              name={[
+                "reme_light_memory_config",
+                "embedding_model_config",
+                "model_name",
+              ]}
             >
               <Input
+                className={styles.runtimeTextField}
                 disabled={reindexing}
-                placeholder={
-                  baseUrlIsHost
-                    ? t("agentConfig.embeddingHostPlaceholder")
-                    : t("agentConfig.embeddingBaseUrlPlaceholder")
+                placeholder={t("agentConfig.embeddingModelNamePlaceholder")}
+              />
+            </SettingsField>
+
+            {showApiKey && (
+              <SettingsField
+                label={t("agentConfig.embeddingApiKey")}
+                extra={
+                  modelName.trim() && !apiKey.trim()
+                    ? t("agentConfig.embeddingApiKeyTooltip")
+                    : undefined
                 }
-              />
-            </SettingsField>
-          )}
+                name={[
+                  "reme_light_memory_config",
+                  "embedding_model_config",
+                  "api_key",
+                ]}
+              >
+                <Input.Password
+                  autoComplete="new-password"
+                  className={styles.runtimeTextField}
+                  disabled={reindexing}
+                  placeholder={t("agentConfig.embeddingApiKeyPlaceholder")}
+                />
+              </SettingsField>
+            )}
 
-          <SettingsField
-            label={t("agentConfig.embeddingModelName")}
-            name={[
-              "reme_light_memory_config",
-              "embedding_model_config",
-              "model_name",
-            ]}
-            tooltip={t("agentConfig.embeddingModelNameTooltip")}
-          >
-            <Input
-              disabled={reindexing}
-              placeholder={t("agentConfig.embeddingModelNamePlaceholder")}
-            />
-          </SettingsField>
-
-          {showApiKey && (
             <SettingsField
-              label={t("agentConfig.embeddingApiKey")}
+              label={<span>{t("agentConfig.embeddingDimensions")}</span>}
               name={[
                 "reme_light_memory_config",
                 "embedding_model_config",
-                "api_key",
+                "dimensions",
               ]}
-              tooltip={t("agentConfig.embeddingApiKeyTooltip")}
+              rules={[
+                {
+                  required: true,
+                  message: t("agentConfig.embeddingDimensionsRequired"),
+                },
+                positiveIntegerRule,
+              ]}
             >
-              <Input.Password
-                disabled={reindexing}
-                placeholder={t("agentConfig.embeddingApiKeyPlaceholder")}
+              <NumberStepper
+                min={1}
+                step={256}
+                precision={0}
+                disabled={reindexing || !embeddingEnabled}
               />
             </SettingsField>
-          )}
 
-          {normalizedBackend === "openai" && (
-            <SettingsField
-              label={t("agentConfig.embeddingUseDimensions")}
-              name={[
-                "reme_light_memory_config",
-                "embedding_model_config",
-                "use_dimensions",
-              ]}
-              valuePropName="checked"
-              tooltip={t("agentConfig.embeddingUseDimensionsTooltip")}
+            {normalizedBackend === "openai" && (
+              <SettingsField
+                label={t("agentConfig.embeddingUseDimensions")}
+                name={[
+                  "reme_light_memory_config",
+                  "embedding_model_config",
+                  "use_dimensions",
+                ]}
+                valuePropName="checked"
+                tooltip={
+                  <>
+                    {t("agentConfig.embeddingUseDimensionsTooltip")}
+                    <br />
+                    {t("agentConfig.embeddingDimensionsTooltip")}
+                  </>
+                }
+              >
+                <Switch disabled={reindexing || !embeddingEnabled} />
+              </SettingsField>
+            )}
+          </section>
+          <div className={styles.workspaceRow} data-setting-block="">
+            <div className={styles.workspaceLabel}>
+              <span>{t("agentConfig.embeddingServiceTitle")}</span>
+              <small aria-live="polite">
+                {testingEmbedding ? (
+                  t("common.loading")
+                ) : !embeddingEnabled ? (
+                  t("agentConfig.embeddingVerificationSetup")
+                ) : testedEmbeddingIsCurrent && testedEmbedding ? (
+                  <>
+                    <span>{t("agentConfig.embeddingVerified")}</span> ·{" "}
+                    <span>
+                      {t("agentConfig.embeddingVerificationMetrics", {
+                        dimensions: testedEmbedding.dimensions,
+                        latency: testedEmbedding.latency,
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  t("agentConfig.embeddingNotVerified")
+                )}
+              </small>
+            </div>
+            <button
+              type="button"
+              className={styles.maintenanceButton}
+              onClick={testEmbedding}
+              disabled={!embeddingEnabled || testingEmbedding}
+              aria-busy={testingEmbedding}
             >
-              <Switch disabled={reindexing || !embeddingEnabled} />
-            </SettingsField>
-          )}
-
-          <SettingsField
-            label={t("agentConfig.embeddingDimensions")}
-            name={[
-              "reme_light_memory_config",
-              "embedding_model_config",
-              "dimensions",
-            ]}
-            rules={[
+              <BadgeCheck size={15} aria-hidden="true" />
+              {t("agentConfig.embeddingTestConnection")}
+            </button>
+          </div>
+          <div className={styles.workspaceRow} data-setting-block="">
+            <div className={styles.workspaceLabel}>
+              <span>{t("agentConfig.embeddingIndexStatus")}</span>
+              <small aria-live="polite">
+                <span title={indexHint}>{indexStatus}</span>
+                {(reindexing ||
+                  (embeddingEnabled && hasUnsavedEmbeddingChanges)) && (
+                  <> · {indexHint}</>
+                )}
+              </small>
+            </div>
+            <div className={styles.maintenanceActions}>
+              {undoEmbeddingAvailable && (
+                <button
+                  type="button"
+                  className={styles.maintenanceButton}
+                  disabled={reindexing}
+                  onClick={undoEmbeddingChange}
+                >
+                  {t("agentConfig.undoEmbeddingChange")}
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.maintenanceButton}
+                onClick={rebuildEmbeddingIndex}
+                disabled={
+                  !embeddingEnabled || reindexing || hasUnsavedEmbeddingChanges
+                }
+                aria-busy={reindexing}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                {t("agentConfig.rebuildEmbeddingIndex")}
+              </button>
+            </div>
+          </div>
+          <Collapse
+            className={styles.contextSections}
+            ghost
+            expandIconPosition="start"
+            items={[
               {
-                required: true,
-                message: t("agentConfig.embeddingDimensionsRequired"),
-              },
-              positiveIntegerRule,
-            ]}
-            tooltip={t("agentConfig.embeddingDimensionsTooltip")}
-          >
-            <InputNumber
-              style={{ width: "100%", maxWidth: 240 }}
-              min={1}
-              step={256}
-              precision={0}
-              disabled={reindexing || !embeddingEnabled}
-            />
-          </SettingsField>
-        </section>
+                key: "index",
+                forceRender: true,
+                label: t("agentConfig.embeddingIndexTitle"),
+                children: (
+                  <div className={styles.runtimeDetails}>
+                    <SettingsField
+                      label={t("agentConfig.embeddingEnableCache")}
+                      name={[
+                        "reme_light_memory_config",
+                        "embedding_model_config",
+                        "enable_cache",
+                      ]}
+                      valuePropName="checked"
+                    >
+                      <Switch disabled={reindexing || !embeddingEnabled} />
+                    </SettingsField>
 
-        <Collapse
-          ghost
-          expandIcon={({ isActive }) => (
-            <ChevronRight
-              size={16}
-              style={{ transform: isActive ? "rotate(90deg)" : undefined }}
-            />
-          )}
-          className={styles.embeddingTuning}
-          items={[
-            {
-              key: "index",
-              forceRender: true,
-              label: (
-                <div className={styles.embeddingTuningSummary}>
-                  <strong>{t("agentConfig.embeddingIndexTitle")}</strong>
-                  <span>{t("agentConfig.embeddingIndexDescription")}</span>
-                </div>
-              ),
-              children: (
-                <div className={styles.embeddingTuningFields}>
-                  <SettingsField
-                    label={t("agentConfig.embeddingEnableCache")}
-                    name={[
-                      "reme_light_memory_config",
-                      "embedding_model_config",
-                      "enable_cache",
-                    ]}
-                    valuePropName="checked"
-                    tooltip={t("agentConfig.embeddingEnableCacheTooltip")}
-                  >
-                    <Switch disabled={reindexing || !embeddingEnabled} />
-                  </SettingsField>
+                    <SettingsField
+                      label={t("agentConfig.embeddingMaxCacheSize")}
+                      name={[
+                        "reme_light_memory_config",
+                        "embedding_model_config",
+                        "max_cache_size",
+                      ]}
+                      rules={[
+                        {
+                          required: true,
+                          message: t(
+                            "agentConfig.embeddingMaxCacheSizeRequired",
+                          ),
+                        },
+                        positiveIntegerRule,
+                      ]}
+                      tooltip={t("agentConfig.embeddingMaxCacheSizeTooltip")}
+                    >
+                      <NumberStepper
+                        min={1}
+                        step={100}
+                        precision={0}
+                        disabled={
+                          reindexing ||
+                          !embeddingEnabled ||
+                          !embeddingCacheEnabled
+                        }
+                      />
+                    </SettingsField>
 
-                  <SettingsField
-                    label={t("agentConfig.embeddingMaxCacheSize")}
-                    name={[
-                      "reme_light_memory_config",
-                      "embedding_model_config",
-                      "max_cache_size",
-                    ]}
-                    rules={[
-                      {
-                        required: true,
-                        message: t("agentConfig.embeddingMaxCacheSizeRequired"),
-                      },
-                      positiveIntegerRule,
-                    ]}
-                    tooltip={t("agentConfig.embeddingMaxCacheSizeTooltip")}
-                  >
-                    <InputNumber
-                      style={{ width: "100%", maxWidth: 240 }}
-                      min={1}
-                      step={100}
-                      precision={0}
-                      disabled={
-                        reindexing ||
-                        !embeddingEnabled ||
-                        !embeddingCacheEnabled
+                    <SettingsField
+                      label={
+                        <span>{t("agentConfig.embeddingMaxInputLength")}</span>
                       }
-                    />
-                  </SettingsField>
+                      name={[
+                        "reme_light_memory_config",
+                        "embedding_model_config",
+                        "max_input_length",
+                      ]}
+                      rules={[
+                        {
+                          required: true,
+                          message: t(
+                            "agentConfig.embeddingMaxInputLengthRequired",
+                          ),
+                        },
+                        positiveIntegerRule,
+                      ]}
+                    >
+                      <NumberStepper
+                        min={1}
+                        step={1024}
+                        precision={0}
+                        disabled={reindexing || !embeddingEnabled}
+                      />
+                    </SettingsField>
 
-                  <SettingsField
-                    label={t("agentConfig.embeddingMaxInputLength")}
-                    name={[
-                      "reme_light_memory_config",
-                      "embedding_model_config",
-                      "max_input_length",
-                    ]}
-                    rules={[
-                      {
-                        required: true,
-                        message: t(
-                          "agentConfig.embeddingMaxInputLengthRequired",
-                        ),
-                      },
-                      positiveIntegerRule,
-                    ]}
-                    tooltip={t("agentConfig.embeddingMaxInputLengthTooltip")}
-                  >
-                    <InputNumber
-                      style={{ width: "100%", maxWidth: 240 }}
-                      min={1}
-                      step={1024}
-                      precision={0}
-                      disabled={reindexing || !embeddingEnabled}
-                    />
-                  </SettingsField>
+                    <SettingsField
+                      label={
+                        <span>{t("agentConfig.embeddingMaxBatchSize")}</span>
+                      }
+                      name={[
+                        "reme_light_memory_config",
+                        "embedding_model_config",
+                        "max_batch_size",
+                      ]}
+                      rules={[
+                        {
+                          required: true,
+                          message: t(
+                            "agentConfig.embeddingMaxBatchSizeRequired",
+                          ),
+                        },
+                        positiveIntegerRule,
+                      ]}
+                    >
+                      <NumberStepper
+                        min={1}
+                        step={1}
+                        precision={0}
+                        disabled={reindexing || !embeddingEnabled}
+                      />
+                    </SettingsField>
 
-                  <SettingsField
-                    label={t("agentConfig.embeddingMaxBatchSize")}
-                    name={[
-                      "reme_light_memory_config",
-                      "embedding_model_config",
-                      "max_batch_size",
-                    ]}
-                    rules={[
-                      {
-                        required: true,
-                        message: t("agentConfig.embeddingMaxBatchSizeRequired"),
-                      },
-                      positiveIntegerRule,
-                    ]}
-                    tooltip={t("agentConfig.embeddingMaxBatchSizeTooltip")}
-                  >
-                    <InputNumber
-                      style={{ width: "100%", maxWidth: 240 }}
-                      min={1}
-                      step={1}
-                      precision={0}
-                      disabled={reindexing || !embeddingEnabled}
-                    />
-                  </SettingsField>
-
-                  <SettingsField
-                    label={t("agentConfig.embeddingHealthCheckTimeout")}
-                    name={[
-                      "reme_light_memory_config",
-                      "embedding_model_config",
-                      "health_check_timeout",
-                    ]}
-                    rules={[
-                      {
-                        required: true,
-                        message: t(
-                          "agentConfig.embeddingHealthCheckTimeoutRequired",
-                        ),
-                      },
-                      {
-                        validator: (_, value) =>
-                          value == null || isValidHealthCheckTimeout(value)
-                            ? Promise.resolve()
-                            : Promise.reject(
-                                new Error(
-                                  t(
-                                    "agentConfig.embeddingHealthCheckTimeoutRange",
+                    <SettingsField
+                      label={
+                        <span>
+                          {t("agentConfig.embeddingHealthCheckTimeout")}
+                        </span>
+                      }
+                      name={[
+                        "reme_light_memory_config",
+                        "embedding_model_config",
+                        "health_check_timeout",
+                      ]}
+                      rules={[
+                        {
+                          required: true,
+                          message: t(
+                            "agentConfig.embeddingHealthCheckTimeoutRequired",
+                          ),
+                        },
+                        {
+                          validator: (_, value) =>
+                            value == null || isValidHealthCheckTimeout(value)
+                              ? Promise.resolve()
+                              : Promise.reject(
+                                  new Error(
+                                    t(
+                                      "agentConfig.embeddingHealthCheckTimeoutRange",
+                                    ),
                                   ),
                                 ),
-                              ),
-                      },
-                    ]}
-                    tooltip={t(
-                      "agentConfig.embeddingHealthCheckTimeoutTooltip",
-                    )}
-                  >
-                    <InputNumber
-                      style={{ width: "100%", maxWidth: 240 }}
-                      step={0.001}
-                      addonAfter="s"
-                      disabled={reindexing || !embeddingEnabled}
-                    />
-                  </SettingsField>
-                </div>
-              ),
-            },
-          ]}
-        />
-      </div>
-    </Card>
+                        },
+                      ]}
+                    >
+                      <NumberStepper
+                        step={0.001}
+                        addonAfter="s"
+                        disabled={reindexing || !embeddingEnabled}
+                      />
+                    </SettingsField>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </div>
+      </section>
+    </div>
   );
 }

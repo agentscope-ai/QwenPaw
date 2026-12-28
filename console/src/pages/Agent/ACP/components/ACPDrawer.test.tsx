@@ -24,14 +24,17 @@ vi.mock("@/hooks/useAppMessage", () => ({
 vi.mock("@/components/interaction/SettingsDrawer", () => ({
   SettingsDrawer: ({
     children,
+    footer,
     onClose,
   }: {
     children: React.ReactNode;
+    footer: React.ReactNode;
     onClose: () => void;
   }) => (
     <div role="dialog">
       <button onClick={onClose}>Close editor</button>
       {children}
+      {footer}
     </div>
   ),
 }));
@@ -70,6 +73,55 @@ function Fixture({
 }
 describe("ACP connection editor", () => {
   beforeEach(() => vi.clearAllMocks());
+  it("retries a rejected edit with the same draft and announces the acknowledged save", async () => {
+    const onSubmit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(true);
+    render(<Fixture onClose={vi.fn()} onSubmit={onSubmit} />);
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("acp.autoSaveHint");
+    const command = document.querySelector("input#command")!;
+    fireEvent.change(command, { target: { value: "updated" } });
+    expect(status).toHaveTextContent("common.saving");
+    fireEvent.submit(document.querySelector("form")!);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "common.retry" }),
+    );
+    await waitFor(() => expect(status).toHaveTextContent("acp.configSaved"));
+    expect(status).toHaveFocus();
+    expect(command).toHaveValue("updated");
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(onSubmit.mock.calls[1][0]).toEqual(onSubmit.mock.calls[0][0]);
+  });
+
+  it("does not report a late success as saving the next draft", async () => {
+    let finish!: (saved: boolean) => void;
+    const onSubmit = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(false);
+    render(<Fixture onClose={vi.fn()} onSubmit={onSubmit} />);
+    const command = document.querySelector("input#command")!;
+    fireEvent.change(command, { target: { value: "first" } });
+    fireEvent.submit(document.querySelector("form")!);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    fireEvent.change(command, { target: { value: "second" } });
+    await act(async () => finish(true));
+    await screen.findByRole("button", { name: "common.retry" });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "common.autoSaveFailed",
+    );
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ command: "second" }),
+    );
+    expect(command).toHaveValue("second");
+  });
+
   it("keeps a failed save open and exposes the trusted-execution explanation", async () => {
     const onClose = vi.fn(),
       onSubmit = vi.fn().mockResolvedValue(false);
@@ -84,6 +136,35 @@ describe("ACP connection editor", () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await act(async () => confirm.mock.calls[0][0].onOk());
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("reveals an invalid advanced field on submit and preserves exact bytes", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    render(<Fixture isCreateMode onClose={vi.fn()} onSubmit={onSubmit} />);
+    expect(screen.queryByText("acp.autoSaveHint")).toBeNull();
+    const form = document.querySelector("form")!;
+    const env = document.getElementById("envText")!;
+    const input = document.getElementById("stdio_buffer_limit_bytes")!;
+    fireEvent.change(input, { target: { value: "1025" } });
+    fireEvent.blur(input);
+    fireEvent.change(env, { target: { value: "invalid" } });
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(
+        screen.getByText("common.advancedSettings").closest("[aria-expanded]"),
+      ).toHaveAttribute("aria-expanded", "true"),
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(env, { target: { value: "MODE=test" } });
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stdio_buffer_limit_bytes: 1025,
+          envText: "MODE=test",
+        }),
+      ),
+    );
   });
 
   it("can discard an edit with a missing command", async () => {

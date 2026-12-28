@@ -33,7 +33,7 @@ export interface PushMessage {
     username: string;
     avatarUrl?: string;
   };
-  createdAt: Date;
+  createdAt: Date | null;
   read: boolean;
   metadata?: {
     priority?: "low" | "normal" | "high" | "urgent";

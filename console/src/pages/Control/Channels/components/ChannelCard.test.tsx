@@ -1,77 +1,65 @@
 // @vitest-environment jsdom
-import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const capturedCardProps = vi.hoisted<{
-  value: Record<string, unknown> | null;
-}>(() => ({ value: null }));
-
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { ChannelCard } from "./ChannelCard";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, options?: { defaultValue?: string }) =>
-      options?.defaultValue ?? _key,
+    t: (key: string, options?: { defaultValue?: string }) =>
+      options?.defaultValue ?? key,
   }),
 }));
-
-vi.mock("@/components/interaction/InteractiveCard", () => ({
-  InteractiveCard: ({ children }: { children: ReactNode }) => (
-    <div>{children}</div>
-  ),
-}));
-
-vi.mock("@agentscope-ai/design", () => ({
-  Card: ({
-    children,
-    onClick,
-    onKeyDown,
-    ...props
-  }: ComponentProps<"article"> & {
-    children?: ReactNode;
-    onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
-    styles?: { body?: { padding?: number } };
-  }) => {
-    capturedCardProps.value = props;
-    return (
-      <article onClick={onClick} onKeyDown={onKeyDown} {...props}>
-        {children}
-      </article>
-    );
-  },
-}));
-
 vi.mock("./ChannelIcon", () => ({
   ChannelIcon: () => <span aria-hidden="true" />,
 }));
-
-import { ChannelCard } from "./ChannelCard";
-
-beforeEach(() => {
-  capturedCardProps.value = null;
-});
-
 describe("ChannelCard", () => {
-  it("keeps the body padding and accessible name", () => {
-    render(<ChannelCard channelKey="console" config={{}} onClick={vi.fn()} />);
-
-    expect(screen.getByRole("button", { name: "Console" })).toBeTruthy();
-    expect(capturedCardProps.value).toEqual(
-      expect.objectContaining({ styles: { body: { padding: 24 } } }),
+  it("keeps the channel identity and shows only configured prefixes", () => {
+    const props = { channelKey: "console" as const, onClick: vi.fn() };
+    const { rerender } = render(
+      <ChannelCard {...props} config={{}} isBuiltin />,
     );
-    expect(capturedCardProps.value).not.toHaveProperty("bodyStyle");
+    expect(screen.getByRole("button", { name: "Console" })).toBeInstanceOf(
+      HTMLButtonElement,
+    );
+    expect(screen.queryByText("channels.configureAction")).toBeNull();
+    expect(screen.getByRole("button")).toHaveAttribute(
+      "aria-haspopup",
+      "dialog",
+    );
+    expect(screen.getByText("channels.builtin")).toBeTruthy();
+    expect(
+      screen.queryByText(/channels.botPrefix|channels.notSet|common.enabled/),
+    ).toBeNull();
+    rerender(
+      <ChannelCard
+        {...props}
+        config={{ bot_prefix: "@Atlas" }}
+        isBuiltin={false}
+      />,
+    );
+    expect(screen.getByText("channels.custom")).toBeTruthy();
+    expect(screen.getByText(/@Atlas/)).toBeTruthy();
   });
-
-  it.each(["click", "Enter", " "])("activates once for %s", (interaction) => {
-    const onClick = vi.fn();
-    render(<ChannelCard channelKey="console" config={{}} onClick={onClick} />);
-    const card = screen.getByRole("button", { name: "Console" });
-
-    if (interaction === "click") {
-      fireEvent.click(card);
-    } else {
-      fireEvent.keyDown(card, { key: interaction });
-    }
-
-    expect(onClick).toHaveBeenCalledTimes(1);
-  });
+  it.each(["click", "Enter", " "])(
+    "activates once for %s",
+    async (interaction) => {
+      const user = userEvent.setup();
+      const onClick = vi.fn();
+      render(
+        <ChannelCard
+          channelKey="console"
+          config={{}}
+          isBuiltin
+          onClick={onClick}
+        />,
+      );
+      const row = screen.getByRole("button", { name: "Console" });
+      if (interaction === "click") await user.click(row);
+      else {
+        row.focus();
+        await user.keyboard(interaction === "Enter" ? "{Enter}" : " ");
+      }
+      expect(onClick).toHaveBeenCalledTimes(1);
+    },
+  );
 });

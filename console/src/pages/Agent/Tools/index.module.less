@@ -1,15 +1,26 @@
+@import (reference) "../../../styles/controlStates.less";
 @import (reference) "../../../styles/scaledTypography.less";
 
+@import (reference) "../../../styles/workspaceCanvas.less";
+.workspace-canvas(~".toolsPage");
+
 .toolsPage {
+  .console-switches();
   .scaled-control-typography();
+  --tools-secondary: color-mix(
+    in srgb,
+    var(--app-text-secondary),
+    var(--app-text) 25%
+  );
   min-width: 0;
   font-size: var(--app-font-body);
   color: var(--app-text);
 }
 
 .toolsContainer {
-  margin-inline: 16px;
-  padding-bottom: 24px;
+  container-type: inline-size;
+  margin-inline: var(--collection-inset);
+  padding-block: var(--app-page-start) var(--app-space-6);
 }
 
 .loadError {
@@ -26,59 +37,30 @@
   margin-bottom: 16px;
 }
 
-.toolbar,
-.summary {
+.actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 16px;
+  max-width: 100%;
 }
-
-.toolbar {
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--app-border-subtle);
-}
-
-.search {
-  width: min(320px, 100%);
-  min-height: 40px;
-}
-
-.summary {
-  margin: 8px 0 24px;
-  color: var(--app-text-secondary);
+.remaining {
   font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
-
-.batchActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-
-  > button {
-    min-height: 40px;
-    border-radius: 10px;
-  }
-}
-
-.section {
-  margin-bottom: 32px;
+.section + .section {
+  margin-block-start: 28px;
 }
 
 .sectionTitle {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin: 0 0 16px;
+  margin: 0 0 var(--app-space-3);
   font-size: 1rem;
   font-weight: 600;
   line-height: 1.4;
 }
 
 .count {
-  color: var(--app-text-secondary);
+  color: var(--tools-secondary);
   font-size: 0.8125rem;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
@@ -87,23 +69,23 @@
 .toolList {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  gap: 16px;
+  gap: var(--app-space-3);
 }
 
 .toolCard {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 16px;
+  padding: 14px 18px 16px;
   border: 1px solid var(--app-border);
-  border-radius: 16px;
+  border-radius: @workspace-card-radius;
   background: var(--app-surface);
 }
 
 .cardHeader {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--tool-head-gap, var(--app-space-3));
   min-height: 44px;
 }
 
@@ -114,8 +96,42 @@
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: var(--app-surface-subtle);
-  color: var(--app-text-secondary);
+  --tool-ink: var(--app-info-text);
+  background: color-mix(in srgb, var(--tool-ink) 10%, var(--app-surface));
+  color: color-mix(in srgb, var(--tool-ink) 76%, var(--app-text));
+
+  &[data-tool="write_file"],
+  &[data-tool="view_image"],
+  &[data-tool="browser_use"] {
+    --tool-ink: color-mix(
+      in srgb,
+      var(--app-success-text),
+      var(--app-info-text)
+    );
+  }
+  &[data-tool="edit_file"],
+  &[data-tool="listen_audio"],
+  &[data-tool="view_video"] {
+    --tool-ink: color-mix(
+      in srgb,
+      var(--app-info-text) 60%,
+      var(--app-error-text)
+    );
+  }
+  &[data-tool="append_file"],
+  &[data-tool="desktop_screenshot"] {
+    --tool-ink: var(--app-warning-text);
+  }
+  &[data-tool="grep_search"] {
+    --tool-ink: color-mix(
+      in srgb,
+      var(--app-error-text) 75%,
+      var(--app-info-text)
+    );
+  }
+  &[data-tool="execute_shell_command"] {
+    --tool-ink: var(--tools-secondary);
+  }
 }
 
 .toolName {
@@ -134,81 +150,80 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  color: var(--app-text-secondary);
+  color: var(--tools-secondary);
   font-size: 0.8125rem;
   line-height: 1.5;
   text-wrap: pretty;
 }
 
+.toolList[data-view="card"] .description {
+  flex: 1 0 auto;
+}
 .cardFooter {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
-  min-height: 40px;
+  margin-top: var(--app-space-2);
 }
 
-.rowActions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
-.helpButton {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--app-text-secondary);
-  cursor: pointer;
-  transition:
-    color 150ms ease,
-    background-color 150ms ease;
-
-  &:hover {
-    background: var(--app-fill);
-    color: var(--app-text);
-  }
-}
-
-.switchTarget {
+.toolDetailTrigger {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  min-width: 44px;
-  min-height: 44px;
+  gap: var(--app-space-1);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  max-width: 100%;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  min-height: var(--app-control-sm);
+  svg {
+    flex: none;
+    color: var(--app-text-tertiary);
+  }
+  &:hover span {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 2px;
+  }
 }
-
 .toggleButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 40px;
+  min-height: 36px;
+  padding-inline: var(--app-space-1);
+  max-width: 10em;
+  white-space: normal;
+  height: auto;
+  overflow-wrap: anywhere;
   border-radius: 10px;
   font-size: 0.8125rem;
-  color: var(--app-text-secondary);
+  color: var(--tools-secondary);
   background: transparent;
-  border-color: var(--app-border);
+  border-color: transparent;
 
   &[aria-pressed="true"] {
-    color: var(--app-accent-text);
+    color: color-mix(in srgb, var(--app-accent-text), var(--app-text) 38%);
     background: var(--app-accent-soft);
     border-color: var(--app-accent-border);
   }
 }
 
-.extraActions {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--app-border-subtle);
+.unverified {
+  color: var(--app-text);
+  font-size: var(--app-font-secondary);
+  font-weight: 500;
+  max-inline-size: 9em;
+  overflow-wrap: anywhere;
+  text-align: end;
 }
 
 .pluginSource {
@@ -222,7 +237,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  color: var(--app-text-secondary);
+  color: var(--tools-secondary);
   font-size: 0.75rem;
   line-height: 1.5;
 }
@@ -233,63 +248,19 @@
   justify-content: center;
   gap: 12px;
   padding: 48px 24px;
-  color: var(--app-text-secondary);
+  color: var(--tools-secondary);
   font-size: 0.875rem;
 }
 
 .toolsPage :is(button, input):focus-visible {
-  outline: 2px solid var(--app-focus-ring);
+  outline: 2px solid var(--app-text);
   outline-offset: 3px;
 }
 
-.helpContent {
-  max-width: min(320px, calc(100vw - 64px));
-  color: var(--app-text);
-  font-size: 0.8125rem;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-
-  code {
-    color: var(--app-text-secondary);
-  }
-
-  p {
-    margin: 8px 0 0;
-  }
-}
-
-@media (max-width: 900px) {
-  .toolsContainer {
-    margin-inline: 0;
-  }
-
-  .toolsPage > [data-page-header] {
-    margin-inline: -16px;
-  }
-}
-
-@media (max-width: 600px) {
-  .search {
-    width: 100%;
-  }
-
-  .summary {
-    gap: 4px;
-  }
-}
-
 @media (pointer: coarse) {
-  .helpButton,
-  .toggleButton,
-  .batchActions > button {
+  .toggleButton {
     min-width: 44px;
     min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .helpButton {
-    transition: none;
   }
 }
 
@@ -309,23 +280,184 @@
   box-shadow: inset 0 2px 4px var(--app-fill);
 }
 
-.switchTarget :global(.qwenpaw-switch:not(.qwenpaw-switch-checked)) {
-  background: var(--app-fill-strong);
-}
-
-.rowActions > .toggleButton {
-  border-radius: 20px;
-}
-
 @media (max-width: 768px) {
-  .batchActions > button,
-  .helpButton,
   .toggleButton {
     min-height: var(--app-hit-touch);
   }
 
-  .helpButton {
-    width: var(--app-hit-touch);
-    min-width: var(--app-hit-touch);
+  .toolDetailTrigger {
+    min-height: var(--app-hit-touch);
+  }
+}
+
+.toolList[data-view="list"] {
+  --tool-icon-size: 30px;
+  --tool-head-gap: var(--app-space-3);
+  --tool-copy-inset: calc(var(--tool-icon-size) + var(--tool-head-gap));
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  border: 1px solid var(--app-border);
+  border-radius: @workspace-card-radius;
+  background: var(--app-surface);
+  > * + * {
+    border-top: 1px solid var(--app-border-subtle);
+  }
+  .toolCard {
+    min-height: 72px;
+    padding: 8px 16px;
+    border: none;
+    background: transparent;
+  }
+  .toolIcon {
+    width: var(--tool-icon-size);
+    height: var(--tool-icon-size);
+  }
+  .description {
+    margin: 0 0 var(--app-space-1);
+    margin-inline-start: var(--tool-copy-inset);
+  }
+  .cardFooter {
+    margin: var(--app-space-1) 0 0;
+    margin-inline-start: var(--tool-copy-inset);
+    padding: 0;
+    border: 0;
+  }
+}
+@container (min-width: 720px) {
+  .toolList[data-view="list"] {
+    .toolCard {
+      display: grid;
+      min-height: 60px;
+      grid-template-columns:
+        var(--tool-icon-size) minmax(140px, 25%) minmax(0, 1fr)
+        minmax(180px, auto);
+      align-items: center;
+      gap: 0 var(--app-space-3);
+    }
+    .cardHeader {
+      display: contents;
+    }
+    .toolIcon {
+      grid-area: 1/1;
+    }
+    .description {
+      grid-area: 1/3;
+      margin: 0;
+    }
+    .toolName {
+      grid-area: 1/2;
+    }
+    .cardHeader > span:last-child {
+      grid-area: 1/4;
+      justify-self: end;
+    }
+
+    .cardFooter,
+    .pending {
+      grid-column: 1/-1;
+      margin: 0;
+    }
+  }
+}
+
+.actions > button[aria-haspopup="menu"] {
+  min-height: 40px;
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .actions > button[aria-haspopup="menu"] {
+    min-height: 44px;
+  }
+}
+
+.refreshError,
+.recoveryActions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.recoveryActions {
+  display: flex;
+}
+
+.toolsPage .toolCard:hover {
+  border-color: var(--app-accent-border);
+}
+@container (max-width:620px) {
+  .toolsPage .toolCard {
+    padding-inline: var(--app-space-3);
+  }
+  .toolList[data-view] {
+    --tool-head-gap: 6px;
+  }
+  .toolIcon {
+    width: 28px;
+    height: 28px;
+  }
+  .toolsPage .toggleButton {
+    font-size: var(--app-font-caption);
+    max-width: 6em;
+  }
+}
+
+.toolsPage .configButton {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 36px;
+  min-height: 36px;
+  max-width: 7em;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 0;
+  color: var(--app-readable-muted);
+  @media (pointer: coarse) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@container (max-width:320px) {
+  .cardHeader:has(.toggleButton, .configButton) {
+    .toolIcon,
+    .toolDetailTrigger svg {
+      display: none;
+    }
+  }
+  .toolList[data-view="list"] .toolCard:has(.toggleButton, .configButton) {
+    .description,
+    .cardFooter {
+      margin-inline-start: 0;
+    }
+  }
+}
+
+.toolDetails dl {
+  border-block-start: 1px solid var(--app-border);
+  padding-block-start: var(--app-space-3);
+  font-size: var(--app-font-secondary);
+}
+
+span.providerHint {
+  display: block;
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-secondary);
+  line-height: 1.6;
+  a {
+    color: var(--app-control-ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+.toolsPage .actions > button[aria-haspopup="menu"] {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+  border-radius: var(--app-radius);
+  font-size: var(--app-font-secondary);
+  font-weight: 500;
+
+  &:hover,
+  &[aria-expanded="true"] {
+    border-color: var(--app-accent-border);
   }
 }

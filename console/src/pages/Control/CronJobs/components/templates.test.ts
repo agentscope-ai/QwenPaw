@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { CRON_TEMPLATES } from "./templates";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import dayjs from "dayjs";
+import { CRON_TEMPLATES, isFutureStart } from "./templates";
 
 describe("CRON_TEMPLATES", () => {
   it("is an array with 10 items", () => {
@@ -80,5 +81,67 @@ describe("CRON_TEMPLATES", () => {
     >;
     expect(textValues.task_type).not.toBe("agent");
     expect(typeof textValues.text).toBe("string");
+  });
+});
+describe("template wall time", () => {
+  afterEach(() => vi.useRealTimers());
+  it("uses actual local dates across year boundaries and keeps counts", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-31T12:30:00Z"));
+    for (const template of CRON_TEMPLATES.slice(4, 6)) {
+      expect(template.toFormValues("Asia/Shanghai").onceRunAt).toBeNull();
+    }
+    for (const template of CRON_TEMPLATES.slice(6, 8)) {
+      const east = template.toFormValues("Asia/Shanghai");
+      const west = template.toFormValues("America/New_York");
+      expect(dayjs(east.onceRunAt as dayjs.Dayjs).format("YYYY-MM-DD")).toBe(
+        "2027-01-01",
+      );
+      expect(dayjs(west.onceRunAt as dayjs.Dayjs).format("YYYY-MM-DD")).toBe(
+        "2026-12-31",
+      );
+      expect(east).toMatchObject({
+        onceRepeatCount: 14,
+        onceRepeatEveryDays: 1,
+        onceRepeatEndType: "count",
+      });
+    }
+  });
+  it("selects the next Friday separately for each time and uses a calendar-month cutoff", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-25T00:30:00Z"));
+    const [meeting, summary] = CRON_TEMPLATES.slice(8).map((x) =>
+      x.toFormValues("Asia/Shanghai"),
+    );
+    expect((meeting.onceRunAt as dayjs.Dayjs).format("YYYY-MM-DD HH:mm")).toBe(
+      "2026-12-25 08:45",
+    );
+    expect((summary.onceRunAt as dayjs.Dayjs).format("YYYY-MM-DD HH:mm")).toBe(
+      "2027-01-01 08:30",
+    );
+    expect(
+      (summary.onceRepeatUntil as dayjs.Dayjs).format("YYYY-MM-DD HH:mm"),
+    ).toBe("2027-02-28 23:59");
+    expect(summary).toMatchObject({
+      onceRepeatEveryDays: 7,
+      onceRepeatEndType: "until",
+    });
+  });
+  it("rejects past and skipped wall times in the chosen zone", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-01T06:00:00Z"));
+    const time = dayjs.utc("2026-03-01T09:00");
+    expect(isFutureStart(time, "Asia/Shanghai")).toBe(false);
+    expect(isFutureStart(time, "America/New_York")).toBe(true);
+    expect(
+      isFutureStart(dayjs.utc("2026-03-08T02:30"), "America/New_York"),
+    ).toBe(false);
+  });
+  it("keeps the hourly minute list, weekday restriction and template metadata", () => {
+    expect(CRON_TEMPLATES[2].toFormValues("UTC")).toMatchObject({
+      cronType: "custom",
+      cronCustom: "*/25 9-17 * * 1-5",
+      meta: { template_id: "pomodoro_break_reminder" },
+    });
   });
 });

@@ -107,8 +107,8 @@
 
   /* Text */
   --app-text: rgba(20, 20, 19, 0.88);
-  --app-text-secondary: rgba(20, 20, 19, 0.58);
-  --app-text-tertiary: rgba(20, 20, 19, 0.45);
+  --app-text-secondary: rgba(20, 20, 19, 0.65);
+  --app-text-tertiary: rgba(20, 20, 19, 0.61);
   --app-text-quaternary: rgba(20, 20, 19, 0.25);
   --app-text-inverse: #ffffff;
   --app-disabled-bg: rgba(20, 20, 19, 0.04);
@@ -118,10 +118,21 @@
 
   /* Built-in brand accent (matches the OS shell accent). */
   --app-accent: #ff7f16;
+  --app-readable-muted: color-mix(
+    in srgb,
+    var(--app-text-secondary),
+    var(--app-text) 24%
+  );
+  --app-action-foreground: #141413;
+  --app-control-fill: #cc5a05;
+  --app-control-ink: #a94800;
+  --app-switch-on: var(--app-control-fill);
+  --app-switch-off: #858482;
+  --app-switch-thumb: #fff;
   --app-accent-hover: #ff9d4d;
   --app-accent-active: color-mix(in srgb, var(--app-accent) 80%, black);
-  /* Accent text is mixed toward black for contrast on light surfaces. */
-  --app-accent-text: color-mix(in srgb, var(--app-accent) 72%, black);
+  /* Reuse contrast-checked ink, including custom high-luminance accents. */
+  --app-accent-text: var(--app-control-ink);
   --app-accent-faint: color-mix(in srgb, var(--app-accent) 4%, transparent);
   --app-accent-soft: color-mix(in srgb, var(--app-accent) 10%, transparent);
   --app-accent-soft-hover: color-mix(
@@ -145,7 +156,7 @@
   /* Navigation and selection share the current brand accent. */
   --app-nav-selected-bg: var(--app-accent-soft);
   --app-nav-selected-bg-hover: var(--app-accent-soft-hover);
-  --app-nav-selected-text: color-mix(in srgb, var(--app-accent) 65%, black);
+  --app-nav-selected-text: var(--app-accent-text);
 
   /* Selection follows the active theme in both color schemes. */
   --app-selected-bg: var(--app-accent-soft);
@@ -195,6 +206,10 @@
 
 html.dark-mode {
   --app-accent: #ff9d4d;
+  --app-control-fill: var(--app-accent);
+  --app-control-ink: #ffb572;
+  --app-switch-off: #8e8e94;
+  --app-switch-thumb: #151516;
   --app-shadow-panel: 0 2px 6px rgb(0 0 0 / 12%), 0 24px 64px rgb(0 0 0 / 36%);
   /* Surfaces */
   --app-bg: #141414;
@@ -218,8 +233,8 @@ html.dark-mode {
 
   /* Text */
   --app-text: rgba(255, 255, 255, 0.85);
-  --app-text-secondary: rgba(255, 255, 255, 0.65);
-  --app-text-tertiary: rgba(255, 255, 255, 0.45);
+  --app-text-secondary: rgba(255, 255, 255, 0.71);
+  --app-text-tertiary: rgba(255, 255, 255, 0.58);
   --app-text-quaternary: rgba(255, 255, 255, 0.35);
   --app-disabled-bg: rgba(255, 255, 255, 0.08);
   --app-disabled-border: rgba(255, 255, 255, 0.12);
@@ -298,5 +313,14 @@ html.dark-mode {
     --app-motion-slow: 1ms;
     --app-motion-distance: 0px;
     --app-motion-scale: 1;
+  }
+}
+
+:root {
+  --app-page-start: var(--app-space-4);
+}
+@media (max-width: 768px) {
+  :root {
+    --app-page-start: var(--app-space-3);
   }
 }

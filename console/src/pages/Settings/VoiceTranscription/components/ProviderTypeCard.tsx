@@ -1,7 +1,5 @@
-import InlineHelp from "@/components/InlineHelp";
 import { PolicySelector } from "@/components/interaction/PolicySelector";
 import { MicOff, Cloud, Monitor } from "lucide-react";
-import { Card } from "antd";
 import { LocalWhisperCard } from "./LocalWhisperCard";
 import { useTranslation } from "react-i18next";
 import type { LocalWhisperStatus } from "../../../../api/modules/agent";
@@ -27,13 +25,10 @@ export function ProviderTypeCard({
   const { t } = useTranslation();
 
   return (
-    <Card className={styles.card}>
-      <h3 className={styles.cardTitle}>
+    <>
+      <h2 className={styles.cardTitle}>
         {t("voiceTranscription.providerTypeLabel")}
-        <InlineHelp>
-          {t("voiceTranscription.providerTypeDescription")}
-        </InlineHelp>
-      </h3>
+      </h2>
       <PolicySelector
         label={t("voiceTranscription.providerTypeLabel")}
         value={providerType}
@@ -67,6 +62,6 @@ export function ProviderTypeCard({
           onEnable={onEnable}
         />
       )}
-    </Card>
+    </>
   );
 }

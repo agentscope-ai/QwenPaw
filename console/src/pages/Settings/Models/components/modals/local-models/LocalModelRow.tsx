@@ -53,14 +53,15 @@ export const LocalModelRow = memo(function LocalModelRow({
       <div className={styles.modelListItemInfo}>
         <span className={styles.modelListItemName}>{displayName}</span>
         <span className={styles.modelListItemId}>
-          {model.id} · {prettyBytes(model.size_bytes)}
+          {model.id !== displayName && `${model.id} · `}
+          {prettyBytes(model.size_bytes)}
         </span>
       </div>
       <div className={styles.modelListItemActions}>
         {!model.downloaded ? (
           <Button
-            type="primary"
-            size="small"
+            type="default"
+            size="middle"
             icon={<DownloadOutlined size="1em" />}
             onClick={() => onStartDownload(model)}
             disabled={isModelDownloading || isServerBusy}
@@ -68,32 +69,20 @@ export const LocalModelRow = memo(function LocalModelRow({
             {t("common.download")}
           </Button>
         ) : isRunning ? (
-          <>
-            <Button
-              danger
-              size="small"
-              icon={<StopOutlined size="1em" />}
-              loading={stoppingServer}
-              onClick={onStopServer}
-            >
-              {t("models.localStopServer")}
-            </Button>
-            <Button
-              danger
-              size="small"
-              icon={<DeleteOutlined size="1em" />}
-              loading={isDeleting}
-              disabled
-              onClick={() => onDeleteModel(model)}
-            >
-              {t("common.delete")}
-            </Button>
-          </>
+          <Button
+            danger
+            size="middle"
+            icon={<StopOutlined size="1em" />}
+            loading={stoppingServer}
+            onClick={onStopServer}
+          >
+            {t("models.localStopServer")}
+          </Button>
         ) : (
           <>
             <Button
-              type="primary"
-              size="small"
+              type="default"
+              size="middle"
               icon={<PlayCircleOutlined size="1em" />}
               loading={isStarting}
               onClick={() => onStartServer(model)}
@@ -103,7 +92,7 @@ export const LocalModelRow = memo(function LocalModelRow({
             </Button>
             <Button
               danger
-              size="small"
+              size="middle"
               icon={<DeleteOutlined size="1em" />}
               loading={isDeleting}
               onClick={() => onDeleteModel(model)}

@@ -1,3 +1,4 @@
+import { sectionRoutes } from "@/pages/SettingsCenter/sectionRoutes";
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Grid } from "antd";
@@ -212,6 +213,88 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+it.each(["/settings", "/settings/general"])(
+  "names general preferences at %s",
+  (path) => {
+    renderLayout(path);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      /General|通用|settingsCenter.pages.general/,
+    );
+  },
+);
+
+it.each(Object.entries(sectionRoutes))(
+  "matches %s to its registered page title",
+  (section, id) => {
+    if (id !== "core.models") {
+      routeRegistry.addBuiltin([
+        {
+          id,
+          path: "/example",
+          component: () => <div>Example settings</div>,
+          meta: {
+            title: "Registered title",
+            domain: "settings",
+            scope: "global",
+            layout: "standard",
+            navigation: "settings",
+          },
+        },
+      ]);
+    }
+    renderLayout("/settings/" + section);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      id === "core.models" ? "Models" : "Registered title",
+    );
+    expect(
+      screen.getByText(
+        id === "core.models" ? "Model settings" : "Example settings",
+      ),
+    ).toBeVisible();
+  },
+);
+
+it.each([
+  ["skill-pool", "/skill-pool", "Skill Pool", "Pool content"],
+  [
+    "community",
+    "/community-settings",
+    "Community and messages",
+    "Community content",
+  ],
+  [
+    "voice",
+    "/voice-transcription",
+    "Voice transcription",
+    "Voice content",
+    "core.voice-transcription",
+  ],
+  ["debug", "/debug", "Debug", "Debug content"],
+  ["backups", "/backups", "Backups", "Backups content"],
+  ["offload-policy", "/offload-policy", "Tool Offload", "Offload content"],
+])(
+  "names the single settings heading after %s",
+  (section, path, title, content, routeId = `core.${section}`) => {
+    routeRegistry.addBuiltin([
+      {
+        id: routeId,
+        path,
+        component: () => <div>{content}</div>,
+        meta: {
+          title,
+          domain: "settings",
+          scope: "global",
+          layout: "standard",
+          navigation: "settings",
+        },
+      },
+    ]);
+    renderLayout(`/settings/${section}`);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(title);
+    expect(screen.getByText(content)).toBeVisible();
+  },
+);
 
 describe("browser document titles", () => {
   it("refreshes background completions without mounting a sidebar session list", async () => {

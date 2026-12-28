@@ -3,7 +3,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
-  margin-bottom: 30px;
+  margin-bottom: 20px;
   > div {
     min-width: 0;
   }
@@ -13,7 +13,7 @@
   h1 {
     margin: 0;
     color: var(--hub-text);
-    font-size: 30px;
+    font-size: 24px;
     font-weight: 650;
     line-height: 1.3;
     letter-spacing: -0.04em;
@@ -29,6 +29,11 @@
 .runtimeUnavailable {
   display: flex;
   gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  > div {
+    flex: 1 1 180px;
+  }
   margin-bottom: 24px;
   padding: 16px;
   border: 1px solid var(--app-error-border);
@@ -61,24 +66,24 @@
   gap: 12px;
   margin-bottom: 20px;
 }
-.searchBox {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 310px;
-  max-width: 100%;
-  min-height: 42px;
-  padding-left: 12px;
-  background: var(--hub-surface);
-  border: 1px solid var(--hub-border);
-  border-radius: 9px;
-  color: var(--hub-muted);
-  input {
-    font-size: 13px;
-    color: var(--hub-text) !important;
+.dataToolbar .searchBox {
+  width: min(100%, 320px);
+  min-width: 0;
+}
+.searchField:global(.qwenpaw-input-affix-wrapper) {
+  :global(.qwenpaw-input-prefix) {
+    margin-inline-end: var(--app-space-2);
+    color: var(--app-text-secondary);
   }
-  &:focus-within {
-    border-color: var(--hub-accent);
+}
+.searchField:global(.qwenpaw-input-affix-wrapper):has(svg),
+.dataToolbar .filterControl .filterInput,
+.dataToolbar .filterControl .filterSelect {
+  min-height: 36px;
+  height: 36px;
+  @media (pointer: coarse) {
+    min-height: var(--app-hit-touch);
+    height: var(--app-hit-touch);
   }
 }
 .filterControl {
@@ -103,11 +108,12 @@
   background: var(--hub-surface);
   table {
     width: 100%;
-    border-collapse: collapse;
+    border-collapse: separate;
+    border-spacing: 0;
     font-size: 14px;
   }
   th {
-    padding: 16px 20px;
+    padding: var(--app-space-3) var(--app-space-4);
     background: var(--hub-surface-subtle);
     color: var(--hub-muted);
     font-size: 12px;
@@ -116,11 +122,12 @@
     white-space: nowrap;
   }
   td {
-    height: 78px;
-    padding: 14px 20px;
+    height: 72px;
+    padding: var(--app-space-2) var(--app-space-4);
+    vertical-align: middle;
     border-top: 1px solid var(--hub-border);
     color: var(--hub-text);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     > strong,
     > small {
       display: block;
@@ -143,7 +150,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  min-width: 180px;
+  min-width: 0;
   > span {
     display: grid;
     place-items: center;
@@ -160,9 +167,7 @@
   strong,
   small {
     display: block;
-    max-width: 250px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   strong {
     font-size: 14px;
@@ -188,14 +193,32 @@
     margin-inline-end: 0;
   }
 }
+.confirmBody {
+  overflow-wrap: anywhere;
+}
+.runtimeDetails {
+  font-size: 12px;
+  color: var(--hub-muted);
+  summary {
+    cursor: pointer;
+    padding-block: var(--app-space-1);
+    width: fit-content;
+    color: var(--hub-accent-deep);
+  }
+}
 .rowActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
   :global(.qwenpaw-btn) {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 36px;
+    min-height: 36px;
+    @media (pointer: coarse) {
+      min-height: var(--app-hit-touch);
+      min-width: var(--app-hit-touch);
+    }
   }
 }
 .pagination {
@@ -575,20 +598,70 @@
     }
   }
 }
+@media (max-width: 1100px) {
+  .tableWrap {
+    table,
+    tbody {
+      display: block;
+    }
+    thead {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 12px;
+      padding: 16px;
+      border-bottom: 1px solid var(--hub-border);
+    }
+    tbody td {
+      grid-column: 1 / -1;
+      height: auto;
+      border: 0;
+      padding: 0;
+      min-width: 0;
+    }
+    .emptyRow td {
+      padding-block: 42px;
+    }
+    td:has(.runtimeStateStack) {
+      grid-column: 2;
+      grid-row: 1;
+      max-width: 110px;
+    }
+    td:has(.runtimeDetails) {
+      grid-column: 1;
+    }
+    td:has(.rowActions:empty) {
+      padding: 0;
+    }
+    .rowActions {
+      justify-content: flex-start;
+    }
+    .runtimeDetails summary {
+      min-height: 36px;
+    }
+  }
+}
 @media (max-width: 767px) {
   .pageHeader {
     gap: 16px;
     flex-direction: column;
-    margin-bottom: 24px;
+    margin-bottom: var(--app-space-4);
     h1 {
-      font-size: 27px;
+      font-size: 22px;
     }
   }
   .dataToolbar {
     align-items: stretch;
     gap: 12px;
   }
-  .searchBox {
+  .dataToolbar .searchBox {
     width: 100%;
   }
   .filterControl {
@@ -599,16 +672,16 @@
       display: none;
     }
   }
+  .filterControl .filterInput {
+    flex-basis: 100%;
+  }
   .filterSelect,
   .filterInput {
-    flex: 1 1 130px;
+    flex: 1 1 112px;
     width: auto;
     min-width: 0;
   }
-  .tableWrap th,
-  .tableWrap td {
-    padding-inline: 16px;
-  }
+
   .rowActions :global(.qwenpaw-btn) {
     min-height: 44px;
     min-width: 44px;

@@ -1,8 +1,19 @@
+import { useCatalogBusy } from "../pluginOperations";
+import { SearchField } from "@/components/interaction/SearchField";
+import layout from "@/components/extensions/ExtensionLayout.module.less";
+import { ExtensionControls } from "@/pages/Market/components/ExtensionToolbar";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
-import { Alert, Button, Input, Select, Spin, Tag, Typography } from "antd";
-import { Check, Download, Package, RefreshCw, Trash2 } from "lucide-react";
+import { Alert, Button, Dropdown, Select, Spin, Tag, Typography } from "antd";
+import {
+  Check,
+  Download,
+  Ellipsis,
+  Package,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type {
   InstallPluginResult,
@@ -52,7 +63,9 @@ function kindLabelKey(kind: string): string {
 interface OfficialPluginListProps {
   initialSearch?: string;
   onInstalled: (result: InstallPluginResult) => void | Promise<void>;
+  installedReady?: boolean;
   installedPlugins?: PluginInfo[];
+  reserved?: ReadonlySet<string>;
   uninstallingId?: string | null;
   onUninstall?: (plugin: PluginInfo) => void;
 }
@@ -60,7 +73,9 @@ interface OfficialPluginListProps {
 export function OfficialPluginList({
   initialSearch = "",
   onInstalled,
+  installedReady = true,
   installedPlugins = [],
+  reserved,
   uninstallingId = null,
   onUninstall,
 }: OfficialPluginListProps) {
@@ -73,6 +88,7 @@ export function OfficialPluginList({
     Record<string, string>
   >({});
   const isMobile = useIsMobile();
+  const busy = useCatalogBusy();
 
   const {
     loading,
@@ -149,7 +165,7 @@ export function OfficialPluginList({
 
   const requestInstall = (selection: OfficialPluginSelection) => {
     const entry = selection.catalogEntry;
-    if (!entry) return;
+    if (!entry || !installedReady) return;
     void handleInstall(entry);
   };
 
@@ -163,6 +179,8 @@ export function OfficialPluginList({
         icon={<Download size={14} />}
         loading={installingId === catalogEntry.id}
         disabled={
+          !installedReady ||
+          busy(catalogEntry.plugin_id || catalogEntry.id) ||
           (installingId !== null && installingId !== catalogEntry.id) ||
           (catalogEntry.kind === "channel" && uninstallingId !== null)
         }
@@ -185,15 +203,34 @@ export function OfficialPluginList({
     if (!plugin) return null;
 
     return (
-      <Button
-        danger
-        icon={<Trash2 size={14} />}
-        loading={uninstallingId === plugin.id}
-        disabled={installingId !== null || uninstallingId !== null}
-        onClick={() => onUninstall(plugin)}
+      <Dropdown
+        trigger={["click"]}
+        autoFocus
+        menu={{
+          items: [
+            {
+              key: "remove",
+              label: t("pluginManager.uninstall"),
+              icon: <Trash2 size={14} />,
+              danger: true,
+            },
+          ],
+          onClick: () => onUninstall(plugin),
+        }}
       >
-        {t("pluginManager.uninstall")}
-      </Button>
+        <Button
+          type="text"
+          icon={<Ellipsis size={16} />}
+          aria-label={t("models.moreActions") + " · " + plugin.name}
+          loading={uninstallingId === plugin.id}
+          disabled={
+            !installedReady ||
+            reserved?.has(plugin.id) ||
+            installingId !== null ||
+            uninstallingId !== null
+          }
+        />
+      </Dropdown>
     );
   };
 
@@ -202,7 +239,12 @@ export function OfficialPluginList({
     selection: OfficialPluginSelection,
   ) => {
     const versions = getOfficialPluginVersions(group);
-    if (selection.action === "update") return null;
+    if (selection.action === "update" || versions.length < 2)
+      return (
+        <span style={{ color: "var(--app-text-secondary)", fontSize: 12 }}>
+          v{selection.selectedVersion}
+        </span>
+      );
 
     return (
       <Select
@@ -224,72 +266,70 @@ export function OfficialPluginList({
     );
   };
 
-  const renderMetadata = (selection: OfficialPluginSelection) => (
-    <>
-      v{selection.selectedVersion}
-      {selection.catalogEntry?.size ? ` · ${selection.catalogEntry.size}` : ""}
-      {selection.displayEntry.author
-        ? ` · ${selection.displayEntry.author}`
-        : ""}
-    </>
-  );
-
+  const renderMetadata = (selection: OfficialPluginSelection) =>
+    [selection.catalogEntry?.size, selection.displayEntry.author]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <div className={styles.catalogSection}>
-      <div className={toolbarStyles.filterRow}>
-        <button
-          type="button"
-          aria-pressed={!kindFilter}
-          className={`${toolbarStyles.filterTag} ${
-            !kindFilter ? toolbarStyles.filterTagActive : ""
-          }`}
-          onClick={() => setKindFilter()}
-        >
-          {t("pluginManager.marketAll")}
-        </button>
-        {kindOptions.map((kind) => {
-          const normalizedKind = kind.toLowerCase();
-          return (
-            <button
-              type="button"
-              key={kind}
-              aria-pressed={kindFilter === normalizedKind}
-              className={`${toolbarStyles.filterTag} ${
-                kindFilter === normalizedKind
-                  ? toolbarStyles.filterTagActive
-                  : ""
-              }`}
-              onClick={() => setKindFilter(normalizedKind)}
-            >
-              {t(kindLabelKey(kind), { defaultValue: kind })}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className={toolbarStyles.controlRow}>
-        <Input
-          className={toolbarStyles.search}
-          placeholder={t("pluginManager.filterByName")}
-          allowClear
-          value={nameFilter}
-          onChange={(event) => setNameFilter(event.target.value)}
-        />
-        <div className={toolbarStyles.controlActions}>
-          <Button
-            type="default"
-            className={toolbarStyles.iconButton}
-            icon={<RefreshCw size={14} />}
-            onClick={() => void loadCatalog()}
-            disabled={loading}
-            aria-label={t("pluginManager.catalogRefresh")}
-            title={t("pluginManager.catalogRefresh")}
-          />
-          {!isMobile && (
-            <PluginViewToggle value={viewMode} onChange={setViewMode} />
-          )}
+      {pluginGroups.some((group) => group.defaultVersion.kind) || kindFilter ? (
+        <div className={toolbarStyles.filterRow}>
+          <button
+            type="button"
+            aria-pressed={!kindFilter}
+            className={`${toolbarStyles.filterTag} ${
+              !kindFilter ? toolbarStyles.filterTagActive : ""
+            }`}
+            onClick={() => setKindFilter()}
+          >
+            {t("pluginManager.marketAll")}
+          </button>
+          {kindOptions.map((kind) => {
+            const normalizedKind = kind.toLowerCase();
+            return (
+              <button
+                type="button"
+                key={kind}
+                aria-pressed={kindFilter === normalizedKind}
+                className={`${toolbarStyles.filterTag} ${
+                  kindFilter === normalizedKind
+                    ? toolbarStyles.filterTagActive
+                    : ""
+                }`}
+                onClick={() => setKindFilter(normalizedKind)}
+              >
+                {t(kindLabelKey(kind), { defaultValue: kind })}
+              </button>
+            );
+          })}
         </div>
-      </div>
+      ) : null}
+
+      <ExtensionControls panel="official">
+        <div className={toolbarStyles.controlRow}>
+          <SearchField
+            mode="instant"
+            className={toolbarStyles.search}
+            placeholder={t("pluginManager.filterByName")}
+            value={nameFilter}
+            onChange={setNameFilter}
+          />
+          <div className={toolbarStyles.controlActions}>
+            <Button
+              type="default"
+              className={toolbarStyles.iconButton}
+              icon={<RefreshCw size={14} />}
+              onClick={() => void loadCatalog()}
+              disabled={loading}
+              aria-label={t("pluginManager.catalogRefresh")}
+              title={t("pluginManager.catalogRefresh")}
+            />
+            {!isMobile && (
+              <PluginViewToggle value={viewMode} onChange={setViewMode} />
+            )}
+          </div>
+        </div>
+      </ExtensionControls>
 
       {catalogError && (
         <Alert
@@ -305,39 +345,41 @@ export function OfficialPluginList({
           <Text type="secondary">{t("pluginManager.catalogEmpty")}</Text>
         )}
         {isMobile || viewMode === "card" ? (
-          <div className={cardStyles.cardGrid}>
+          <div className={`${cardStyles.cardGrid} ${layout.matrix}`}>
             {filteredPlugins.map(({ group, selection, entry }) => (
               <article
-                className={cardStyles.pluginCard}
+                className={`${cardStyles.pluginCard} ${layout.tile} ${layout.plug}`}
                 key={group.key}
                 aria-label={entry.name}
               >
-                <div className={cardStyles.cardTopRow}>
-                  <div className={cardStyles.cardIcon}>
+                <div className={`${cardStyles.cardTopRow} ${layout.head}`}>
+                  <div className={`${cardStyles.cardIcon} ${layout.iconBox}`}>
                     <Package size={18} />
+                  </div>
+                  <div className={cardStyles.cardTitleRow}>
+                    <Text
+                      strong
+                      ellipsis={{ tooltip: entry.name }}
+                      className={cardStyles.cardTitle}
+                    >
+                      {entry.name}
+                    </Text>
+                    {renderKindTag(entry)}
                   </div>
                   {renderStatusTag(selection)}
                 </div>
-                <div className={cardStyles.cardTitleRow}>
-                  <Text
-                    strong
-                    ellipsis={{ tooltip: entry.name }}
-                    className={cardStyles.cardTitle}
-                  >
-                    {entry.name}
-                  </Text>
-                  {renderKindTag(entry)}
-                </div>
-                <div className={cardStyles.cardDescription}>
+                <div
+                  className={`${cardStyles.cardDescription} ${layout.brief}`}
+                >
                   {pickLocalizedDescription(entry, i18n.language) ||
                     t("market.noDescription")}
                 </div>
-                <div className={cardStyles.cardFooter}>
+                <div className={`${cardStyles.cardFooter} ${layout.info}`}>
                   <span className={cardStyles.cardMetadata}>
                     {renderMetadata(selection)}
                   </span>
                 </div>
-                <div className={cardStyles.cardActions}>
+                <div className={`${cardStyles.cardActions} ${layout.foot}`}>
                   {renderVersionSelect(group, selection)}
                   {renderInstallButton(selection)}
                   {renderUninstallButton(selection)}
@@ -346,28 +388,35 @@ export function OfficialPluginList({
             ))}
           </div>
         ) : (
-          <div className={styles.catalogList}>
+          <div className={`${styles.catalogList} ${layout.catalogRows}`}>
             {filteredPlugins.map(({ group, selection, entry }) => (
-              <div className={styles.catalogRow} key={group.key}>
-                <div className={styles.catalogIcon}>
+              <div
+                className={`${styles.catalogRow} ${layout.catalogLine}`}
+                key={group.key}
+              >
+                <div className={`${styles.catalogIcon} ${layout.lineLogo}`}>
                   <Package size={18} />
                 </div>
-                <div className={styles.catalogInfo}>
-                  <div className={styles.catalogNameRow}>
+                <div className={`${styles.catalogInfo} ${layout.lineBody}`}>
+                  <div
+                    className={`${styles.catalogNameRow} ${layout.lineName}`}
+                  >
                     <Text strong>{entry.name}</Text>
                     {renderKindTag(entry)}
                     {renderStatusTag(selection)}
                   </div>
                   {(entry.description || entry.description_i18n) && (
-                    <div className={styles.catalogDescription}>
+                    <div
+                      className={`${styles.catalogDescription} ${layout.lineDesc}`}
+                    >
                       {pickLocalizedDescription(entry, i18n.language)}
                     </div>
                   )}
-                  <div className={styles.catalogMeta}>
+                  <div className={`${styles.catalogMeta} ${layout.lineMeta}`}>
                     {renderMetadata(selection)}
                   </div>
                 </div>
-                <div className={styles.catalogActions}>
+                <div className={`${styles.catalogActions} ${layout.endSlot}`}>
                   {renderVersionSelect(group, selection)}
                   {renderInstallButton(selection)}
                   {renderUninstallButton(selection)}

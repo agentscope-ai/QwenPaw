@@ -1,6 +1,8 @@
 import { NumberSlider } from "@/components/interaction/NumberSlider";
 
 interface SliderWithValueProps {
+  id?: string;
+  label?: string;
   value?: number;
   min?: number;
   max?: number;
@@ -9,6 +11,6 @@ interface SliderWithValueProps {
   onChange?: (value: number) => void;
 }
 
-export function SliderWithValue(props: SliderWithValueProps) {
-  return <NumberSlider {...props} />;
+export function SliderWithValue({ id, ...props }: SliderWithValueProps) {
+  return <NumberSlider {...props} stepper={props.label ? { id } : undefined} />;
 }

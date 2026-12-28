@@ -10,6 +10,8 @@ interface Props {
   action: "import" | "restore";
   open: boolean;
   mode: "foreign" | "legacy";
+  preserveLocalConfig?: boolean | null;
+  backupId?: string;
   backupName?: string;
   confirmLoading?: boolean;
   onConfirm: () => void;
@@ -21,6 +23,8 @@ export default function BackupTrustDialog({
   open,
   mode,
   backupName,
+  backupId,
+  preserveLocalConfig,
   confirmLoading,
   onConfirm,
   onCancel,
@@ -41,7 +45,11 @@ export default function BackupTrustDialog({
       }
       open={open}
       onOk={onConfirm}
-      onCancel={onCancel}
+      onCancel={confirmLoading ? undefined : onCancel}
+      keyboard={!confirmLoading}
+      maskClosable={false}
+      closable={!confirmLoading}
+      cancelButtonProps={{ disabled: confirmLoading }}
       confirmLoading={confirmLoading}
       okButtonProps={{ danger: true }}
       okText={t(
@@ -53,11 +61,18 @@ export default function BackupTrustDialog({
       centered
     >
       <Alert
+        style={{ overflowWrap: "anywhere" }}
         type="warning"
         showIcon
         message={
-          backupName ||
-          t("backup.unknownBackupName", { defaultValue: "Backup archive" })
+          backupId ? (
+            <>
+              {backupName} <code>{backupId}</code>
+            </>
+          ) : (
+            backupName ||
+            t("backup.unknownBackupName", { defaultValue: "Backup archive" })
+          )
         }
         description={
           action === "import"
@@ -69,10 +84,20 @@ export default function BackupTrustDialog({
               })
             : t("backup.trustForeignDesc", {
                 defaultValue:
-                  "This backup was not signed by this instance. Only continue if you trust the source; local security and MCP settings will be preserved by default when restored.",
+                  "This backup was not signed by this instance. Only continue if you trust the source.",
               })
         }
       />
+      {action === "restore" && preserveLocalConfig != null && (
+        <p>
+          <strong>{t("backup.restoreStrategy")}</strong>{" "}
+          {t(
+            preserveLocalConfig
+              ? "backup.restoreStrategyPreserveDesc"
+              : "backup.restoreStrategyRestoreDesc",
+          )}
+        </p>
+      )}
     </Modal>
   );
 }

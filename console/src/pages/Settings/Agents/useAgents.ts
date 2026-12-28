@@ -69,18 +69,11 @@ export function useAgents(): UseAgentsReturn {
   const loadAgents = useCallback(() => fetchAgents(true, true), [fetchAgents]);
 
   const deleteAgent = async (agentId: string) => {
-    try {
-      await agentsApi.deleteAgent(agentId);
-      // Confirmed deletion: drop the agent's Desktop OS Space layout.
-      purgeAgentSpace(agentId);
-      message.success(t("agent.deleteSuccess"));
-      await fetchAgents(false, false);
-    } catch (err: unknown) {
-      message.error(
-        err instanceof Error ? err.message : t("agent.deleteFailed"),
-      );
-      throw err;
-    }
+    await agentsApi.deleteAgent(agentId);
+    // Confirmed deletion: drop the agent's Desktop OS Space layout.
+    purgeAgentSpace(agentId);
+    message.success(t("agent.deleteSuccess"));
+    await fetchAgents(false, false);
   };
 
   const toggleAgent = async (agentId: string, enabled: boolean) => {
@@ -107,9 +100,7 @@ export function useAgents(): UseAgentsReturn {
       await fetchAgents(false, false);
     } catch (err: unknown) {
       await fetchAgents(false, false);
-      message.error(
-        err instanceof Error ? err.message : t("agent.toggleFailed"),
-      );
+      // The open confirmation owns the error and retry.
       throw err;
     }
   };

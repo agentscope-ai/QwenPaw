@@ -1,0 +1,84 @@
+.body {
+  width: min(390px, 100%);
+  overflow-wrap: anywhere;
+  color: var(--app-text);
+  line-height: 1.6;
+  > strong {
+    display: block;
+    font-size: var(--app-font-subtitle);
+    font-weight: 600;
+  }
+  &:has(> strong) {
+    width: min(390px, 78vw);
+    max-height: 65dvh;
+    overflow: auto;
+    padding: var(--app-space-2);
+  }
+  dl {
+    display: grid;
+    gap: var(--app-space-2);
+    margin: var(--app-space-4) 0 0;
+  }
+  dl + dl {
+    padding-top: var(--app-space-3);
+    margin-top: var(--app-space-3);
+    border-top: 1px solid var(--app-border-subtle);
+    gap: var(--app-space-1);
+  }
+  dl > div {
+    display: grid;
+    grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+    gap: var(--app-space-2);
+    align-items: baseline;
+  }
+  dt {
+    font-weight: 500;
+    color: var(--app-readable-muted);
+  }
+  dd {
+    margin: 0;
+    min-width: 0;
+  }
+}
+.description {
+  color: var(--app-readable-muted);
+  margin-top: var(--app-space-2);
+  white-space: pre-line;
+  p {
+    margin: 0;
+  }
+  pre {
+    white-space: pre-wrap;
+  }
+  img {
+    max-width: 100%;
+  }
+}
+.warning {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-1);
+  color: var(--app-text);
+  svg {
+    color: var(--app-readable-muted);
+  }
+}
+.description[data-collapsed="true"] {
+  max-height: 4.8em;
+  overflow: hidden;
+}
+.toggle {
+  background: none;
+  color: var(--app-text);
+  font-weight: 500;
+  border: 0;
+  padding: var(--app-space-1) 0;
+  cursor: pointer;
+  &:hover {
+    text-decoration: underline;
+  }
+}
+.relative {
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-secondary);
+}

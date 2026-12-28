@@ -1,99 +1,155 @@
+@import (reference) "../../../../styles/workspaceCanvas.less";
+@import (reference) "../../../Agent/Skills/components/skillLayout.less";
 .card {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  height: 100%;
-  padding: 22px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 22px;
+  .skill-card();
+  container-type: inline-size;
+  padding: var(--app-space-3) var(--app-space-4);
+  border: 1px solid var(--app-border);
+  border-radius: @workspace-card-radius;
   background: var(--app-surface);
+  cursor: pointer;
+  --reflection-highlight: transparent;
+  --reflection-edge: transparent;
+  --reflection-silver: transparent;
+  --reflection-shadow: transparent;
+
+  &:hover,
+  &:focus-within {
+    border-color: var(--app-accent-border);
+  }
+
   &[data-selected] {
     background: var(--app-accent-faint);
     border-color: var(--app-accent);
   }
 }
-.heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  min-height: 32px;
-}
-.origin {
-  display: flex;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--app-text-secondary);
-}
-.title {
+
+.heading,
+.actions {
   display: flex;
   align-items: center;
+  gap: 8px;
+}
+
+.actions {
+  flex-shrink: 0;
   gap: 4px;
-  margin-top: 12px;
-  > button:first-child {
-    flex: 0 1 auto;
-    min-width: 0;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--app-font-body);
+  font-weight: 600;
+  line-height: 1.35;
+
+  > button {
+    display: block;
+    white-space: normal;
+    max-width: 100%;
     padding: 0;
     border: 0;
     background: none;
     text-align: start;
     color: var(--app-text);
     font: inherit;
-    font-size: 18px;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     cursor: pointer;
-    &:focus-visible {
-      outline: 2px solid var(--app-focus-ring);
-      border-radius: 4px;
-    }
   }
 }
+
+.title > button,
+.updateAction,
+.riskAction {
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 2px;
+    border-radius: 5px;
+  }
+}
+
 .menuAction {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
+
   > svg {
     flex-shrink: 0;
     color: var(--app-accent-text);
   }
 }
-.metadata {
-  display: flex;
+
+.updateAction,
+.riskAction {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  color: var(--app-text-tertiary);
-  font-size: 12px;
-  margin-top: 12px;
-}
-.updatedAt {
-  margin-inline-start: auto;
-  text-align: end;
-}
-.description {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+  gap: 4px;
+  min-height: var(--app-hit-target);
+  // A percentage here lets translated text inflate the intrinsic action width.
+  max-inline-size: min(9em, 7.5rem);
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 8px;
+  font: inherit;
+  font-size: var(--app-font-secondary);
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: start;
   overflow-wrap: anywhere;
-  margin: 12px 0 0;
-  color: color-mix(in srgb, var(--app-text-secondary) 75%, var(--app-text));
-  font-size: 14px;
-  line-height: 1.6;
+  cursor: pointer;
+
+  > svg {
+    flex: none;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
 }
-.tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
-  > span {
-    padding: 3px 8px;
-    border-radius: 6px;
-    font-size: 12px;
-    background: var(--app-fill-faint);
-    color: var(--app-text-secondary);
+
+.updateAction {
+  background: var(--app-accent-soft);
+  color: var(--app-nav-selected-text);
+
+  &:hover:not(:disabled) {
+    background: var(--app-accent-soft-hover);
+  }
+}
+
+.riskAction {
+  max-inline-size: 7.5rem;
+  background: var(--app-warning-bg);
+  color: var(--app-text);
+
+  &:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1px var(--app-warning-border);
+  }
+}
+
+.description {
+  .skill-copy();
+}
+
+@container (max-width:300px) {
+  .heading {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px;
+  }
+  .actions {
+    display: contents;
+  }
+  .actions > button:last-child {
+    grid-area: 1/3;
+  }
+  .actions > button:not(:last-child) {
+    grid-area: 2/1/3/-1;
+    justify-self: start;
   }
 }

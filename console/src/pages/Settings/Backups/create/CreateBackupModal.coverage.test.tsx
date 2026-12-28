@@ -25,7 +25,7 @@
  *    button that emits a partial scope, so scope changes drive real state.
  * 5. `../shared/scope` is NOT mocked. `buildScope` and `defaultCreateScope` are
  *    product logic, so the payload handed to the runner is asserted end to end.
- * 6. The default name is `Backup ${dayjs().format("YYYY-MM-DD HH:mm")}`, so the
+ * 6. The default name uses a localized timestamp template, so the
  *    clock is pinned with fake timers and the exact string is asserted. Every
  *    interaction uses `fireEvent` (synchronous), because `waitFor` can hang
  *    while fake timers are installed.
@@ -84,9 +84,14 @@ const runnerStore = vi.hoisted(() => {
   };
 });
 
-vi.mock("react-i18next", () => {
+vi.mock("react-i18next", async () => {
+  const { default: en } = await import("@/locales/en.json");
   const t = (key: string, opts?: Record<string, unknown>) =>
-    opts ? `${key}:${JSON.stringify(opts)}` : key;
+    key === "backup.defaultName"
+      ? en.backup.defaultName.replace("{{timestamp}}", String(opts?.timestamp))
+      : opts
+      ? `${key}:${JSON.stringify(opts)}`
+      : key;
   return {
     useTranslation: () => ({
       t,

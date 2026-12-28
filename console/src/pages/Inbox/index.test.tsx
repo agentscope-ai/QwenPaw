@@ -22,7 +22,6 @@ const mocks = vi.hoisted(() => ({
   applyApprovalSnapshot: (() => undefined) as (approvals: unknown[]) => void,
   sendApprovalCommand: vi.fn(),
   isApprovalPending: vi.fn(),
-  confirmAction: vi.fn(),
   stopChat: vi.fn(),
   getRealIdForSession: vi.fn((id: string) => id),
   getInboxTrace: vi.fn(),
@@ -102,14 +101,12 @@ vi.mock("./components", () => ({
     message,
     onView,
     onDelete,
-    onMarkAsRead,
     selected,
     onSelectChange,
   }: {
     message: { id: string; title: string; read: boolean };
     onView: (id: string) => void;
-    onDelete: (id: string) => void;
-    onMarkAsRead: (id: string) => void;
+    onDelete: (id: string, trigger: HTMLElement) => void;
     selected?: boolean;
     onSelectChange?: (id: string, checked: boolean) => void;
   }) => (
@@ -123,16 +120,11 @@ vi.mock("./components", () => ({
       </button>
       <button
         data-testid={`del-${message.id}`}
-        onClick={() => onDelete(message.id)}
+        onClick={(e) => onDelete(message.id, e.currentTarget)}
       >
         del
       </button>
-      <button
-        data-testid={`read-${message.id}`}
-        onClick={() => onMarkAsRead(message.id)}
-      >
-        read
-      </button>
+
       {onSelectChange && (
         <input
           type="checkbox"
@@ -264,15 +256,6 @@ vi.mock("antd", async () => {
       next
     </button>
   );
-  const Popconfirm = ({
-    children,
-    onConfirm,
-  }: {
-    children?: React.ReactNode;
-    onConfirm?: () => void | Promise<void>;
-  }) => (
-    <span onClick={() => mocks.confirmAction(onConfirm?.())}>{children}</span>
-  );
   const actualMessage = actual.message as Record<string, unknown>;
   return {
     ...actual,
@@ -280,7 +263,6 @@ vi.mock("antd", async () => {
     Tabs,
     Empty,
     Pagination,
-    Popconfirm,
   };
 });
 
@@ -318,7 +300,6 @@ function makeInboxData(messages: PushMessage[], summaryUnread = 0) {
     harvests: [],
     markMessageAsRead: vi.fn(),
     markAllMessagesAsRead: vi.fn().mockResolvedValue(summaryUnread),
-    deleteMessage: vi.fn(),
     deleteMessages: vi.fn().mockResolvedValue([]),
     triggerHarvest: vi.fn(),
     refreshPushMessages: vi.fn(),
@@ -330,7 +311,6 @@ function makeInboxData(messages: PushMessage[], summaryUnread = 0) {
     pushMessagesError: Error | null;
     markMessageAsRead: ReturnType<typeof vi.fn>;
     markAllMessagesAsRead: ReturnType<typeof vi.fn>;
-    deleteMessage: ReturnType<typeof vi.fn>;
     deleteMessages: ReturnType<typeof vi.fn>;
     refreshPushMessages: ReturnType<typeof vi.fn>;
   };
@@ -341,7 +321,6 @@ beforeEach(() => {
   mocks.newArrival = false;
   mocks.approvals = [];
   mocks.isApprovalPending.mockReset().mockResolvedValue(true);
-  mocks.confirmAction.mockClear();
   mocks.warn.mockClear();
   mocks.error.mockClear();
   localStorage.clear();
@@ -728,27 +707,31 @@ describe("InboxPage", () => {
     });
   });
 
-  it("enters batch mode, selects a message, and batch-deletes", async () => {
+  it("reviews a single deletion and restores focus on cancel without marking read", async () => {
     const data = makeInboxData([pushMsg("m1")]);
     renderWithProviders(<InboxPage />);
-    await waitFor(() => {
-      expect(screen.getByText("inbox.batchOperation")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("inbox.batchOperation"));
-    await waitFor(() => {
-      expect(screen.getByTestId("sel-m1")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByTestId("sel-m1"));
-    await waitFor(() => {
-      expect(screen.getByText("inbox.batchDeleteButton")).toBeTruthy();
-    });
-    // Popconfirm stub fires onConfirm directly on click of the wrapper
-    fireEvent.click(screen.getByText("inbox.batchDeleteButton"));
-    await waitFor(() => {
-      expect(data.deleteMessages).toHaveBeenCalledWith(["m1"]);
-    });
+    const trigger = screen.getByTestId("del-m1");
+    fireEvent.click(trigger);
+    expect(screen.getByText("inbox.deleteImpact")).toBeTruthy();
+    expect(screen.getByText("confirmation.deleteMessage")).toBeTruthy();
+    fireEvent.click(screen.getByText("common.cancel"));
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(data.deleteMessages).not.toHaveBeenCalled();
+    expect(data.markMessageAsRead).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText("confirmation.deleteMessage"));
+    expect(data.deleteMessages).toHaveBeenCalledExactlyOnceWith(["m1"]);
+    expect(data.markMessageAsRead).not.toHaveBeenCalled();
   });
-
+  it("starts with a direct check and waits for explicit confirmation", () => {
+    const data = makeInboxData([pushMsg("m1")]);
+    renderWithProviders(<InboxPage />);
+    fireEvent.click(screen.getByTestId("sel-m1"));
+    fireEvent.click(screen.getByText("common.delete"));
+    expect(data.deleteMessages).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("confirmation.deleteMessage"));
+    expect(data.deleteMessages).toHaveBeenCalledExactlyOnceWith(["m1"]);
+  });
   it("waits for batch deletion and keeps failed messages selected for retry", async () => {
     const data = makeInboxData([pushMsg("m1"), pushMsg("m2")]);
     let finishDelete!: (deletedIds: string[]) => void;
@@ -758,12 +741,16 @@ describe("InboxPage", () => {
       }),
     );
     renderWithProviders(<InboxPage />);
-    fireEvent.click(screen.getByText("inbox.batchOperation"));
     fireEvent.click(screen.getByTestId("sel-m1"));
     fireEvent.click(screen.getByTestId("sel-m2"));
-    fireEvent.click(screen.getByText("inbox.batchDeleteButton"));
-
-    expect(mocks.confirmAction).toHaveBeenCalledWith(expect.any(Promise));
+    fireEvent.click(screen.getByText("common.delete"));
+    fireEvent.click(screen.getByText("confirmation.deleteSelectedMessages"));
+    expect(
+      screen
+        .getByText("confirmation.deleteSelectedMessages")
+        .closest("button")
+        ?.getAttribute("class"),
+    ).toContain("loading");
     expect(data.deleteMessages).toHaveBeenCalledWith(["m1", "m2"]);
     expect(screen.getByTestId("sel-m1")).toBeChecked();
     expect(screen.getByTestId("sel-m2")).toBeChecked();
@@ -771,28 +758,66 @@ describe("InboxPage", () => {
     await act(async () => finishDelete(["m1"]));
     expect(screen.getByTestId("sel-m1")).not.toBeChecked();
     expect(screen.getByTestId("sel-m2")).toBeChecked();
-    expect(mocks.error).toHaveBeenCalledWith("communityInbox.deleteFailed");
+    expect(screen.getByRole("alert").textContent).toContain(
+      "inbox.deleteRetryHint",
+    );
 
     await act(async () => {
-      fireEvent.click(screen.getByText("inbox.batchDeleteButton"));
+      fireEvent.click(screen.getByText("inbox.retryDelete"));
     });
     expect(data.deleteMessages).toHaveBeenLastCalledWith(["m2"]);
   });
 
-  it("exits batch mode and clears the selection", async () => {
+  it("dismisses a pending delete without reopening on late failure", async () => {
+    const data = makeInboxData([pushMsg("m1")]);
+    let finish!: (ids: string[]) => void;
+    data.deleteMessages.mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderWithProviders(<InboxPage />);
+    fireEvent.click(screen.getByTestId("del-m1"));
+    fireEvent.click(screen.getByText("confirmation.deleteMessage"));
+    fireEvent.click(screen.getByText("common.close"));
+    expect(screen.queryByText("common.close")).toBeNull();
+    await act(async () => finish([]));
+    expect(screen.queryByText("inbox.retryDelete")).toBeNull();
+    expect(data.deleteMessages).toHaveBeenCalledTimes(1);
+  });
+  it("ignores stale retry results after switching away and back", async () => {
+    const data = makeInboxData([pushMsg("m1")]);
+    let finish!: (ids: string[]) => void;
+    data.deleteMessages.mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderWithProviders(<InboxPage />);
+    fireEvent.click(screen.getByTestId("del-m1"));
+    fireEvent.click(screen.getByText("confirmation.deleteMessage"));
+    fireEvent.click(screen.getByTestId("inbox-tab-approvals"));
+    fireEvent.click(screen.getByTestId("inbox-tab-messages"));
+    await act(async () => finish([]));
+    expect(data.deleteMessages).toHaveBeenCalledExactlyOnceWith(["m1"]);
+    expect(screen.queryByText("inbox.retryDelete")).toBeNull();
+    expect(screen.getByTestId("sel-m1")).not.toBeChecked();
+  });
+  it("clears the selection on exit, filter or tab change", () => {
     makeInboxData([pushMsg("m1")]);
     renderWithProviders(<InboxPage />);
-    fireEvent.click(screen.getByText("inbox.batchOperation"));
-    await waitFor(() => {
-      expect(screen.getByText("inbox.exitBatch")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("inbox.exitBatch"));
-    await waitFor(() => {
-      expect(screen.getByText("inbox.batchOperation")).toBeTruthy();
-      expect(screen.queryByTestId("sel-m1")).toBeNull();
-    });
+    const select = () => fireEvent.click(screen.getByTestId("sel-m1"));
+    select();
+    fireEvent.click(screen.getByLabelText("inbox.exitBatch"));
+    expect(screen.getByTestId("sel-m1")).not.toBeChecked();
+    select();
+    fireEvent.click(screen.getByText("inbox.unreadOnly"));
+    expect(screen.getByTestId("sel-m1")).not.toBeChecked();
+    select();
+    fireEvent.click(screen.getByTestId("inbox-tab-approvals"));
+    fireEvent.click(screen.getByTestId("inbox-tab-messages"));
+    expect(screen.getByTestId("sel-m1")).not.toBeChecked();
   });
-
   it("opens the mail access control drawer", async () => {
     makeInboxData([]);
     mocks.pendingCount = 3;

@@ -1,19 +1,12 @@
+import { NumberStepper } from "@/components/interaction/NumberStepper";
 import { SharedModal } from "@/components/interaction/SharedModal";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import {
-  Button,
-  Input,
-  InputNumber,
-  Modal,
-  Select,
-  Tooltip,
-} from "@agentscope-ai/design";
+import { Button, Input, Modal, Select, Tooltip } from "@agentscope-ai/design";
 import { useAppMessage } from "../../../../../hooks/useAppMessage.ts";
 import {
   X as CloseOutlined,
   Download as DownloadOutlined,
-  ChevronDown as DownOutlined,
-  Save as SaveOutlined,
+  ArrowLeft,
 } from "lucide-react";
 import { Progress, Segmented } from "antd";
 import type {
@@ -484,112 +477,6 @@ export function LocalModelManageModal({
     initialLocalConfig,
   ]);
 
-  const handleSaveMaxContextLength = useCallback(async () => {
-    if (!Number.isInteger(maxContextLength)) {
-      message.error(t("models.localMaxContextLengthRequired"));
-      return;
-    }
-
-    if (maxContextLength < MIN_LOCAL_MAX_CONTEXT_LENGTH) {
-      message.error(
-        t("models.localMaxContextLengthMin", {
-          min: MIN_LOCAL_MAX_CONTEXT_LENGTH,
-        }),
-      );
-      return;
-    }
-
-    setAdvancedSaving(true);
-    try {
-      await api.configureLocalModelSettings({
-        max_context_length: maxContextLength,
-      });
-      setSavedMaxContextLength(maxContextLength);
-      message.success(t("models.localAdvancedConfigSaved"));
-      await onSavedRef.current();
-    } catch (error) {
-      const errMsg =
-        error instanceof Error
-          ? error.message
-          : t("models.localAdvancedConfigSaveFailed");
-      message.error(errMsg);
-    } finally {
-      setAdvancedSaving(false);
-    }
-  }, [maxContextLength, message, t]);
-
-  const handleSaveServerPort = useCallback(async () => {
-    if (
-      serverPort !== null &&
-      (!Number.isInteger(serverPort) ||
-        serverPort < MIN_LOCAL_SERVER_PORT ||
-        serverPort > MAX_LOCAL_SERVER_PORT)
-    ) {
-      message.error(
-        t("models.localServerPortRange", {
-          min: MIN_LOCAL_SERVER_PORT,
-          max: MAX_LOCAL_SERVER_PORT,
-        }),
-      );
-      return;
-    }
-
-    setAdvancedSaving(true);
-    try {
-      await api.configureLocalModelSettings({
-        port: serverPort,
-      });
-      setSavedServerPort(serverPort);
-      message.success(t("models.localAdvancedConfigSaved"));
-      await onSavedRef.current();
-    } catch (error) {
-      const errMsg =
-        error instanceof Error
-          ? error.message
-          : t("models.localAdvancedConfigSaveFailed");
-      message.error(errMsg);
-    } finally {
-      setAdvancedSaving(false);
-    }
-  }, [message, serverPort, t]);
-
-  const handleSaveGenerateKwargs = useCallback(async () => {
-    let parsed: Record<string, unknown> = {};
-
-    try {
-      parsed = parseGenerateConfig(generateKwargsText) ?? {};
-    } catch (error) {
-      message.error(
-        error instanceof Error
-          ? error.message
-          : t("models.generateConfigInvalidJson"),
-      );
-      return;
-    }
-
-    const trimmed = generateKwargsText.trim();
-    const normalizedText = trimmed ? JSON.stringify(parsed, null, 2) : "";
-
-    setAdvancedSaving(true);
-    try {
-      await api.configureLocalModelSettings({
-        generate_kwargs: parsed,
-      });
-      setGenerateKwargsText(normalizedText);
-      setSavedGenerateKwargsText(normalizedText);
-      message.success(t("models.localAdvancedConfigSaved"));
-      await onSavedRef.current();
-    } catch (error) {
-      const errMsg =
-        error instanceof Error
-          ? error.message
-          : t("models.localAdvancedConfigSaveFailed");
-      message.error(errMsg);
-    } finally {
-      setAdvancedSaving(false);
-    }
-  }, [generateKwargsText, message, parseGenerateConfig, t]);
-
   const handleStartLlamacppDownload = useCallback(async () => {
     const previousLlamacppDownload = llamacppDownload;
     const previousLlamacppStatus = previousLlamacppStatusRef.current;
@@ -889,202 +776,343 @@ export function LocalModelManageModal({
     getLocalModelDisplayName(modelDownload?.model_name ?? null) ||
     t("models.localDownloadPending");
   const currentModelDownloadPercent = getProgressPercent(modelDownload);
-  // Removed isAdvancedDirty, now handled per-field
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const switchView = (show: boolean) => {
+    setAdvancedOpen(show);
+    requestAnimationFrame(
+      () => (show ? backButton : settingsButton).current?.focus(),
+    );
+  };
+  const contextChanged = maxContextLength !== savedMaxContextLength;
+  const portChanged = serverPort !== savedServerPort;
+  const generationChanged = generateKwargsText !== savedGenerateKwargsText;
+  const dirty = contextChanged || portChanged || generationChanged;
+  const leaveSettings = () => {
+    if (advancedSaving) return;
+    if (!dirty) return switchView(false);
+    Modal.confirm({
+      className: styles.modelConfirmModal,
+      centered: true,
+      title: t("common.discardChangesTitle"),
+      content: t("common.discardChangesContent"),
+      okText: t("common.discardAndClose"),
+      cancelText: t("models.cancel"),
+      autoFocusButton: "cancel",
+      onOk: () => {
+        setMaxContextLength(savedMaxContextLength);
+        setServerPort(savedServerPort);
+        setGenerateKwargsText(savedGenerateKwargsText);
+        switchView(false);
+      },
+    });
+  };
+  const saveSettings = async () => {
+    if (advancedSaving || loadingLocalConfig || !dirty || generateKwargsError)
+      return;
+    if (contextChanged && !Number.isInteger(maxContextLength)) {
+      message.error(t("models.localMaxContextLengthRequired"));
+      return;
+    }
+    if (contextChanged && maxContextLength < MIN_LOCAL_MAX_CONTEXT_LENGTH) {
+      message.error(
+        t("models.localMaxContextLengthMin", {
+          min: MIN_LOCAL_MAX_CONTEXT_LENGTH,
+        }),
+      );
+      return;
+    }
+    if (
+      portChanged &&
+      serverPort !== null &&
+      (!Number.isInteger(serverPort) ||
+        serverPort < MIN_LOCAL_SERVER_PORT ||
+        serverPort > MAX_LOCAL_SERVER_PORT)
+    ) {
+      message.error(
+        t("models.localServerPortRange", {
+          min: MIN_LOCAL_SERVER_PORT,
+          max: MAX_LOCAL_SERVER_PORT,
+        }),
+      );
+      return;
+    }
+    setAdvancedSaving(true);
+    try {
+      const generation = generationChanged
+        ? parseGenerateConfig(generateKwargsText) ?? {}
+        : undefined;
+      await api.configureLocalModelSettings({
+        ...(contextChanged ? { max_context_length: maxContextLength } : {}),
+        ...(portChanged ? { port: serverPort } : {}),
+        ...(generationChanged ? { generate_kwargs: generation } : {}),
+      });
+      setSavedMaxContextLength(maxContextLength);
+      setSavedServerPort(serverPort);
+      setSavedGenerateKwargsText(generateKwargsText);
+      message.success(t("models.localAdvancedConfigSaved"));
+      switchView(false);
+    } catch (error) {
+      message.error(
+        error instanceof Error
+          ? error.message
+          : t("models.localAdvancedConfigSaveFailed"),
+      );
+      return;
+    } finally {
+      setAdvancedSaving(false);
+    }
+    await onSavedRef.current();
+  };
+  const catalog = localModels.filter(
+    (model) => model.source === catalogSource || model.source === "auto",
+  );
 
   return (
     <SharedModal
       surfaceId={`provider:${provider.id}`}
-      title={provider.name}
+      title={
+        advancedOpen
+          ? t("models.localAdvancedConfigTitle")
+          : t("models.localModelsSectionTitle")
+      }
       open={open}
-      onCancel={handleClose}
-      footer={null}
-      width={800}
+      onCancel={advancedOpen ? leaveSettings : handleClose}
+      footer={
+        advancedOpen ? (
+          <div className={styles.modalFooter}>
+            <Button
+              ref={backButton}
+              icon={<ArrowLeft size={16} />}
+              disabled={advancedSaving}
+              onClick={leaveSettings}
+            >
+              {t("common.back")}
+            </Button>
+            <Button
+              type="primary"
+              loading={advancedSaving}
+              disabled={!dirty || !!generateKwargsError || loadingLocalConfig}
+              onClick={saveSettings}
+            >
+              {t("models.save")}
+            </Button>
+          </div>
+        ) : (
+          <Button type="primary" onClick={handleClose}>
+            {t("common.done")}
+          </Button>
+        )
+      }
+      width={600}
       className={styles.modelManageModal}
       destroyOnHidden
     >
-      {(loadingLocal || loadingStatus || loadingLocalConfig) &&
-      localModels.length === 0 ? (
-        <div className={styles.modelListEmpty}>{t("common.loading")}</div>
-      ) : null}
-
-      <section className={styles.localSection}>
-        <LocalRuntimePanel
-          serverStatus={serverStatus}
-          hasUpdate={Boolean(serverUpdateStatus?.has_update)}
-          progress={llamacppDownload}
-          onStart={handleStartLlamacppDownload}
-          onCancel={handleCancelLlamacppDownload}
-          onStop={handleStopServer}
-          stopping={stoppingServer}
-        />
-        {!isRuntimeInstalled ? (
-          <div className={styles.localLockedPanel}>
-            <div className={styles.localLockedPanelTitle}>
-              {isRuntimeInstallable
-                ? t("models.localRuntimeMissing")
-                : t("models.localRuntimeUnsupported")}
-            </div>
-            <div className={styles.localLockedPanelDescription}>
-              <div>{runtimeLockedMessage}</div>
-              {!isRuntimeInstallable ? (
-                <div>{t("models.localAlternativeRuntimeHint")}</div>
-              ) : null}
-            </div>
-          </div>
+      <div hidden={advancedOpen}>
+        {(loadingLocal || loadingStatus || loadingLocalConfig) &&
+        localModels.length === 0 ? (
+          <div className={styles.modelListEmpty}>{t("common.loading")}</div>
         ) : null}
-      </section>
 
-      {isRuntimeInstalled ? (
         <section className={styles.localSection}>
-          {isRuntimeInstalled && isModelDownloading ? (
-            <div className={styles.localSectionInfoRow}>
-              <div className={styles.localSectionInfoContent}>
-                <span className={styles.localSectionInfoLabel}>
-                  {t("models.localCurrentDownloadTitle")}
-                </span>
-                <span className={styles.localSectionInfoValue}>
-                  {currentModelDownloadName}
-                </span>
-                <div className={styles.localRuntimeDownloadRow}>
-                  <div className={styles.localRuntimeProgressBlock}>
-                    <div className={styles.localRuntimeProgressBarRow}>
-                      <Progress
-                        className={styles.localRuntimeProgress}
-                        percent={currentModelDownloadPercent ?? 0}
-                        showInfo={false}
-                        status="active"
-                        strokeColor="var(--app-accent)"
-                        strokeWidth={10}
-                      />
-                      <Tooltip title={t("models.localCancelDownloadAction")}>
-                        <Button
-                          danger
-                          size="small"
-                          icon={<CloseOutlined size="1em" />}
-                          onClick={() =>
-                            handleCancelModelDownload(currentModelDownloadName)
-                          }
-                        />
-                      </Tooltip>
-                    </div>
-                    <span className={styles.localRuntimeProgressMeta}>
-                      {formatProgressText(modelDownload)}
-                    </span>
-                  </div>
-                </div>
+          <LocalRuntimePanel
+            settings={
+              <Button
+                ref={settingsButton}
+                disabled={loadingLocalConfig}
+                onClick={() => switchView(true)}
+              >
+                {t("models.localAdvancedConfigTitle")}
+              </Button>
+            }
+            serverStatus={serverStatus}
+            hasUpdate={Boolean(serverUpdateStatus?.has_update)}
+            progress={llamacppDownload}
+            onStart={handleStartLlamacppDownload}
+            onCancel={handleCancelLlamacppDownload}
+            onStop={handleStopServer}
+            stopping={stoppingServer}
+          />
+          {!isRuntimeInstalled ? (
+            <div className={styles.localLockedPanel}>
+              <div className={styles.localLockedPanelTitle}>
+                {isRuntimeInstallable
+                  ? t("models.localRuntimeMissing")
+                  : t("models.localRuntimeUnsupported")}
+              </div>
+              <div className={styles.localLockedPanelDescription}>
+                <div>{runtimeLockedMessage}</div>
+                {!isRuntimeInstallable ? (
+                  <div>{t("models.localAlternativeRuntimeHint")}</div>
+                ) : null}
               </div>
             </div>
           ) : null}
+        </section>
 
-          {isRuntimeInstalled && currentRunningModelName ? (
-            <div className={styles.localSectionInfoRow}>
-              <span className={styles.localSectionInfoLabel}>
-                {t("models.localEngineCurrentModelLabel")}
-              </span>
-              <span className={styles.localSectionInfoValue}>
-                {currentRunningModelDisplayName}
-              </span>
-            </div>
-          ) : null}
-
-          {isRuntimeInstalled && downloadedModelCount === 0 ? (
-            <div className={styles.localSectionNotice}>
-              {t("models.localNoDownloadedModelsHint")}
-            </div>
-          ) : null}
-
-          <div className={styles.localSectionHeader}>
-            <span>{t("models.localSource")}</span>
-            <Segmented
-              aria-label={t("models.localSource")}
-              value={catalogSource}
-              options={[
-                {
-                  label: "Hugging Face",
-                  value: "huggingface",
-                  icon: (
-                    <img src={huggingFaceLogo} width={18} height={18} alt="" />
-                  ),
-                },
-                {
-                  label: "ModelScope",
-                  value: "modelscope",
-                  icon: (
-                    <img src={modelScopeLogo} width={18} height={18} alt="" />
-                  ),
-                },
-              ]}
-              onChange={(value) => {
-                const source = value as LocalDownloadSource;
-                setCatalogSource(source);
-                setCustomModelSource(source);
-              }}
-            />
-          </div>
-          <div className={styles.localModelGroups}>
-            {(["chat", "decision"] as const).map((group) => {
-              const title = t(
-                group === "decision"
-                  ? "models.localDecisionModelsTitle"
-                  : "models.localChatModelsTitle",
-              );
-              const models = localModels.filter(
-                (model) =>
-                  (model.source === catalogSource || model.source === "auto") &&
-                  (group === "decision"
-                    ? model.model_type === "decision"
-                    : model.model_type !== "decision"),
-              );
-              return (
-                <section key={group} aria-label={title}>
-                  <h3 className={styles.localModelGroupTitle}>{title}</h3>
-                  <div
-                    className={`${styles.modelList} ${styles.localModelGroupList}`}
-                    tabIndex={0}
-                    aria-label={title}
-                  >
-                    {models.length === 0 ? (
-                      <div className={styles.modelListEmpty}>
-                        {!loadingLocal && t("models.localNoRecommendedModels")}
-                      </div>
-                    ) : (
-                      models.map((model) => (
-                        <LocalModelRow
-                          key={model.id}
-                          model={model}
-                          currentRunningModelName={currentRunningModelName}
-                          isModelDownloading={isModelDownloading}
-                          isServerBusy={isServerBusy}
-                          startingModelName={startingModelName}
-                          stoppingServer={stoppingServer}
-                          deletingModelName={deletingModelName}
-                          onStartDownload={handleStartModelDownload}
-                          onStartServer={handleStartServer}
-                          onStopServer={handleStopServer}
-                          onDeleteModel={handleDeleteModel}
+        {isRuntimeInstalled ? (
+          <section className={styles.localSection}>
+            {isRuntimeInstalled && isModelDownloading ? (
+              <div className={styles.localSectionInfoRow}>
+                <div className={styles.localSectionInfoContent}>
+                  <span className={styles.localSectionInfoLabel}>
+                    {t("models.localCurrentDownloadTitle")}
+                  </span>
+                  <span className={styles.localSectionInfoValue}>
+                    {currentModelDownloadName}
+                  </span>
+                  <div className={styles.localRuntimeDownloadRow}>
+                    <div className={styles.localRuntimeProgressBlock}>
+                      <div className={styles.localRuntimeProgressBarRow}>
+                        <Progress
+                          className={styles.localRuntimeProgress}
+                          percent={currentModelDownloadPercent ?? 0}
+                          showInfo={false}
+                          status="active"
+                          strokeColor="var(--app-accent)"
+                          strokeWidth={10}
                         />
-                      ))
-                    )}
+                        <Tooltip title={t("models.localCancelDownloadAction")}>
+                          <Button
+                            danger
+                            size="small"
+                            icon={<CloseOutlined size="1em" />}
+                            onClick={() =>
+                              handleCancelModelDownload(
+                                currentModelDownloadName,
+                              )
+                            }
+                          />
+                        </Tooltip>
+                      </div>
+                      <span className={styles.localRuntimeProgressMeta}>
+                        {formatProgressText(modelDownload)}
+                      </span>
+                    </div>
                   </div>
-                </section>
-              );
-            })}
-          </div>
+                </div>
+              </div>
+            ) : null}
 
-          <div className={styles.modelList}>
-            {serverStatus?.installed ? (
-              <div
-                className={`${styles.modelListItem} ${styles.customModelListItem}`}
-              >
+            {isRuntimeInstalled && currentRunningModelName ? (
+              <div className={styles.localSectionInfoRow}>
+                <span className={styles.localSectionInfoLabel}>
+                  {t("models.localEngineCurrentModelLabel")}
+                </span>
+                <span
+                  className={styles.localSectionInfoValue}
+                  title={currentRunningModelName}
+                >
+                  {currentRunningModelDisplayName}
+                </span>
+              </div>
+            ) : null}
+
+            {isRuntimeInstalled && downloadedModelCount === 0 ? (
+              <div className={styles.localSectionNotice}>
+                {t("models.localNoDownloadedModelsHint")}
+              </div>
+            ) : null}
+
+            <div className={styles.localSectionHeader}>
+              <strong>{t("models.modelFiles")}</strong>
+              <Segmented
+                aria-label={t("models.localSource")}
+                value={catalogSource}
+                options={[
+                  {
+                    label: "Hugging Face",
+                    value: "huggingface",
+                    icon: (
+                      <img
+                        src={huggingFaceLogo}
+                        width={18}
+                        height={18}
+                        alt=""
+                      />
+                    ),
+                  },
+                  {
+                    label: "ModelScope",
+                    value: "modelscope",
+                    icon: (
+                      <img src={modelScopeLogo} width={18} height={18} alt="" />
+                    ),
+                  },
+                ]}
+                onChange={(value) => {
+                  const source = value as LocalDownloadSource;
+                  setCatalogSource(source);
+                  setCustomModelSource(source);
+                }}
+              />
+            </div>
+            <div className={styles.localModelGroups}>
+              {(["chat", "decision"] as const).map((group) => {
+                const title = t(
+                  group === "decision"
+                    ? "models.localDecisionModelsTitle"
+                    : "models.localChatModelsTitle",
+                );
+                const models = catalog.filter((model) =>
+                  group === "decision"
+                    ? model.model_type === "decision"
+                    : model.model_type !== "decision",
+                );
+                if (!models.length && (catalog.length || group === "decision"))
+                  return null;
+                return (
+                  <section key={group} aria-label={title}>
+                    {models.length > 0 && models.length < catalog.length && (
+                      <h3 className={styles.localModelGroupTitle}>{title}</h3>
+                    )}
+                    <div
+                      className={`${styles.modelList} ${styles.localModelGroupList}`}
+                      tabIndex={0}
+                      aria-label={title}
+                    >
+                      {models.length === 0 ? (
+                        <div className={styles.modelListEmpty}>
+                          {!loadingLocal &&
+                            t("models.localNoRecommendedModels")}
+                        </div>
+                      ) : (
+                        models.map((model) => (
+                          <LocalModelRow
+                            key={model.id}
+                            model={model}
+                            currentRunningModelName={currentRunningModelName}
+                            isModelDownloading={isModelDownloading}
+                            isServerBusy={isServerBusy}
+                            startingModelName={startingModelName}
+                            stoppingServer={stoppingServer}
+                            deletingModelName={deletingModelName}
+                            onStartDownload={handleStartModelDownload}
+                            onStartServer={handleStartServer}
+                            onStopServer={handleStopServer}
+                            onDeleteModel={handleDeleteModel}
+                          />
+                        ))
+                      )}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+
+            <details
+              className={styles.localRepository}
+              onToggle={(event) => {
+                if (event.currentTarget.open)
+                  event.currentTarget.scrollIntoView?.({ block: "nearest" });
+              }}
+            >
+              <summary>{t("models.localCustomModelTitle")}</summary>
+              <div className={styles.customModelListItem}>
                 <div className={styles.customModelHeader}>
-                  <div className={styles.customModelListItemInfo}>
-                    <span className={styles.modelListItemName}>
-                      {t("models.localCustomModelTitle")}
-                    </span>
-                    <span className={styles.customModelHint}>
-                      {t("models.localCustomModelHint")}
-                    </span>
-                  </div>
+                  <span className={styles.customModelHint}>
+                    {t("models.localCustomModelHint")}
+                  </span>
                   <Button
                     type="primary"
                     size="small"
@@ -1126,161 +1154,95 @@ export function LocalModelManageModal({
                   />
                 </div>
               </div>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
-
-      <section className={styles.localAdvancedConfigSection}>
-        <div className={styles.localAdvancedConfigHeader}>
-          <button
-            type="button"
-            className={styles.advancedConfigToggle}
-            onClick={() => setAdvancedOpen((prev) => !prev)}
-          >
-            <span className={styles.advancedConfigToggleLabel}>
-              {t("models.localAdvancedConfigTitle")}
-            </span>
-            <DownOutlined
-              size="1em"
-              className={
-                advancedOpen
-                  ? styles.localAdvancedConfigChevronOpen
-                  : styles.localAdvancedConfigChevronClosed
-              }
-            />
-          </button>
-        </div>
-
-        {advancedOpen ? (
-          <div className={styles.localAdvancedConfigFields}>
-            <div
-              className={`${styles.localAdvancedConfigField} ${styles.localAdvancedConfigFieldRow}`}
-            >
-              <div
-                className={`${styles.localAdvancedConfigLabel} ${styles.localAdvancedConfigLabelRow}`}
-              >
-                <span>{t("models.localMaxContextLengthLabel")}</span>
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<SaveOutlined size="1em" />}
-                  loading={advancedSaving}
-                  disabled={maxContextLength === savedMaxContextLength}
-                  onClick={() => {
-                    if (maxContextLength !== savedMaxContextLength) {
-                      void handleSaveMaxContextLength();
-                    }
-                  }}
-                >
-                  {t("models.save")}
-                </Button>
-              </div>
-              <InputNumber
-                min={MIN_LOCAL_MAX_CONTEXT_LENGTH}
-                step={1024}
-                precision={0}
-                value={maxContextLength}
-                onChange={(value) =>
-                  setMaxContextLength(
-                    typeof value === "number"
-                      ? Math.trunc(value)
-                      : DEFAULT_LOCAL_MAX_CONTEXT_LENGTH,
-                  )
-                }
-                className={styles.localAdvancedConfigInput}
-                placeholder={t("models.localMaxContextLengthPlaceholder")}
-              />
-              <div className={styles.localAdvancedConfigHint}>
-                {t("models.localMaxContextLengthHint")}
-              </div>
-            </div>
-
-            <div
-              className={`${styles.localAdvancedConfigField} ${styles.localAdvancedConfigFieldRow}`}
-            >
-              <div
-                className={`${styles.localAdvancedConfigLabel} ${styles.localAdvancedConfigLabelRow}`}
-              >
-                <span>{t("models.localServerPortLabel")}</span>
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<SaveOutlined size="1em" />}
-                  loading={advancedSaving}
-                  disabled={serverPort === savedServerPort}
-                  onClick={() => {
-                    if (serverPort !== savedServerPort) {
-                      void handleSaveServerPort();
-                    }
-                  }}
-                >
-                  {t("models.save")}
-                </Button>
-              </div>
-              <InputNumber
-                min={MIN_LOCAL_SERVER_PORT}
-                max={MAX_LOCAL_SERVER_PORT}
-                step={1}
-                precision={0}
-                value={serverPort}
-                onChange={(value) =>
-                  setServerPort(
-                    typeof value === "number" ? Math.trunc(value) : null,
-                  )
-                }
-                className={styles.localAdvancedConfigInput}
-                placeholder={t("models.localServerPortPlaceholder")}
-              />
-              <div className={styles.localAdvancedConfigHint}>
-                {t("models.localServerPortHint")}
-              </div>
-            </div>
-
-            <div className={styles.localAdvancedConfigField}>
-              <div
-                className={`${styles.localAdvancedConfigLabel} ${styles.localAdvancedConfigLabelRow}`}
-              >
-                <span>{t("models.modelGenerateConfig")}</span>
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<SaveOutlined size="1em" />}
-                  loading={advancedSaving}
-                  disabled={
-                    generateKwargsText === savedGenerateKwargsText ||
-                    Boolean(generateKwargsError)
-                  }
-                  onClick={() => {
-                    if (
-                      generateKwargsText !== savedGenerateKwargsText &&
-                      !generateKwargsError
-                    ) {
-                      void handleSaveGenerateKwargs();
-                    }
-                  }}
-                >
-                  {t("models.save")}
-                </Button>
-              </div>
-              <JsonConfigEditor
-                value={generateKwargsText}
-                onChange={setGenerateKwargsText}
-                placeholder={`Example:\n{\n  "temperature": 0.7,\n  "top_p": 0.95\n}`}
-                variant="expanded"
-              />
-              {generateKwargsError ? (
-                <div className={styles.localAdvancedConfigError}>
-                  {generateKwargsError}
-                </div>
-              ) : null}
-              <div className={styles.localAdvancedConfigHint}>
-                {t("models.localGenerateConfigHint")}
-              </div>
-            </div>
-          </div>
+            </details>
+          </section>
         ) : null}
-      </section>
+      </div>
+      {advancedOpen ? (
+        <fieldset
+          className={styles.localAdvancedConfigFields}
+          disabled={advancedSaving}
+        >
+          <div
+            className={`${styles.localAdvancedConfigField} ${styles.localAdvancedConfigFieldRow}`}
+          >
+            <div
+              className={`${styles.localAdvancedConfigLabel} ${styles.localAdvancedConfigLabelRow}`}
+            >
+              <span>{t("models.localMaxContextLengthLabel")}</span>
+            </div>
+            <NumberStepper
+              aria-label={t("models.localMaxContextLengthLabel")}
+              min={MIN_LOCAL_MAX_CONTEXT_LENGTH}
+              step={1024}
+              precision={0}
+              value={maxContextLength}
+              onChange={(value) =>
+                setMaxContextLength(
+                  typeof value === "number"
+                    ? Math.trunc(value)
+                    : DEFAULT_LOCAL_MAX_CONTEXT_LENGTH,
+                )
+              }
+              style={{ width: "100%" }}
+              placeholder={t("models.localMaxContextLengthPlaceholder")}
+            />
+            <div className={styles.localAdvancedConfigHint}>
+              {t("models.localMaxContextLengthHint")}
+            </div>
+          </div>
+
+          <div
+            className={`${styles.localAdvancedConfigField} ${styles.localAdvancedConfigFieldRow}`}
+          >
+            <div
+              className={`${styles.localAdvancedConfigLabel} ${styles.localAdvancedConfigLabelRow}`}
+            >
+              <span>{t("models.localServerPortLabel")}</span>
+            </div>
+            <NumberStepper
+              aria-label={t("models.localServerPortLabel")}
+              min={MIN_LOCAL_SERVER_PORT}
+              max={MAX_LOCAL_SERVER_PORT}
+              step={1}
+              precision={0}
+              value={serverPort}
+              onChange={(value) =>
+                setServerPort(
+                  typeof value === "number" ? Math.trunc(value) : null,
+                )
+              }
+              style={{ width: "100%" }}
+              placeholder={t("models.localServerPortPlaceholder")}
+            />
+            <div className={styles.localAdvancedConfigHint}>
+              {t("models.localServerPortHint")}
+            </div>
+          </div>
+
+          <div className={styles.localAdvancedConfigField}>
+            <div
+              className={`${styles.localAdvancedConfigLabel} ${styles.localAdvancedConfigLabelRow}`}
+            >
+              <span>{t("models.modelGenerateConfig")}</span>
+            </div>
+            <JsonConfigEditor
+              value={generateKwargsText}
+              onChange={setGenerateKwargsText}
+              placeholder={`Example:\n{\n  "temperature": 0.7,\n  "top_p": 0.95\n}`}
+              variant="expanded"
+            />
+            {generateKwargsError ? (
+              <div role="alert" className={styles.localAdvancedConfigError}>
+                {generateKwargsError}
+              </div>
+            ) : null}
+            <div className={styles.localAdvancedConfigHint}>
+              {t("models.localGenerateConfigHint")}
+            </div>
+          </div>
+        </fieldset>
+      ) : null}
     </SharedModal>
   );
 }

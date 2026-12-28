@@ -49,7 +49,6 @@ export default function OverviewPanel({ overview, onNavigate }: Props) {
       <header className={styles.heading}>
         <div>
           <h1>{t("hub.overview.title")}</h1>
-          <p>{t("hub.overview.description")}</p>
         </div>
         {failed > 0 && (
           <button

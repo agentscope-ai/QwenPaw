@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { PageShell } from ".";
+import { CollectionPageShell, PageShell } from ".";
 
 describe("PageShell", () => {
   it("renders one visible page title and the header slots", () => {
@@ -45,5 +45,57 @@ describe("PageShell", () => {
 
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("heading", { name: "Outer" })).toBeInTheDocument();
+  });
+});
+
+describe("CollectionPageShell", () => {
+  it("keeps one title in a compatibility host when actions appear", () => {
+    const page = (ready: boolean) => (
+      <PageShell mode="compat" title="Settings">
+        <CollectionPageShell
+          title="Skills"
+          extra={ready ? <button type="button">Add</button> : null}
+        >
+          <p>{ready ? "Results" : "Loading"}</p>
+        </CollectionPageShell>
+      </PageShell>
+    );
+    const { container, rerender } = render(page(false));
+    const header = container.querySelector("[data-page-header]");
+    expect(header).toHaveTextContent("Skills");
+    expect(screen.queryByRole("button")).toBeNull();
+
+    rerender(page(true));
+    expect(container.querySelectorAll("[data-page-header]")).toHaveLength(1);
+    expect(header).toContainElement(
+      screen.getByRole("button", { name: "Add" }),
+    );
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(
+      screen.getByRole("heading", { name: "Settings" }),
+    ).toBeInTheDocument();
+  });
+
+  it("blocks the header and body together only while busy", () => {
+    const page = (busy: boolean) => (
+      <CollectionPageShell title="Tools" busy={busy}>
+        <button type="button">Configure</button>
+      </CollectionPageShell>
+    );
+    const { container, rerender } = render(page(true));
+    const root = container.querySelector('[data-page-shell="collection"]');
+    expect(root).toHaveAttribute("inert");
+    expect(root).toHaveAttribute("aria-busy", "true");
+    expect(root).toContainElement(
+      container.querySelector("[data-page-header]"),
+    );
+    expect(root).toContainElement(screen.getByText("Configure"));
+
+    rerender(page(false));
+    expect(root).not.toHaveAttribute("inert");
+    expect(root).not.toHaveAttribute("aria-busy");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Tools",
+    );
   });
 });

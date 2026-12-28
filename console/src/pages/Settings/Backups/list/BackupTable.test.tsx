@@ -55,15 +55,12 @@ it("does not report success when the backup API returns a failed deletion", asyn
     </ConfigProvider>,
   );
 
-  const [trigger] = screen.getAllByRole("button", {
-    name: "backup.deleteConfirm Test backup (backup-1)",
+  const trigger = screen.getByRole("button", {
+    name: "common.actions · Test backup",
   });
   await user.click(trigger);
-  const panel = within(
-    screen.getByRole("group", {
-      name: "backup.deleteConfirm Test backup (backup-1)",
-    }),
-  );
+  await user.click(await screen.findByText("backup.delete"));
+  const panel = within(await screen.findByRole("dialog"));
   await waitFor(() =>
     expect(panel.getByText("backup.deleteTitle")).toBeVisible(),
   );

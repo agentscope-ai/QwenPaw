@@ -292,6 +292,7 @@ class PoolSkillSpec(BaseModel):
     external: bool = False
     external_path: str = ""
     sync_status: str = ""
+    latest_version_text: str = ""
     tags: list[str] = Field(default_factory=list)
     last_updated: str = ""
     auto_sync: bool = False
@@ -371,6 +372,7 @@ class ImportBuiltinRequest(BaseModel):
 
 class UpdateBuiltinRequest(BaseModel):
     language: str = ""
+    only_if_newer: bool = False
 
 
 class CreateSkillRequest(BaseModel):
@@ -1187,6 +1189,9 @@ def _build_pool_skill_specs() -> list[PoolSkillSpec]:
                     external=is_external,
                     external_path=str(skill_dir) if is_external else "",
                     sync_status=str(info.get("sync_status", "") or ""),
+                    latest_version_text=str(
+                        info.get("latest_version_text", "") or "",
+                    ),
                     tags=entry.get("tags") or [],
                     last_updated=str(metadata.get("updated_at", "") or ""),
                     auto_sync=automation.auto_sync,
@@ -2181,15 +2186,27 @@ async def update_pool_builtin(
             detail=f"Invalid language '{language}', "
             f"must be one of {BUILTIN_SKILL_LANGUAGES}",
         )
+    only_if_newer = body is not None and body.only_if_newer
     try:
-        result = await asyncio.to_thread(
-            update_single_builtin,
-            skill_name,
-            language=language or None,
-        )
+        if only_if_newer:
+            result = await asyncio.to_thread(
+                update_single_builtin,
+                skill_name,
+                language=None,
+                only_if_newer=True,
+            )
+        else:
+            result = await asyncio.to_thread(
+                update_single_builtin,
+                skill_name,
+                language=language or None,
+            )
     except (ValueError, AppBaseException) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await _follow_auto_sync()
+    if not only_if_newer:
+        await _follow_auto_sync()
+    elif result:
+        await _follow_auto_sync(skill_name)
     return result
 
 

@@ -23,7 +23,6 @@ export function useEnvVars() {
         err instanceof Error
           ? err.message
           : "Failed to load environment variables";
-      console.error("Failed to load env vars:", err);
       setError(msg);
     } finally {
       setLoading(false);

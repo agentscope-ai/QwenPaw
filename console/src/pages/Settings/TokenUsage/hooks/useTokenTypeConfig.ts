@@ -1,6 +1,7 @@
+import { useTranslation } from "react-i18next";
 import { useMemo } from "react";
 import { type Dayjs } from "dayjs";
-import { lineChartChrome } from "./lineChartChrome";
+import { reportLineChart } from "./lineChartChrome";
 
 interface UseTokenTypeConfigProps {
   byDate: Record<
@@ -16,18 +17,13 @@ interface UseTokenTypeConfigProps {
   isDark: boolean;
 }
 
-const TYPE_COLORS: Record<string, string> = {
-  "Prompt Tokens": "#1677ff",
-  "Completion Tokens": "#52c41a",
-  "Total Tokens": "#fa8c16",
-};
-
 export function useTokenTypeConfig({
   byDate,
   startDate,
   endDate,
   isDark,
 }: UseTokenTypeConfigProps) {
+  const { t } = useTranslation();
   return useMemo(() => {
     if (!byDate || Object.keys(byDate).length === 0) return null;
 
@@ -40,12 +36,9 @@ export function useTokenTypeConfig({
       current = current.add(1, "day");
     }
 
-    const allTypes = [
-      "Prompt Tokens",
-      "Completion Tokens",
-      "Total Tokens",
-    ] as const;
-    const colors = allTypes.map((type) => TYPE_COLORS[type]);
+    const input = t("tokenUsage.promptTokens");
+    const output = t("tokenUsage.completionTokens");
+    const total = t("tokenUsage.totalTokens");
 
     const chartData: Array<{
       date: string;
@@ -60,30 +53,25 @@ export function useTokenTypeConfig({
         call_count: 0,
       };
 
-      const typeValues: Record<string, number> = {
-        "Prompt Tokens": dayStats.prompt_tokens,
-        "Completion Tokens": dayStats.completion_tokens,
-        "Total Tokens": dayStats.prompt_tokens + dayStats.completion_tokens,
-      };
-
-      allTypes.forEach((type) => {
-        chartData.push({
+      chartData.push(
+        { date, type: input, value: dayStats.prompt_tokens },
+        { date, type: output, value: dayStats.completion_tokens },
+        {
           date,
-          type,
-          value: typeValues[type] || 0,
-        });
-      });
+          type: total,
+          value: dayStats.prompt_tokens + dayStats.completion_tokens,
+        },
+      );
     });
 
     return {
       data: chartData,
-      ...lineChartChrome({
+      ...reportLineChart({
         isDark: isDarkMode,
         tickCount: Math.min(10, Math.max(3, allDates.length)),
         startDate,
         endDate,
         seriesField: "type",
-        colors,
         legend: {
           itemName: {
             style: {
@@ -93,6 +81,7 @@ export function useTokenTypeConfig({
           },
         },
       }),
+      height: 224,
     };
-  }, [byDate, startDate, endDate, isDark]);
+  }, [byDate, startDate, endDate, isDark, t]);
 }

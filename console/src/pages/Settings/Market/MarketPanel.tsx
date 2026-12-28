@@ -1,58 +1,29 @@
+import { SearchField } from "@/components/interaction/SearchField";
+import layout from "@/components/extensions/ExtensionLayout.module.less";
+import { Chips } from "@/components/extensions/ExtensionFilters";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Input, Select, Tooltip } from "@agentscope-ai/design";
-import { Button as AntButton } from "antd";
-import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { Button, Tooltip } from "@agentscope-ai/design";
+import { Button as AntButton, Dropdown } from "antd";
+import { Check, RefreshCw, Folder, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
+
 import { useMarketSearch } from "./useMarketSearch";
+import { useAgentStore } from "../../../stores/agentStore";
+import { findActive } from "./useMarketInstall";
 import type {
   InstallTarget,
-  InstallQueueItem,
   MarketInstallController,
 } from "./useMarketInstall";
 import type { MarketResult } from "../../../api/modules/market";
-import { ResultCard, DetailDrawer, QueueItem, EmptyState } from "./components";
+import { ResultCard, DetailDrawer, EmptyState } from "./components";
 import styles from "./index.module.less";
 
 function getCardKey(item: MarketResult) {
-  return `${item.source}:${item.slug}`;
+  return JSON.stringify([item.source, item.slug, item.version]);
 }
 
-/** Memoized install queue panel — only re-renders when queue changes */
-export const InstallQueuePanel = memo(function InstallQueuePanel({
-  queue,
-  onClearCompleted,
-  onCancel,
-  onRetry,
-}: {
-  queue: InstallQueueItem[];
-  onClearCompleted: () => void;
-  onCancel: (id: string) => void;
-  onRetry: (id: string) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className={styles.queueDrawer}>
-      <div className={styles.queueHeader}>
-        <span>{t("market.installQueue")}</span>
-        <Button size="small" onClick={onClearCompleted}>
-          {t("market.clearCompleted")}
-        </Button>
-      </div>
-      <div className={styles.queueList}>
-        {queue.map((q) => (
-          <QueueItem
-            key={q.id}
-            item={q}
-            onCancel={onCancel}
-            onRetry={onRetry}
-          />
-        ))}
-      </div>
-    </div>
-  );
-});
+export { InstallQueuePanel } from "./components/InstallQueuePanel";
 
-/** Multi-select source selector. */
 const ProviderSelect = memo(function ProviderSelect({
   providers,
   selectedKeys,
@@ -73,137 +44,71 @@ const ProviderSelect = memo(function ProviderSelect({
     [providers],
   );
   const value = [...selectedKeys].filter((key) => availableKeys.includes(key));
-  const options = useMemo(
-    () =>
-      providers.map((provider) => {
-        const unavailableReason =
-          provider.reason ?? t("market.providerUnavailable");
-        return {
-          value: provider.key,
-          label: provider.available ? (
-            provider.label
-          ) : (
-            <Tooltip title={unavailableReason}>
-              <span className={styles.providerOption}>{provider.label}</span>
-            </Tooltip>
-          ),
-          disabled: !provider.available,
-        };
-      }),
-    [providers, t],
-  );
-
+  const all = value.length > 0 && value.length === availableKeys.length;
+  const summary =
+    all && value.length > 1
+      ? t("market.allSources")
+      : value.length === 1
+      ? providers.find((p) => p.key === value[0])?.label
+      : value.length
+      ? t("market.sourceCount", { count: value.length })
+      : t("market.chooseSource");
+  const [open, setOpen] = useState(false);
   return (
-    <Select
-      className={styles.providerSelect}
-      mode="multiple"
-      value={value}
-      options={options}
-      onChange={(nextValues: string[]) => onSelect(nextValues)}
-      popupMatchSelectWidth={false}
-      classNames={{ popup: { root: styles.providerDropdown } }}
-    />
-  );
-});
-
-/** Expanded single-select category tags. */
-const CategoryChips = memo(function CategoryChips({
-  categories,
-  active,
-  onSelect,
-}: {
-  categories: { id: string; label: string }[];
-  active: string;
-  onSelect: (id: string) => void;
-}) {
-  const { t } = useTranslation();
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
-  const options = [{ id: "", label: t("market.categoryAll") }, ...categories];
-  const optionsKey = options
-    .map((option) => `${option.id}:${option.label}`)
-    .join("|");
-
-  const updateScrollState = useCallback(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    setCanScrollLeft(viewport.scrollLeft > 1);
-    setCanScrollRight(
-      viewport.scrollLeft + viewport.clientWidth < viewport.scrollWidth - 1,
-    );
-  }, []);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    updateScrollState();
-    viewport.addEventListener("scroll", updateScrollState, { passive: true });
-    const resizeObserver =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(updateScrollState)
-        : null;
-    resizeObserver?.observe(viewport);
-    return () => {
-      viewport.removeEventListener("scroll", updateScrollState);
-      resizeObserver?.disconnect();
-    };
-  }, [optionsKey, updateScrollState]);
-
-  const scrollCategories = useCallback((direction: -1 | 1) => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    viewport.scrollBy({
-      left: direction * viewport.clientWidth,
-      behavior: "smooth",
-    });
-  }, []);
-
-  return (
-    <div className={styles.categoryNav}>
-      <div
-        ref={viewportRef}
-        className={styles.categoryViewport}
-        role="group"
-        aria-label={t("market.categoryPlaceholder")}
+    <Dropdown
+      trigger={["click"]}
+      open={open}
+      onOpenChange={setOpen}
+      autoFocus
+      menu={{
+        selectable: true,
+        multiple: true,
+        selectedKeys: value,
+        items: [
+          {
+            key: "__all",
+            label: t("market.allSources"),
+            disabled: all || !availableKeys.length,
+          },
+          { type: "divider" },
+          ...providers.map((provider) => ({
+            key: provider.key,
+            disabled:
+              !provider.available ||
+              (value.length === 1 && value[0] === provider.key),
+            label: (
+              <span className={styles.option}>
+                {provider.available ? (
+                  provider.label
+                ) : (
+                  <Tooltip
+                    title={provider.reason || t("market.providerUnavailable")}
+                  >
+                    <span>{provider.label}</span>
+                  </Tooltip>
+                )}
+                {value.includes(provider.key) && <Check size={15} />}
+              </span>
+            ),
+          })),
+        ],
+        onClick: ({ key }) => {
+          if (key === "__all") onSelect(availableKeys);
+          else if (!value.includes(key)) onSelect([...value, key]);
+          else if (value.length > 1) onSelect(value.filter((v) => v !== key));
+        },
+      }}
+    >
+      <AntButton
+        className={styles.providerSelect}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label={t("market.sources") + " · " + summary}
       >
-        <div className={styles.categoryChips}>
-          {options.map((category) => (
-            <button
-              type="button"
-              key={category.id || "all"}
-              className={`${styles.categoryChip} ${
-                active === category.id ? styles.categoryChipActive : ""
-              }`}
-              aria-pressed={active === category.id}
-              onClick={() => onSelect(category.id)}
-            >
-              {category.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className={styles.categoryNavActions}>
-        <Button
-          type="default"
-          className={styles.categoryNavButton}
-          icon={<ChevronLeft size={16} />}
-          disabled={!canScrollLeft}
-          onClick={() => scrollCategories(-1)}
-          aria-label={t("common.back")}
-          title={t("common.back")}
-        />
-        <Button
-          type="default"
-          className={styles.categoryNavButton}
-          icon={<ChevronRight size={16} />}
-          disabled={!canScrollRight}
-          onClick={() => scrollCategories(1)}
-          aria-label={t("common.next", "Next")}
-          title={t("common.next", "Next")}
-        />
-      </div>
-    </div>
+        <span title={summary}>{summary}</span>
+        <ChevronDown size={14} />
+      </AntButton>
+    </Dropdown>
   );
 });
 
@@ -243,6 +148,76 @@ export function MarketPanel({
 }) {
   const { t } = useTranslation();
   const market = useMarketSearch();
+  const searchFailed = market.globalError !== null || market.errors.length > 0;
+  const refresh = useRef<HTMLButtonElement>(null);
+  const retryOrigin = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const origin = retryOrigin.current;
+    if (!origin || market.loading) return;
+    retryOrigin.current = null;
+    // The retry button disappears on success. Never steal an intervening edit.
+    if (
+      !searchFailed &&
+      !origin.isConnected &&
+      document.activeElement === document.body
+    ) {
+      refresh.current?.focus({ preventScroll: true });
+    }
+  }, [market.loading, searchFailed]);
+  // Only show names from the catalog. Failure bodies may contain diagnostics.
+  const failedSources = market.providers
+    .filter((p) => market.errors.some((error) => error.provider === p.key))
+    .map((p) => p.label);
+  const agents = useAgentStore((state) => state.agents);
+  const refreshAgents = useAgentStore((state) => state.refreshAgents);
+  useEffect(() => {
+    // Compact shells can omit the agent picker. Reuse the store's in-flight request.
+    if (installTarget === "workspace" && !agents.length) {
+      void refreshAgents().catch(() =>
+        console.warn("Market agent names unavailable; showing IDs"),
+      );
+    }
+  }, [installTarget, agents.length, refreshAgents]);
+  const name = agents.find((a) => a.id === install.selectedAgent)?.name?.trim();
+  const agentLabel =
+    name &&
+    agents.some(
+      (a) => a.id !== install.selectedAgent && a.name?.trim() === name,
+    )
+      ? `${name} (${install.selectedAgent})`
+      : name;
+  const target =
+    installTarget === "pool"
+      ? t("nav.skillPool")
+      : t("market.workspace", { agent: agentLabel || install.selectedAgent });
+  const actionLabel =
+    installTarget === "pool" ? t("market.import") : t("market.install");
+  const actionWithTarget =
+    installTarget === "pool"
+      ? t("market.importTo", { target })
+      : t("market.installTo", { target });
+  const progress = (item: MarketResult) => {
+    const task = findActive(
+      install.queue,
+      item,
+      installTarget,
+      install.selectedAgent,
+    );
+    if (!task) return;
+    return task.status === "cancelling"
+      ? t("market.cancelling")
+      : t(`market.status.${task.status}`);
+  };
+  const duplicates = useMemo(() => {
+    const seen = new Set<string>(),
+      duplicate = new Set<string>();
+    for (const item of market.results) {
+      const key = JSON.stringify([item.source, item.name]);
+      if (seen.has(key)) duplicate.add(key);
+      seen.add(key);
+    }
+    return duplicate;
+  }, [market.results]);
   const [detailItem, setDetailItem] = useState<MarketResult | null>(null);
 
   useEffect(() => {
@@ -256,11 +231,22 @@ export function MarketPanel({
 
   const onInstall = useCallback(
     (item: MarketResult) => {
-      install.enqueue([item], installTarget);
+      install.enqueue([item], installTarget, agentLabel);
     },
-    [install, installTarget],
+    [install, installTarget, agentLabel],
   );
 
+  const opener = useRef<HTMLElement | null>(null);
+  const locating = useRef<string | null>(null);
+  const restoreFocus = useCallback(() => {
+    const row = locating.current
+      ? Array.from(document.querySelectorAll<HTMLElement>("[data-task]")).find(
+          (node) => node.dataset.task === locating.current,
+        )
+      : null;
+    (row || opener.current)?.focus({ preventScroll: true });
+    locating.current = null;
+  }, []);
   // Stable callbacks for DetailDrawer
   const detailItemRef = useRef(detailItem);
   detailItemRef.current = detailItem;
@@ -268,10 +254,13 @@ export function MarketPanel({
   const handleDetailInstall = useCallback(() => {
     const current = detailItemRef.current;
     if (current) {
+      locating.current =
+        findActive(install.queue, current, installTarget, install.selectedAgent)
+          ?.id ?? null;
       onInstall(current);
       setDetailItem(null);
     }
-  }, [onInstall]);
+  }, [onInstall, install, installTarget]);
 
   const handleDetailClose = useCallback(() => {
     setDetailItem(null);
@@ -297,23 +286,22 @@ export function MarketPanel({
 
   return (
     <div className={styles.marketPage}>
-      <div className={styles.content}>
-        <div className={styles.toolbar}>
-          <CategoryChips
-            categories={market.categories}
-            active={market.category}
-            onSelect={market.setCategory}
-          />
-          <div className={styles.filters}>
-            <Input.Search
-              className={styles.searchInput}
-              placeholder={t("market.searchPlaceholder")}
-              allowClear
+      <div className={`${styles.content} ${layout.xframe}`}>
+        <div className={layout.skillTop}>
+          <span className={layout.dest}>
+            <Folder size={15} />
+            {actionWithTarget}
+          </span>
+          <div className={layout.skillFilters}>
+            <SearchField
+              mode="instant"
+              label={t("market.searchPlaceholder")}
+              className={layout.skillInput}
+              placeholder={t("market.searchShort")}
               value={market.query}
-              onChange={(e) => market.setQuery(e.target.value)}
-              aria-label={t("market.searchPlaceholder")}
+              onChange={market.setQuery}
             />
-            <div className={styles.providerActions}>
+            <div className={`${styles.providerActions} ${layout.providerPair}`}>
               <ProviderSelect
                 providers={market.providers}
                 selectedKeys={market.selectedProviderKeys}
@@ -321,6 +309,7 @@ export function MarketPanel({
               />
               <AntButton
                 type="default"
+                ref={refresh}
                 className={styles.refreshButton}
                 icon={<RefreshCw size={14} />}
                 onClick={market.refresh}
@@ -331,60 +320,86 @@ export function MarketPanel({
             </div>
           </div>
         </div>
-
-        {market.query.trim() && !market.loading && !market.globalError && (
-          <div className={styles.searchHint}>
-            {t("market.searchResult", {
-              keyword: market.query.trim(),
-              count: market.totalCount,
-            })}
-          </div>
-        )}
-
+        <Chips
+          labels={[
+            t("market.categoryAll"),
+            ...market.categories.map((c) => c.label),
+          ]}
+          active={
+            market.categories.findIndex((c) => c.id === market.category) + 1
+          }
+          count={
+            market.loading || searchFailed || !market.selectedProviderKeys.size
+              ? null
+              : market.totalCount
+          }
+          onChange={(i) =>
+            market.setCategory(i ? market.categories[i - 1].id : "")
+          }
+        />
         {browseHintLabel && (
           <div className={styles.browseHint}>
             {t("market.browseHint", { providers: browseHintLabel })}
           </div>
         )}
 
-        {market.globalError && (
-          <div className={styles.errorRow}>{market.globalError}</div>
-        )}
-        {market.errors.map((err) => {
-          const provider = market.providers.find((p) => p.key === err.provider);
-          const label = provider?.label ?? err.provider;
-          return (
-            <div className={styles.errorRow} key={err.provider}>
-              <strong>{label}</strong>: {err.message}
-            </div>
-          );
-        })}
-
-        {market.providersLoaded && market.providers.length === 0 ? (
-          <EmptyState text={t("market.noHubs")} />
-        ) : market.loading && market.results.length === 0 ? (
-          <EmptyState text={t("common.loading")} />
-        ) : market.results.length === 0 &&
-          (market.globalError || market.errors.length > 0) ? (
-          <EmptyState text={t("market.noResults")}>
-            <Button onClick={market.retry} loading={market.loading}>
+        {searchFailed && (
+          <div className={styles.errorRow} role="alert">
+            <span>
+              {market.globalError === null && failedSources.length
+                ? t("market.sourceFailed", {
+                    sources: failedSources.join(", "),
+                  })
+                : t("market.searchFailed")}
+            </span>
+            <Button
+              onClick={(event) => {
+                retryOrigin.current = event.currentTarget;
+                market.retry();
+              }}
+              loading={market.loading}
+            >
               {t("market.retry")}
             </Button>
-          </EmptyState>
+          </div>
+        )}
+
+        {market.results.length === 0 && searchFailed ? null : market.loading &&
+          market.results.length === 0 ? (
+          <EmptyState text={t("common.loading")} />
+        ) : market.providersLoaded && market.providers.length === 0 ? (
+          <EmptyState text={t("market.noHubs")} />
         ) : market.results.length === 0 ? (
-          <EmptyState text={t("market.noResults")} />
+          <EmptyState
+            text={t(
+              market.selectedProviderKeys.size
+                ? "market.noResults"
+                : "market.chooseSource",
+            )}
+          />
         ) : (
-          <>
-            <div className={styles.resultsGrid}>
-              {market.results.map((item) => (
-                <ResultCard
-                  key={getCardKey(item)}
-                  item={item}
-                  onInstall={() => onInstall(item)}
-                  onOpenDetail={() => setDetailItem(item)}
-                />
-              ))}
-            </div>
+          <div className={`${styles.resultsGrid} ${layout.matrix}`}>
+            {market.results.map((item) => (
+              <ResultCard
+                key={getCardKey(item)}
+                item={item}
+                progress={progress(item)}
+                actionLabel={actionLabel}
+                actionWithTarget={actionWithTarget}
+                ambiguous={duplicates.has(
+                  JSON.stringify([item.source, item.name]),
+                )}
+                onInstall={() => onInstall(item)}
+                onOpenDetail={(button) => {
+                  opener.current = button;
+                  setDetailItem(item);
+                }}
+              />
+            ))}
+          </div>
+        )}
+        {market.globalError === null &&
+          (market.hasMore || (!searchFailed && market.results.length > 0)) && (
             <div className={styles.loadMoreRow}>
               {market.hasMore && market.autoLoadBlocked ? (
                 <Button onClick={market.loadMore} loading={market.loading}>
@@ -401,14 +416,16 @@ export function MarketPanel({
                 </span>
               )}
             </div>
-          </>
-        )}
+          )}
       </div>
 
       <DetailDrawer
         item={detailItem}
+        actionWithTarget={actionWithTarget}
+        progress={detailItem ? progress(detailItem) : undefined}
         onInstall={handleDetailInstall}
         onClose={handleDetailClose}
+        onCloseFocus={restoreFocus}
       />
     </div>
   );

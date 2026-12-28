@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { RequestInput } from "./RequestInput";
+import { RequestInput, type RequestDraft } from "./RequestInput";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -14,9 +14,15 @@ const wrap = (text: string) => [
 
 function Editor({ initial = "" }: { initial?: string }) {
   const [value, setValue] = useState(initial);
+  const [draft, setDraft] = useState<RequestDraft>();
   return (
     <>
-      <RequestInput value={value} onChange={setValue} />
+      <RequestInput
+        draft={draft}
+        setDraft={setDraft}
+        value={value}
+        onChange={setValue}
+      />
       <output data-testid="saved">{value}</output>
     </>
   );
@@ -104,6 +110,12 @@ describe("RequestInput", () => {
     fireEvent.click(screen.getByText("cronJobs.textMode"));
     fireEvent.click(screen.getByText("cronJobs.jsonMode"));
     expect(input().value).toBe(advanced);
+    fireEvent.click(screen.getByText("cronJobs.textMode"));
+    fireEvent.change(input(), { target: { value: "plain draft" } });
+    fireEvent.click(screen.getByText("cronJobs.jsonMode"));
+    expect(input().value).toBe(advanced);
+    fireEvent.click(screen.getByText("cronJobs.textMode"));
+    expect(input().value).toBe("plain draft");
   });
 
   it("lets users leave unfinished JSON and recover the draft", () => {

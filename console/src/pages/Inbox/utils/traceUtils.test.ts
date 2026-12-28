@@ -39,12 +39,19 @@ const makeMessage = (overrides: Partial<PushMessage> = {}): PushMessage =>
   }) as unknown as PushMessage;
 
 describe("buildContentFallbackTrace", () => {
+  it("keeps the text without assigning a made-up trace time", () => {
+    const trace = buildContentFallbackTrace(
+      makeMessage({ createdAt: null, content: "hello" }),
+    );
+    expect(trace.events[0].at).toBeNull();
+    expect(trace.events[0].event.content[0].text).toBe("hello");
+  });
   it("returns assistant text event when content exists", () => {
     const msg = makeMessage({ content: "⟦ping⟧" });
     const trace = buildContentFallbackTrace(msg);
     expect(trace.events).toHaveLength(1);
     const evt = trace.events[0];
-    expect(evt.at).toBe(msg.createdAt.getTime() / 1000);
+    expect(evt.at).toBe(msg.createdAt!.getTime() / 1000);
     expect(evt.event.role).toBe("assistant");
     const block = (
       evt.event as { content: Array<{ type: string; text: string }> }

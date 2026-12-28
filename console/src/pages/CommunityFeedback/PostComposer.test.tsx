@@ -86,6 +86,20 @@ beforeEach(() => {
     messages_enabled: true,
   });
 });
+it("lets Escape dismiss the modal before account status arrives", () => {
+  vi.mocked(communityConnectionApi.status).mockImplementationOnce(
+    () => new Promise(() => {}),
+  );
+  const close = vi.fn();
+  render(<PostComposer onClose={close} />);
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) throw new Error("No focused control");
+  expect(screen.getByRole("dialog")).toContainElement(active);
+  fireEvent.keyDown(active, { key: "Escape", keyCode: 27 });
+  expect(close).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("blocks publishing while logged out", async () => {
   vi.mocked(communityConnectionApi.status).mockResolvedValue({
     status: "disconnected",

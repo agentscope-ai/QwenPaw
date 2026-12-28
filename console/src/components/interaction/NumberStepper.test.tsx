@@ -38,3 +38,26 @@ describe("NumberStepper", () => {
     expect(screen.getByRole("spinbutton")).toHaveValue("0.80");
   });
 });
+
+it("activates the number without stepping when its reserved space is clicked", () => {
+  const change = vi.fn();
+  render(<NumberStepper value={3} onChange={change} />);
+  const field = screen.getByRole("spinbutton");
+  fireEvent.click(field.closest("[class*='stepper']")!);
+  expect(field).toHaveFocus();
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("preserves input focus and blocks steps while saving", () => {
+  const onAdjust = vi.fn();
+  const { rerender } = render(<NumberStepper value={3} onAdjust={onAdjust} />);
+  const input = screen.getByRole("spinbutton");
+  input.focus();
+  rerender(<NumberStepper value={4} readOnly onAdjust={onAdjust} />);
+  expect(input).toHaveFocus();
+  for (const action of screen.getAllByRole("button")) {
+    expect(action).toBeDisabled();
+    fireEvent.click(action);
+  }
+  expect(onAdjust).not.toHaveBeenCalled();
+});

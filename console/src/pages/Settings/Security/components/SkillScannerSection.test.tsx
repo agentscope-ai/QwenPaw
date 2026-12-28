@@ -15,7 +15,10 @@ vi.mock("../../../../contexts/ThemeContext", () => ({
   useTheme: () => ({ isDark: false }),
 }));
 vi.mock("../../../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({ message: { success: vi.fn(), error: vi.fn() } }),
+  useAppMessage: () => ({
+    modal: { confirm: ({ onOk }: { onOk: () => void }) => onOk() },
+    message: { success: vi.fn(), error: vi.fn() },
+  }),
 }));
 vi.mock("../useSkillScanner", () => ({
   useSkillScanner: () => ({

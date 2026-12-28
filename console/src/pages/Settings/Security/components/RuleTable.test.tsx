@@ -88,6 +88,28 @@ describe("RuleTable categories", () => {
     });
     expect(dialog.getByText("rule-a")).toBeInTheDocument();
   });
+  it("keeps the enabled count and status visible for a partially active category", () => {
+    render(
+      <RuleTable
+        rules={[rule, { ...rule, id: "rule-b", disabled: true }]}
+        enabled
+        onToggleRule={vi.fn()}
+        onToggleAutoDeny={vi.fn()}
+        onPreviewRule={vi.fn()}
+        onEditRule={vi.fn()}
+        onDeleteRule={vi.fn()}
+      />,
+    );
+    const category = within(screen.getByRole("button", { name: /files/ }));
+    expect(category.getByText("1")).toBeVisible();
+    expect(category.getByText("/ 2")).toBeVisible();
+    expect(category.getByText("common.enabled")).toBeVisible();
+    expect(screen.getByRole("button", { name: /files/ })).toHaveAttribute(
+      "data-state",
+      "partial",
+    );
+  });
+
   it("does not present configured rules as active while the master protection is off", async () => {
     render(
       <RuleTable

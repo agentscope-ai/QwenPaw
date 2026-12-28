@@ -1,3 +1,4 @@
+import dayjs from "dayjs";
 import {
   act,
   fireEvent,
@@ -47,17 +48,13 @@ vi.mock("../components/interaction/BottomSheet", () => ({
       </div>
     ) : null,
 }));
-vi.mock("../components/interaction/SnapTrend", () => ({
-  SnapTrend: ({ config }: { config: { data: unknown } }) => (
-    <output>{JSON.stringify(config.data)}</output>
-  ),
-}));
+const today = dayjs().format("YYYY-MM-DD");
 const render = (ui: ReactNode) => rtlRender(ui, { wrapper: MemoryRouter });
 const getUsage = vi.mocked(tokenUsageApi.getTokenUsage);
 const summary = {
   total_prompt_tokens: 120,
   total_completion_tokens: 30,
-  by_date: { "2026-09-22": { prompt_tokens: 120, completion_tokens: 30 } },
+  by_date: { [today]: { prompt_tokens: 120, completion_tokens: 30 } },
 };
 beforeEach(() => getUsage.mockReset());
 
@@ -69,8 +66,15 @@ describe("Sidebar usage", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "sidebar.weeklyUsage" }),
     );
-    await waitFor(() => expect(screen.getByText("150")).toBeInTheDocument());
-    expect(await screen.findByRole("status")).toHaveTextContent('"value":150');
+    await waitFor(() => expect(screen.getAllByText("150")).toHaveLength(2));
+    const todayButton = await screen.findByRole("button", {
+      name: today + " · 150 Tokens",
+    });
+    expect(todayButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(todayButton);
+    expect(todayButton).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.backToWeek" }));
+    expect(todayButton).toHaveFocus();
     const { start_date, end_date } = getUsage.mock.calls[0][0];
     expect((Date.parse(end_date) - Date.parse(start_date)) / 86400000).toBe(6);
   });
@@ -108,10 +112,10 @@ describe("Sidebar usage", () => {
       screen.getByRole("button", { name: "sidebar.weeklyUsage" }),
     );
     view.rerender(<SidebarUsage mobile={false} agentId="second" />);
-    expect(await screen.findByText("1K")).toBeInTheDocument();
+    expect(await screen.findAllByText("1K")).toHaveLength(2);
     await act(async () => resolveOld(summary as never));
     expect(screen.queryByText("150")).not.toBeInTheDocument();
-    expect(screen.getByText("1K")).toBeInTheDocument();
+    expect(screen.getAllByText("1K")).toHaveLength(2);
   });
 });
 
@@ -130,7 +134,9 @@ it("filters by provider and model, keeping total and detail navigation", async (
     } as never)
     .mockResolvedValueOnce({
       ...summary,
-      by_date: { "2026-09-22": { prompt_tokens: 100, completion_tokens: 20 } },
+      total_prompt_tokens: 100,
+      total_completion_tokens: 20,
+      by_date: { [today]: { prompt_tokens: 100, completion_tokens: 20 } },
     } as never);
   render(<SidebarUsage mobile={false} agentId="default" />);
   fireEvent.click(screen.getByRole("button", { name: "sidebar.weeklyUsage" }));
@@ -144,9 +150,12 @@ it("filters by provider and model, keeping total and detail navigation", async (
     ),
   );
   await waitFor(() =>
-    expect(screen.getByRole("status")).toHaveTextContent('"value":120'),
+    expect(
+      screen.getByRole("button", { name: today + " · 120 Tokens" }),
+    ).toBeInTheDocument(),
   );
   expect(screen.getByText("150")).toBeInTheDocument();
+  expect(screen.getByText("120")).toBeInTheDocument();
   expect(
     screen.getByRole("link", { name: "sidebar.usageDetails" }),
   ).toHaveAttribute("href", "/settings/token-usage");

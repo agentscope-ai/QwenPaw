@@ -12,6 +12,8 @@ Thank you for your interest in contributing to QwenPaw! QwenPaw is an open-sourc
 
 To keep collaboration smooth and maintain quality, please follow these guidelines.
 
+For changes to the Console experience, use the [Console governance and contribution guide](.github/console/README.md) to choose a review path and identify affected components.
+
 ### 1. Check Existing Plans and Issues
 
 Before starting:

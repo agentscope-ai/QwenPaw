@@ -43,6 +43,22 @@ export default function BottomSheet({
           className={styles.sheet}
           aria-describedby={undefined}
           style={tall ? { height: "100dvh", maxHeight: "100dvh" } : undefined}
+          onEscapeKeyDown={(event) => {
+            // Vaul listens in capture, before nested controls can handle Escape.
+            const target = event.target;
+            if (!(target instanceof Element)) return;
+            const dialog = target.closest('[role="dialog"]');
+            if (
+              (dialog &&
+                !dialog.hasAttribute("data-vaul-drawer") &&
+                dialog.closest("[data-vaul-drawer]")) ||
+              target.matches(
+                '[role="combobox"][aria-expanded="true"], [data-inline-help-open]',
+              )
+            ) {
+              event.preventDefault();
+            }
+          }}
           onCloseAutoFocus={(event) => {
             if (onCloseFocus) {
               event.preventDefault();

@@ -1,3 +1,4 @@
+import { chartTheme } from "../../../../utils/chartTheme";
 import dayjs, { type Dayjs } from "dayjs";
 import { formatCompact } from "../../../../utils/formatNumber";
 
@@ -75,5 +76,19 @@ export function lineChartChrome({
       ...legend,
     },
     ...(colors ? { color: colors } : {}),
+  };
+}
+
+export function reportLineChart(options: LineChartChromeOptions) {
+  const chart = lineChartChrome(options);
+  const theme = chartTheme(options.isDark);
+  return {
+    ...chart,
+    scale: { color: { range: options.colors ?? theme.series } },
+    axis: {
+      x: { ...chart.axis.x, ...theme.axis },
+      y: { ...chart.axis.y, ...theme.axis },
+    },
+    legend: { ...chart.legend, color: { ...chart.legend, ...theme.legend } },
   };
 }

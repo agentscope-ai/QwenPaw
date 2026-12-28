@@ -918,6 +918,38 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("app-brand")).toBeVisible();
   });
 
+  it.each([
+    ["core.tools", "primary.agentScoped"],
+    ["core.environments", "primary.settings"],
+    ["core.offload-policy", "primary.settings"],
+  ])("marks the owner only when %s is not pinned", (id, location) => {
+    mockMobileViewport(true);
+    mocks.menuItems.push({ id, location, label: "Sample", route: id });
+    mocks.routes.push({ id, path: "/sample" });
+    const view = renderSidebar({ selectedKey: id });
+    const owner = screen.getByRole("button", { name: "Settings" });
+    expect(owner).toHaveAttribute("aria-current", "location");
+    expect(owner).toHaveAccessibleDescription("Sample");
+    expect(document.querySelectorAll("[aria-current]")).toHaveLength(1);
+    view.unmount();
+    mocks.sidebar.focusItemIds = [id];
+    renderSidebar({ selectedKey: id });
+    expect(screen.getByRole("button", { name: "Sample" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(document.querySelectorAll("[aria-current]")).toHaveLength(1);
+  });
+
+  it.each(["core.unknown", "core.environments", "plugin.hidden"])(
+    "does not infer an owner for an unavailable route %s",
+    (id) => {
+      mockMobileViewport(true);
+      renderSidebar({ selectedKey: id });
+      expect(document.querySelector("[aria-current]")).toBeNull();
+    },
+  );
+
   it("restores the main branch sidebar widths on mobile", async () => {
     mockMobileViewport(true);
 
@@ -1237,6 +1269,27 @@ describe("Sidebar", () => {
       });
     });
     expect(mocks.getPushMessages).not.toHaveBeenCalled();
+  });
+
+  it("discards a late badge snapshot after authentication is lost", async () => {
+    let release!: (value: { unread_count: number }) => void;
+    mocks.getInboxEvents.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    renderSidebar();
+    await waitFor(() => expect(mocks.getInboxEvents).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      window.dispatchEvent(new Event("qwenpaw:inbox-auth-lost"));
+      release({ unread_count: 87 });
+    });
+    expect(screen.queryByText("87")).toBeNull();
+    mocks.getInboxEvents.mockResolvedValueOnce({ unread_count: 46 });
+    await act(async () => {
+      window.dispatchEvent(new Event("qwenpaw:inbox-changed"));
+    });
+    expect(await screen.findByText("46")).toBeTruthy();
   });
 
   it("slows inbox polling and refreshes when the tab becomes visible", async () => {

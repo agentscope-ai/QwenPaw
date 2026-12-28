@@ -4,13 +4,13 @@ import { Select } from "antd";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { InteractiveCard } from "../components/interaction/InteractiveCard";
+import SidebarUsageTrend from "./SidebarUsageTrend";
 import SidebarUsageDialog from "./SidebarUsageDialog";
 import { tokenUsageApi } from "../api/modules/tokenUsage";
 import type { TokenUsageSummary } from "../api/types/tokenUsage";
 import styles from "./sidebarA.module.less";
 
 const BottomSheet = lazy(() => import("../components/interaction/BottomSheet"));
-const Trend = lazy(() => import("./SidebarUsageTrend"));
 
 /** Load real usage on demand; the capsule and detail share one visual surface. */
 export default function SidebarUsage({
@@ -48,9 +48,10 @@ export default function SidebarUsage({
     setError(false);
   }, [agentId]);
   useEffect(() => {
-    if (!open || !range) return;
+    if (!open || !range || modelKey) return;
     let alive = true;
     setError(false);
+    if (summary) return;
     tokenUsageApi
       .getTokenUsage(range)
       .then((value) => {
@@ -62,7 +63,7 @@ export default function SidebarUsage({
     return () => {
       alive = false;
     };
-  }, [open, attempt, agentId, range]);
+  }, [open, attempt, agentId, range, modelKey, summary]);
   const selectedModel = summary?.by_model?.[modelKey];
   useEffect(() => {
     if (!open || !range || !selectedModel) return;
@@ -87,17 +88,6 @@ export default function SidebarUsage({
   }, [open, selectedModel, range, attempt, agentId]);
   const activeSummary = modelKey ? modelSummary : summary;
   const label = t("sidebar.weeklyUsage");
-  const points = useMemo(
-    () =>
-      Object.entries(activeSummary?.by_date ?? {})
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([date, stats]) => ({
-          date,
-          value: stats.prompt_tokens + stats.completion_tokens,
-          model: selectedModel?.model || "Tokens",
-        })),
-    [activeSummary, selectedModel],
-  );
   const chart = (modelKey ? modelError : error) ? (
     <button
       data-press
@@ -107,20 +97,21 @@ export default function SidebarUsage({
       <RotateCw size={16} />
       {t("common.retry")}
     </button>
-  ) : !activeSummary ? (
+  ) : !activeSummary || !range ? (
     <div className={styles.usageLoading} role="status">
       {t("common.loading")}
     </div>
-  ) : !points.length ? (
+  ) : !Object.keys(activeSummary.by_date ?? {}).length &&
+    !activeSummary.total_prompt_tokens &&
+    !activeSummary.total_completion_tokens &&
+    !activeSummary.total_calls ? (
     <div className={styles.usageLoading}>{t("sidebar.noUsage")}</div>
   ) : (
-    <Suspense
-      fallback={
-        <div className={styles.usageLoading}>{t("common.loading")}</div>
-      }
-    >
-      <Trend points={points} label={label} mobile={mobile} />
-    </Suspense>
+    <SidebarUsageTrend
+      key={modelKey}
+      summary={activeSummary}
+      start={range.start_date}
+    />
   );
   const content = (
     <div className={styles.usageDetail}>
@@ -179,7 +170,12 @@ export default function SidebarUsage({
           ref={trigger}
           type="button"
           data-press
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            setModelKey("");
+            setModelSummary(undefined);
+            setSummary(undefined);
+            setOpen(true);
+          }}
           aria-label={label}
           aria-haspopup="dialog"
         >

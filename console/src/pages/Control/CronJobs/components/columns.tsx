@@ -1,223 +1,184 @@
-import { Button, Popover, Dropdown, Tag, Switch } from "@agentscope-ai/design";
-import type { ColumnsType } from "antd/es/table";
-import type { MenuProps } from "antd";
+import { Dropdown, Switch } from "@agentscope-ai/design";
 import {
   requiresCronImportReview,
-  type CronJobSpecOutput,
+  type CronJobSpecOutput as CronJob,
 } from "../../../../api/types";
-import { Ellipsis as MoreOutlined, Play, History } from "lucide-react";
-import dayjs from "dayjs";
-import { TFunction } from "i18next";
-import { parseCron } from "./parseCron";
+import {
+  Bot,
+  Send,
+  Ellipsis,
+  ListChecks,
+  Play,
+  Pencil,
+  History,
+  ShieldCheck,
+} from "lucide-react";
+import { useRef } from "react";
+import type { TFunction } from "i18next";
+import { IconButton } from "@/components/interaction/IconButton";
+import { destination } from "./editorSummary";
+import type { Conversation } from "./conversations";
 import styles from "../index.module.less";
 
-type CronJob = CronJobSpecOutput;
-
-interface ColumnHandlers {
+export type Command = "run" | "review" | "delete";
+export interface ColumnHandlers {
   onToggleEnabled: (job: CronJob) => void;
   onExecuteNow: (job: CronJob) => void;
   onPromoteImported: (job: CronJob) => void;
   onViewHistory: (job: CronJob) => void;
   onEdit: (job: CronJob) => void;
-  onDelete: (jobId: string) => void;
-  promotingJobIds: Set<string>;
+  onDelete: (id: string) => void;
+  historyInMenu: boolean;
+  pending: Map<string, string>;
+  uncertain: Map<string, number>;
+  notes: Map<string, string>;
+  conversations: Conversation[];
   t: TFunction;
 }
-
-export const createColumns = (
-  handlers: ColumnHandlers,
-): ColumnsType<CronJob> => {
-  return [
-    {
-      title: handlers.t("cronJobs.name"),
-      key: "name",
-      width: 280,
-      render: (_: unknown, record: CronJob) => (
+type Props = { job: CronJob; h: ColumnHandlers };
+export function Identity({ job, h }: Props) {
+  const Icon = job.task_type === "agent" ? Bot : Send;
+  const target = destination(job, h.conversations, h.t);
+  const note = h.notes.get(job.id);
+  const unknown = h.uncertain.has(job.id);
+  const status = unknown ? "unknown" : note;
+  return (
+    <div>
+      <div className={styles.identity}>
+        <Icon aria-hidden size={16} />
         <button
           type="button"
+          data-job-edit={job.id}
+          aria-haspopup="dialog"
+          title={h.t("cronJobs.editJob")}
           className={styles.taskName}
-          onClick={() => handlers.onEdit(record)}
+          aria-disabled={h.pending.has(job.id)}
+          onClick={() => {
+            if (!h.pending.has(job.id)) h.onEdit(job);
+          }}
         >
-          <strong>{record.name}</strong>
-          <span>
-            {record.dispatch.channel}
-            {record.text ? ` · ${record.text}` : ""}
-          </span>
+          <strong>
+            {job.name}
+            <Pencil size={13} aria-hidden />
+          </strong>
+          {target.label && (
+            <span>
+              {!target.silent && <>{h.t("cronJobs.editor.delivery")} → </>}
+              {target.label}
+            </span>
+          )}
         </button>
-      ),
-    },
-    {
-      title: handlers.t("cronJobs.enabled"),
-      dataIndex: "enabled",
-      key: "enabled",
-      width: 100,
-      render: (enabled: boolean, record: CronJob) =>
-        requiresCronImportReview(record) ? (
-          <Tag color="orange">{handlers.t("cronJobs.importReviewBadge")}</Tag>
-        ) : (
-          <Switch
-            checked={enabled}
-            aria-label={`${record.name} ${handlers.t("cronJobs.enabled")}`}
-            onChange={() => handlers.onToggleEnabled(record)}
-          />
-        ),
-    },
-    {
-      title: handlers.t("cronJobs.scheduleCron"),
-      dataIndex: "schedule",
-      key: "cron",
-      width: 180,
-      render: (schedule: CronJob["schedule"]) => {
-        if (schedule?.type === "once") {
-          const displayText = schedule?.run_at
-            ? dayjs(schedule.run_at).format("YYYY-MM-DD HH:mm")
-            : "-";
-          return (
-            <Popover trigger="click" content={schedule?.run_at || displayText}>
-              <button type="button" className={styles.cronText}>
-                {displayText}
-              </button>
-            </Popover>
-          );
-        }
-        const cron = schedule?.cron || "0 9 * * *";
-        // Parse cron to friendly text
-        const cronParts = parseCron(cron);
-        let displayText = "";
-
-        switch (cronParts.type) {
-          case "minutes":
-            displayText = handlers.t("cronJobs.everyMinutes", {
-              count: cronParts.intervalMinutes,
-            });
-            break;
-          case "monthly":
-            displayText = `${handlers.t("cronJobs.cronTypeMonthly")} · ${
-              cronParts.dayOfMonth
-            } · ${String(cronParts.hour).padStart(2, "0")}:${String(
-              cronParts.minute,
-            ).padStart(2, "0")}`;
-            break;
-          case "hourly":
-            displayText = handlers.t("cronJobs.cronTypeHourly");
-            break;
-          case "daily":
-            displayText = `${handlers.t("cronJobs.cronTypeDaily")} ${String(
-              cronParts.hour,
-            ).padStart(2, "0")}:${String(cronParts.minute).padStart(2, "0")}`;
-            break;
-          case "weekly": {
-            const dayNames = (cronParts.daysOfWeek || [])
-              .map((d) => {
-                const dayMap: Record<string, string> = {
-                  mon: handlers.t("cronJobs.cronDayMon"),
-                  tue: handlers.t("cronJobs.cronDayTue"),
-                  wed: handlers.t("cronJobs.cronDayWed"),
-                  thu: handlers.t("cronJobs.cronDayThu"),
-                  fri: handlers.t("cronJobs.cronDayFri"),
-                  sat: handlers.t("cronJobs.cronDaySat"),
-                  sun: handlers.t("cronJobs.cronDaySun"),
-                };
-                return dayMap[d] || d;
-              })
-              .join(",");
-            displayText = `${handlers.t(
-              "cronJobs.cronTypeWeekly",
-            )} ${dayNames} ${String(cronParts.hour).padStart(2, "0")}:${String(
-              cronParts.minute,
-            ).padStart(2, "0")}`;
-            break;
-          }
-          case "custom":
-            displayText = cron;
-            break;
-        }
-
-        return (
-          <Popover
-            trigger="click"
-            content={
-              <div>
-                <div>
-                  {handlers.t("cronJobs.cronExpression")}: {cron}
-                </div>
-                <div
-                  className={styles.tableText}
-                  style={{ opacity: 0.8, marginTop: 4 }}
-                >
-                  {handlers.t("cronJobs.cronFormatHint")}
-                </div>
-              </div>
-            }
-          >
-            <button type="button" className={styles.cronText}>
-              {displayText}
+      </div>
+      {status && (
+        <div role="status" className={styles.feedback}>
+          {h.t("cronJobs.list." + status)}{" "}
+          {!unknown && (
+            <button
+              type="button"
+              onClick={() => {
+                if (status === "rollback") h.onToggleEnabled(job);
+                else if (status === "deleteFailed") h.onDelete(job.id);
+                else if (status === "reviewFailed") h.onPromoteImported(job);
+                else h.onExecuteNow(job);
+              }}
+            >
+              {h.t("common.retry")}
             </button>
-          </Popover>
-        );
-      },
-    },
-    {
-      title: handlers.t("cronJobs.action"),
-      key: "action",
-      width: 148,
-
-      render: (_: unknown, record: CronJob) => {
-        const reviewRequired = requiresCronImportReview(record);
-        const menuItems: MenuProps["items"] = [
-          {
-            key: "edit",
-            label: handlers.t("cronJobs.edit"),
-            onClick: () => handlers.onEdit(record),
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+export function StateControl({ job, h }: Props) {
+  const busy = h.pending.get(job.id);
+  if (requiresCronImportReview(job))
+    return (
+      <button
+        type="button"
+        className={styles.review}
+        aria-label={job.name + " · " + h.t("cronJobs.importReviewTitle")}
+        disabled={!!busy}
+        onClick={() => h.onPromoteImported(job)}
+      >
+        <ShieldCheck size={15} />
+        {h.t("cronJobs.importReviewBadge")}
+      </button>
+    );
+  return (
+    <Switch
+      size="small"
+      checked={job.enabled}
+      data-job-switch={job.id}
+      aria-label={job.name + " " + h.t("cronJobs.enabled")}
+      aria-disabled={!!busy}
+      aria-busy={busy === "toggle"}
+      onChange={() => {
+        if (!busy) h.onToggleEnabled(job);
+      }}
+    />
+  );
+}
+export function Commands({ job, h }: Props) {
+  const { t } = h;
+  const menu = useRef<HTMLButtonElement>(null);
+  const busy = h.pending.has(job.id);
+  const check = h.uncertain.has(job.id);
+  const label = check ? t("cronJobs.list.verify") : t("cronJobs.executeNow");
+  return (
+    <div className={styles.actionColumn}>
+      <IconButton
+        type="text"
+        disabled={busy || requiresCronImportReview(job)}
+        label={job.name + " · " + label}
+        tooltip={label}
+        icon={check ? ListChecks : Play}
+        onClick={() => h.onExecuteNow(job)}
+      />
+      {!check && !h.historyInMenu && (
+        <IconButton
+          type="text"
+          label={job.name + " · " + t("cronJobs.executionHistory")}
+          tooltip={t("cronJobs.executionHistory")}
+          icon={History}
+          onClick={() => h.onViewHistory(job)}
+        />
+      )}
+      <Dropdown
+        trigger={["click"]}
+        autoFocus
+        placement="bottomRight"
+        menu={{
+          items: [
+            { key: "edit", label: t("cronJobs.edit"), disabled: busy },
+            ...(!check && h.historyInMenu
+              ? [{ key: "history", label: t("cronJobs.executionHistory") }]
+              : []),
+            {
+              key: "delete",
+              label: t("cronJobs.delete"),
+              disabled: busy,
+              danger: true,
+            },
+          ],
+          onClick: ({ key }: { key: string }) => {
+            menu.current?.focus();
+            if (key === "edit") h.onEdit(job);
+            if (key === "history") h.onViewHistory(job);
+            if (key === "delete") h.onDelete(job.id);
           },
-          {
-            key: "delete",
-            label: handlers.t("cronJobs.delete"),
-            danger: true,
-            onClick: () => handlers.onDelete(record.id),
-          },
-        ];
-
-        return (
-          <div className={styles.actionColumn}>
-            {reviewRequired && (
-              <Button
-                type="text"
-                size="small"
-                loading={handlers.promotingJobIds.has(record.id)}
-                onClick={() => handlers.onPromoteImported(record)}
-              >
-                {handlers.t("cronJobs.importReviewApprove")}
-              </Button>
-            )}
-            <Button
-              type="text"
-              size="small"
-              disabled={reviewRequired}
-              onClick={() => handlers.onExecuteNow(record)}
-              aria-label={handlers.t("cronJobs.executeNow")}
-              title={handlers.t("cronJobs.executeNow")}
-              icon={<Play size={16} />}
-            />
-            <Button
-              type="text"
-              size="small"
-              onClick={() => handlers.onViewHistory(record)}
-              aria-label={handlers.t("cronJobs.executionHistory")}
-              title={handlers.t("cronJobs.executionHistory")}
-              icon={<History size={16} />}
-            />
-            <Dropdown menu={{ items: menuItems }} placement="bottomRight">
-              <Button
-                type="text"
-                size="small"
-                aria-label={handlers.t("cronJobs.action")}
-                icon={<MoreOutlined size="1em" />}
-              />
-            </Dropdown>
-          </div>
-        );
-      },
-    },
-  ];
-};
+        }}
+      >
+        <button
+          type="button"
+          ref={menu}
+          aria-haspopup="menu"
+          aria-label={job.name + " · " + t("cronJobs.action")}
+          className={styles.mobileMoreBtn}
+        >
+          <Ellipsis size={16} />
+        </button>
+      </Dropdown>
+    </div>
+  );
+}

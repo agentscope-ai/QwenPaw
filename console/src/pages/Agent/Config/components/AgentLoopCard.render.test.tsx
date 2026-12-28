@@ -84,7 +84,20 @@ describe("AgentLoopCard custom mode rendering", () => {
       }
       const editor = within(screen.getByRole("tabpanel"));
       fireEvent.click(editor.getByText("Repetition protection"));
-      const input = await editor.findByLabelText("After");
+      const ratio = editor.getByRole("slider");
+      expect(ratio).toHaveAttribute("aria-valuemax", "100");
+      const percent = editor.getByRole("spinbutton", {
+        name: /doomLoopSimilarity|similarityThreshold/,
+      });
+      fireEvent.change(percent, { target: { value: "85" } });
+      fireEvent.blur(percent);
+      expect(form?.getFieldValue([...base, "similarity_threshold"])).toBe(0.85);
+      expect(ratio).toHaveAttribute("aria-valuenow", "85");
+      const inputs = await editor.findAllByLabelText("After");
+      expect(inputs.length).toBe(
+        form?.getFieldValue([...base, "stages"]).length,
+      );
+      const input = inputs[0];
       const stepper = within(
         input.closest("[class*='stepper']")! as HTMLElement,
       );
@@ -171,18 +184,43 @@ describe("AgentLoopCard custom mode rendering", () => {
     expect(onEdit).toHaveBeenCalledOnce();
   }, 15_000);
 
-  it("renders Mission defaults as three separate gates", async () => {
+  it("explains goal completion without a disclosure or a write", () => {
+    const onEdit = vi.fn();
+    renderWithProviders(<LoopForm onEdit={onEdit} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Goal" }));
+    const goal = within(screen.getByRole("tabpanel"));
+    expect(goal.getByText(/checks goal completion/)).toBeVisible();
+    expect(
+      goal.queryByRole("button", { name: /Goal completion check/ }),
+    ).toBeNull();
+    expect(goal.getByRole("spinbutton")).toBeVisible();
+    expect(goal.getByRole("combobox")).toBeVisible();
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+  it("keeps mission progress inline and verification settings expandable", async () => {
     renderWithProviders(<LoopForm />);
 
     fireEvent.click(screen.getByRole("tab", { name: "Mission" }));
 
     const mission = within(screen.getByRole("tabpanel"));
+    for (const [name, min, max] of [
+      [/Default maximum execution rounds/, 1, 100],
+      [/Maximum retries per Story/, 0, 10],
+    ] as const) {
+      const input = mission.getByRole("spinbutton", { name });
+      expect(input).toHaveAttribute("aria-description");
+      expect(input).toHaveAttribute("aria-valuemin", String(min));
+      expect(input).toHaveAttribute("aria-valuemax", String(max));
+    }
     expect(
-      mission.getByRole("button", { name: /Mission iteration limit/ }),
-    ).toBeInTheDocument();
+      mission.queryByRole("button", {
+        name: /Mission iteration limit|Worker attempts/,
+      }),
+    ).toBeNull();
+    expect(mission.getByText(/until all stories pass/)).toBeVisible();
     expect(
-      mission.getByRole("button", { name: /Worker attempts/ }),
-    ).toBeInTheDocument();
+      mission.queryByRole("button", { name: /Mission progress check/ }),
+    ).toBeNull();
     const verificationGate = mission.getByRole("button", {
       name: /Mission verification policy/,
     });

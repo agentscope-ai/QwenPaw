@@ -1,0 +1,45 @@
+.value {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--app-space-1);
+  overflow-wrap: anywhere;
+  user-select: text;
+  .action {
+    color: var(--app-text-secondary);
+    &:hover,
+    &:focus-visible {
+      color: var(--app-text);
+      background: var(--app-fill);
+    }
+    &[data-copy-state="copied"] {
+      color: var(--app-success-text);
+    }
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .action[data-copy-state="idle"]:not(:focus) {
+    opacity: 0;
+  }
+  .value:hover .action,
+  dl > div:hover .value .action {
+    opacity: 1;
+  }
+}
+@media (any-pointer: coarse) {
+  .value .action[data-copy-state] {
+    opacity: 1;
+  }
+}
+.error {
+  grid-column: 1 / -1;
+  color: var(--app-error-text);
+  font-size: var(--app-font-caption);
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

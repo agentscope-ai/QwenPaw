@@ -9,16 +9,12 @@
  *    the two empty-state descriptions, the status tags and the update badge are
  *    the genuine article and are queried by role/label/text. No class names are
  *    asserted: the CSS-module class names are hashed.
- * 2. `@/hooks/useIsMobile` and `../hooks/usePluginColumns` are mocked. The
- *    columns hook has its own suite next door, so rendering the real one here
- *    would mix two files' coverage into one run. The mobile hook is mocked
- *    because it reads `window.matchMedia`, and both branches of this component
- *    (`isMobile || viewMode === "card"`) need to be reachable deterministically.
+ * 2. Mock the viewport but exercise the actual table columns and actions.
  * 3. `./PluginViewToggle` and `./PluginTypeTag` are rendered for real. The
  *    toggle is what switches `viewMode`, so stubbing it would make the table
  *    branch unreachable; it sits on top of the shared `@agentscope-ai/design`
  *    Tabs stub, which renders one `role="tab"` button per item in source order
- *    ("list" first, then "card").
+ *    ("card" first, then "list").
  * 4. Card markup uses `<article aria-label={plugin.name}>`, so "which branch is
  *    on screen" is asserted by counting articles rather than by inspecting DOM
  *    nesting. The list branch renders no article at all.
@@ -47,7 +43,6 @@ import type { PluginInfo, PluginUpdateInfo } from "@/api/modules/plugin";
 
 const env = vi.hoisted(() => ({
   isMobile: false,
-  columns: [] as unknown[],
 }));
 
 vi.mock("react-i18next", () => {
@@ -63,13 +58,6 @@ vi.mock("react-i18next", () => {
 
 vi.mock("@/hooks/useIsMobile", () => ({
   useIsMobile: () => env.isMobile,
-}));
-
-vi.mock("../hooks/usePluginColumns", () => ({
-  // Test double on purpose (see note 2): a minimal column set that renders the
-  // plugin name, so the table branch can be asserted without pulling the real
-  // hook's coverage into this run.
-  usePluginColumns: () => env.columns,
 }));
 
 // The real ./PluginTypeTag is rendered (see note 3), and it builds its whole
@@ -142,40 +130,32 @@ function articles(): HTMLElement[] {
   return screen.queryAllByRole("article");
 }
 
-/** The view toggle renders one tab per mode, "list" first (see note 3). */
+/** The view toggle renders one tab per mode, "card" first (see note 3). */
 function switchToListView() {
   const tabs = screen.getAllByRole("tab");
   expect(tabs).toHaveLength(2);
-  fireEvent.click(tabs[0]);
+  fireEvent.click(tabs[1]);
 }
 
-/**
- * The uninstall buttons of the list (catalog-row) branch, in plugin order.
- *
- * Those rows live in a container the stylesheet hides at desktop widths (the
- * `mobileTableList` class only shows it through a media query, which jsdom does
- * not evaluate), and `getByRole` skips hidden nodes by default. A probe measured
- * this: in list view the DOM holds 5 `<button>` elements while a role query
- * finds only 1. The text query does not filter on visibility, so the labels are
- * looked up by text and walked up to their own button. These are the buttons a
- * narrow-window user taps, and their click contract is asserted here.
- */
 function catalogUninstallButtons(): HTMLButtonElement[] {
-  return screen
-    .getAllByText("pluginManager.uninstall")
-    .map((label) => label.closest("button") as HTMLButtonElement);
+  return screen.getAllByLabelText(/models.moreActions/) as HTMLButtonElement[];
+}
+
+async function command(trigger: HTMLElement, key: string) {
+  fireEvent.click(trigger);
+  const name = trigger.getAttribute("aria-label")?.split(" · ").pop();
+  const menu = await screen.findByRole("menu", { name });
+  fireEvent.click(within(menu).getByRole("menuitem", { name: key }));
+}
+
+async function details(trigger: HTMLElement) {
+  await command(trigger, "pluginManager.marketDetails");
+  const name = trigger.getAttribute("aria-label")?.split(" · ")[1];
+  return within(await screen.findByRole("dialog", { name }));
 }
 
 beforeEach(() => {
   env.isMobile = false;
-  env.columns = [
-    {
-      title: "pluginManager.title",
-      dataIndex: "name",
-      key: "name",
-      render: (name: string) => <span data-testid="col-name">{name}</span>,
-    },
-  ];
 });
 
 afterEach(() => {
@@ -218,6 +198,24 @@ describe("InstalledPluginList - toolbar", () => {
 
     renderList({ updates: new Map([["one", makeUpdate("2.0.0")]]) });
     expect(screen.getByText("pluginManager.updateAll")).toBeTruthy();
+  });
+
+  it("shows hidden update targets before confirming a filtered batch", () => {
+    const props = renderList({
+      updates: new Map([
+        ["one", makeUpdate("2.0.0")],
+        ["two", makeUpdate("3.0.0")],
+      ]),
+    });
+    fireEvent.change(searchBox(), { target: { value: "Plugin one" } });
+    expect(screen.queryByText("Plugin two")).toBeNull();
+    fireEvent.click(screen.getByText("pluginManager.updateAll"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Plugin one");
+    expect(dialog).toHaveTextContent("Plugin two");
+    expect(dialog).toHaveTextContent("3.0.0");
+    fireEvent.click(within(dialog).getByText("common.cancel"));
+    expect(props.onUpdateAll).not.toHaveBeenCalled();
   });
 
   it("badges update-all with the number of updatable plugins", () => {
@@ -295,34 +293,66 @@ describe("InstalledPluginList - empty states", () => {
 });
 
 describe("InstalledPluginList - card content", () => {
-  it("labels each card with the plugin name and shows version and author", () => {
+  it("labels each card with the plugin name and shows version and author in details", async () => {
     renderList();
     const [first, second] = articles();
     expect(first.getAttribute("aria-label")).toBe("Plugin one");
-    expect(within(first).getByText("v1.one.0 · Author one")).toBeTruthy();
+    expect(within(first).queryByText(/Author one/)).toBeNull();
+    const [a, b] = catalogUninstallButtons();
+    const info = await details(a);
+    expect(info.getByText("1.one.0").previousElementSibling).toHaveTextContent(
+      "pluginManager.version",
+    );
+    expect(
+      info.getByText("Author one").previousElementSibling,
+    ).toHaveTextContent("pluginManager.author");
+    expect(within(screen.getByRole("dialog")).getByText("one")).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(a).toHaveFocus();
     expect(within(first).getByText("Description for one")).toBeTruthy();
     // The second plugin has no author and no description, so both fall back.
     expect(second.getAttribute("aria-label")).toBe("Plugin two");
-    expect(within(second).getByText("v1.two.0")).toBeTruthy();
+    expect((await details(b)).getByText("1.two.0")).toBeTruthy();
     expect(within(second).getByText("market.noDescription")).toBeTruthy();
+  });
+
+  it("distinguishes duplicate names and does not mutate on menu open", async () => {
+    const props = renderList({
+      plugins: TWO_PLUGINS.map((plugin) => ({ ...plugin, name: "Repeated" })),
+    });
+    expect(within(articles()[0]).getByText("one")).toBeTruthy();
+    expect(within(articles()[1]).getByText("two")).toBeTruthy();
+    expect(screen.queryByText("pluginManager.uninstall")).toBeNull();
+    fireEvent.click(catalogUninstallButtons()[0]);
+    expect(
+      await screen.findByRole("menu", { name: "one" }),
+    ).toBeInTheDocument();
+    expect(props.onUninstall).not.toHaveBeenCalled();
   });
 
   it("reports the loaded state per plugin", () => {
     renderList();
     const [first, second] = articles();
-    expect(within(first).getByText("pluginManager.statusLoaded")).toBeTruthy();
+    expect(within(first).getByRole("switch")).toBeChecked();
+    expect(within(first).queryByText("pluginManager.statusLoaded")).toBeNull();
     expect(
-      within(second).getByText("pluginManager.statusUnloaded"),
+      within(second).getByText("pluginManager.enabledNotLoaded"),
     ).toBeTruthy();
   });
 
-  it("always offers uninstall and hands the plugin object to the handler", () => {
+  it("always offers uninstall and hands the plugin object to the handler", async () => {
     const props = renderList();
     const [first, second] = articles();
-    fireEvent.click(within(first).getByText("pluginManager.uninstall"));
+    await command(
+      within(first).getByLabelText(/models.moreActions/),
+      "pluginManager.uninstall",
+    );
     expect(props.onUninstall).toHaveBeenCalledTimes(1);
     expect(props.onUninstall).toHaveBeenCalledWith(TWO_PLUGINS[0]);
-    fireEvent.click(within(second).getByText("pluginManager.uninstall"));
+    await command(
+      within(second).getByLabelText(/models.moreActions/),
+      "pluginManager.uninstall",
+    );
     expect(props.onUninstall).toHaveBeenCalledTimes(2);
     expect(props.onUninstall).toHaveBeenLastCalledWith(TWO_PLUGINS[1]);
   });
@@ -331,18 +361,18 @@ describe("InstalledPluginList - card content", () => {
     renderList({ uninstallingId: "one" });
     const [first, second] = articles();
     const firstButton = within(first)
-      .getByText("pluginManager.uninstall")
+      .getByLabelText(/models.moreActions/)
       .closest("button") as HTMLButtonElement;
     const secondButton = within(second)
-      .getByText("pluginManager.uninstall")
+      .getByLabelText(/models.moreActions/)
       .closest("button") as HTMLButtonElement;
     expect(firstButton).not.toBeDisabled();
     expect(secondButton).toBeDisabled();
   });
 
-  it("falls back to the general type tag when a plugin declares none", () => {
+  it("falls back to the general type tag when a plugin declares none", async () => {
     // `plugin.plugin_type ?? "general"` guards against a plugin whose manifest
-    // omitted the type; PluginTypeTag renders "General" for that arm.
+    // omitted the type; the detail renders the localized general type for that arm.
     renderList({
       plugins: [
         makePlugin("typed", { plugin_type: "tool" }),
@@ -350,8 +380,17 @@ describe("InstalledPluginList - card content", () => {
       ],
     });
     const [typed, untyped] = articles();
-    expect(within(typed).getByText("Tool")).toBeTruthy();
-    expect(within(untyped).getByText("General")).toBeTruthy();
+    expect(
+      (
+        await details(within(typed).getByLabelText(/models.moreActions/))
+      ).getByText('pluginManager.types.tool:{"defaultValue":"tool"}'),
+    ).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(
+      (
+        await details(within(untyped).getByLabelText(/models.moreActions/))
+      ).getByText('pluginManager.types.general:{"defaultValue":"General"}'),
+    ).toBeTruthy();
   });
 });
 
@@ -387,6 +426,10 @@ describe("InstalledPluginList - per-plugin updates", () => {
       updates: new Map([["one", makeUpdate("2.0.0")]]),
     });
     fireEvent.click(screen.getByText("pluginManager.updateAll"));
+    expect(props2.onUpdateAll).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("2.0.0");
+    fireEvent.click(within(dialog).getByText("common.confirm"));
     expect(props2.onUpdateAll).toHaveBeenCalledTimes(1);
     expect(props.onUpdateAll).not.toHaveBeenCalled();
   });
@@ -430,7 +473,7 @@ describe("InstalledPluginList - view modes", () => {
   it("starts in card view on desktop", () => {
     renderList();
     expect(articles()).toHaveLength(2);
-    expect(screen.queryAllByTestId("col-name")).toHaveLength(0);
+    expect(screen.queryAllByRole("row")).toHaveLength(0);
   });
 
   it("switches to the table view and back through the toggle", () => {
@@ -438,37 +481,41 @@ describe("InstalledPluginList - view modes", () => {
     switchToListView();
     expect(articles()).toHaveLength(0);
     // The table renders one name cell per filtered plugin.
-    expect(screen.queryAllByTestId("col-name")).toHaveLength(2);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(4);
+    expect(screen.getAllByRole("row")).toHaveLength(3);
     expect(
-      within(screen.queryAllByTestId("col-name")[0]).getByText("Plugin one"),
+      within(screen.getAllByRole("row")[1]).getByText("Plugin one"),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getAllByRole("tab")[1]);
+    fireEvent.click(screen.getAllByRole("tab")[0]);
     expect(articles()).toHaveLength(2);
-    expect(screen.queryAllByTestId("col-name")).toHaveLength(0);
+    expect(screen.queryAllByRole("row")).toHaveLength(0);
   });
 
   it("keeps the search filter applied across the view switch", () => {
     renderList();
     fireEvent.change(searchBox(), { target: { value: "two" } });
     switchToListView();
-    expect(screen.queryAllByTestId("col-name")).toHaveLength(1);
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    expect(
+      within(screen.getAllByRole("row")[1]).getByText("Plugin two"),
+    ).toBeVisible();
   });
 
-  it("falls back to the general type tag in the list branch too", () => {
-    // The catalog rows build their own PluginTypeTag with the same
-    // `plugin_type ?? "general"` guard as the cards. Card and list branches are
-    // rendered either/or, and the mocked table column shows only the name, so
-    // in list view this label can only come from the catalog row.
+  it("falls back to the general type tag in the list branch too", async () => {
     renderList({
       plugins: [makePlugin("untyped2", { plugin_type: undefined as never })],
     });
     switchToListView();
     expect(articles()).toHaveLength(0);
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(
+      (await details(catalogUninstallButtons()[0])).getByText(
+        'pluginManager.types.general:{"defaultValue":"General"}',
+      ),
+    ).toBeTruthy();
   });
 
-  it("still hands the plugin object to the handlers from the list branch", () => {
+  it("still hands the plugin object to the handlers from the list branch", async () => {
     const props = renderList({
       updates: new Map([["two", makeUpdate("3.0.0")]]),
     });
@@ -477,7 +524,7 @@ describe("InstalledPluginList - view modes", () => {
     // callbacks must work there too, not only in card view.
     const uninstalls = catalogUninstallButtons();
     expect(uninstalls).toHaveLength(2);
-    fireEvent.click(uninstalls[0]);
+    await command(uninstalls[0], "pluginManager.uninstall");
     expect(props.onUninstall).toHaveBeenCalledTimes(1);
     expect(props.onUninstall).toHaveBeenCalledWith(TWO_PLUGINS[0]);
 
@@ -506,6 +553,6 @@ describe("InstalledPluginList - view modes", () => {
     // No toggle is rendered on mobile, and the card branch is forced.
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
     expect(articles()).toHaveLength(2);
-    expect(screen.queryAllByTestId("col-name")).toHaveLength(0);
+    expect(screen.queryAllByRole("row")).toHaveLength(0);
   });
 });

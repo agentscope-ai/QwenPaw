@@ -1,4 +1,4 @@
-import { InteractiveCard } from "@/components/interaction/InteractiveCard";
+import type { ReactNode } from "react";
 import styles from "./ModelConfigEditor.module.less";
 import InlineHelp from "../../../../../components/InlineHelp";
 import { ThinkingControl } from "@/features/thinking/ThinkingControl";
@@ -7,7 +7,7 @@ import { ThinkingCapabilityFields } from "./ThinkingCapabilityFields";
 import type { ThinkingControlSpec } from "@/features/thinking/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Switch } from "@agentscope-ai/design";
-import { Select, Space } from "antd";
+import { Select } from "antd";
 import type { ModelInfo, ProviderInfo } from "../../../../../api/types";
 import api from "../../../../../api";
 import { useTranslation } from "react-i18next";
@@ -33,9 +33,12 @@ function editableGenerateConfig(
 }
 
 export function ModelConfigEditor({
+  backAction,
+  probeAction,
   providerId,
   model,
   onSaved,
+  onDirty,
   onProviderUpdated,
   onClose,
   thinkingParamStyle,
@@ -43,8 +46,11 @@ export function ModelConfigEditor({
   thinkingBudgetRange = [1, 81920],
   chatModel,
 }: {
+  backAction?: ReactNode;
+  probeAction?: ReactNode;
   providerId: string;
   model: ModelInfo;
+  onDirty?: (dirty: boolean) => void;
   onSaved: () => void | Promise<void>;
   onProviderUpdated?: (provider: ProviderInfo) => void;
   onClose: () => void;
@@ -95,6 +101,9 @@ export function ModelConfigEditor({
 
   const [text, setText] = useState(initialText);
   const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    onDirty?.(dirty);
+  }, [dirty, onDirty]);
   const [thinkingBudgetMinimum, thinkingBudgetMaximum] = thinkingBudgetRange;
 
   const inheritedThinkingControl = useMemo<ThinkingControlSpec | null>(() => {
@@ -188,13 +197,6 @@ export function ModelConfigEditor({
       }
       if (next.kind === "budget") {
         setReasoningEffort(null);
-        if (thinkingBudget !== null) {
-          const minimum = next.budget_min ?? 1;
-          const maximum = next.budget_max ?? minimum;
-          setThinkingBudget(
-            Math.min(maximum, Math.max(minimum, thinkingBudget)),
-          );
-        }
         return;
       }
 
@@ -206,10 +208,18 @@ export function ModelConfigEditor({
         setReasoningEffort(null);
       }
     },
-    [reasoningEffort, thinkingBudget, thinkingEnabled],
+    [reasoningEffort, thinkingEnabled],
   );
 
+  const budgetConflict =
+    !isDecision &&
+    previewThinkingControl?.kind === "budget" &&
+    thinkingEnabled !== false &&
+    thinkingBudget != null &&
+    (thinkingBudget < (previewThinkingControl.budget_min ?? 1) ||
+      thinkingBudget > (previewThinkingControl.budget_max ?? Infinity));
   const handleSave = async () => {
+    if (budgetConflict) return;
     const trimmed = isDecision ? "" : text.trim();
     let parsed: Record<string, unknown> = {};
     if (trimmed) {
@@ -270,24 +280,8 @@ export function ModelConfigEditor({
 
   const chatFields = !isDecision && (
     <>
-      <InteractiveCard as="section" tilt={0} className={styles.capabilities}>
-        <ModelCapabilitiesFields
-          model={model}
-          changes={capabilities}
-          onChange={(value) => {
-            setCapabilities(value);
-            setDirty(true);
-          }}
-        />
-      </InteractiveCard>
       <div className={styles.basics}>
-        <InteractiveCard as="section" tilt={0} className={styles.limits}>
-          <OutputTokenLimitField
-            value={maxTokens}
-            onChange={handleMaxTokensChange}
-            model={model}
-            chatModel={chatModel}
-          />
+        <section className={styles.limits}>
           <ContextLengthField
             value={effectiveMaxInputLength}
             onChange={handleMaxInputLengthChange}
@@ -305,13 +299,24 @@ export function ModelConfigEditor({
                 : undefined
             }
           />
-        </InteractiveCard>
+          <OutputTokenLimitField
+            value={maxTokens}
+            onChange={handleMaxTokensChange}
+            model={model}
+            chatModel={chatModel}
+          />
+        </section>
         {previewThinkingControl && (
-          <InteractiveCard as="section" tilt={0} className={styles.thinking}>
+          <section className={styles.thinking}>
             <div className={styles.thinkingHeading}>
               <span>{t("thinkingControl.title")}</span>
               <InlineHelp>{t("thinkingControl.modelSettingHint")}</InlineHelp>
             </div>
+            {budgetConflict && (
+              <div role="alert">
+                {t("models.budgetConflict", { value: thinkingBudget })}
+              </div>
+            )}
             <ThinkingControl
               tone="quiet"
               control={previewThinkingControl}
@@ -339,12 +344,26 @@ export function ModelConfigEditor({
                 setDirty(true);
               }}
             />
-          </InteractiveCard>
+          </section>
         )}
       </div>
-      <InteractiveCard tilt={0} className={styles.advanced}>
+      <section className={styles.advanced}>
         <details>
           <summary>{t("common.advancedSettings")}</summary>
+          <div className={styles.typeRow}>
+            <span>{t("models.capabilityTitle")}</span>
+            {probeAction}
+          </div>
+          <section className={styles.capabilities}>
+            <ModelCapabilitiesFields
+              model={model}
+              changes={capabilities}
+              onChange={(value) => {
+                setCapabilities(value);
+                setDirty(true);
+              }}
+            />
+          </section>
           <ThinkingCapabilityFields
             value={
               thinkingDeclaration === undefined
@@ -385,36 +404,37 @@ export function ModelConfigEditor({
             placeholder="{}"
           />
         </details>
-      </InteractiveCard>
+      </section>
     </>
   );
 
   return (
     <div className={styles.editor}>
-      <Space>
-        <span>{t("models.modelType")}</span>
-        <Select
-          size="small"
-          style={{ width: 128 }}
-          aria-label={t("models.modelType")}
-          value={modelType ?? model.model_type ?? "chat"}
-          options={[
-            { value: "chat", label: t("models.modelTypeChat") },
-            { value: "decision", label: t("models.modelTypeDecision") },
-          ]}
-          onChange={(value) => {
-            setModelType(value);
-            setDirty(true);
-          }}
-        />
-      </Space>
-      {chatFields}
+      <div className={styles.scroll}>
+        <div className={styles.typeRow}>
+          <span>{t("models.modelType")}</span>
+          <Select
+            style={{ width: 160 }}
+            aria-label={t("models.modelType")}
+            value={modelType ?? model.model_type ?? "chat"}
+            options={[
+              { value: "chat", label: t("models.modelTypeChat") },
+              { value: "decision", label: t("models.modelTypeDecision") },
+            ]}
+            onChange={(value) => {
+              setModelType(value);
+              setDirty(true);
+            }}
+          />
+        </div>
+        {chatFields}
+      </div>
       <div className={styles.actions}>
+        {backAction}
         <Button
           type="primary"
-          size="small"
           loading={saving}
-          disabled={!dirty}
+          disabled={!dirty || budgetConflict}
           onClick={handleSave}
         >
           {t("models.save")}

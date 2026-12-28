@@ -52,8 +52,8 @@ export function PolicySelector<T extends string>({
                 checked={value === option.value}
                 disabled={disabled || option.disabled}
                 onChange={() => onChange(option.value)}
-                aria-describedby={
-                  showDescription ? `${id}-description` : undefined
+                aria-description={
+                  showDescription ? option.description : undefined
                 }
               />
               {value === option.value && (
@@ -74,11 +74,7 @@ export function PolicySelector<T extends string>({
           ))}
         </div>
         {showDescription && (
-          <div
-            id={`${id}-description`}
-            className={styles.description}
-            aria-live="polite"
-          >
+          <div className={styles.description} aria-live="polite">
             <AnimatePresence mode="wait" initial={false}>
               <motion.p
                 key={value}

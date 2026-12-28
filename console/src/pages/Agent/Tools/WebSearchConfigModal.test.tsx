@@ -484,6 +484,21 @@ describe("WebSearchConfigModal close behavior", () => {
     hoisted.confirm.mockReset();
   });
 
+  it("accepts Escape before the initial configuration or entrance finishes", () => {
+    hoisted.getToolConfig.mockImplementationOnce(() => new Promise(() => {}));
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    renderModal(onSave, onClose);
+
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) throw new Error("No focused control");
+    expect(screen.getByRole("dialog")).toContainElement(active);
+    fireEvent.keyDown(active, { key: "Escape", keyCode: 27 });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(hoisted.confirm).not.toHaveBeenCalled();
+  });
+
   it("closes without saving or confirming while a provider slot is loading", async () => {
     hoisted.getToolConfig
       .mockResolvedValueOnce({

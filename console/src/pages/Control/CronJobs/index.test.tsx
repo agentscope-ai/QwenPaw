@@ -31,7 +31,9 @@ const mockUseCronJobs = vi.hoisted(() => vi.fn());
 const mockApi = vi.hoisted(() => ({
   getUserTimezone: vi.fn(),
   listCronDispatchTargets: vi.fn(),
+  listChats: vi.fn(),
   getCronJobHistory: vi.fn(),
+  getCronJobState: vi.fn(),
 }));
 // Capture what the page passes to its child components so tests can
 // drive the handlers (table column actions, drawer submit, template use).
@@ -125,7 +127,22 @@ vi.mock("@agentscope-ai/design", async () => {
         ))}
       </select>
     ),
-    Popover: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    Popover: ({
+      children,
+      content,
+      open,
+      onOpenChange,
+    }: {
+      children?: React.ReactNode;
+      content?: React.ReactNode;
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+    }) => (
+      <>
+        <div onClick={() => onOpenChange?.(!open)}>{children}</div>
+        {open && content}
+      </>
+    ),
     Form: Object.assign(
       ({ children }: { children?: React.ReactNode }) => <form>{children}</form>,
       { useForm: () => [mockForm] },
@@ -138,14 +155,16 @@ vi.mock("@agentscope-ai/design", async () => {
       ),
       { confirm: mockConfirm, error: vi.fn(), warning: vi.fn() },
     ),
-    Dropdown: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    Dropdown: (await vi.importActual<typeof import("antd")>("antd")).Dropdown,
     Button: ({
       children,
       onClick,
-    }: {
-      children?: React.ReactNode;
-      onClick?: () => void;
-    }) => <button onClick={onClick}>{children}</button>,
+      "aria-label": label,
+    }: ComponentProps<"button">) => (
+      <button aria-label={label} onClick={onClick}>
+        {children}
+      </button>
+    ),
   };
 });
 
@@ -206,6 +225,7 @@ function mockHookReturn(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   mockApi.getUserTimezone.mockResolvedValue({ timezone: "UTC" });
+  mockApi.listChats.mockClear().mockResolvedValue([]);
   mockApi.listCronDispatchTargets.mockResolvedValue({
     items: [],
     channels: ["console"],
@@ -288,32 +308,274 @@ describe("CronJobsPage", () => {
     });
   });
 
+  it("avoids a duplicate day hint when the compact calendar is empty", () => {
+    setMatchMedia(true);
+    mockHookReturn({ jobs: [recurringJob] });
+    renderWithProviders(<CronJobsPage />);
+    fireEvent.click(screen.getByTitle("cronJobs.calendarView"));
+    expect(screen.getByText("cronJobs.calendarEmptyHint")).toBeTruthy();
+    expect(
+      screen.getByText('cronJobs.surfaces.count:{"count":0}'),
+    ).toBeTruthy();
+    expect(screen.queryByText("cronJobs.surfaces.emptyDay")).toBeNull();
+  });
+
   it("shows the calendar empty hint when there are no one-time jobs", async () => {
     mockHookReturn({ jobs: [recurringJob] });
     renderWithProviders(<CronJobsPage />);
     fireEvent.click(screen.getByTitle("cronJobs.calendarView"));
     await waitFor(() => {
-      expect(screen.getByText("cronJobs.calendarEmptyHint")).toBeTruthy();
+      const hint = screen.getByText("cronJobs.calendarEmptyHint");
+      const grid = hint.parentElement!;
+      expect(grid.children[7]).toBe(hint);
+      expect(grid.querySelectorAll("[data-day]")).toHaveLength(42);
+      const firstDay = grid.querySelector("[data-day]")!;
+      expect(hint.compareDocumentPosition(firstDay)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
     });
   });
+
+  it.each([false, true])(
+    "retains the browsed date when timezone resolves (focus moved: %s)",
+    async (moved) => {
+      let resolve!: (value: { timezone: string }) => void;
+      mockApi.getUserTimezone.mockReturnValue(
+        new Promise((r) => {
+          resolve = r;
+        }),
+      );
+      mockHookReturn({ jobs: [] });
+      const { container } = renderWithProviders(<CronJobsPage />);
+      const view = screen.getByTitle("cronJobs.calendarView");
+      fireEvent.click(view);
+      const active = () =>
+        container.querySelector<HTMLButtonElement>(
+          'button[data-day][aria-pressed="true"]',
+        )!;
+      const origin = active();
+      origin.focus();
+      for (let i = 0; i < 10; i++)
+        fireEvent.keyDown(active(), { key: "ArrowDown" });
+      const chosen = active();
+      expect(chosen.dataset.day).toBe(
+        dayjs.utc(origin.dataset.day).add(70, "day").format("YYYY-MM-DD"),
+      );
+      const target = moved
+        ? container.querySelector<HTMLButtonElement>("button:not([data-day])")!
+        : chosen;
+      if (moved) target.focus();
+      await act(async () => resolve({ timezone: "Asia/Shanghai" }));
+      expect(container.textContent).toContain("Asia/Shanghai");
+      expect(active()).toBe(chosen);
+      expect(document.activeElement).toBe(target);
+      expect(
+        container.querySelectorAll('button[data-day][tabindex="0"]'),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each([false, true])(
+    "follows local New Year only until a day is chosen (clicked: %s)",
+    async (clicked) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2026-12-31T20:00:00Z"));
+        let resolve!: (value: { timezone: string }) => void;
+        mockApi.getUserTimezone.mockReturnValue(
+          new Promise((r) => {
+            resolve = r;
+          }),
+        );
+        mockHookReturn({
+          jobs: [
+            {
+              ...oneTimeJob,
+              schedule: {
+                ...oneTimeJob.schedule,
+                run_at: "2026-12-31T20:00:00Z",
+              },
+            },
+          ],
+        });
+        const { container } = renderWithProviders(<CronJobsPage />);
+        fireEvent.click(screen.getByTitle("cronJobs.calendarView"));
+        const grid = () => container.querySelectorAll("button[data-day]");
+        const first = grid()[0].getAttribute("data-day");
+        if (clicked)
+          fireEvent.click(container.querySelector('[data-day="2026-12-12"]')!);
+        await act(async () => resolve({ timezone: "Asia/Shanghai" }));
+        expect(grid()).toHaveLength(42);
+        expect(grid()[0].getAttribute("data-day") === first).toBe(clicked);
+        expect(
+          container
+            .querySelector('button[aria-pressed="true"][data-day]')
+            ?.getAttribute("data-day"),
+        ).toBe(clicked ? "2026-12-12" : "2027-01-01");
+        expect(
+          container.querySelector('[data-day="2027-01-01"] time')?.textContent,
+        ).toBe("04:00");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["2026-03-07", "2026-03-08", "2026-03-09"],
+    ["2026-10-31", "2026-11-01", "2026-11-02"],
+  ])(
+    "keeps UTC repetitions on consecutive local dates across DST from %s",
+    async (start, change, end) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        // A Sunday-first November grid starts on Nov 1 and excludes Oct 31.
+        vi.setSystemTime(new Date(start + "T12:00:00Z"));
+        mockApi.getUserTimezone.mockResolvedValue({
+          timezone: "America/New_York",
+        });
+        mockHookReturn({
+          jobs: [
+            {
+              ...repeatingJob,
+              schedule: {
+                ...repeatingJob.schedule,
+                run_at: start + "T12:00:00Z",
+                timezone: "UTC",
+                repeat_every_days: 1,
+                repeat_end_type: "count",
+                repeat_count: 3,
+              },
+            },
+          ],
+        });
+        const { container } = renderWithProviders(<CronJobsPage />);
+        fireEvent.click(screen.getByTitle("cronJobs.calendarView"));
+        await act(async () => {
+          await Promise.resolve();
+        });
+        const cells = container.querySelectorAll("button[data-day]");
+        expect(
+          new Set(Array.from(cells, (el) => el.getAttribute("data-day"))).size,
+        ).toBe(42);
+        expect(Array.from(cells, (el) => el.getAttribute("data-day"))).toEqual(
+          expect.arrayContaining([start, change, end]),
+        );
+        const times = [start, change, end].map(
+          (d) =>
+            container.querySelector('[data-day="' + d + '"] time')?.textContent,
+        );
+        expect(times).toEqual(
+          change === "2026-03-08"
+            ? ["07:00", "08:00", "08:00"]
+            : ["08:00", "07:00", "07:00"],
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "preserves Tab ownership across a late month boundary (moved: %s)",
+    async (moved) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2026-10-31T20:00:00Z"));
+        let resolve!: (value: { timezone: string }) => void;
+        mockApi.getUserTimezone.mockReturnValue(
+          new Promise((r) => {
+            resolve = r;
+          }),
+        );
+        mockHookReturn({ jobs: [oneTimeJob] });
+        const { container } = renderWithProviders(<CronJobsPage />);
+        const view = screen.getByTitle("cronJobs.calendarView");
+        fireEvent.click(view);
+        const before = container.querySelector<HTMLButtonElement>(
+          '[data-day="2026-10-31"]',
+        )!;
+        before.focus();
+        expect(document.activeElement).toBe(before);
+        if (moved) view.focus();
+        await act(async () => {
+          resolve({ timezone: "Asia/Shanghai" });
+        });
+        expect(before.isConnected).toBe(false);
+        const after = container.querySelector('[data-day="2026-11-01"]');
+        expect(after?.getAttribute("aria-pressed")).toBe("true");
+        expect(document.activeElement === (moved ? view : after)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["empty", "remaining", "moved"])(
+    "handles removal of the focused agenda item on timezone arrival (%s)",
+    async (scenario) => {
+      setMatchMedia(true);
+      let resolve!: (value: { timezone: string }) => void;
+      mockApi.getUserTimezone.mockReturnValue(
+        new Promise((r) => {
+          resolve = r;
+        }),
+      );
+      const date = dayjs.utc().format("YYYY-MM-DD");
+      const job = (id: string, hour: string) => ({
+        ...oneTimeJob,
+        id,
+        schedule: {
+          ...oneTimeJob.schedule,
+          run_at: date + "T" + hour + ":00:00Z",
+        },
+      });
+      mockHookReturn({
+        jobs: [
+          job("late", "20"),
+          ...(scenario === "remaining" ? [job("early", "06")] : []),
+        ],
+      });
+      const { container } = renderWithProviders(<CronJobsPage />);
+      fireEvent.click(screen.getByTitle("cronJobs.calendarView"));
+      const day = container.querySelector<HTMLButtonElement>(
+        '[data-day="' + date + '"]',
+      )!;
+      fireEvent.click(day);
+      const late =
+        container.querySelector<HTMLButtonElement>('[data-job="late"]')!;
+      late.focus();
+      expect(document.activeElement).toBe(late);
+      const outside = container.querySelector<HTMLButtonElement>(
+        "button:not([data-day])",
+      )!;
+      if (scenario === "moved") outside.focus();
+      await act(async () => resolve({ timezone: "Asia/Shanghai" }));
+      expect(late.isConnected).toBe(false);
+      expect(day.getAttribute("aria-pressed")).toBe("true");
+      const expected =
+        scenario === "moved"
+          ? outside
+          : scenario === "remaining"
+          ? container.querySelector('[data-job="early"]')
+          : day;
+      expect(document.activeElement).toBe(expected);
+    },
+  );
 
   it("navigates calendar months forward and backward", async () => {
     mockHookReturn({ jobs: [] });
     renderWithProviders(<CronJobsPage />);
     fireEvent.click(screen.getByTitle("cronJobs.calendarView"));
-    const [left, right] = [
-      screen
-        .getAllByRole("button")
-        .find((b) => b.querySelector('[data-testid="icon-left"]')),
-      screen
-        .getAllByRole("button")
-        .find((b) => b.querySelector('[data-testid="icon-right"]')),
-    ];
-    if (left) fireEvent.click(left);
-    if (right) fireEvent.click(right);
-    await waitFor(() => {
-      expect(screen.getByTestId("cron-card")).toBeTruthy();
-    });
+    const firstDay = () =>
+      document.querySelector("[data-day]")?.getAttribute("data-day");
+    const start = firstDay();
+    expect(start).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("cronJobs.previousMonth"));
+    expect(firstDay()).not.toBe(start);
+    fireEvent.click(screen.getByLabelText("cronJobs.nextMonth"));
+    expect(firstDay()).toBe(start);
+    expect(screen.getByTestId("cron-card")).toBeTruthy();
   });
 
   it("opens the create drawer from the create button", async () => {
@@ -341,11 +603,73 @@ describe("CronJobsPage", () => {
     });
   });
 
+  it("keeps desktop confirmation when the host requires compact rows", async () => {
+    let resize!: (width: number) => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          if (!target.querySelector("[aria-pressed]")) return;
+          resize = (width) =>
+            this.callback(
+              [{ contentRect: { width } } as ResizeObserverEntry],
+              this,
+            );
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const executeNow = vi.fn().mockResolvedValue(true);
+      mockHookReturn({
+        jobs: [{ ...recurringJob, dispatch: { channel: "console" } }],
+        executeNow,
+      });
+      renderWithProviders(<CronJobsPage />);
+      act(() => resize(841));
+      expect(
+        screen.getByRole("button", {
+          name: "Daily Report · cronJobs.executionHistory",
+        }),
+      ).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Daily Report · cronJobs.action" }),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "cronJobs.edit" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("menuitem", { name: "cronJobs.executionHistory" }),
+      ).toBeNull();
+      fireEvent.keyDown(screen.getByRole("menu"), {
+        key: "Escape",
+        keyCode: 27,
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Daily Report · cronJobs.executeNow",
+        }),
+      );
+      expect(executeNow).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByText("cronJobs.executeNowConfirm"));
+      expect(executeNow).toHaveBeenCalledWith("job-1");
+      act(() => resize(842));
+      expect(screen.getByTestId("cron-table")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders the mobile card list when the viewport is narrow", async () => {
     setMatchMedia(true);
     mockHookReturn({ jobs: [recurringJob, oneTimeJob] });
     renderWithProviders(<CronJobsPage />);
-    // Mobile view shows card per job with status text
+    // Mobile cards keep each task independently operable.
     await waitFor(() => {
       expect(screen.getByText("Daily Report")).toBeTruthy();
       expect(screen.getByText("Once Task")).toBeTruthy();
@@ -392,6 +716,40 @@ describe("CronJobsPage", () => {
     expect(screen.getByText("cronJobs.historyExpand")).toBeTruthy();
   });
 
+  it("groups by user date and orders records without mixing up status or trigger", async () => {
+    mockApi.getUserTimezone.mockResolvedValue({ timezone: "Asia/Shanghai" });
+    mockApi.getCronJobHistory.mockResolvedValue([
+      {
+        run_at: "2026-12-21T15:59:00Z",
+        status: "skipped",
+        trigger: "scheduled",
+      },
+      {
+        run_at: "2026-12-21T16:00:00Z",
+        status: "deferred",
+        trigger: "external",
+      },
+      { run_at: "2026-12-22T01:30:00Z", status: "running", trigger: "manual" },
+    ]);
+    mockHookReturn({ jobs: [recurringJob] });
+    renderWithProviders(<CronJobsPage />);
+    await waitFor(() => expect(capturedColumns.handlers).toBeTruthy());
+    await act(async () => {
+      await capturedColumns.handlers!.onViewHistory(recurringJob);
+    });
+    const rows = screen.getByText("09:30:00").closest('[role="region"]')!;
+    expect(rows.querySelectorAll("h3")).toHaveLength(2);
+    expect(
+      Array.from(rows.querySelectorAll("time")).map((x) => x.textContent),
+    ).toEqual(["09:30:00", "00:00:00", "23:59:00"]);
+    expect(screen.getByText("00:00:00").parentElement?.textContent).toMatch(
+      /external.*deferred/,
+    );
+    expect(screen.getByText("23:59:00").parentElement?.textContent).toContain(
+      "cronJobs.surfaces.skipped",
+    );
+  });
+
   it("shows the history empty state and tolerates fetch failures", async () => {
     mockApi.getCronJobHistory.mockRejectedValue(new Error("no history"));
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -403,7 +761,15 @@ describe("CronJobsPage", () => {
       await capturedColumns.handlers!.onViewHistory(recurringJob);
     });
 
-    expect(screen.getByText("cronJobs.historyEmpty")).toBeTruthy();
+    expect(screen.getByText("cronJobs.readFailed")).toBeTruthy();
+    expect(screen.queryByText("cronJobs.historyEmpty")).toBeNull();
+    mockApi.getCronJobHistory.mockResolvedValueOnce([]);
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("cronJobs.historyEmpty")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "cronJobs.executionHistory" }),
+    );
+    expect(mockApi.getCronJobHistory).toHaveBeenLastCalledWith(recurringJob.id);
     expect(consoleSpy).toHaveBeenCalled();
     consoleSpy.mockRestore();
   });
@@ -452,12 +818,10 @@ describe("CronJobsPage column handlers", () => {
     const deleteJob = vi.fn().mockResolvedValue(true);
     const handlers = await renderPage({ jobs: [recurringJob], deleteJob });
 
-    handlers.onDelete("job-1");
-    expect(mockConfirm).toHaveBeenCalledTimes(1);
-    const opts = mockConfirm.mock.calls[0][0];
-    await act(async () => {
-      await opts.onOk();
-    });
+    act(() => handlers.onDelete("job-1"));
+    expect(deleteJob).not.toHaveBeenCalled();
+    expect(await screen.findByText("Daily Report")).toBeTruthy();
+    fireEvent.click(screen.getByText("confirmation.deleteJob"));
     expect(deleteJob).toHaveBeenCalledWith("job-1");
   });
 
@@ -465,14 +829,69 @@ describe("CronJobsPage column handlers", () => {
     const executeNow = vi.fn().mockResolvedValue(true);
     const handlers = await renderPage({ jobs: [recurringJob], executeNow });
 
-    handlers.onExecuteNow(recurringJob);
-    expect(mockConfirm).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await mockConfirm.mock.calls[0][0].onOk();
-    });
+    act(() => handlers.onExecuteNow(recurringJob));
+    expect(executeNow).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText("cronJobs.executeNowConfirm"));
     expect(executeNow).toHaveBeenCalledWith("job-1");
   });
 
+  it("keeps execution blocked after failed and empty history until the user explicitly checks records", async () => {
+    const executeNow = vi.fn().mockResolvedValue(true);
+    mockApi.getCronJobHistory
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          run_at: "2026-12-22T08:00:00Z",
+          trigger: "manual",
+          status: "running",
+        },
+      ]);
+    const handlers = await renderPage({
+      jobs: [recurringJob],
+      executeNow,
+      uncertain: new Map([["job-1", 123]]),
+    });
+    await act(async () => handlers.onExecuteNow(recurringJob));
+    expect(await screen.findByText("cronJobs.readFailed")).toBeTruthy();
+    expect(screen.queryByText("cronJobs.list.checked")).toBeNull();
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("cronJobs.historyEmpty")).toBeTruthy();
+    expect(screen.queryByText("cronJobs.list.checked")).toBeNull();
+    fireEvent.click(screen.getByText("common.refresh"));
+    const proceed = await screen.findByText("cronJobs.list.checked");
+    expect(screen.getByText("common.refresh")).toBeTruthy();
+    fireEvent.click(proceed);
+    expect(await screen.findByText("cronJobs.list.risk")).toBeTruthy();
+    expect(executeNow).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("cronJobs.list.again"));
+    expect(executeNow).toHaveBeenCalledWith("job-1", true);
+  });
+  it("prioritizes missing directory and renders the imported instruction without JSON scaffolding", async () => {
+    const job = {
+      ...recurringJob,
+      task_type: "agent",
+      request: {
+        input: [
+          { role: "user", content: [{ type: "text", text: "Archive logs" }] },
+        ],
+      },
+      meta: {
+        portability: {
+          requires_review: true,
+          source_cwd_remote_or_unverified: true,
+        },
+      },
+    };
+    const handlers = await renderPage({ jobs: [job] });
+    act(() => handlers.onPromoteImported(job));
+    expect(await screen.findByText("Archive logs")).toBeTruthy();
+    expect(
+      screen.getByText("cronJobs.importReviewProjectDirRequired"),
+    ).toBeTruthy();
+    expect(screen.getByText("cronJobs.list.setDir")).toBeTruthy();
+    expect(screen.queryByText("cronJobs.importReviewApprove")).toBeNull();
+  });
   it("handleToggleEnabled delegates to the hook", async () => {
     const toggleEnabled = vi.fn();
     const handlers = await renderPage({ jobs: [recurringJob], toggleEnabled });
@@ -1062,6 +1481,10 @@ describe("CronJobsPage template flow", () => {
     expect(values.schedule.timezone).toBe("UTC");
     await waitFor(() => expect(capturedDrawer.props!.open).toBe(true));
     expect(capturedDrawer.props!.editingJob).toBeNull();
+    expect(capturedDrawer.props!.fromTemplate).toBe(true);
+    act(() => capturedDrawer.props!.onClose());
+    expect(screen.getByTestId("template-modal")).toBeTruthy();
+    expect(capturedDrawer.props!.open).toBe(false);
   });
 
   it("drawer close resets editing state", async () => {
@@ -1088,6 +1511,38 @@ describe("CronJobsPage template flow", () => {
 describe("CronJobsPage mobile schedule formatting", () => {
   beforeEach(() => {
     setMatchMedia(true);
+  });
+
+  it("reads state on demand and retries in the schedule timezone", async () => {
+    mockHookReturn({
+      jobs: [
+        {
+          ...oneTimeJob,
+          schedule: {
+            type: "once",
+            run_at: "2026-12-21T23:00:00Z",
+            timezone: "Asia/Shanghai",
+            repeat_every_days: 2,
+          },
+        },
+      ],
+    });
+    mockApi.getCronJobState
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ next_run_at: "2026-12-23T23:00:00Z" })
+      .mockResolvedValueOnce({ next_run_at: null });
+    renderWithProviders(<CronJobsPage />);
+    const summary = await screen.findByText("2026-12-22 07:00");
+    expect(mockApi.getCronJobState).not.toHaveBeenCalled();
+    expect(screen.getByText(/Asia\/Shanghai.*2/)).toBeTruthy();
+    fireEvent.click(summary);
+    fireEvent.click(await screen.findByText("common.retry"));
+    expect(await screen.findByText("2026-12-24 07:00:00 +08:00")).toBeTruthy();
+    expect(mockApi.getCronJobState).toHaveBeenLastCalledWith(oneTimeJob.id);
+    fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(summary);
+    expect(await screen.findByText("cronJobs.list.noNext")).toBeTruthy();
   });
 
   it("formats hourly, daily, weekly, custom and once schedules", async () => {
@@ -1128,33 +1583,106 @@ describe("CronJobsPage mobile schedule formatting", () => {
     renderWithProviders(<CronJobsPage />);
 
     await waitFor(() =>
-      expect(screen.getByText("cronJobs.cronTypeHourly")).toBeTruthy(),
+      expect(screen.getByText("cronJobs.editor.hourly")).toBeTruthy(),
     );
     expect(screen.getByText("cronJobs.cronTypeDaily 09:00")).toBeTruthy();
     expect(
-      screen.getByText(
-        "cronJobs.cronTypeWeekly cronJobs.cronDayMon,cronJobs.cronDayWed",
-      ),
+      screen.getByText("cronJobs.cronDayMon / cronJobs.cronDayWed 09:00"),
     ).toBeTruthy();
     expect(screen.getByText('cronJobs.everyMinutes:{"count":15}')).toBeTruthy();
     expect(screen.getByText(onceAt.format("YYYY-MM-DD HH:mm"))).toBeTruthy();
     expect(screen.getByText("-")).toBeTruthy();
   });
 
+  it("offers only verification when a mobile run is uncertain", async () => {
+    mockHookReturn({
+      jobs: [recurringJob],
+      uncertain: new Map([["job-1", Date.now()]]),
+    });
+    renderWithProviders(<CronJobsPage />);
+    expect(await screen.findByText("cronJobs.list.unknown")).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Daily Report · cronJobs.list.verify",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", {
+        name: /cronJobs.executionHistory|cronJobs.executeNow/,
+      }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Daily Report · cronJobs.action" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "cronJobs.edit" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("menuitem", { name: "cronJobs.executionHistory" }),
+    ).toBeNull();
+  });
+  it("labels routed results without implying a delivery for silent jobs", async () => {
+    const dispatch = { channel: "console", target: { session_id: "inbox-a" } };
+    mockHookReturn({
+      jobs: [
+        { ...recurringJob, dispatch },
+        {
+          ...recurringJob,
+          id: "silent",
+          name: "Quiet",
+          task_type: "agent",
+          dispatch: { ...dispatch, silent: true },
+        },
+      ],
+    });
+    renderWithProviders(<CronJobsPage />);
+    const routed = (await screen.findByText("Daily Report")).closest("button")!;
+    expect(routed).toHaveTextContent("cronJobs.editor.delivery");
+    expect(routed).toHaveTextContent("inbox-a");
+    const silent = screen.getByText("Quiet").closest("button")!;
+    expect(silent).toHaveTextContent("cronJobs.editor.silent");
+    expect(silent).not.toHaveTextContent("inbox-a");
+  });
+
   it("mobile action buttons drive toggle, execute-now and history", async () => {
     const toggleEnabled = vi.fn();
-    const executeNow = vi.fn();
+    const executeNow = vi.fn().mockResolvedValue(true);
     mockHookReturn({ jobs: [recurringJob], toggleEnabled, executeNow });
     renderWithProviders(<CronJobsPage />);
 
     await waitFor(() => expect(screen.getByText("Daily Report")).toBeTruthy());
-    fireEvent.click(screen.getByText("cronJobs.disable"));
+    const edit = screen.getByText("Daily Report").closest("button")!;
+    expect(edit).toHaveAttribute("title", "cronJobs.editJob");
+    expect(edit).toHaveAttribute("aria-haspopup", "dialog");
+    expect(edit).not.toHaveTextContent("cronJobs.editor.delivery");
+    const toggle = screen.getByRole("switch", {
+      name: "Daily Report cronJobs.enabled",
+    });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
     expect(toggleEnabled).toHaveBeenCalledWith(recurringJob);
 
-    fireEvent.click(screen.getByText("cronJobs.executeNow"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Daily Report · cronJobs.executeNow",
+      }),
+    );
+    expect(executeNow).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText("cronJobs.executeNowConfirm"));
     expect(executeNow).toHaveBeenCalledWith("job-1");
-
-    fireEvent.click(screen.getByText("cronJobs.executionHistory"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("cronJobs.list.started")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /cronJobs.executionHistory/ }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Daily Report · cronJobs.action" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "cronJobs.executionHistory",
+      }),
+    );
     await waitFor(() =>
       expect(mockApi.getCronJobHistory).toHaveBeenCalledWith("job-1"),
     );
@@ -1170,15 +1698,13 @@ describe("CronJobsPage schedule filter", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("radio", { name: "cronJobs.scheduleTypeOnce" }),
+      screen.getByRole("radio", { name: /cronJobs.editor.date\s*1/ }),
     );
     await waitFor(() =>
       expect(screen.getByTestId("cron-table").textContent).toBe("rows:1"),
     );
 
-    fireEvent.click(
-      screen.getByRole("radio", { name: "cronJobs.scheduleFilterAll" }),
-    );
+    fireEvent.click(screen.getByRole("radio", { name: /common.all\s*2/ }));
     await waitFor(() =>
       expect(screen.getByTestId("cron-table").textContent).toBe("rows:2"),
     );
@@ -1186,6 +1712,59 @@ describe("CronJobsPage schedule filter", () => {
 });
 
 describe("CronJobsPage bootstrap edge cases", () => {
+  it("ignores late chat names and preserves the routes on a failed name lookup", async () => {
+    let resolve!: (value: unknown[]) => void;
+    mockApi.listChats
+      .mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      )
+      .mockRejectedValueOnce(new Error("names unavailable"));
+    const target = { channel: "console", user_id: "me", session_id: "session" };
+    mockApi.listCronDispatchTargets.mockResolvedValue({
+      items: [target],
+      channels: ["console"],
+    });
+    mockHookReturn();
+    renderWithProviders(<CronJobsPage />);
+    await waitFor(() => expect(capturedDrawer.props).toBeTruthy());
+    expect(mockApi.listChats).not.toHaveBeenCalled();
+    await act(async () => {
+      await capturedDrawer.props!.onReloadTargets();
+      await capturedDrawer.props!.onReloadTargets();
+    });
+    await act(async () => resolve([{ ...target, name: "old", id: "one" }]));
+    expect(capturedDrawer.props!.conversations).toEqual([]);
+    expect(capturedDrawer.props!.targetItems).toEqual([target]);
+    expect(capturedDrawer.props!.targetsFailed).toBe(true);
+  });
+  it("ignores a late dispatch failure after a successful editor reload", async () => {
+    let rejectFirst!: (error: Error) => void;
+    const first = new Promise((_, reject) => {
+      rejectFirst = reject;
+    });
+    mockApi.listCronDispatchTargets
+      .mockReturnValueOnce(first)
+      .mockResolvedValue({
+        channels: ["dingtalk"],
+        items: [{ channel: "dingtalk", user_id: "team", session_id: "weekly" }],
+      });
+    mockHookReturn();
+    renderWithProviders(<CronJobsPage />);
+    await waitFor(() =>
+      expect(mockApi.listCronDispatchTargets).toHaveBeenCalled(),
+    );
+    await act(async () => {
+      await capturedDrawer.props!.onReloadTargets();
+    });
+    await act(async () => {
+      rejectFirst(new Error("late"));
+    });
+    expect(capturedDrawer.props!.targetChannels).toEqual(["dingtalk"]);
+    expect(capturedDrawer.props!.targetItems[0].session_id).toBe("weekly");
+    expect(capturedDrawer.props!.targetsFailed).toBe(false);
+  });
   it("falls back to console channel when dispatch targets fail to load", async () => {
     mockApi.listCronDispatchTargets.mockRejectedValue(new Error("no targets"));
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -1199,6 +1778,31 @@ describe("CronJobsPage bootstrap edge cases", () => {
     expect(capturedDrawer.props!.targetItems).toEqual([]);
     expect(consoleSpy).toHaveBeenCalled();
     consoleSpy.mockRestore();
+  });
+
+  it("keeps the calendar usable when the timezone is invalid", async () => {
+    mockApi.getUserTimezone.mockResolvedValue({ timezone: "Invalid/Zone" });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mockHookReturn({ jobs: [] });
+      const { container } = renderWithProviders(<CronJobsPage />);
+      fireEvent.click(screen.getByTitle("cronJobs.calendarView"));
+      await waitFor(() =>
+        expect(spy).toHaveBeenCalledWith(
+          "Failed to fetch user timezone:",
+          expect.any(RangeError),
+        ),
+      );
+      expect(container.textContent).toContain("UTC");
+      const active = () =>
+        container.querySelector('[data-day][aria-pressed="true"]');
+      const day = active()?.getAttribute("data-day");
+      fireEvent.click(screen.getByLabelText("cronJobs.nextMonth"));
+      expect(active()).toBeTruthy();
+      expect(active()?.getAttribute("data-day")).not.toBe(day);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("keeps UTC when the timezone fetch fails", async () => {

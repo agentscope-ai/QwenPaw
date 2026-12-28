@@ -25,15 +25,35 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 
-const listSpy = vi.hoisted(() => ({ current: null as any }));
+import type { CheckpointNode } from "@/api/types/checkpoints";
+import type { FixedSizeListProps } from "react-window";
+
+type ListData = {
+  rows: GraphRow[];
+  graphWidth: number;
+  locale: string;
+  colors: Map<string, string>;
+  labels: Record<string, string>;
+};
+type ListProps = FixedSizeListProps<ListData> &
+  Required<Pick<FixedSizeListProps<ListData>, "itemData" | "itemKey">>;
+const listSpy = vi.hoisted(() => ({ current: null as ListProps | null }));
+function renderedList() {
+  if (!listSpy.current) throw new Error("Expected a rendered checkpoint list");
+  return listSpy.current;
+}
 const i18nState = vi.hoisted(() => ({
   resolvedLanguage: "en" as string | undefined,
 }));
 
+vi.mock("@agentscope-ai/design", async () => ({
+  Popover: (await import("antd")).Popover,
+}));
+
 vi.mock("react-window", () => ({
-  FixedSizeList: (props: any) => {
+  FixedSizeList: (props: ListProps) => {
     listSpy.current = props;
-    const Row = props.children as React.ComponentType<any>;
+    const Row = props.children;
     return (
       <div data-testid="virtual-list">
         {Array.from({ length: props.itemCount }, (_, i) => (
@@ -72,7 +92,7 @@ const PALETTE = [
   "#3b8793",
 ];
 
-function makeNode(over: Record<string, unknown> = {}) {
+function makeNode(over: Partial<CheckpointNode> = {}): CheckpointNode {
   return {
     ref: "refs/heads/main",
     kind: "auto",
@@ -90,8 +110,9 @@ function makeNode(over: Record<string, unknown> = {}) {
     user_id: "u1",
     session_id: "sid-1",
     session_title: "Session One",
+    chat_id: "chat-1",
     ...over,
-  } as any;
+  };
 }
 
 function setSize(width: number, height: number) {
@@ -105,18 +126,23 @@ function setSize(width: number, height: number) {
   });
 }
 
-function renderGraph(nodes: any[], over: Record<string, unknown> = {}) {
-  const rows = (over.rows as GraphRow[]) ?? buildGraphRows(nodes);
-  const onSelect = (over.onSelect as any) ?? vi.fn();
+type GraphProps = React.ComponentProps<typeof CheckpointGraph>;
+function renderGraph(
+  nodes: CheckpointNode[],
+  over: Partial<Omit<GraphProps, "onSelect">> & {
+    onSelect?: ReturnType<typeof vi.fn<GraphProps["onSelect"]>>;
+  } = {},
+) {
+  const rows = over.rows ?? buildGraphRows(nodes);
+  const onSelect = over.onSelect ?? vi.fn<GraphProps["onSelect"]>();
   const utils = render(
     <CheckpointGraph
       rows={rows}
-      laneCount={(over.laneCount as number) ?? 1}
-      selectedCommit={(over.selectedCommit as string | null) ?? null}
+      detail={over.detail}
+      laneCount={over.laneCount ?? 1}
+      selectedCommit={over.selectedCommit ?? null}
       onSelect={onSelect}
-      emptyDescription={
-        (over.emptyDescription as string) ?? "no checkpoints yet"
-      }
+      emptyDescription={over.emptyDescription ?? "no checkpoints yet"}
     />,
   );
   return { ...utils, rows, onSelect };
@@ -146,8 +172,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  delete (HTMLElement.prototype as any).clientWidth;
-  delete (HTMLElement.prototype as any).clientHeight;
+  Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+  Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
 });
 
 describe("CheckpointGraph — render arms", () => {
@@ -203,7 +229,7 @@ describe("CheckpointGraph — render arms", () => {
       makeNode(),
       makeNode({ commit: "c2", sha: "c2short", ref: "refs/heads/b" }),
     ]);
-    const props = listSpy.current;
+    const props = renderedList();
     expect(props.height).toBe(480);
     expect(props.width).toBe(760);
     expect(props.itemSize).toBe(ROW_HEIGHT);
@@ -233,7 +259,7 @@ describe("CheckpointGraph — render arms", () => {
         session_key: "console:sess-b",
       }),
     ]);
-    const { itemData, itemKey } = listSpy.current;
+    const { itemData, itemKey } = renderedList();
     expect(itemKey(0, itemData)).toBe("refs/heads/main");
     expect(itemKey(1, itemData)).toBe("refs/tags/v1");
   });
@@ -257,7 +283,7 @@ describe("CheckpointGraph — render arms", () => {
     ]);
     const buttons = screen.getAllByRole("button");
     expect(buttons).toHaveLength(3);
-    expect(listSpy.current.itemCount).toBe(3);
+    expect(renderedList().itemCount).toBe(3);
   });
 });
 
@@ -351,15 +377,60 @@ describe("CheckpointGraph — row content and fallback chains", () => {
     expect(screen.getByText("subj")).toBeInTheDocument();
   });
 
+  it("anchors details to the exact row ref and handles keyboard entry and exit", async () => {
+    const dismiss = vi.fn();
+    renderGraph([makeNode({ ref: "first" }), makeNode({ ref: "second" })], {
+      detail: { ref: "second", dismiss, content: <button>copy id</button> },
+    });
+    const buttons = document.querySelectorAll("button." + styles.graphRow);
+    expect(buttons[0]).toHaveAttribute("aria-expanded", "false");
+    expect(buttons[1]).toHaveAttribute("aria-expanded", "true");
+    const copy = await screen.findByRole("button", { name: "copy id" });
+    fireEvent.keyDown(buttons[1], { key: "Tab" });
+    expect(copy).toHaveFocus();
+    fireEvent.keyDown(copy, { key: "Escape" });
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
   it("builds the row accessible name from the title and the kind label", () => {
     renderGraph([
       makeNode({ query: null, name: "", subject: "subj", kind: "snap" }),
     ]);
     expect(
-      screen.getByRole("button", { name: "subj, checkpoints.kind.snapshot" }),
+      screen.getByRole("button", {
+        name: "subj, checkpoints.kind.snapshot, console, Session One, c1short, checkpoints.details",
+      }),
     ).toBeInTheDocument();
   });
 
+  it("distinguishes matching rows by SHA and identifies each session's current version", () => {
+    renderGraph([
+      makeNode({ is_head: true }),
+      makeNode({ ref: "r2", commit: "c2", sha: "c2short" }),
+      makeNode({
+        ref: "r3",
+        commit: "c3",
+        sha: "c3short",
+        is_head: true,
+        session_key: "second",
+        session_title: "Session Two",
+      }),
+    ]);
+    expect(
+      screen.getByRole("button", {
+        name: /Session One, c1short, checkpoints.current/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: /Session One, c2short, checkpoints.details/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: /Session Two, c3short, checkpoints.current/,
+      }),
+    ).toBeInTheDocument();
+  });
   it("shows the session title in the meta line together with the channel", () => {
     const { container } = renderGraph([
       makeNode({ channel: "dingtalk", session_title: "Release chat" }),
@@ -454,20 +525,20 @@ describe("CheckpointGraph — row content and fallback chains", () => {
   it("passes the resolved language through to the row data", () => {
     i18nState.resolvedLanguage = "zh-CN";
     renderGraph([makeNode()]);
-    expect(listSpy.current.itemData.locale).toBe("zh-CN");
+    expect(renderedList().itemData.locale).toBe("zh-CN");
   });
 
   it("falls back to English when the resolved language is absent", () => {
     i18nState.resolvedLanguage = undefined;
     renderGraph([makeNode()]);
-    expect(listSpy.current.itemData.locale).toBe("en");
+    expect(renderedList().itemData.locale).toBe("en");
   });
 });
 
 describe("CheckpointGraph — kind glyph and labels", () => {
   beforeEach(() => setSize(900, 500));
 
-  const kinds: Array<[string, string]> = [
+  const kinds: Array<[CheckpointNode["kind"], string]> = [
     ["auto", "checkpoints.kind.auto"],
     ["snap", "checkpoints.kind.snapshot"],
     ["pre-restore", "checkpoints.kind.safety"],
@@ -489,10 +560,12 @@ describe("CheckpointGraph — kind glyph and labels", () => {
   it("falls back to the raw kind when the backend sends an unknown one", () => {
     // The label map only knows the four declared kinds; anything else coming
     // from the API has to be shown verbatim instead of rendering blank.
-    renderGraph([makeNode({ kind: "future-kind" })]);
+    renderGraph([makeNode({ kind: "future-kind" as CheckpointNode["kind"] })]);
     expect(screen.getByText("future-kind")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "initial subject, future-kind" }),
+      screen.getByRole("button", {
+        name: "initial subject, future-kind, console, Session One, c1short, checkpoints.details",
+      }),
     ).toBeInTheDocument();
     // The unknown kind still renders as a circle, not as a snapshot square.
     expect(
@@ -566,7 +639,7 @@ describe("CheckpointGraph — kind glyph and labels", () => {
     ]);
     const badges = container.querySelectorAll(`.${styles.headTag}`);
     expect(badges).toHaveLength(1);
-    expect(badges[0].textContent).toContain("HEAD");
+    expect(badges[0].textContent).toContain("checkpoints.current");
     expect(badges[0].querySelector("svg")).not.toBeNull();
     const halos = container.querySelectorAll(`circle.${styles.headHalo}`);
     expect(halos).toHaveLength(1);
@@ -768,7 +841,7 @@ describe("CheckpointGraph — svg lane drawing", () => {
         parent_commit: "c1",
       }),
     ]);
-    const colors: Map<string, string> = listSpy.current.itemData.colors;
+    const colors: Map<string, string> = renderedList().itemData.colors;
     expect(colors.size).toBe(3);
     expect(colors.get("c1")).not.toBe(colors.get("c3"));
     const svg = graphSvg(container, 2) as SVGSVGElement;
@@ -793,7 +866,7 @@ describe("CheckpointGraph — svg lane drawing", () => {
       }),
     ]);
     expect(rows[0].lanesAfter).toEqual(["ghostcommit"]);
-    const colors: Map<string, string> = listSpy.current.itemData.colors;
+    const colors: Map<string, string> = renderedList().itemData.colors;
     expect(colors.has("ghostcommit")).toBe(false);
     const svg = graphSvg(container) as SVGSVGElement;
     const bottoms = lanesOf(svg, "bottom");
@@ -824,7 +897,7 @@ describe("CheckpointGraph — svg lane drawing", () => {
       ),
       { laneCount: keys.length },
     );
-    const colors: Map<string, string> = listSpy.current.itemData.colors;
+    const colors: Map<string, string> = renderedList().itemData.colors;
     expect(colors.size).toBe(keys.length);
     colors.forEach((c) => expect(PALETTE).toContain(c));
     // Each row's own glyph is filled with its session colour.
@@ -852,7 +925,7 @@ describe("CheckpointGraph — svg lane drawing", () => {
         parent_commit: "c1",
       }),
     ]);
-    const colors: Map<string, string> = listSpy.current.itemData.colors;
+    const colors: Map<string, string> = renderedList().itemData.colors;
     expect(colors.get("c1")).toBe(colors.get("c2"));
   });
 
@@ -1041,8 +1114,8 @@ describe("CheckpointGraph — container size observation", () => {
     setSize(700, 420);
     triggerRef.current?.();
     await screen.findByTestId("virtual-list");
-    expect(listSpy.current.width).toBe(700);
-    expect(listSpy.current.height).toBe(420);
+    expect(renderedList().width).toBe(700);
+    expect(renderedList().height).toBe(420);
     rerender(<CheckpointGraph {...props} />);
     expect(screen.getByTestId("virtual-list")).toBeInTheDocument();
   });
@@ -1050,7 +1123,7 @@ describe("CheckpointGraph — container size observation", () => {
   it("keeps rendering the list across a re-render with new rows", async () => {
     setSize(700, 420);
     const { rerender } = renderGraph([makeNode({ commit: "c1", sha: "s1" })]);
-    expect(listSpy.current.itemCount).toBe(1);
+    expect(renderedList().itemCount).toBe(1);
     rerender(
       <CheckpointGraph
         rows={buildGraphRows([
@@ -1068,7 +1141,7 @@ describe("CheckpointGraph — container size observation", () => {
         emptyDescription="no checkpoints yet"
       />,
     );
-    expect(listSpy.current.itemCount).toBe(2);
+    expect(renderedList().itemCount).toBe(2);
     expect(screen.getAllByRole("button")).toHaveLength(2);
   });
 });
