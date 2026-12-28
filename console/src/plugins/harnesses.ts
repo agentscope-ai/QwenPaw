@@ -112,6 +112,17 @@ class HarnessRegistry {
       const response = await fetch(getApiUrl("/agents/backends"), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
+      if (response.status === 404) {
+        // Older runtimes route this path to GET /agents/{agentId} instead.
+        // Recognize only their specific response; other 404s remain errors.
+        const body = (await response.json().catch(() => null)) as {
+          detail?: unknown;
+        } | null;
+        if (body?.detail === "Agent 'backends' not found in config") {
+          if (revision === this.catalogRevision) this.invalidateCatalog();
+          return;
+        }
+      }
       if (!response.ok)
         throw new Error(`Failed to load backend catalog (${response.status})`);
       const body = (await response.json()) as {
