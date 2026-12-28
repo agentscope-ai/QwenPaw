@@ -2,7 +2,11 @@
 """Resolve conversation model and thinking without mutating agent defaults."""
 
 from ..config.config import ModelSlotConfig, load_agent_config
-from ..exceptions import AppBaseException
+from ..exceptions import (
+    AppBaseException,
+    ModelNotFoundException,
+    ProviderError,
+)
 from ..providers.provider_manager import ProviderManager
 from ..providers.provider import Provider
 from ..providers.typesafe_provider import (
@@ -239,6 +243,18 @@ def _resolve_view_slot_and_provider(
     return fallback_slot, fallback_provider, f"global"
 
 
+def _validate_session_override(provider, model_id: str) -> str | None:
+    """Validate a session override with runtime availability rules."""
+    validator = getattr(provider, f"validate_chat_model_override", None)
+    if not callable(validator):
+        return None
+    try:
+        validator(model_id)
+    except (ModelNotFoundException, ProviderError) as exc:
+        return exc.message or str(exc)
+    return None
+
+
 def _unavailable_session_override(
     manager,
     *,
@@ -246,12 +262,13 @@ def _unavailable_session_override(
     provider,
     info,
     is_hub: bool,
+    reason: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Describe why a saved session model cannot be displayed or executed."""
     if model_override is None:
         return None, None
     if is_hub and model_override.provider_id == PROVIDER_ID:
-        return None, f"Organization model is no longer available"
+        return None, reason or f"Organization model is no longer available"
     label = f"{model_override.provider_id}:{model_override.model}"
     if provider is None:
         raw_provider = manager.get_provider(model_override.provider_id)
@@ -262,6 +279,8 @@ def _unavailable_session_override(
                 label,
                 f"Provider '{model_override.provider_id}' is disabled",
             )
+    if reason:
+        return label, reason
     if info is None:
         return (
             label,
@@ -322,11 +341,23 @@ async def thinking_view(
             is_hub=is_hub,
         )
         info = provider.get_model_info(slot.model) if provider else None
+        override_error = (
+            _validate_session_override(provider, slot.model)
+            if (
+                model_override is not None
+                and slot is not None
+                and provider is not None
+                and info is not None
+                and getattr(info, f"model_type", f"chat") != f"decision"
+            )
+            else None
+        )
         if (
             slot is None
             or provider is None
             or info is None
             or getattr(info, f"model_type", f"chat") == f"decision"
+            or override_error is not None
         ):
             (
                 unavailable_model,
@@ -337,6 +368,7 @@ async def thinking_view(
                 provider=provider,
                 info=info,
                 is_hub=is_hub,
+                reason=override_error,
             )
             return (
                 None,

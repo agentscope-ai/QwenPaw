@@ -30,6 +30,7 @@ import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
 import { getDraftStorageKey } from "./chatInputDraft";
+import { wrapChatResponseUsageStream } from "./turnUsage";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
@@ -2448,6 +2449,47 @@ describe("ChatPage coverage", () => {
       expect(result).toBeTruthy();
     }
   });
+
+  // ── customFetch: /model control commands bypass missing-model gate ────
+  it.each(["/model reset", "/model openai:gpt-4o", "/model list"])(
+    "customFetch bypasses missing-model gate for %s",
+    async (command) => {
+      mockGetActiveModels.mockResolvedValue({ active_llm: null });
+      const onModelChanged = vi.fn();
+      window.addEventListener("session-model-changed", onModelChanged);
+
+      try {
+        renderWithProviders(<ChatPage />, {
+          initialEntries: ["/chat/test-session"],
+        });
+        await screen.findByTestId("chat-ui");
+        await act(async () => {});
+
+        mockGetActiveModels.mockClear();
+        vi.mocked(wrapChatResponseUsageStream).mockClear();
+        await capturedOptions.api.fetch({
+          input: [{ role: "user", content: [{ type: "text", text: command }] }],
+          signal: undefined,
+        });
+        expect(mockGetActiveModels).not.toHaveBeenCalled();
+        expect(fetch).toHaveBeenCalledWith(
+          "http://localhost:3000/console/chat",
+          expect.objectContaining({ method: "POST" }),
+        );
+        const onComplete = vi.mocked(wrapChatResponseUsageStream).mock
+          .calls[0]?.[3];
+        expect(typeof onComplete).toBe("function");
+        onComplete?.();
+        if (command === "/model list") {
+          expect(onModelChanged).not.toHaveBeenCalled();
+        } else {
+          expect(onModelChanged).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        window.removeEventListener("session-model-changed", onModelChanged);
+      }
+    },
+  );
 
   // ── customFetch: getActiveModels throws → shows model prompt ──────────
   it("customFetch shows model prompt when getActiveModels throws", async () => {

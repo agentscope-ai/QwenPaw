@@ -30,15 +30,19 @@ export function isSessionModelChangedFor(
   );
 }
 
-export function isMutatingModelSlashCommand(
-  input: ReadonlyArray<Record<string, unknown>> | undefined,
-): boolean {
-  if (!Array.isArray(input) || input.length === 0) return false;
+type MessageInputItem = {
+  content?: unknown;
+};
+
+function extractLastMessageText(
+  input: ReadonlyArray<MessageInputItem> | undefined,
+): string {
+  if (!Array.isArray(input) || input.length === 0) return "";
   const parts = input[input.length - 1]?.content;
-  let text = "";
   if (typeof parts === "string") {
-    text = parts;
-  } else if (Array.isArray(parts)) {
+    return parts;
+  }
+  if (Array.isArray(parts)) {
     for (const part of parts) {
       if (
         part &&
@@ -46,22 +50,33 @@ export function isMutatingModelSlashCommand(
         (part as { type?: unknown }).type === "text" &&
         typeof (part as { text?: unknown }).text === "string"
       ) {
-        text = (part as { text: string }).text;
-        break;
+        return (part as { text: string }).text;
       }
     }
   }
-  const trimmed = text.trim();
-  if (!trimmed.toLowerCase().startsWith("/model ")) return false;
-  const args = trimmed.slice(7).trim().toLowerCase();
+  return "";
+}
+
+export function isModelSlashCommand(
+  input: ReadonlyArray<MessageInputItem> | undefined,
+): boolean {
+  const trimmed = extractLastMessageText(input).trim();
+  return /^\/model(?:\s|$)/i.test(trimmed);
+}
+
+export function isMutatingModelSlashCommand(
+  input: ReadonlyArray<MessageInputItem> | undefined,
+): boolean {
+  const trimmed = extractLastMessageText(input).trim();
+  if (!/^\/model\s+/i.test(trimmed)) return false;
+  const args = trimmed.slice(6).trim().toLowerCase();
   if (!args) return false;
   if (
     args === "list" ||
     args === "help" ||
     args === "-h" ||
     args === "--help" ||
-    args === "info" ||
-    args.startsWith("info ")
+    /^info(?:\s|$)/.test(args)
   ) {
     return false;
   }
