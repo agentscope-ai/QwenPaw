@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
@@ -2755,6 +2755,23 @@ describe("useSkillPool — handleDelete edge cases", () => {
 });
 
 describe("skill pool sort order", () => {
+  afterEach(() => localStorage.removeItem("qwenpaw.skillPool.sort"));
+
+  it("preserves UTC microseconds, including updates just after a whole second", async () => {
+    const skills = [
+      { name: "Alpha", last_updated: "2026-03-05T09:00:00.000009Z" },
+      { name: "Bravo", last_updated: "2026-03-05T09:00:00Z" },
+      { name: "Charlie", last_updated: "2026-03-05T09:00:00.000001Z" },
+      { name: "Delta", last_updated: "2026-03-05T09:00:00.000000Z" },
+    ];
+    const { result } = await renderAndLoad({ skills });
+    const names = () => result.current.sortedSkills.map((s) => s.name);
+    act(() => result.current.setSortOrder("updated-asc"));
+    expect(names()).toEqual(["Bravo", "Delta", "Charlie", "Alpha"]);
+    act(() => result.current.setSortOrder("updated-desc"));
+    expect(names()).toEqual(["Alpha", "Charlie", "Bravo", "Delta"]);
+  });
+
   it("keeps unknown dates last, resolves ties by name and remembers the order", async () => {
     const skills = [
       { name: "Delta", last_updated: "2026-03-05" },

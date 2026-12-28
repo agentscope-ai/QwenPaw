@@ -77,6 +77,15 @@ type BroadcastConflict =
 
 const BUILTIN_NOTICE_ACK_STORAGE_KEY = "qwenpaw.skill-pool.builtin-notice.ack";
 
+// get_skill_mtime emits UTC ISO strings and omits the fraction at whole
+// seconds. Compare fixed-width fractions so sub-millisecond updates survive.
+function updatedSortKey(value?: string): string {
+  if (!value || Number.isNaN(Date.parse(value))) return "";
+  const utc = value.endsWith("Z") ? value : new Date(value).toISOString();
+  const [seconds, fraction = ""] = utc.slice(0, -1).split(".");
+  return seconds + "." + fraction.padEnd(6, "0");
+}
+
 function countAutomationAttentionItems(
   result: SkillAutomationResponse,
 ): number {
@@ -243,16 +252,15 @@ export function useSkillPool() {
     return filteredSkills
       .map((skill) => ({
         skill,
-        timestamp: Date.parse(skill.last_updated ?? ""),
+        timestamp: updatedSortKey(skill.last_updated),
       }))
       .sort((a, b) => {
-        const leftInvalid = Number.isNaN(a.timestamp);
-        const rightInvalid = Number.isNaN(b.timestamp);
-        if (leftInvalid !== rightInvalid) return leftInvalid ? 1 : -1;
-        return (
-          direction * (a.timestamp - b.timestamp) ||
-          a.skill.name.localeCompare(b.skill.name)
-        );
+        if (a.timestamp === b.timestamp) {
+          return a.skill.name.localeCompare(b.skill.name);
+        }
+        if (!a.timestamp) return 1;
+        if (!b.timestamp) return -1;
+        return direction * (a.timestamp < b.timestamp ? -1 : 1);
       })
       .map(({ skill }) => skill);
   }, [filteredSkills, sortOrder]);
