@@ -13,6 +13,7 @@ from agentscope.model._model_response import ChatResponse
 from .model_cooldown import (
     CooldownPolicy,
     cooldown_remaining,
+    cooldown_snapshot,
     is_on_cooldown,
     model_cooldown_key,
     record_model_failure,
@@ -258,29 +259,35 @@ class FallbackChatModel(ChatModelBase):
         self,
         model: ChatModelBase,
         error: Exception | ModelErrorDecision,
+        epochs: dict[str, int],
     ) -> None:
         """Cool down a leaf candidate the chain already decided to skip."""
         key = self._key_for(model)
         if key is None:
             return
-        record_model_failure(key, error, self._cooldown)
+        record_model_failure(key, error, self._cooldown, snapshot=epochs)
 
-    def _record_success(self, model: ChatModelBase) -> None:
+    def _record_success(
+        self,
+        model: ChatModelBase,
+        epochs: dict[str, int],
+    ) -> None:
         """Clear the cooldown of a leaf candidate that just served."""
         if not self._cooldown.enabled:
             return
         key = self._key_for(model)
         if key is None:
             return
-        record_model_success(key)
+        record_model_success(key, snapshot=epochs)
 
-    def _begin_request(self) -> tuple[Token, tuple[int, ...]]:
-        """Activate ``plan[0]`` for this request and return ``(token, plan)``."""
+    def _begin_request(self) -> tuple[Token, tuple[int, ...], dict[str, int]]:
+        """Activate the first candidate and snapshot the plan's cooldowns."""
         plan = self._request_plan()
+        epochs = cooldown_snapshot(self._cooldown_keys)
         start = self._models[plan[0]]
         token = self._active_model_var.set(start)
         self._apply_thinking_omit_ids(start)
-        return token, plan
+        return token, plan, epochs
 
     def _end_request(self, token: Token) -> None:
         """Clear the per-request active model override back to ``None``.
@@ -310,7 +317,7 @@ class FallbackChatModel(ChatModelBase):
         last_error: Exception | None = None
         fallback_events: list[dict[str, str]] = []
         token: Token | None
-        token, plan = self._begin_request()
+        token, plan, epochs = self._begin_request()
         try:
             self._seed_cooldown_event(plan, fallback_events)
             for position, index in enumerate(plan):
@@ -324,7 +331,7 @@ class FallbackChatModel(ChatModelBase):
                         raise
                     following = self._models[plan[position + 1]]
                     fallback_events.append(
-                        self._record_fallback(model, following, exc),
+                        self._record_fallback(model, following, exc, epochs),
                     )
                     continue
                 if isinstance(response, AsyncGenerator):
@@ -335,12 +342,13 @@ class FallbackChatModel(ChatModelBase):
                         response,
                         position,
                         plan,
+                        epochs,
                         args,
                         kwargs,
                         fallback_events,
                         stream_token,
                     )
-                self._record_success(model)
+                self._record_success(model, epochs)
                 return self._annotate_response(
                     response,
                     fallback_events,
@@ -357,6 +365,7 @@ class FallbackChatModel(ChatModelBase):
         stream: AsyncGenerator[ChatResponse, None],
         position: int,
         plan: tuple[int, ...],
+        epochs: dict[str, int],
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
         fallback_events: list[dict[str, str]],
@@ -381,7 +390,7 @@ class FallbackChatModel(ChatModelBase):
                             current_model,
                         )
                         fallback_events = []
-                    self._record_success(current_model)
+                    self._record_success(current_model, epochs)
                     return
                 except Exception as exc:
                     if emitted or not self._can_try_next(
@@ -397,6 +406,7 @@ class FallbackChatModel(ChatModelBase):
                 response, current_position = await self._start_fallback(
                     current_position,
                     plan,
+                    epochs,
                     fallback_error,
                     args,
                     kwargs,
@@ -405,7 +415,7 @@ class FallbackChatModel(ChatModelBase):
                 current_index = plan[current_position]
                 current_model = self._models[current_index]
                 if not isinstance(response, AsyncGenerator):
-                    self._record_success(current_model)
+                    self._record_success(current_model, epochs)
                     yield self._annotate_response(
                         response,
                         fallback_events,
@@ -420,6 +430,7 @@ class FallbackChatModel(ChatModelBase):
         self,
         current_position: int,
         plan: tuple[int, ...],
+        epochs: dict[str, int],
         error: Exception,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
@@ -431,7 +442,12 @@ class FallbackChatModel(ChatModelBase):
             current_model = self._models[plan[next_position - 1]]
             next_model = self._models[plan[next_position]]
             fallback_events.append(
-                self._record_fallback(current_model, next_model, last_error),
+                self._record_fallback(
+                    current_model,
+                    next_model,
+                    last_error,
+                    epochs,
+                ),
             )
             self._activate_model(next_model)
             try:
@@ -464,11 +480,12 @@ class FallbackChatModel(ChatModelBase):
         current: ChatModelBase,
         following: ChatModelBase,
         exc: Exception,
+        epochs: dict[str, int],
     ) -> dict[str, str]:
         """Log one hop, cool the skipped model, and publish the hop."""
         self._log_fallback(current, following, exc)
         decision = classify_model_error(exc)
-        self._record_failure(current, decision)
+        self._record_failure(current, decision, epochs)
         event = self._event(current, following, decision.kind)
         self._publish_fallback(event, following)
         return event
@@ -585,7 +602,7 @@ class FallbackChatModel(ChatModelBase):
     ) -> Any:
         last_error: Exception | None = None
         fallback_events: list[dict[str, str]] = []
-        token, plan = self._begin_request()
+        token, plan, epochs = self._begin_request()
         try:
             self._seed_cooldown_event(plan, fallback_events)
             for position, index in enumerate(plan):
@@ -602,10 +619,10 @@ class FallbackChatModel(ChatModelBase):
                         raise
                     following = self._models[plan[position + 1]]
                     fallback_events.append(
-                        self._record_fallback(model, following, exc),
+                        self._record_fallback(model, following, exc, epochs),
                     )
                     continue
-                self._record_success(model)
+                self._record_success(model, epochs)
                 return self._annotate_response(
                     response,
                     fallback_events,

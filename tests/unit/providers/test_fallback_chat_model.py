@@ -1028,6 +1028,47 @@ async def test_forced_fallback_non_availability_error_does_not_cool() -> None:
     assert model_cooldown.is_on_cooldown(f"mem:memory") is False
 
 
+@pytest.mark.parametrize(
+    f"streaming",
+    [False, True],
+    ids=[f"unary", f"stream"],
+)
+async def test_late_failure_does_not_cool_new_connection(
+    streaming: bool,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fail_after_update() -> ChatResponse:
+        started.set()
+        await release.wait()
+        raise HttpError(503)
+
+    async def delayed_stream() -> AsyncGenerator[ChatResponse, None]:
+        yield await fail_after_update()
+
+    class DelayedPrimary(FakeModel):
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            if streaming:
+                return delayed_stream()
+            return await fail_after_update()
+
+    primary = DelayedPrimary(f"primary", None, provider_id=f"p")
+    model = FallbackChatModel([primary, _ok_stream_model(f"backup")])
+    inflight = asyncio.create_task(_drain_stream(model))
+    await started.wait()
+    model_cooldown.clear_provider_cooldowns(f"p")
+    release.set()
+
+    chunks = await inflight
+    assert chunks[-1].content[0][f"text"] == f"ok"
+    assert model_cooldown.is_on_cooldown(f"p:primary") is False
+
+    # The same chain must capture the new provider version on its next call.
+    await _drain_stream(model)
+    assert model_cooldown.is_on_cooldown(f"p:primary") is True
+
+
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
     primary = FakeModel(
         "primary",

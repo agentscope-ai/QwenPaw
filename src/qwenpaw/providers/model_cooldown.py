@@ -42,6 +42,7 @@ class _CooldownState:
 
 
 _states: dict[str, _CooldownState] = {}
+_provider_epochs: dict[str, int] = {}
 
 
 def _now() -> float:
@@ -69,6 +70,15 @@ def resolve_cooldown_policy(fallback_policy: Any) -> CooldownPolicy:
 def model_cooldown_key(provider_id: str, model_id: str) -> str:
     """Return the registry key for one provider/model pair."""
     return f"{provider_id}:{model_id}"
+
+
+def _provider_epoch(key: str) -> int:
+    return _provider_epochs.get(key.partition(f":")[0], 0)
+
+
+def cooldown_snapshot(keys: tuple[str | None, ...]) -> dict[str, int]:
+    """Capture the provider version of each leaf at request start."""
+    return {key: _provider_epoch(key) for key in keys if key is not None}
 
 
 def is_cooldown_eligible(error: Exception | ModelErrorDecision) -> bool:
@@ -111,9 +121,13 @@ def record_model_failure(
     key: str,
     error: Exception | ModelErrorDecision,
     policy: CooldownPolicy,
+    *,
+    snapshot: dict[str, int] | None = None,
 ) -> float:
     """Record one failure of *key* and return the cooldown duration."""
     if not policy.enabled:
+        return 0.0
+    if snapshot is not None and snapshot.get(key) != _provider_epoch(key):
         return 0.0
     decision = (
         error
@@ -143,8 +157,14 @@ def record_model_failure(
     return cooldown
 
 
-def record_model_success(key: str) -> None:
+def record_model_success(
+    key: str,
+    *,
+    snapshot: dict[str, int] | None = None,
+) -> None:
     """Clear the cooldown and the failure counter for *key*."""
+    if snapshot is not None and snapshot.get(key) != _provider_epoch(key):
+        return
     if _states.pop(key, None) is not None:
         logger.debug(
             f"Model %s is serving again; cooldown cleared",
@@ -156,6 +176,8 @@ def clear_provider_cooldowns(provider_id: str) -> int:
     """Drop every tracked candidate belonging to *provider_id*."""
     if not provider_id:
         return 0
+    # Invalidate in-flight requests even if no failures have been recorded.
+    _provider_epochs[provider_id] = _provider_epochs.get(provider_id, 0) + 1
     prefix = f"{provider_id}:"
     stale = [key for key in _states if key.startswith(prefix)]
     for key in stale:
@@ -172,6 +194,7 @@ def clear_provider_cooldowns(provider_id: str) -> int:
 def reset_model_cooldowns() -> None:
     """Drop every tracked candidate (test and diagnostics helper)."""
     _states.clear()
+    _provider_epochs.clear()
 
 
 def _cooldown_seconds(failures: int, policy: CooldownPolicy) -> float:

@@ -16,6 +16,7 @@ from qwenpaw.providers.model_cooldown import (
     CooldownPolicy,
     clear_provider_cooldowns,
     cooldown_remaining,
+    cooldown_snapshot,
     is_cooldown_eligible,
     is_on_cooldown,
     model_cooldown_key,
@@ -146,6 +147,24 @@ def test_clear_provider_cooldowns_exact_prefix_and_empty_noop() -> None:
     assert is_on_cooldown(f"openai-compatible:gpt-4o") is True
     assert is_on_cooldown(f"anthropic:claude") is True
     assert is_on_cooldown(f":primary") is True
+
+
+def test_clear_invalidates_only_inflight_writes_for_that_provider() -> None:
+    other = f"other:model"
+    before = cooldown_snapshot((_KEY, other))
+    assert clear_provider_cooldowns(f"provider") == 0
+
+    error = _HttpError(503)
+    assert record_model_failure(_KEY, error, _POLICY, snapshot=before) == 0
+    record_model_failure(other, error, _POLICY, snapshot=before)
+    assert is_on_cooldown(other) is True
+
+    after = cooldown_snapshot((_KEY,))
+    record_model_failure(_KEY, error, _POLICY, snapshot=after)
+    record_model_success(_KEY, snapshot=before)
+    assert is_on_cooldown(_KEY) is True
+    record_model_success(_KEY, snapshot=after)
+    assert is_on_cooldown(_KEY) is False
 
 
 def test_clear_provider_cooldowns_sanitizes_logged_provider_id(
