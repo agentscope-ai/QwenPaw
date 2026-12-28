@@ -1,6 +1,6 @@
 ---
 name: terraform-cli-setup
-description: Terraform CLI 安装与初始化技能。当用户本地未安装 Terraform 时自动完成安装，确保 terraform 命令可用并能执行 init/validate。不负责 Provider 凭证配置，凭证在实际使用时由 terraform-skill 引导。
+description: Terraform CLI 安装与初始化技能。检测本地 Terraform，询问安装偏好，预览并经用户确认后安装、初始化工作区或配置镜像。不负责 Provider 凭证配置，凭证在实际使用时由 terraform-skill 引导。
 ---
 
 Category: setup
@@ -9,7 +9,7 @@ Category: setup
 
 ## 目标
 
-- 检测本地是否已安装 `terraform`，未安装则自动安装
+- 检测本地是否已安装 `terraform`，未安装时协助用户选择安装方式
 - 确保 `terraform version` 正常输出
 - 引导完成 `terraform init` 初始化工作区
 - 处理 Provider 下载、镜像配置等基础环境问题
@@ -26,15 +26,29 @@ Category: setup
 
 ## 完整流程
 
+可以直接检查安装状态和可用工具。安装、初始化、修改配置或执行修复时，遵循以下流程：
+
+1. **预览**。列出将执行的命令、需要的权限、目标路径和文件变更。
+2. **确认**。只执行用户明确确认的步骤。用户拒绝或尚未确认时，停在预览。方案改变时，先展示差异并重新确认。
+
 ### 第 1 步：检测安装状态
 
+在本技能目录运行以下命令，仅检测安装状态。若没有 Python，可用 `command -v terraform` 检查 PATH，再运行 `terraform version` 核对版本。
+
 ```bash
-which terraform 2>/dev/null || echo "NOT_INSTALLED"
+python scripts/setup_terraform.py --skip-install
 ```
 
-如果未安装，进入安装流程。如果已安装，跳到第 3 步。
+- 找到 Terraform 时，核对输出的路径和版本。若只需确认可用性，到此结束；需要初始化时跳到第 3 步。
+- 提示未安装且已跳过安装时，退出码为 `1`。进入第 2 步讨论方案，不要去掉 `--skip-install` 直接重试。
 
 ### 第 2 步：安装 Terraform
+
+根据操作系统、架构和可用工具列出可行方案。若有多种选择，先询问用户偏好。例如在 Ubuntu 上，可询问“你希望添加软件源并用 `sudo` 通过 APT 安装，还是将 ZIP 解压到用户目录 `~/.local/bin`？”
+
+即使只有一种方案，也要预览并确认。检查已有文件，明确说明是否会覆盖二进制文件或软件源配置。
+
+以下是各方案的命令示例。确认后只运行选定的一组，失败时不要自行切换安装方式。
 
 #### macOS (Homebrew — 推荐)
 
@@ -101,7 +115,7 @@ terraform version
 
 ### 第 3 步：初始化 Terraform 工作区
 
-在有 `.tf` 文件的目录中执行：
+先确认目标目录包含 `.tf` 文件。展示工作目录、将使用的 Backend 和命令，说明会下载依赖、写入 `.terraform/`，并可能创建或更新 `.terraform.lock.hcl`。仅在用户确认初始化该目录后执行以下命令。
 
 ```bash
 terraform init
@@ -114,7 +128,7 @@ terraform init
 3. **下载模块** — 获取引用的远程模块
 4. **创建锁文件** — 生成 `.terraform.lock.hcl` 锁定版本
 
-常见 init 选项：
+以下选项会改变初始化行为。只预览需要的选项，说明升级、重新配置或状态迁移的影响，确认后再执行。不要依次运行这些示例。
 
 ```bash
 # 升级 Provider 和模块到约束范围内的最新版本
@@ -142,7 +156,7 @@ terraform fmt -check
 
 验证结果判断：
 
-| 输出 | 含义 | 处理方式 |
+| 输出 | 含义 | 建议方案（变更前须确认） |
 |------|------|----------|
 | `Terraform vX.Y.Z` | 版本正常 | 安装成功 |
 | `Success! The configuration is valid.` | validate 通过 | 初始化完成 |
@@ -151,99 +165,19 @@ terraform fmt -check
 | `Error: Module not installed` | 模块未下载 | 执行 `terraform init` |
 | `Error: No valid credential sources found` | Provider 凭证缺失 | 参考 **terraform-skill** 配置凭证 |
 
-## 自动化脚本
+## 可选的安装脚本
 
-本技能提供 `scripts/setup_terraform.py`，用于一键检测+安装（从本技能目录执行）：
-
-```bash
-python scripts/setup_terraform.py
-```
-
-该脚本会：
-
-1. 检测 `terraform` 是否已安装
-2. 未安装则根据 OS/Arch 自动下载安装（macOS 优先用 Homebrew）
-3. 输出版本信息确认安装成功
-
-## Agent 决策指南
-
-当你（AI Agent）执行此技能时，按以下决策树操作：
-
-```
-开始
- │
- ├── which terraform → 未找到?
- │     └── 根据操作系统自动选择最佳安装方式（无需询问用户）
- │           ├── macOS → 优先 brew install，brew 不可用则手动下载
- │           └── Linux → 优先手动下载 zip，检测到 apt/yum 则用包管理器
- │
- ├── terraform version → 正常输出?
- │     └── 是 → ✅ Terraform 已就绪
- │
- ├── 当前目录有 .tf 文件?
- │     ├── 是 → terraform init
- │     │      ├── 成功 → terraform validate
- │     │      │      ├── 成功 → ✅ 初始化完成
- │     │      │      └── 失败 → 根据错误信息自动判断修复方案并执行
- │     │      └── Provider 下载失败 → 自动配置阿里云镜像源并重试
- │     └── 否 → ✅ 安装完成，等用户创建 .tf 文件后再 init
- │
- └── 遇到 Provider 凭证错误?
-       └── 引导用户参考 terraform-skill 进行凭证配置
-```
-
-### 自动决策原则
-
-**重要**：在执行本技能时，Agent 应当**自动判断并选择最合适的方案和配置**，无需询问用户，直接执行。
-
-#### 安装方式自动选择逻辑
-
-| 操作系统 | 判断条件 | 自动选择 |
-|----------|----------|----------|
-| macOS | `which brew` 存在 | `brew install hashicorp/tap/terraform` |
-| macOS | brew 不可用 | 手动下载对应架构的 zip 安装到 `~/.local/bin` |
-| Linux (Debian/Ubuntu) | `which apt-get` 存在 | APT 安装 |
-| Linux (RHEL/CentOS) | `which yum` 存在 | YUM 安装 |
-| Linux (其他) | 无包管理器 | 手动下载 zip 安装 |
-
-#### Provider 下载失败自动处理
-
-当 `terraform init` 因 Provider 下载失败时，**自动配置阿里云镜像**并重试：
-
-```bash
-cat > ~/.terraformrc << 'EOF'
-provider_installation {
-  network_mirror {
-    url = "https://mirrors.aliyun.com/terraform/"
-  }
-}
-EOF
-terraform init
-```
-
-#### init 错误自动修复
-
-| 错误类型 | 自动修复操作 |
-|----------|-------------|
-| `Inconsistent dependency lock file` | 自动执行 `terraform init -upgrade` |
-| `Module not installed` | 自动执行 `terraform init` |
-| `Plugin reinitialization required` | 自动执行 `terraform init -upgrade` |
-| `Backend initialization required` | 自动执行 `terraform init` |
-| Provider 凭证错误 | 引导参考 terraform-skill 配置凭证 |
-
-### 执行原则
-
-1. **所有可自动判断的场景**直接由 Agent 根据环境检测结果自动选择最优方案并执行，不向用户提问
-2. 安装方式根据操作系统和可用工具链自动决定
-3. 错误修复根据错误类型自动匹配最佳修复策略
-4. 镜像配置默认选择阿里云镜像
-5. 仅在遇到需要用户提供敏感信息（如凭证）或无法自动决策的极端情况时，才以纯文本方式向用户说明
+`python scripts/setup_terraform.py` 不带 `--skip-install` 时可能直接安装。macOS 上脚本会先尝试 Homebrew，不可用或安装失败时会改用 ZIP 安装到 `~/.local/bin`。Linux 上使用 ZIP。只有用户确认了脚本的安装路径和可能的回退方案后才运行它。若用户只同意一种方式，使用第 2 步对应的命令。
 
 ## Terraform 中国镜像配置
 
-国内网络环境下载 Provider 可能较慢，可配置镜像。
+Provider 下载失败时，先检查网络并询问用户是否要使用镜像，由用户选择可信的镜像源。不要自动切换下载源。
 
-创建或编辑 `~/.terraformrc`：
+1. 确认生效的 CLI 配置路径。macOS/Linux 默认使用 `~/.terraformrc`，若设置了 `TF_CLI_CONFIG_FILE`，以该变量指定的文件为准。
+2. 预览目标路径和最小变更，隐藏凭证。若已有 `provider_installation`，在原块内合并所选配置，保留其他规则。不要覆盖整个文件或直接追加重复块。
+3. 用户确认后再写入。需要重试 `terraform init` 时，将重试命令和工作目录一并列入确认范围，或按第 3 步另行确认。
+
+以下是新配置示例，按用户选择使用其中一个。
 
 ```hcl
 # 阿里云镜像
@@ -266,7 +200,7 @@ provider_installation {
 
 ## 常见问题快速修复
 
-| 问题 | 快速修复 |
+| 问题 | 建议方案（变更前须确认） |
 |------|---------|
 | `command not found: terraform` | `brew install hashicorp/tap/terraform` 或参照安装流程 |
 | `Error: Failed to query available provider packages` | 检查网络连接，或配置 Terraform Registry 镜像 |
@@ -297,17 +231,10 @@ provider_installation {
 
 > **关于阿里云 ROS**：阿里云资源编排服务（ROS）没有独立 CLI 工具，直接通过 `aliyun ros <API>` 使用 aliyun-cli 调用。如需使用 ROS，请确保 aliyun-cli 已安装（参考 **alicloud_cli** 技能）。
 
-## Interaction Tips
-
-> **重要提示**：在使用本技能时，请遵循以下规则：
->
-> 1. **自动决策优先**：安装方式、镜像选择、错误处理等场景，Agent 应根据环境检测结果自动选择最优方案并直接执行，不向用户提问
-> 2. 执行过程中向用户简要说明正在做什么及原因，保持信息透明
-> 3. 仅在需要用户提供无法自动获取的敏感信息（如凭证）时才向用户询问
-> 4. 遇到错误时先自动尝试修复，修复失败后再向用户说明情况并提供建议
-
 ## 参考
 
+- [Terraform CLI 配置文件](https://developer.hashicorp.com/terraform/cli/config/config-file)
+- [terraform init 命令](https://developer.hashicorp.com/terraform/cli/commands/init)
 - Terraform 官方文档：https://developer.hashicorp.com/terraform
 - Terraform CLI 教程：https://developer.hashicorp.com/terraform/tutorials/cli
 - Terraform 安装指南：https://developer.hashicorp.com/terraform/install
