@@ -52,7 +52,7 @@ from .context.types import DecisionCompactionResult
 from .injected_events import merge_injected_events
 from .skill_system import get_workspace_skills_dir
 from .utils.image_freezing import freeze_local_images_async
-from .utils.context_stats import estimate_context_tokens
+from .utils.context_stats import estimate_context_tokens, state_for_estimate
 from .utils.estimate_token_counter import EstimatedTokenCounter
 from .utils.message_request_normalizer import (
     _is_media_block,
@@ -1493,13 +1493,7 @@ class QwenPawAgent(Agent):
             projected = manager.project_model_messages(messages)
             if projected is not messages:
                 prepared["messages"] = projected
-                state = self.state.model_copy(
-                    update={
-                        "context": projected[
-                            len(messages) - len(self.state.context) :
-                        ],
-                    },
-                )
+                state = state_for_estimate(state, projected=projected)
         set_conversation_context_tokens(None)
         try:
             stats = await estimate_context_tokens(

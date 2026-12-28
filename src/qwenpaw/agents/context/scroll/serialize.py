@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -202,6 +203,36 @@ def _possible_legacy_close_prefix(value: str) -> bool:
         len(suffix),
     )
     return "-->".startswith(suffix[marker_start:])
+
+
+def history_messages(messages: Iterable[Msg | None]) -> Iterator[Msg]:
+    """Accumulate split assistant replies for storage only.
+
+    A background notification starts a new Msg with the same reply ID.
+    Keep results at their original positions and carry only the preceding
+    non-result blocks into the shared model-turn row.
+    """
+    replies = {}
+    for msg in messages:
+        if msg is None:
+            continue
+        if msg.role != "assistant" or not msg.id:
+            yield msg
+            continue
+        previous = replies.get(msg.id)
+        if previous is not None:
+            prefix = [b for b in previous.content if b.type != "tool_result"]
+            metadata = {**previous.metadata, **msg.metadata}
+            key = TOOL_CALL_EXTRAS_METADATA_KEY
+            earlier = previous.metadata.get(key)
+            later = msg.metadata.get(key)
+            if isinstance(earlier, dict) and isinstance(later, dict):
+                metadata[key] = {**earlier, **later}
+            msg = msg.model_copy(
+                update={"content": prefix + msg.content, "metadata": metadata},
+            )
+        replies[msg.id] = msg
+        yield msg
 
 
 def msg_to_entries(msg: Msg) -> list[LogEntry]:

@@ -34,8 +34,8 @@ flowchart LR
     G --> H[驱逐已完成的中间历史]
     H --> I[更新 continuation summary]
     I --> J[把 seq 区间加入驱逐索引]
-    J --> R[用 summary + index + live tail 重建]
-    R --> K{仍超出压力目标?}
+    J --> B1[用 summary + index + live tail 重建]
+    B1 --> K{仍超出压力目标?}
     K -->|是| L[把已完成的实时工具结果折叠为精确 recall 指针]
     K -->|否| M[保留重建后的实时上下文]
     L --> N{高于有效硬上限?}
@@ -112,7 +112,7 @@ Headline 用来标记单个里程碑；continuation summary 则跨多个已驱�
 - **按角色分配的有界证据**：优先为已驱逐的 user 原文和 headline 分配预算，避免独立约束与事实被工具密集的中间轮遮住。消息时间会随证据提供：带时区的值统一转换为 UTC，缺少时区的本地墙钟时间明确标为 `timezone=unspecified`；排序和取回仍以 `seq` 为准。剩余空间由 assistant/tool-call 上下文与有界 tool-result preview 共享，完整结果仍通过真实 `seq`、`tool_call_id`、artifact、file 指针持久可取回。
 - **两种显式 summary 模式**：`initial` 建立第一份状态；只要上一份 summary 的持久化来源仍然有效，之后的驱逐就使用 `update`，把它作为 baseline，与新驱逐区段协调。两种模式共用同一套五段 Markdown 协议。
 - **确定性质量检查**：代码检查 section 顺序与 status、确认代码维护的 seq 范围真实存在，并拒绝完全重复的状态条目、凭空出现的 opaque identifier、疑似 secret 和超长输出；检查刻意避免容易误拒的语义推断，也不使用单独的 LLM judge。
-- **有界生成与一次条件重试**：首次输出不合格时，会携带简短校验错误再生成一次；生成和 repair 共享 60 秒总预算，而不是每次各等待 60 秒。超时不会触发第二次调用。超时或第二次校验仍失败时，保留来源仍有效的上一份 summary 并标记 stale；空结果绝不覆盖有效状态。
+- **有界生成与一次条件重试**：首次输出不合格时，会携带简短校验错误再生成一次；生成与修复共用同一超时预算，默认为 300 秒。超时不会触发第二次调用。超时或第二次校验仍失败时，保留来源仍有效的上一份 summary 并标记 stale；空结果绝不覆盖有效状态。
 - **遵循历史保留期**：每次更新前都会检查上一份 summary 的 `covered_seq` 端点。若 retention 已删除任一端点，该 summary 就不再被视为 source-backed，也不会被错误映射到新的 seq 范围；Scroll 会丢弃失效状态，并从本次新持久化的 evidence 重新执行 `initial`，避免更新永久卡在 stale 状态。
 - **Secret-safe preview**：有界证据送入 summary 模型前会移除疑似 credential value；summary 只保留非敏感状态和持久指针。
 - **只作背景**：注入前缀明确说明 summary 不是活动指令，当前 live user request 始终优先。
@@ -154,7 +154,7 @@ Continuation summary（当前任务状态 + 代码维护的来源范围）
 
 4. **活动轮次硬上限折叠**——Scroll 为下一次模型输出预留 `min(4096, context_size 的 5%)` 个 token。输入仍超过由此得到的有效硬上限时，会把已经进入一次成功模型调用的早期活动轮次工具结果批量替换为精确 `recall_tool` 指针，然后只重新统计一次。当前请求、pending call、未读结果和最新 5 条结果继续原样保留；失败或中断的模型请求不会确认其输入已读。
 
-5. **回合内检查点（mid-turn checkpoint）**——开启 `running.light_context_config.context_compact_config.enabled` 后，只有常规压缩后输入仍超过有效硬上限，或模型服务明确返回上下文超限错误时，Scroll 才会尝试额外调用模型生成摘要。手动执行 `/compact` 会复用已有检查点，不会创建新检查点。
+5. **回合内检查点（mid-turn checkpoint）**——开启 `running.light_context_config.context_compact_config.enabled` 后，只有常规压缩后输入仍超过有效硬上限，或模型服务报告超限后常规压缩仍未腾出足够空间时，Scroll 才会尝试生成进度摘要。若摘要未通过校验，可在同一超时预算内再请求一次修复。手动执行 `/compact` 会复用已有检查点，不会创建新检查点。
 
    一批工具调用全部完成后，Scroll 可以将模型已读的早期步骤汇总为进度摘要，重新开始工具调用链。模型仍能看到当前用户请求、进度摘要，以及以文本形式保留的最新 5 条结果、所有未读结果和对应的原始调用参数。末尾的收尾提示按原顺序保留。会话历史保留原始回复。要取回早期调用参数，请将实际调用 ID 传给 `recall_history(op="recall_tool", tool_call_id="call_abc")`。如果返回了 `next_cursor`，将它作为下一次调用的 `cursor`，直到读完所有分页。
 

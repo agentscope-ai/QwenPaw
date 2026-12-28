@@ -222,22 +222,11 @@ async def resolve_turn_usage(
 
     # Usage is estimated on the model view. Return the untouched state to
     # persist_turn_usage so the checkpoint never replaces the original reply.
-    usage_state = agent_state
-    if scroll.get("turn_checkpoints"):
-        from ..agents.context.scroll.active_turn import (
-            load_checkpoints,
-            project_messages,
-        )
-
-        messages = project_messages(
-            agent_state.context,
-            load_checkpoints(scroll),
-        )
-        usage_state = agent_state.model_copy(update={"context": messages})
+    from ..agents.utils.context_stats import state_for_estimate
 
     turn, ctx = await _resolve_usage_from_state(
         turn,
-        usage_state,
+        state_for_estimate(agent_state, scroll=scroll),
         agent_id,
         estimate_missing_usage=estimate_missing_usage,
     )
@@ -318,15 +307,11 @@ async def attach_turn_usage(
     if agent_state is None:
         return
     try:
-        usage_state = agent_state
-        if hasattr(context_manager, "project_model_messages"):
-            projected = context_manager.project_model_messages(
-                agent_state.context,
-            )
-            usage_state = agent_state.model_copy(update={"context": projected})
+        from ..agents.utils.context_stats import state_for_estimate
+
         turn, ctx = await _resolve_usage_from_state(
             turn,
-            usage_state,
+            state_for_estimate(agent_state, context_manager),
             agent_id,
         )
         messages = agent_state.context

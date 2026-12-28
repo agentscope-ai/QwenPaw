@@ -34,7 +34,7 @@ from .middlewares import (
     manual_compact_memory_by_handler,
     reset_auto_memory_turn_state,
 )
-from .utils.context_stats import format_history_str
+from .utils.context_stats import format_history_str, state_for_estimate
 
 if TYPE_CHECKING:
     from agentscope.agent import Agent
@@ -846,7 +846,11 @@ class CommandHandler(ConversationCommandHandlerMixin):
         from .utils import get_token_counter
 
         history_str = await format_history_str(
-            self._state,
+            state_for_estimate(
+                self._state,
+                getattr(self._agent, "_context_manager", None),
+                scroll=self._updated_scroll_state or self._scroll_state,
+            ),
             get_token_counter(agent_config),
             (await run_sync_io(get_model_max_input_length, agent_config)),
         )

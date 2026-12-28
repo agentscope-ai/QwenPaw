@@ -1068,6 +1068,7 @@ async def test_checkpoint_restored_compact_and_usage_share_request_view(
     monkeypatch,
 ):
     from agentscope.agent import Agent
+    from qwenpaw.agents.command_handler import CommandHandler
     from qwenpaw.token_usage import turn_usage
 
     agent = _checkpoint_agent(store)
@@ -1082,6 +1083,25 @@ async def test_checkpoint_restored_compact_and_usage_share_request_view(
     live_tokens = estimates[-1]
     assert 0 < live_tokens < agent.model.context_size
     snapshot = {"agent": agent.state_dict()}
+    handler = CommandHandler(
+        agent_name="a",
+        state=agent.state,
+        scroll_state=snapshot["agent"]["scroll"],
+    )
+    config = agent._agent_config
+    config.running.history_max_length = 10000
+    config.running.light_context_config.token_count_estimate_divisor = 4
+    monkeypatch.setattr(
+        handler,
+        "_get_runtime_config_async",
+        AsyncMock(return_value=config),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.command_handler.get_model_max_input_length",
+        lambda _: 8192,
+    )
+    history = await handler._process_history([])
+    assert f"Estimated tokens: {live_tokens}\n" in history.get_text_content()
     restored = make_manager(store)
     restored.load_state(snapshot["agent"]["scroll"])
     # Standalone /compact uses the raw AgentScope preparation method.
@@ -1122,26 +1142,68 @@ async def test_checkpoint_restored_compact_and_usage_share_request_view(
     assert "x" * 16000 in state.context[-1].content[1].input
 
 
+async def test_checkpoint_recall_survives_split_reply_and_restore(store):
+    from qwenpaw.agents.context.scroll.memoryspace import MemorySpace
+
+    agent = _checkpoint_agent(store)
+    mgr = agent._context_manager
+    await mgr.compress(agent)
+    assert mgr.last_compress["checkpoint"]
+    expected = agent.state.context[-1].content[1].input
+    agent.state.context.append(assistant("background notification"))
+    agent.state.append_context("a", _multi_tool_turn(9).content)
+    mgr.on_save(agent, [])
+
+    def check_recall():
+        space = MemorySpace(
+            history_db_path=str(store.path),
+            session_id="s1",
+            agent_id="ag1",
+        )
+        try:
+            first, result = space.recall_tool("call-0")
+            assert first["tool_input"] == expected
+            assert result["content"] == "evidence-0"
+            assert space.recall_tool("c8")[0]["tool_input"] == "{}"
+        finally:
+            space.close()
+
+    check_recall()
+    snapshot = agent.state_dict()
+    agent._context_manager = make_manager(store)
+    agent.load_state_dict(snapshot)
+    agent.state.context[-1].content.append(TextBlock(text="done"))
+    agent._context_manager.on_save(agent, [])
+    check_recall()
+
+
+async def test_checkpoint_skips_when_eviction_restores_headroom(store):
+    agent = _checkpoint_agent(store)
+    agent.model.context_size = 20000
+    agent.state.context[:0] = [user("previous"), assistant("y" * 24000)]
+    mgr = agent._context_manager
+    assert await mgr.recover_from_context_overflow(agent)
+    assert mgr.last_compress["evicted"]
+    assert len(agent.model.summary_calls) == 1
+
+
 @pytest.mark.parametrize("split", [True, False])
 async def test_checkpoint_requires_exact_archived_inputs(store, split):
     agent = _checkpoint_agent(store)
     mgr = agent._context_manager
     reply = agent.state.context[-1]
     if split:
-        # A notification splits the reply. The longer first fragment owns
-        # the persisted row even though both fragments have the same ID.
+        # A legacy snapshot may have archived only the longer first fragment.
         earlier = _multi_tool_turn(9).model_copy(update={"id": reply.id})
-        agent.state.context[1:1] = [earlier, user("background notification")]
+        agent.state.context[-1] = earlier
+        mgr.on_save(agent, [])
+        agent.state.context[-1] = reply
     else:
         mgr.on_save(agent, [])
         reply.content[1].input = "changed" + reply.content[1].input
     with pytest.raises(ContextWindowUnfitError):
         await mgr.compress(agent)
-    # Ordinary eviction can summarize the turn before the notification.
-    assert not mgr.last_compress.get("checkpoint")
-    assert not any(
-        "evidence-0" in str(call) for call in agent.model.summary_calls
-    )
+    assert not agent.model.summary_calls
     assert agent.state.context[-1] is reply
 
 

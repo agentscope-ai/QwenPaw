@@ -34,8 +34,8 @@ flowchart LR
     G --> H[Evict finished middle turns]
     H --> I[Update continuation summary]
     I --> J[Add seq span to eviction index]
-    J --> R[Rebuild summary + index + live tail]
-    R --> K{Still over the pressure target?}
+    J --> B1[Rebuild summary + index + live tail]
+    B1 --> K{Still over the pressure target?}
     K -->|Yes| L[Fold completed live tool results to exact recall stubs]
     K -->|No| M[Keep rebuilt live context]
     L --> N{Above effective hard limit?}
@@ -113,7 +113,7 @@ Headlines label individual milestones; the continuation summary maintains the la
 - **Role-aware bounded evidence**: evicted user text and headlines are budgeted first, so independent constraints and facts are not hidden by tool-heavy middle turns. Message times accompany this evidence: timezone-aware values are normalized to UTC, while naive local wall-clock values are explicitly marked `timezone=unspecified`; `seq` remains authoritative for ordering and recall. Remaining space is shared between assistant/tool-call context and bounded tool-result previews; complete results stay durable behind real `seq`, `tool_call_id`, artifact, and file pointers.
 - **Two explicit summary modes**: `initial` creates the first state. Later evictions use `update` while the previous summary's durable sources remain valid, treating it as a baseline and reconciling it with the newly evicted span. Both modes use the same five-section Markdown protocol.
 - **Deterministic quality guard**: code validates the exact section order and status, checks that the code-managed seq range exists, rejects exact duplicate state items, invented opaque identifiers, and likely secrets, and enforces the output limit. The checks deliberately avoid semantic guesses that would cause false rejection, and do not use a separate LLM judge.
-- **Bounded generation with one conditional retry**: invalid first output is regenerated once with concise validation feedback. Generation and repair share one 60-second total budget rather than receiving 60 seconds each, and a timeout does not start a second call. A timeout or second validation failure retains a still-source-backed previous summary and marks it stale; an empty result never overwrites valid state.
+- **Bounded generation with one conditional retry**: invalid first output is regenerated once with concise validation feedback. Generation and repair share a total timeout of 300 seconds by default. A timeout does not trigger another call. A timeout or second validation failure retains a still-source-backed previous summary and marks it stale; an empty result never overwrites valid state.
 - **Retention-aware rebuilding**: before each update, Scroll verifies the previous summary's `covered_seq` endpoints. If retention has purged either endpoint, that summary is no longer source-backed and is never reassigned to a newer seq range. Scroll discards it and runs `initial` from the newly persisted evidence, preventing all future updates from remaining permanently stale.
 - **Secret-safe previews**: likely credential values are removed from bounded evidence before the summary model sees it; summaries keep only non-sensitive state and durable pointers.
 - **Background-only semantics**: the injected prefix says the summary is background, not an active instruction, and that the current live user request always has priority.
@@ -155,7 +155,7 @@ A long tool-running turn (a `/heartbeat` cron run, a multi-search task) can exce
 
 4. **Active-turn hard-limit fold** — Scroll reserves `min(4096, 5% of context_size)` tokens for the next model output. If the input still exceeds the resulting effective hard limit, it batch-replaces old active-turn tool results already included in a successful model request with exact `recall_tool` pointers, then recounts once. The current request, pending calls, unread results, and five newest results remain verbatim. A failed or interrupted model request never acknowledges its inputs.
 
-5. **Mid-turn checkpoint** — With `running.light_context_config.context_compact_config.enabled` enabled, Scroll can make one summary request if ordinary compaction still leaves the input above the effective hard limit or the provider rejects it for context overflow. Manual `/compact` reuses saved checkpoints without creating one.
+5. **Mid-turn checkpoint** — With `running.light_context_config.context_compact_config.enabled` enabled, Scroll can summarize completed steps if ordinary compaction still leaves the input above the effective hard limit or fails to restore enough space after a provider context rejection. An invalid summary can trigger one repair request within the same timeout. Manual `/compact` reuses saved checkpoints without creating one.
 
    At a completed batch boundary, Scroll summarizes earlier acknowledged steps and starts a fresh tool chain. The model sees the user request, progress summary, the five newest results and any unread results with their original arguments as text evidence, followed by any finalization hints in order. The original reply stays in session history. To recover earlier arguments, call `recall_history(op="recall_tool", tool_call_id="call_abc")` with the actual call ID. Pass each returned `next_cursor` as `cursor` until there are no more pages.
 

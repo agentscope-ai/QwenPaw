@@ -54,7 +54,7 @@ from .continuation_summary import (
 )
 from .eviction_index import EvictionIndex, Leaf, render_live_turn_banner
 from .history import HistoryStore
-from .serialize import msg_to_entries
+from .serialize import history_messages, msg_to_entries
 from ..types import DECISION_COMPACTED, ContextWindowUnfitError
 from ...utils.tool_message_utils import _remove_unpaired_tool_messages
 
@@ -586,6 +586,7 @@ class ScrollContextManager:
         trigger = cfg.trigger_ratio * agent.model.context_size
         tokens = await self._count_input_tokens(agent, kwargs)
         mark("count_tokens")
+        initial_tokens = tokens
         if not self.should_compress(tokens, trigger):
             self._overflow_warned = False
             log_timings("at_or_below_trigger")
@@ -823,14 +824,21 @@ class ScrollContextManager:
                 )
         # A checkpoint replaces reasoning and costs a model call. Ordinary
         # pressure alone is insufficient, even during manual /compact.
-        if self._recovering_overflow or (
+        target = base_trigger_ratio * hard_limit
+        # Match the provider retry gate: reaching the target without
+        # reducing the rejected request is not enough.
+        recovered = tokens < initial_tokens and tokens <= min(
+            target,
+            effective_hard_limit,
+        )
+        if (self._recovering_overflow and not recovered) or (
             not is_forced_compaction and tokens > effective_hard_limit
         ):
             tokens = await self._checkpoint_active_turn(
                 agent,
                 tokens=tokens,
                 hard_limit=effective_hard_limit,
-                target=base_trigger_ratio * hard_limit,
+                target=target,
             )
             mark("active_turn_checkpoint")
         # Once per overflow episode, not once per reasoning step — the stuck
@@ -2134,12 +2142,11 @@ class ScrollContextManager:
         # pylint: disable=import-outside-toplevel
         from ...memory.base_memory_manager import BaseMemoryManager
 
-        for raw_msg in agent.state.context:
-            msg = BaseMemoryManager.message_without_auto_memory_search(
-                raw_msg,
-            )
-            if msg is None:
-                continue
+        cleaned = map(
+            BaseMemoryManager.message_without_auto_memory_search,
+            agent.state.context,
+        )
+        for msg in history_messages(cleaned):
             mid = getattr(msg, "id", None) or str(id(msg))
             if mid in self._synthetic_ids:
                 continue

@@ -2,13 +2,40 @@
 """Token accounting helpers for ``/history`` and context inspection."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .as_msg_handler import AsMsgHandler
 from .estimate_token_counter import EstimatedTokenCounter
 
 if TYPE_CHECKING:
     from agentscope.state import AgentState
+
+
+def state_for_estimate(
+    state: AgentState,
+    manager: Any = None,
+    *,
+    scroll: dict | None = None,
+    projected: list | None = None,
+) -> AgentState:
+    """Estimate the request view without replacing raw session messages."""
+    if projected is not None:
+        # Prepared requests can include a system prompt before the live tail.
+        messages = projected[len(projected) - len(state.context) :]
+    elif hasattr(manager, "project_model_messages"):
+        messages = manager.project_model_messages(state.context)
+    elif scroll and scroll.get("turn_checkpoints"):
+        from ..context.scroll.active_turn import (
+            load_checkpoints,
+            project_messages,
+        )
+
+        messages = project_messages(state.context, load_checkpoints(scroll))
+    else:
+        return state
+    if messages is state.context:
+        return state
+    return state.model_copy(update={"context": messages})
 
 
 async def estimate_context_tokens(
