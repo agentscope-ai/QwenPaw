@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from agentscope.message import (
@@ -13,6 +14,16 @@ from agentscope.message import (
     ThinkingBlock,
     ToolCallBlock,
     URLSource,
+)
+
+
+# AgentScope consumes empty deltas internally. A provider buffering real
+# content can still signal activity to the watchdog for this stream read.
+buffered_content_callback: ContextVar[
+    Callable[[], Awaitable[None]] | None
+] = ContextVar(
+    "buffered_content_callback",
+    default=None,
 )
 
 

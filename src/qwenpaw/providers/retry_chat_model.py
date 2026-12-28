@@ -29,7 +29,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from time import monotonic
-from typing import Any, AsyncGenerator, AsyncIterator
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable
 
 from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
@@ -54,7 +54,10 @@ from .model_error_policy import (
     is_retryable_same_model,
 )
 from .rate_limiter import LLMRateLimiter, get_rate_limiter
-from .stream_progress import has_meaningful_stream_content
+from .stream_progress import (
+    buffered_content_callback,
+    has_meaningful_stream_content,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +100,23 @@ class _StreamCleanupState:
     """Record whether stream cleanup was moved off the request path."""
 
     deferred: bool = False
+
+
+@dataclass(slots=True)
+class _StreamBudget:
+    """Upstream wait remaining in this attempt, excluding consumer time."""
+
+    seconds: float
+    idle_timeout: float
+    remaining: float | None
+    setting: str = _STREAM_FIRST_CONTENT_TIMEOUT_ENV
+    timer: asyncio.Timeout | None = None
+
+    def reset(self) -> None:
+        """Switch to the idle budget on visible or buffered content."""
+        self.setting = _STREAM_IDLE_TIMEOUT_ENV
+        self.seconds = self.idle_timeout
+        self.remaining = self.idle_timeout or None
 
 
 class _AcquireTimeoutError(RateLimitExceededException):
@@ -553,10 +573,9 @@ class RetryChatModel(ChatModelBase):
         rate-limited mid-flight, so holding the slot for the full streaming
         duration would unnecessarily starve other callers.
 
-        Before any content arrives, the first-content budget applies. After
-        the first content-bearing chunk, the shorter steady-state idle budget
-        applies and is restored by each later content-bearing chunk. Empty
-        control chunks do not restore either budget. Both budgets count only
+        The first model content, even if buffered by a provider, switches
+        the first-content budget to the idle budget. Empty control chunks
+        do not restore either budget. Both budgets count only
         time spent waiting for the upstream iterator, excluding time suspended
         at ``yield`` because of consumer backpressure. A configured timeout of
         zero disables that phase's watchdog.
@@ -574,7 +593,14 @@ class RetryChatModel(ChatModelBase):
                 excluding time spent queueing or waiting for the consumer.
         """
         first_chunk = True
-        loop = asyncio.get_running_loop()
+
+        async def release_slot() -> None:
+            nonlocal first_chunk
+            if first_chunk:
+                first_chunk = False
+                limiter.release()
+                await limiter.on_success(acquired_at)
+
         first_content_timeout = self._first_content_timeout()
         idle_timeout = (
             max(0.0, float(self._stream_idle_timeout_override))
@@ -585,48 +611,31 @@ class RetryChatModel(ChatModelBase):
                 min_value=0.0,
             )
         )
-        active_timeout = first_content_timeout
-        timeout_setting = _STREAM_FIRST_CONTENT_TIMEOUT_ENV
-        idle_budget = (
-            first_content_budget
-            if first_content_budget is not None
-            else active_timeout
+        if first_content_budget is None:
+            first_content_budget = first_content_timeout
+        budget = _StreamBudget(
+            first_content_timeout,
+            idle_timeout,
+            first_content_budget if first_content_timeout else None,
         )
         iterator = stream.__aiter__()
         cleanup_state = _StreamCleanupState()
         try:
             while True:
-                wait_started_at = loop.time()
                 try:
                     chunk = await self._next_stream_chunk(
                         iterator,
                         stream,
                         cleanup_state,
-                        idle_budget if active_timeout > 0 else None,
-                        active_timeout,
-                        timeout_setting,
+                        budget,
+                        release_slot,
                     )
                 except StopAsyncIteration:
                     break
 
-                if active_timeout > 0:
-                    idle_budget = max(
-                        0.0,
-                        idle_budget - (loop.time() - wait_started_at),
-                    )
-
-                if first_chunk:
-                    first_chunk = False
-                    # return the slot once the API starts delivering
-                    limiter.release()
-                    # streaming success: clear any stale 429 pause so
-                    # subsequent callers (including user chats) are not
-                    # held back by a pause set by a background task.
-                    await limiter.on_success(acquired_at)
+                await release_slot()
                 if has_meaningful_stream_content(chunk.content):
-                    active_timeout = idle_timeout
-                    timeout_setting = _STREAM_IDLE_TIMEOUT_ENV
-                    idle_budget = active_timeout
+                    budget.reset()
                 is_last = bool(getattr(chunk, "is_last", False))
                 yield chunk
                 if is_last:
@@ -646,43 +655,60 @@ class RetryChatModel(ChatModelBase):
         iterator: AsyncIterator[ChatResponse],
         stream: AsyncGenerator[ChatResponse, None],
         cleanup_state: _StreamCleanupState,
-        timeout: float | None,
-        timeout_seconds: float,
-        timeout_setting: str,
+        budget: _StreamBudget,
+        release_slot: Callable[[], Awaitable[None]],
     ) -> ChatResponse:
-        """Return the next stream chunk within the upstream idle budget."""
-        # Do not replace this with asyncio.wait_for(). AgentScope may suppress
-        # CancelledError and return an interrupted response. Waiting on an
-        # independent task lets this layer enforce its own timeout even when
-        # the provider converts cancellation into a normal result.
-        next_chunk = asyncio.ensure_future(anext(iterator))
-        try:
-            done, _ = await asyncio.wait(
-                {next_chunk},
-                timeout=timeout,
+        """Wait independently of the SDK, which may suppress cancellation."""
+        loop = asyncio.get_running_loop()
+
+        async def on_buffered_content() -> None:
+            # A plugin producer can inherit this callback on its first read
+            # and keep it for the entire stream. Use the active read's timer.
+            timer = budget.timer
+            if timer is None or timer.expired():
+                return
+            budget.reset()
+            timer.reschedule(
+                loop.time() + budget.seconds if budget.seconds else None,
             )
-        except BaseException:
-            await self._cancel_stream_read(
+            await release_slot()
+
+        # Bind only the provider read. Never leak progress into another
+        # request or count buffered data as output for retry decisions.
+        async def read() -> ChatResponse:
+            token = buffered_content_callback.set(on_buffered_content)
+            try:
+                return await anext(iterator)
+            finally:
+                buffered_content_callback.reset(token)
+
+        try:
+            async with asyncio.timeout(budget.remaining) as timer:
+                budget.timer = timer
+                try:
+                    next_chunk = asyncio.create_task(read())
+                    await asyncio.wait({next_chunk})
+                finally:
+                    budget.timer = None
+        except BaseException as exc:
+            cleanup_deferred = await self._cancel_stream_read(
                 next_chunk,
                 stream,
                 cleanup_state,
             )
-            raise
+            if not isinstance(exc, TimeoutError):
+                raise
+            raise StreamIdleTimeoutError(
+                self.model_key,
+                budget.seconds,
+                budget.setting,
+                cleanup_deferred=cleanup_deferred,
+            ) from None
 
-        if done:
-            return next_chunk.result()
-
-        cleanup_deferred = await self._cancel_stream_read(
-            next_chunk,
-            stream,
-            cleanup_state,
-        )
-        raise StreamIdleTimeoutError(
-            self.model_key,
-            timeout_seconds,
-            timeout_setting,
-            cleanup_deferred=cleanup_deferred,
-        )
+        deadline = timer.when()
+        if deadline is not None:
+            budget.remaining = max(0.0, deadline - loop.time())
+        return next_chunk.result()
 
     async def _cancel_stream_read(
         self,

@@ -8,11 +8,12 @@ import json
 import logging
 import re
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, AsyncGenerator, Callable
+from typing import Any, AsyncGenerator, Callable, Iterator
 
-from agentscope.message import ToolCallBlock
+from agentscope.message import TextBlock, ThinkingBlock, ToolCallBlock
 from agentscope.model import OpenAIChatModel
 from agentscope.model._model_response import ChatResponse
 
@@ -24,17 +25,60 @@ from .adapters.usage import (
     capture_cache_headers,
 )
 from .completion_reason import CompletionReasonMixin
-
-from .tool_tag_parser import (
-    parse_tool_calls_from_text,
-    text_contains_tool_call_tag,
-)
+from .stream_progress import buffered_content_callback
+from .tool_tag_parser import ParsedToolCall, StreamingToolCallParser
 from ..utils.tool_call_extra import (
     attach_transient_tool_call_extra,
     collect_transient_tool_call_extras,
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _ContentStream:
+    """Keep text after a candidate until native precedence is known."""
+
+    kind: str
+    parser: StreamingToolCallParser = field(
+        default_factory=StreamingToolCallParser,
+    )
+    block_id: str | None = None
+    held: list[str] | None = None
+
+    def deliver(
+        self,
+        events: Iterator[str | tuple[int, ParsedToolCall]],
+        candidates: list[tuple[int, str, ParsedToolCall]],
+        native: bool,
+    ) -> str:
+        visible = []
+        for event in events:
+            if isinstance(event, str):
+                (visible if self.held is None else self.held).append(event)
+            elif not native:
+                order, call = event
+                candidates.append((order, self.kind, call))
+                if self.held is None:
+                    self.held = []
+        return "".join(visible)
+
+    def release(self) -> str:
+        """A native call supersedes the candidate, so its prose is visible."""
+        text = "".join(self.held or ())
+        self.held = None
+        return text
+
+    def tail_block(self, value: str) -> TextBlock | ThinkingBlock:
+        """Append held text to the original AgentScope block."""
+        block = (
+            ThinkingBlock(thinking=value)
+            if self.kind == "thinking"
+            else TextBlock(text=value)
+        )
+        if self.block_id:
+            block.id = self.block_id
+        return block
 
 
 def _battr(block: Any, key: str, default: Any = None) -> Any:
@@ -985,11 +1029,11 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         response: Any,
     ) -> AsyncGenerator[ChatResponse, None]:
         sanitized_response = _SanitizedStream(response)
-        # Recovered calls from several responses can land in one reply
-        # message, so tag the ids of this response to keep them unique.
-        response_tag = uuid.uuid4().hex[:8]
-        next_think_tool_call_id = 0
-        next_text_tool_call_id = 0
+        streams: dict[str, _ContentStream] = {}
+        candidates: list[tuple[int, str, ParsedToolCall]] = []
+        response_id = None
+        native = False
+        sequence = 0
 
         async for parsed in super()._parse_stream_response(
             start_datetime=start_datetime,
@@ -1000,136 +1044,73 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                 sanitized_response.raw_usage,
                 sanitized_response.headers,
             )
-            # Filter out malformed tool_use blocks (null id or empty name)
-            # emitted by some OpenAI-compatible models, to prevent bad entries
-            # from being persisted into session history (issue #4185).
-            _tool_types = ("tool_use", "tool_call")
-
-            parsed.content = [
-                b
-                for b in parsed.content
-                if not (
-                    (
-                        b.get("type")
-                        if isinstance(b, dict)
-                        else getattr(b, "type", None)
-                    )
-                    in _tool_types
-                    and (
-                        not isinstance(
-                            (
-                                b.get("id")
-                                if isinstance(b, dict)
-                                else getattr(b, "id", None)
-                            ),
-                            str,
-                        )
-                        or not (
-                            b.get("name")
-                            if isinstance(b, dict)
-                            else getattr(b, "name", None)
-                        )
-                    )
-                )
-            ]
-
-            if sanitized_response.extra_contents:
-                for block in parsed.content:
-                    btype = (
-                        block.get("type")
-                        if isinstance(block, dict)
-                        else getattr(block, "type", None)
-                    )
-                    if btype not in _tool_types:
+            response_id = parsed.id or response_id
+            content = []
+            for block in parsed.content:
+                kind = _battr(block, "type")
+                block_id = _battr(block, "id")
+                if kind in ("tool_call", "tool_use"):
+                    # Keep malformed native blocks out of history (#4185).
+                    if not isinstance(block_id, str) or not _battr(
+                        block,
+                        "name",
+                    ):
                         continue
-                    tool_id = (
-                        block.get("id")
-                        if isinstance(block, dict)
-                        else getattr(block, "id", None)
-                    )
-                    if not isinstance(tool_id, str):
-                        continue
-                    ec = sanitized_response.extra_contents.get(tool_id)
-                    if ec:
+                    extra = sanitized_response.extra_contents.get(block_id)
+                    if extra:
                         attach_transient_tool_call_extra(
                             block,
                             provider_id=self._qwenpaw_provider_id,
-                            extra_content=ec,
+                            extra_content=extra,
                         )
-
-            has_tool_use = any(
-                (
-                    b.get("type")
-                    if isinstance(b, dict)
-                    else getattr(b, "type", None)
-                )
-                in _tool_types
-                for b in parsed.content
-            )
-
-            recovered_tool_calls: list[ToolCallBlock] = []
-            if not has_tool_use:
-                # --- 1. Scan thinking blocks ---
-                for block in parsed.content:
-                    btype = _battr(block, "type")
-                    if btype != "thinking":
+                    if not native:
+                        native = True
+                        for source in streams.values():
+                            tail = source.release()
+                            if tail:
+                                content.append(source.tail_block(tail))
+                elif kind in ("text", "thinking"):
+                    if kind not in streams:
+                        streams[kind] = _ContentStream(kind)
+                    source = streams[kind]
+                    source.block_id = block_id or source.block_id
+                    sequence += 1
+                    value = _battr(block, kind) or ""
+                    events = source.parser.feed(value, sequence)
+                    visible = source.deliver(events, candidates, native)
+                    if not visible:
+                        notify = buffered_content_callback.get()
+                        if value and notify:
+                            await notify()
                         continue
-                    thinking_text = _battr(block, "thinking") or ""
-                    if not text_contains_tool_call_tag(thinking_text):
-                        continue
-
-                    think_parsed = parse_tool_calls_from_text(thinking_text)
-                    if not think_parsed.tool_calls:
-                        continue
-
-                    _bset(block, "thinking", think_parsed.text_before.strip())
-
-                    for tool_call in think_parsed.tool_calls:
-                        recovered_tool_calls.append(
-                            ToolCallBlock(
-                                id=f"think_call_{response_tag}_{next_think_tool_call_id}",
-                                name=tool_call.name,
-                                input=tool_call.raw_arguments,
-                            ),
-                        )
-                        next_think_tool_call_id += 1
-
-                # --- 2. Scan text/content blocks ---
-                new_content: list | None = None
-                for i, block in enumerate(parsed.content):
-                    if _battr(block, "type") != "text":
-                        continue
-                    text = _battr(block, "text") or ""
-                    if not text_contains_tool_call_tag(text):
-                        continue
-
-                    text_parsed = parse_tool_calls_from_text(text)
-                    clean_text = text_parsed.text_before.strip()
-                    _bset(block, "text", clean_text)
-
-                    if text_parsed.tool_calls:
-                        for tool_call in text_parsed.tool_calls:
-                            recovered_tool_calls.append(
-                                ToolCallBlock(
-                                    id=f"text_call_{response_tag}_{next_text_tool_call_id}",
-                                    name=tool_call.name,
-                                    input=tool_call.raw_arguments,
-                                ),
-                            )
-                            next_text_tool_call_id += 1
-
-                    # If the text block is now empty, mark it for removal.
-                    if not clean_text:
-                        if new_content is None:
-                            new_content = list(parsed.content)
-                        new_content[i] = None  # type: ignore[index]
-
-                if new_content is not None:
-                    parsed.content = [b for b in new_content if b is not None]
-
-                if recovered_tool_calls:
-                    parsed.content = (
-                        list(parsed.content) + recovered_tool_calls
-                    )
-
+                    _bset(block, kind, visible)
+                content.append(block)
+            parsed.content = content
             yield parsed
+
+        # Reuse block and response IDs so AgentScope appends held text to
+        # its original block and keeps the provider's response identity.
+        final_blocks = []
+        for source in streams.values():
+            tail = source.deliver(source.parser.finalize(), candidates, native)
+            if tail:
+                final_blocks.append(source.tail_block(tail))
+        if not native and candidates:
+            # One reply may accumulate calls from several model responses.
+            response_tag = uuid.uuid4().hex[:8]
+            for index, (_, kind, call) in enumerate(
+                sorted(candidates, key=lambda c: c[0]),
+            ):
+                prefix = "think" if kind == "thinking" else "text"
+                final_blocks.append(
+                    ToolCallBlock(
+                        id=f"{prefix}_call_{response_tag}_{index}",
+                        name=call.name,
+                        input=call.raw_arguments,
+                    ),
+                )
+        if final_blocks:
+            final = ChatResponse(content=final_blocks, is_last=False)
+            if response_id:
+                final.id = response_id
+            yield final
