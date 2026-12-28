@@ -83,7 +83,8 @@ export function parseMemoryTags(content: string): string[] {
  * as strikethrough delimiters. GFM strikethrough requires `~~text~~`, but
  * marked's `del` rule also accepts a single `~`, which swallows numeric
  * ranges such as `600~1500 t/s` when two of them appear in one message.
- * Fenced code blocks, inline code spans, existing `~~` pairs and
+ * Fenced/indented code blocks (including inside blockquotes), inline code
+ * spans, bare URLs, link destinations, existing `~~` pairs and
  * already-escaped `\~` are left untouched.
  */
 export function escapeSingleTildes(content: string): string {
@@ -93,7 +94,10 @@ export function escapeSingleTildes(content: string): string {
   return content
     .split("\n")
     .map((line) => {
-      const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      // Fences may be nested in a blockquote or list item; strip those
+      // markers before looking for the fence itself.
+      const stripped = line.replace(/^ {0,3}(?:>\s?)+/, "").replace(/^ {0,3}[-*+]\s+/, "");
+      const fence = /^ {0,3}(`{3,}|~{3,})/.exec(stripped);
       if (fence) {
         const marker = fence[1];
         if (!fenceChar) {
@@ -102,7 +106,7 @@ export function escapeSingleTildes(content: string): string {
         } else if (
           marker[0] === fenceChar &&
           marker.length >= fenceLength &&
-          /^ {0,3}(`{3,}|~{3,})\s*$/.test(line)
+          /^ {0,3}(`{3,}|~{3,})\s*$/.test(stripped)
         ) {
           fenceChar = "";
           fenceLength = 0;
@@ -110,6 +114,11 @@ export function escapeSingleTildes(content: string): string {
         return line;
       }
       if (fenceChar) return line;
+      // Indented code blocks (also inside a blockquote, where the indent
+      // follows the `>` markers) are literal text, e.g. `cd ~/demo`.
+      if (/^(?: {4}|\t)/.test(line) || /^ {0,3}(?:>\s?)+(?: {4}|\t)/.test(line)) {
+        return line;
+      }
       return escapeSingleTildesInLine(line);
     })
     .join("\n");
@@ -118,9 +127,13 @@ export function escapeSingleTildes(content: string): string {
 function escapeSingleTildesInLine(line: string): string {
   let result = "";
   let lastIndex = 0;
-  const codeSpan = /(`+)[\s\S]*?\1/g;
+  // Inline code, bare URLs, link destinations and HTML tags keep their
+  // tildes verbatim: escaping `https://example.org/~alice` would change
+  // the actual link target.
+  const protectedSpan =
+    /(`+)[\s\S]*?\1|https?:\/\/[^\s<>()[\]]+|www\.[^\s<>()[\]]+|\]\([^)]*\)|<[^>\s][^>]*>/g;
   let match: RegExpExecArray | null;
-  while ((match = codeSpan.exec(line)) !== null) {
+  while ((match = protectedSpan.exec(line)) !== null) {
     result += escapeTildes(line.slice(lastIndex, match.index));
     result += match[0];
     lastIndex = match.index + match[0].length;

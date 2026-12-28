@@ -154,6 +154,27 @@ describe("escapeSingleTildes", () => {
     expect(escapeSingleTildes("a\\~b")).toBe("a\\~b");
   });
 
+  it("leaves indented and blockquoted code untouched", () => {
+    expect(escapeSingleTildes("    cd ~/demo\nrange 1~2")).toBe(
+      "    cd ~/demo\nrange 1\\~2",
+    );
+    expect(escapeSingleTildes(">     cd ~/demo\n> range 1~2")).toBe(
+      ">     cd ~/demo\n> range 1\\~2",
+    );
+    expect(escapeSingleTildes("> ```\n> cd ~/demo\n> ```\n1~2")).toBe(
+      "> ```\n> cd ~/demo\n> ```\n1\\~2",
+    );
+  });
+
+  it("does not escape tildes inside URLs or link destinations", () => {
+    expect(
+      escapeSingleTildes("see https://example.org/~alice/docs and 1~2"),
+    ).toBe("see https://example.org/~alice/docs and 1\\~2");
+    expect(escapeSingleTildes("[alice](https://example.org/~alice) ~5")).toBe(
+      "[alice](https://example.org/~alice) \\~5",
+    );
+  });
+
   it("returns content without tildes unchanged", () => {
     expect(escapeSingleTildes("plain text")).toBe("plain text");
   });
