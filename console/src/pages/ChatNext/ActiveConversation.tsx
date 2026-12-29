@@ -175,6 +175,7 @@ export default function ActiveConversation({
   onOpenReference,
   onCreated,
   onForked,
+  forkSource,
   approvals,
   approvalRequestId,
   approvalFocusKey,
@@ -1222,6 +1223,9 @@ export default function ActiveConversation({
                   )}
                   scope={state.session}
                   records={snapshot?.navigationRecords}
+                  olderRecords={
+                    snapshot.history.hasNewer ? snapshot.records : undefined
+                  }
                   receipts={
                     snapshot.history.hasNewer
                       ? undefined
@@ -1323,6 +1327,7 @@ export default function ActiveConversation({
                     : undefined
                 }
                 forkCapabilities={snapshot?.history.forkCapabilities}
+                forkSource={forkSource}
                 timingByMessage={snapshot?.timingByMessage}
                 timingByTurn={snapshot?.timingByTurn}
                 statusByTurn={snapshot?.statusByTurn}

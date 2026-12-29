@@ -68,6 +68,7 @@ function ModelControl({
   const picker = choosing || (!view?.model && !state.loading);
   const picking = open && picker;
   const selecting = useRef(false);
+  const confirming = useRef(false);
   const pickerVisit = useRef<symbol>();
   useLayoutEffect(() => {
     if (!picking) return;
@@ -136,11 +137,10 @@ function ModelControl({
           setOAuth({ providerId, providerName: provider.name, modelId });
           return;
         }
-        if (
-          !(await confirmFreeModelSwitch({ provider, model, t })) ||
-          pickerVisit.current !== visit ||
-          disabledRef.current
-        )
+        confirming.current = true;
+        const confirmed = await confirmFreeModelSwitch({ provider, model, t });
+        confirming.current = false;
+        if (!confirmed || pickerVisit.current !== visit || disabledRef.current)
           return;
         if (
           await controller.selectModel({
@@ -156,6 +156,7 @@ function ModelControl({
       } catch (cause) {
         if (pickerVisit.current === visit) setError(requestErrorMessage(cause));
       } finally {
+        confirming.current = false;
         selecting.current = false;
         if (live.current) setPending(false);
       }
@@ -408,7 +409,8 @@ function ModelControl({
       <Popover
         open={open && !layout.sheet}
         onOpenChange={(visible) => {
-          if (!visible && !layout.sheet) close();
+          // The confirmation portal is outside the desktop Popover.
+          if (!visible && !layout.sheet && !confirming.current) close();
         }}
         afterOpenChange={afterOpenChange}
         trigger="click"

@@ -2,9 +2,13 @@
   display: flow-root;
   overflow-wrap: anywhere;
 }
-.clip[data-folded="true"] {
-  max-block-size: 6lh;
-  overflow: clip;
+.clip {
+  // Use the prose line height for both the clip and its overflow measurement.
+  line-height: 1.7;
+  &[data-folded="true"] {
+    max-block-size: 6lh;
+    overflow: clip;
+  }
 }
 .toggle {
   display: grid;

@@ -6,7 +6,7 @@ import {
   $applyNodeReplacement,
   $createLineBreakNode,
   $getNodeByKey,
-  $getRoot,
+  $isTextNode,
   DecoratorNode,
   HISTORY_PUSH_TAG,
   type NodeKey,
@@ -62,11 +62,14 @@ export const ReferencePreviewContext = createContext<ReferencePreviewHandler>(
 /** Serialized form is local editor state; only raw text crosses the request boundary. */
 export class ReferenceNode extends DecoratorNode<ReactNode> {
   __segment: ReferenceSegment;
+  __spaceKey?: NodeKey;
   static getType() {
     return "conversation-reference";
   }
   static clone(node: ReferenceNode) {
-    return new ReferenceNode(node.__segment, node.__key);
+    const clone = new ReferenceNode(node.__segment, node.__key);
+    clone.__spaceKey = node.__spaceKey;
+    return clone;
   }
   static importJSON(value: SerializedLexicalNode & { raw: string }) {
     const segment = parseReference(value.raw);
@@ -88,7 +91,22 @@ export class ReferenceNode extends DecoratorNode<ReactNode> {
   getTextContent() {
     return this.__segment.raw;
   }
+  markCompletionSpace() {
+    const next = this.getNextSibling();
+    if ($isTextNode(next) && next.getTextContent().startsWith(" "))
+      this.getWritable().__spaceKey = next.getKey();
+  }
+  completionSpace() {
+    const next = this.getNextSibling();
+    return $isTextNode(next) &&
+      next.getKey() === this.getLatest().__spaceKey &&
+      next.getTextContent().startsWith(" ")
+      ? next
+      : undefined;
+  }
   protectTextBoundary() {
+    if (this.getLatest().__spaceKey && !this.completionSpace())
+      this.getWritable().__spaceKey = undefined;
     const segment = this.getLatest().__segment;
     if (segment.kind === "code") {
       const next = this.getNextSibling()?.getTextContent();
@@ -203,15 +221,9 @@ function ReferenceChip({
         const node = $getNodeByKey(nodeKey);
         if (!(node instanceof ReferenceNode)) return;
         if (remove) {
-          // File completion appends a space for continued typing. Remove it
-          // with a lone chip so the placeholder and undo stay in sync.
-          if (
-            segment.kind === "file" &&
-            segment.reference.kind === "file" &&
-            $getRoot().getTextContent() === `${node.getTextContent()} `
-          ) {
-            node.getNextSibling()?.remove();
-          }
+          // Ownership survives a range edit and Lexical undo, but not a
+          // pasted reference or a removed and retyped separator.
+          node.completionSpace()?.spliceText(0, 1, "");
           node.remove();
         } else if (replacement) node.setSegment(replacement);
       },

@@ -45,6 +45,7 @@ import styles from "../../../../../pages/Chat/RichFileReferenceInput.module.less
 type Props = ComponentProps<typeof Input.TextArea> & {
   initialRange?: { start: number; end: number };
   editorCopyScope?: string;
+  completionSpace?: number;
   onSelectionChange?(start: number, end: number): void;
 };
 export interface ConversationEditorHandle {
@@ -174,7 +175,25 @@ function Bridge({
       )
         $addUpdateTag(SKIP_DOM_SELECTION_TAG);
       root.clear();
-      root.append($createParagraphNode().append(...nodesFor(value)));
+      const nodes = nodesFor(value);
+      root.append($createParagraphNode().append(...nodes));
+      // Legacy controlled writes serialize a lone completion as "@ path ".
+      // Direct edits and pastes already have a Lexical tree and skip this path.
+      if (
+        nodes.length === 2 &&
+        nodes[0] instanceof ReferenceNode &&
+        nodes[0].getTextContent().startsWith("@ ") &&
+        nodes[1].getTextContent() === " "
+      ) {
+        nodes[0].markCompletionSpace();
+      } else if (props.completionSpace !== undefined) {
+        let offset = 0;
+        for (const node of nodes) {
+          offset += node.getTextContentSize();
+          if (offset === props.completionSpace && node instanceof ReferenceNode)
+            node.markCompletionSpace();
+        }
+      }
       const range = initialRange.current;
       initialRange.current = undefined;
       if (!range)
@@ -191,7 +210,7 @@ function Bridge({
         }
       }
     });
-  }, [editor, value, textarea]);
+  }, [editor, value, textarea, props.completionSpace]);
   useEffect(() => {
     const enter = editor.registerCommand(
       KEY_ENTER_COMMAND,

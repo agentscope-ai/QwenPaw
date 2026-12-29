@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import { MessageReferences, referenceChips } from "./messageReferences";
 import ReactMarkdown, { type ExtraProps } from "react-markdown";
 import { ToolMarkdownParser } from "./toolMarkdownParser";
+import { UserMessageContext, userLineBreaks } from "./userLineBreaks";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkMathDelimiters from "./remarkMathDelimiters";
@@ -225,6 +226,7 @@ const remarkPlugins = [remarkGfm, remarkMath, remarkMathDelimiters];
 const Prose = memo(function Prose({ children }: { children: string }) {
   const references = useContext(MessageReferences);
   const parser = useContext(ToolMarkdownParser);
+  const user = useContext(UserMessageContext);
   return (
     <div className={styles.prose}>
       <ReactMarkdown
@@ -232,7 +234,10 @@ const Prose = memo(function Prose({ children }: { children: string }) {
         components={
           references ? { ...components, button: ReferenceButton } : components
         }
-        rehypePlugins={references ? [referenceChips(references.parts)] : []}
+        rehypePlugins={[
+          ...(references ? [referenceChips(references.parts)] : []),
+          ...(user ? [userLineBreaks] : []),
+        ]}
       >
         {children}
       </ReactMarkdown>

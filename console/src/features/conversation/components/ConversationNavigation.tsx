@@ -26,6 +26,7 @@ import {
 
 interface Props {
   incomplete?: boolean;
+  olderRecords?: readonly HistoryRecord[];
   menuSlot?: HTMLElement | null;
   moreTrigger?: RefObject<HTMLButtonElement | null>;
   scope: ConversationRef;
@@ -47,6 +48,7 @@ function Directory({
   activeMessageId,
   interactionVersion = 0,
   incomplete,
+  olderRecords,
   menuSlot,
   moreTrigger,
   records = emptyRecords,
@@ -132,11 +134,25 @@ function Directory({
     },
     [index],
   );
-  const items = projectNavigationItems(
-    snapshot.page?.items ?? [],
-    records,
-    receipts,
-  );
+  function project(page: typeof snapshot.page) {
+    // In an older window, a refreshed directory can have no overlap with
+    // the loaded rows. Wait for their page instead of inventing a tail.
+    if (olderRecords && page?.items.length) {
+      const historical = new Set(olderRecords.map((row) => row.key));
+      const ids = new Set(page.items.map((item) => item.message_id));
+      return projectNavigationItems(
+        page.items,
+        records.filter(
+          (row) =>
+            !historical.has(row.key) ||
+            (typeof row.message.id === "string" && ids.has(row.message.id)),
+        ),
+        receipts,
+      );
+    }
+    return projectNavigationItems(page?.items ?? [], records, receipts);
+  }
+  const items = project(snapshot.page);
   const selectedPosition = selectedKey
     ? items.findIndex((item) => item.key === selectedKey)
     : -1;
@@ -204,11 +220,7 @@ function Directory({
       else if (snapshot.page?.has_more) await index.loadOlder();
     }
     if (request !== intent.current || panel.current !== openedPanel) return;
-    const entries = projectNavigationItems(
-      index.getSnapshot().page?.items ?? [],
-      records,
-      receipts,
-    );
+    const entries = project(index.getSnapshot().page);
     // A loaded row can gain its server directory key during pagination.
     const anchor = entries.findIndex((item) =>
       current.messageId

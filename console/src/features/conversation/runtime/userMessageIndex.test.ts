@@ -15,6 +15,29 @@ const page = (ids: string[], before?: string): ChatUserMessagePage => ({
   snapshot: "snapshot",
   total: 10,
 });
+it("retains verified older pages across a same-snapshot reopen only", async () => {
+  const readPage = vi
+    .fn()
+    .mockResolvedValueOnce(page(["b"], "older"))
+    .mockResolvedValueOnce(page(["a"]))
+    .mockResolvedValueOnce(page(["b"], "older"))
+    .mockResolvedValueOnce({ ...page(["b"], "older"), snapshot: "changed" });
+  const index = createUserMessageIndex(scope, { readPage });
+  await index.refresh();
+  await index.loadOlder();
+  await index.refresh();
+  expect(index.getSnapshot().page?.items.map((i) => i.message_id)).toEqual([
+    "a",
+    "b",
+  ]);
+  expect(index.getSnapshot().page?.has_more).toBe(false);
+  await index.refresh();
+  expect(index.getSnapshot().page?.items.map((i) => i.message_id)).toEqual([
+    "b",
+  ]);
+  index.dispose();
+});
+
 function deferred() {
   let resolve!: (page: ChatUserMessagePage) => void;
   const promise = new Promise<ChatUserMessagePage>((done) => {

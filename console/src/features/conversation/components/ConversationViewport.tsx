@@ -330,6 +330,7 @@ export const ConversationViewport = forwardRef<
       <div
         ref={viewport}
         data-code-scroll-root=""
+        onPointerDown={() => position.current?.onSelectionStart()}
         className={styles.scroll}
         role="region"
         tabIndex={0}
@@ -347,6 +348,10 @@ export const ConversationViewport = forwardRef<
           if (!(origin instanceof HTMLElement)) return;
           if (
             origin !== node &&
+            !(
+              event.key === "End" &&
+              origin.hasAttribute("data-conversation-anchor")
+            ) &&
             (!origin.closest("button") ||
               origin.closest(
                 "pre, [data-tool-scroll], [contenteditable], [role=textbox]",

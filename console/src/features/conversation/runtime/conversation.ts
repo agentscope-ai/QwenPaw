@@ -145,6 +145,8 @@ export function createConversationRuntime(
         connection.finish();
       }
     },
+    undefined,
+    afterResume,
   );
   let previousOutput: readonly HistoryRecord[] | undefined;
   let submittedMessage: unknown;
@@ -312,6 +314,15 @@ export function createConversationRuntime(
     }
   }
 
+  async function afterResume(result: boolean) {
+    if (disposed) return;
+    const run = execution.getSnapshot();
+    // A terminal response settles this stream, not the whole conversation.
+    if (result && run.tracking === "settled" && run.observation !== "idle")
+      void execution.refreshStatus();
+    await refresh();
+  }
+
   const read = {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -357,13 +368,7 @@ export function createConversationRuntime(
     },
     async resume() {
       const result = await execution.resume();
-      if (!disposed) {
-        const run = execution.getSnapshot();
-        // A terminal response settles this stream, not the whole conversation.
-        if (result && run.tracking === "settled" && run.observation !== "idle")
-          void execution.refreshStatus();
-        await refresh();
-      }
+      await afterResume(result);
       return result;
     },
     stop: execution.stop,

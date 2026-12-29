@@ -66,6 +66,29 @@ export function createUserMessageIndex(
           return;
         }
       }
+      // A refresh reads only the newest page. Keep verified older pages
+      // and their continuation when the immutable suffix still matches.
+      const prior = previous.page;
+      if (
+        !older &&
+        page.has_more &&
+        page.snapshot &&
+        prior &&
+        !previous.error &&
+        !page.migration_pending &&
+        !prior.migration_pending &&
+        prior.snapshot === page.snapshot &&
+        page.items.length &&
+        prior.items.length > page.items.length &&
+        page.items.every(
+          (item, i) =>
+            item.message_id ===
+            prior.items[prior.items.length - page.items.length + i].message_id,
+        )
+      ) {
+        publish({ page: prior, loading: false });
+        return;
+      }
       // Only server identity is used. Equal previews remain separate entries.
       const items = older
         ? [

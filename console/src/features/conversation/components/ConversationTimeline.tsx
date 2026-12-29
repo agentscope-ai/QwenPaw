@@ -25,6 +25,8 @@ import {
 import { useConversationRows } from "../hooks/useConversationRows";
 import type { ConversationRow } from "../domain/conversationRows";
 import {
+  Fragment,
+  type ReactNode,
   memo,
   useCallback,
   useContext,
@@ -535,6 +537,7 @@ export function ConversationTimeline({
   onFork,
   checkFork,
   forkCapabilities,
+  forkSource,
   onSubmit,
   loadCopyText,
   timingByMessage,
@@ -552,6 +555,7 @@ export function ConversationTimeline({
   statusByTurn?: Readonly<Record<string, ExecutionStatus>>;
   records: readonly HistoryRecord[];
   forkCapabilities?: Readonly<Record<string, boolean>>;
+  forkSource?: { turnId: string; content: ReactNode };
   onSubmit?: WelcomeRenderProps["onSubmit"];
   loadCopyText?: (row: ConversationRow, signal: AbortSignal) => Promise<string>;
   onOpenFile?: ExecutionViewerProps["onOpenFile"];
@@ -585,30 +589,37 @@ export function ConversationTimeline({
             ? historicalStatus ?? liveStatus
             : liveStatus ?? historicalStatus;
         return (
-          <TimelineRow
-            key={row.key}
-            row={row}
-            isLast={index === rows.length - 1}
-            timestamp={conversationMessageTime(row, completedAtByRecord)}
-            onSubmit={onSubmit}
-            onPreviewToolFile={onPreviewToolFile}
-            onOpenFile={onOpenFile}
-            onFork={
-              row.turnId && forkCapabilities?.[row.turnId] === false
-                ? undefined
-                : onFork
-            }
-            checkFork={checkFork}
-            loadCopyText={loadCopyText}
-            historyHasNewer={historyHasNewer}
-            turnTiming={turnKey ? timingByTurn?.[turnKey] : undefined}
-            turnStatus={turnStatus}
-            steps={row.records.map(({ key }) => ({
-              ended: historicalEnded.has(key) || !!endedRecordKeys?.has(key),
-              outcome: turnOutcomes.get(key),
-              timing: timingByMessage?.[key],
-            }))}
-          />
+          <Fragment key={row.key}>
+            <TimelineRow
+              row={row}
+              isLast={index === rows.length - 1}
+              timestamp={conversationMessageTime(row, completedAtByRecord)}
+              onSubmit={onSubmit}
+              onPreviewToolFile={onPreviewToolFile}
+              onOpenFile={onOpenFile}
+              onFork={
+                row.turnId && forkCapabilities?.[row.turnId] === false
+                  ? undefined
+                  : onFork
+              }
+              checkFork={checkFork}
+              loadCopyText={loadCopyText}
+              historyHasNewer={historyHasNewer}
+              turnTiming={turnKey ? timingByTurn?.[turnKey] : undefined}
+              turnStatus={turnStatus}
+              steps={row.records.map(({ key }) => ({
+                ended: historicalEnded.has(key) || !!endedRecordKeys?.has(key),
+                outcome: turnOutcomes.get(key),
+                timing: timingByMessage?.[key],
+              }))}
+            />
+            {forkSource &&
+              !row.partial &&
+              row.kind === "response" &&
+              row.turnId === forkSource.turnId &&
+              rows[index + 1]?.turnId !== row.turnId &&
+              forkSource.content}
+          </Fragment>
         );
       })}
     </div>
@@ -620,6 +631,7 @@ type RowProps = Omit<
   | "records"
   | "completedAtByRecord"
   | "forkCapabilities"
+  | "forkSource"
   | "endedRecordKeys"
   | "timingByMessage"
   | "timingByTurn"

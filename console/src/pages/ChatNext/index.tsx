@@ -31,6 +31,7 @@ export interface ChatNextProps {
   target: ConversationTarget;
   title?: string;
   titleControls?: ReactNode;
+  forkSource?: { turnId: string; content: ReactNode };
   triggers?: readonly ComposerTrigger[];
   toolbar?: ReactNode;
   onOpenReference?: ConversationComposerProps["onOpenReference"];

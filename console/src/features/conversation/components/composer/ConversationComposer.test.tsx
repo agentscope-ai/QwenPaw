@@ -2863,6 +2863,69 @@ it("keeps Enter in the file menu after selecting a scoped package directory", as
   expect(submit).not.toHaveBeenCalled();
 });
 
+it.each([" ", "  text", " @ /work/b.txt"])(
+  "preserves manually entered content beside a removed file (%s)",
+  async (suffix) => {
+    const view = render(
+      <ConversationComposer onSubmit={vi.fn()} onOpenReference={vi.fn()} />,
+    );
+    const input = view.container.querySelector("textarea")!;
+    const editor = screen.getByRole("textbox");
+    act(() => editor.focus());
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        types: ["text/plain"],
+        getData: (type: string) =>
+          type === "text/plain" ? "@ /work/a.txt" + suffix : "",
+      },
+    });
+    await waitFor(() => expect(input).toHaveValue("@ /work/a.txt" + suffix));
+    fireEvent.click(await screen.findByRole("button", { name: "a.txt" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: /删除|delete/i,
+      }),
+    );
+    await waitFor(() => expect(input).toHaveValue(suffix));
+  },
+);
+
+it("removes the completion space after converting a file to a line range", async () => {
+  const trigger: ComposerTrigger = {
+    id: "files:0",
+    trigger: "@",
+    position: "word",
+    search: async () => [
+      { id: "file", label: "a.txt", insertText: '@ "/work/a.txt" ' },
+    ],
+  };
+  const view = render(
+    <ConversationComposer
+      triggers={[trigger]}
+      onSubmit={vi.fn()}
+      onOpenReference={vi.fn()}
+    />,
+  );
+  const input = view.container.querySelector("textarea")!;
+  fireEvent.change(input, { target: { value: "@a" } });
+  fireEvent.click(await screen.findByRole("button", { name: "a.txt" }));
+  await waitFor(() => expect(input).toHaveValue('@ "/work/a.txt" '));
+  fireEvent.click(await screen.findByRole("button", { name: "a.txt" }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.change(dialog.getByRole("textbox"), {
+    target: { value: "/work/a.txt:1-2" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: /保存|save/i }));
+  fireEvent.click(await screen.findByRole("button", { name: "a.txt · 1–2" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: /删除|delete/i,
+    }),
+  );
+  await waitFor(() => expect(input).toHaveValue(""));
+});
+
 it("continues directory suggestions and inserts a spaced filename as one editable capsule", async () => {
   const trigger: ComposerTrigger = {
     id: "files",

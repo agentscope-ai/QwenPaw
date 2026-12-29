@@ -592,6 +592,77 @@ it("does not force a delayed return-to-latest scroll after newer reader interact
 const position = (turn: string, ordinal: number) => ({
   qwenpaw_transcript_position: { turn_id: turn, turn_seq: 1, ordinal },
 });
+it("keeps soft line breaks in user prose without doubling hard breaks or changing replies", async () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      { id: "q", role: "user", content: "first\nsecond  \nthird" },
+      { id: "a", role: "assistant", content: "answer\ncontinued" },
+    ],
+    "page",
+  );
+  const { container } = render(<ConversationTimeline records={records} />);
+  await waitFor(() =>
+    expect(container.querySelectorAll("[data-user-text] p br")).toHaveLength(2),
+  );
+  expect(container.querySelector("[data-kind=response] p br")).toBeNull();
+});
+
+it("handles End on the focused message row after mouse selection", () => {
+  const { container } = render(
+    <ConversationViewport>
+      <section tabIndex={-1} data-conversation-anchor="reply">
+        selected reply
+        <input />
+      </section>
+    </ConversationViewport>,
+  );
+  const row = screen.getByText("selected reply");
+  row.focus();
+  expect(fireEvent.keyDown(row, { key: "End" })).toBe(false);
+  expect(
+    fireEvent.keyDown(container.querySelector("input")!, { key: "End" }),
+  ).toBe(true);
+});
+
+it("shows the parent only at the matching response boundary", () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      {
+        id: "q",
+        role: "user",
+        content: "question",
+        metadata: position("fork", 0),
+      },
+      {
+        id: "a",
+        role: "assistant",
+        content: "answer",
+        metadata: position("fork", 1),
+      },
+    ],
+    "page",
+  );
+  const view = render(
+    <ConversationTimeline
+      records={records}
+      forkSource={{
+        turnId: "fork",
+        content: <a href="/chat/parent">parent</a>,
+      }}
+    />,
+  );
+  expect(screen.getByText("parent")).toHaveAttribute("href", "/chat/parent");
+  view.rerender(
+    <ConversationTimeline
+      records={records}
+      forkSource={{ turnId: "other", content: "parent" }}
+    />,
+  );
+  expect(screen.queryByText("parent")).toBeNull();
+});
+
 it("offers copy and fork only after the reply's own turn settles", () => {
   const records = readHistoryRecords(
     scope,

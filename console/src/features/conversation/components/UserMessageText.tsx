@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { UserMessageContext } from "./plugins/userLineBreaks";
 import styles from "./UserMessageText.module.less";
 
 export function UserMessageText({ children }: { children: ReactNode }) {
@@ -45,7 +46,9 @@ export function UserMessageText({ children }: { children: ReactNode }) {
         }}
       >
         <div className={styles.body} ref={body}>
-          {children}
+          <UserMessageContext.Provider value={true}>
+            {children}
+          </UserMessageContext.Provider>
         </div>
       </div>
       {overflow && (

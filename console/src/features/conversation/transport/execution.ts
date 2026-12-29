@@ -30,7 +30,7 @@ export interface ExecutionTransport {
   status(
     session: ConversationSession,
     signal: AbortSignal,
-  ): Promise<{ status: "idle" | "running" }>;
+  ): Promise<{ status: "idle" | "running"; run_id?: string | null }>;
 }
 
 /** Only local encoding failures prove that fetch was never called. */

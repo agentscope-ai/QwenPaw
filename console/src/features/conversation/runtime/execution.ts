@@ -49,6 +49,7 @@ export function createExecutionRuntime(
   transport: ExecutionTransport,
   consume: StreamConsumer,
   gate: ReturnType<typeof createActivityGate> = conversationActivity,
+  onAutoResume?: (result: boolean) => Promise<void>,
 ) {
   const target = Object.freeze({ ...session });
   let snapshot: ExecutionSnapshot = {
@@ -60,6 +61,11 @@ export function createExecutionRuntime(
   const listeners = new Set<() => void>();
   let connection: AbortController | undefined;
   let attachedRunId: string | undefined;
+  let observedRunId: string | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let probe: AbortController | undefined;
+  let attempts = 0;
+  let stopRequested = false;
   // A resume may follow a different run while the last submitted message
   // is still retained for display. Only the tracked run owns its receipt.
   let trackedReceipt: string | undefined;
@@ -102,9 +108,77 @@ export function createExecutionRuntime(
     snapshot.submission.outcome === "accepted" &&
     snapshot.tracking === "settled";
 
+  function cancelRetry() {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    if (typeof window !== "undefined")
+      window.removeEventListener("online", retry);
+    probe?.abort();
+    probe = undefined;
+  }
+
+  function canRetry() {
+    return (
+      !disposed &&
+      !stopRequested &&
+      !snapshot.stopping &&
+      snapshot.tracking === "unresolved" &&
+      !connection
+    );
+  }
+
+  function scheduleRetry() {
+    const delays = [1000, 2000, 4000, 8000];
+    if (!canRetry() || attempts >= delays.length) return;
+    if (typeof window !== "undefined") window.addEventListener("online", retry);
+    retryTimer = setTimeout(retry, delays[attempts]);
+  }
+
+  async function retry() {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    cancelRetry();
+    if (!canRetry()) return;
+    attempts++;
+    const controller = new AbortController();
+    probe = controller;
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const result = validateObservation(
+        await transport.status(target, controller.signal),
+      );
+      if (probe !== controller || !canRetry()) return;
+      if (controller.signal.aborted) return scheduleRetry();
+      const expected = attachedRunId ?? observedRunId;
+      if (
+        result.status !== "running" ||
+        (expected && result.run_id && expected !== result.run_id)
+      )
+        return;
+      probe = undefined;
+      if (gate.isFrozen()) return scheduleRetry();
+      const resultPromise = connect(
+        undefined,
+        undefined,
+        result.run_id ?? expected,
+        true,
+      );
+      if (onAutoResume) void resultPromise.then(onAutoResume);
+    } catch (cause) {
+      if (probe !== controller || !canRetry()) return;
+      publish({ error: ExecutionIssue.statusFailure(cause) });
+      const status = (cause as { status?: number } | null)?.status;
+      if (status !== 401 && status !== 403) scheduleRetry();
+    } finally {
+      clearTimeout(timeout);
+      if (probe === controller) probe = undefined;
+    }
+  }
+
   async function connect(
     payload?: Record<string, unknown>,
     prepare?: SubmissionPreparation,
+    expectedRunId?: string,
+    automatic = false,
   ) {
     if (disposed || connection || snapshot.stopping) return false;
     if (payload && gate.hasPendingSettings(target)) return false;
@@ -117,6 +191,9 @@ export function createExecutionRuntime(
       return false;
     const lease = begin(payload ? "submit" : "resume");
     if (!lease) return false;
+    cancelRetry();
+    if (!automatic) attempts = 0;
+    stopRequested = false;
     const controller = new AbortController();
     connection = controller;
     let settleOpen!: () => void;
@@ -224,6 +301,7 @@ export function createExecutionRuntime(
         if (controller.signal.aborted) return false;
         if (observation.status !== "idle") throw new ExecutionIssue("busy");
         trackedReceipt = requestId;
+        attachedRunId = observedRunId = undefined;
         // The previous stream's terminal event cannot settle a new request.
         publish({
           submission: { ...submission, outcome: "submitting" },
@@ -238,8 +316,12 @@ export function createExecutionRuntime(
       if (controller.signal.aborted) return false;
       const response = body
         ? await transport.send(target, body, controller.signal)
-        : attachedRunId && snapshot.tracking === "unresolved"
-        ? await transport.resume(target, controller.signal, attachedRunId)
+        : expectedRunId || (attachedRunId && snapshot.tracking === "unresolved")
+        ? await transport.resume(
+            target,
+            controller.signal,
+            expectedRunId ?? attachedRunId,
+          )
         : await transport.resume(target, controller.signal);
       settleOpen();
       lease.release();
@@ -263,7 +345,7 @@ export function createExecutionRuntime(
         throw new ExecutionIssue("request", response.status);
       }
       accepted = true;
-      attachedRunId = response.headers.get("X-QwenPaw-Run-Id") ?? undefined;
+      attachedRunId = response.headers.get("X-QwenPaw-Run-Id") ?? expectedRunId;
       if (body && snapshot.submission)
         publish({
           submission: { ...snapshot.submission, outcome: "accepted" },
@@ -321,6 +403,14 @@ export function createExecutionRuntime(
       if (connection === controller) {
         connection = undefined;
         publish({ connection: "disconnected" });
+        const issue = snapshot.error;
+        const status =
+          issue instanceof ExecutionIssue ? issue.status : undefined;
+        if (
+          (!payload || accepted) &&
+          (!status || status === 408 || status >= 500)
+        )
+          scheduleRetry();
       }
     }
   }
@@ -348,6 +438,7 @@ export function createExecutionRuntime(
         submission.outcome === "rejected"
       )
         return;
+      if (terminal) cancelRetry();
       publish({
         ...(terminal ? { error: undefined } : {}),
         submission: { ...submission, outcome: "accepted" },
@@ -364,6 +455,8 @@ export function createExecutionRuntime(
         return false;
       const lease = begin("stop");
       if (!lease) return false;
+      stopRequested = true;
+      cancelRetry();
       const opening = pendingOpen;
       const dispatching = snapshot.submission?.outcome === "submitting";
       try {
@@ -415,7 +508,9 @@ export function createExecutionRuntime(
         const result = validateObservation(
           await transport.status(target, controller.signal),
         );
-        if (statusRequest === controller && !controller.signal.aborted)
+        if (statusRequest === controller && !controller.signal.aborted) {
+          if (snapshot.tracking !== "unresolved")
+            observedRunId = result.run_id ?? undefined;
           publish({
             observation: result.status,
             ...(snapshot.error instanceof ExecutionIssue &&
@@ -424,6 +519,7 @@ export function createExecutionRuntime(
               ? { error: undefined }
               : {}),
           });
+        }
       } catch (cause) {
         if (statusRequest === controller && !controller.signal.aborted)
           publish({
@@ -440,6 +536,7 @@ export function createExecutionRuntime(
     },
     dispose() {
       disposed = true;
+      cancelRetry();
       connection?.abort();
       statusRequest?.abort();
       listeners.clear();

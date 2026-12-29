@@ -14,7 +14,8 @@ export function createReadingPosition(
   let anchor: ReadingAnchor = { bottom: true, scrollTop: 0 };
   // Chrome may keep a highlighted range after Back to latest. Let that
   // specific selection remain copyable without suspending follow again.
-  let followedSelection: Range | undefined;
+  // Live ranges mutate when React replaces text. Compare immutable endpoints.
+  let followedSelection: StaticRangeInit | undefined;
   const selectedRange = () => {
     const selection = content.ownerDocument.getSelection();
     if (!selection || selection.isCollapsed || !selection.rangeCount) return;
@@ -57,7 +58,14 @@ export function createReadingPosition(
       control = undefined;
     else if (anchor.bottom) {
       const range = selectedRange();
-      if (range !== followedSelection) followedSelection = undefined;
+      if (
+        !range ||
+        range.startContainer !== followedSelection?.startContainer ||
+        range.endContainer !== followedSelection.endContainer ||
+        range.startOffset !== followedSelection.startOffset ||
+        range.endOffset !== followedSelection.endOffset
+      )
+        followedSelection = undefined;
       if (range && !followedSelection) {
         // A reader selecting text has left follow mode once new output grows.
         anchor = capture();
@@ -111,6 +119,9 @@ export function createReadingPosition(
     },
     capture,
     restore,
+    onSelectionStart() {
+      followedSelection = undefined;
+    },
     onScroll() {
       // A programmatic scroll can arrive after Markdown grows, before
       // ResizeObserver restores the bottom. The reader has not moved.
@@ -138,7 +149,13 @@ export function createReadingPosition(
       anchor = { ...capture(), bottom: false };
     },
     scrollToBottom() {
-      followedSelection = selectedRange();
+      const range = selectedRange();
+      followedSelection = range && {
+        startContainer: range.startContainer,
+        startOffset: range.startOffset,
+        endContainer: range.endContainer,
+        endOffset: range.endOffset,
+      };
       control = undefined;
       restore({ bottom: true, scrollTop: 0 });
     },

@@ -234,6 +234,7 @@ export const ConversationComposer = forwardRef<
     return () => observer.disconnect();
   }, [hasToolbar]);
   const editor = useRef<ConversationEditorHandle | null>(null);
+  const [completionSpace, setCompletionSpace] = useState<number>();
   const [restored] = useState(() => readDraft(storageKey));
   const [storageFailed, setStorageFailed] = useState(!!restored.failed);
   const [value, setValue] = useState(restored.value?.text ?? initialText ?? "");
@@ -495,6 +496,7 @@ export const ConversationComposer = forwardRef<
       if (!fromRecall) resetRecall();
       revision.current++;
       valueRef.current = text;
+      setCompletionSpace(undefined);
       persist(text, offset);
       setValue(text);
       setCursor(offset);
@@ -738,6 +740,8 @@ export const ConversationComposer = forwardRef<
       return;
     const next = applyComposerSuggestion(valueRef.current, menu.match, item);
     update(next.value, next.cursor);
+    if (menu.match.provider.trigger === "@" && item.insertText.endsWith(" "))
+      setCompletionSpace(next.cursor - 1);
     setMenu(undefined);
     setDismissed(item.continueQuery ? undefined : "explicit");
     const appliedRevision = revision.current;
@@ -1141,6 +1145,7 @@ export const ConversationComposer = forwardRef<
             ref={editor}
             initialRange={restored.value}
             editorCopyScope={editorCopyScope}
+            completionSpace={completionSpace}
             value={value}
             disabled={disabled}
             placeholder={placeholder ?? t("chat.inputPlaceholder", "输入消息…")}

@@ -492,6 +492,9 @@ describe("conversation model selection", () => {
       expect(confirmFreeModelSwitch).toHaveBeenCalledTimes(1),
     );
     expect(saveSessionModel).not.toHaveBeenCalled();
+    // A mouse click in the portaled confirmation is outside the Popover.
+    fireEvent.pointerDown(document.body);
+    fireEvent.mouseDown(document.body);
     await act(async () => confirm(true));
     await waitFor(() =>
       expect(saveSessionModel).toHaveBeenCalledWith(

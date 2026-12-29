@@ -85,6 +85,8 @@ describe("conversation reading position", () => {
       setHeight(1500);
       owner.scrollToBottom();
       expect(viewport.scrollTop).toBe(1300);
+      // SelectableAnswer restores the same endpoints with a fresh Range.
+      selection.selectAllChildren(reply);
       setHeight(1600);
       owner.restore();
       expect(viewport.scrollTop).toBe(1400);

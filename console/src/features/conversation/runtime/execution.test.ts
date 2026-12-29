@@ -45,6 +45,82 @@ function setup(consume: StreamConsumer = async () => "terminal") {
   return { runtime, gate, transport };
 }
 
+it("automatically resumes a transient failure only while the same run is active", async () => {
+  vi.useFakeTimers();
+  const { runtime, transport } = setup();
+  try {
+    transport.status.mockResolvedValue({ status: "running", run_id: "run" });
+    transport.resume.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await runtime.refreshStatus();
+    await runtime.resume();
+    await vi.advanceTimersByTimeAsync(11200);
+    expect(transport.resume).toHaveBeenCalledTimes(2);
+    expect(transport.resume.mock.lastCall?.[2]).toBe("run");
+    expect(runtime.getSnapshot().tracking).toBe("settled");
+    expect(transport.send).not.toHaveBeenCalled();
+  } finally {
+    runtime.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["stop", "dispose", "different run", "idle", "manual"])(
+  "does not race a pending reconnect probe with %s",
+  async (action) => {
+    vi.useFakeTimers();
+    const { runtime, transport } = setup();
+    const pending = deferred<{ status: "running" | "idle"; run_id: string }>();
+    try {
+      transport.status
+        .mockResolvedValueOnce({ status: "running", run_id: "first" })
+        .mockReturnValueOnce(pending.promise);
+      transport.resume.mockResolvedValueOnce(
+        new Response(null, { status: 503 }),
+      );
+      await runtime.refreshStatus();
+      await runtime.resume();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(transport.status).toHaveBeenCalledTimes(2);
+      if (action === "dispose") runtime.dispose();
+      if (action === "stop") await runtime.stop();
+      if (action === "manual") await runtime.resume();
+      pending.resolve({
+        status: action === "idle" ? "idle" : "running",
+        run_id: action === "different run" ? "second" : "first",
+      });
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(transport.resume).toHaveBeenCalledTimes(
+        action === "manual" ? 2 : 1,
+      );
+      expect(transport.send).not.toHaveBeenCalled();
+    } finally {
+      runtime.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([
+  [403, 1],
+  [503, 5],
+])("bounds retries after HTTP %i", async (status, count) => {
+  vi.useFakeTimers();
+  const { runtime, transport } = setup();
+  try {
+    transport.status.mockResolvedValue({ status: "running" });
+    transport.resume.mockImplementation(
+      async () => new Response(null, { status }),
+    );
+    await runtime.resume();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(transport.resume).toHaveBeenCalledTimes(count);
+    expect(runtime.getSnapshot().tracking).toBe("unresolved");
+  } finally {
+    runtime.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("keeps status errors until a valid observation and rejects invalid admission", async () => {
   const { runtime, transport } = setup();
   transport.status

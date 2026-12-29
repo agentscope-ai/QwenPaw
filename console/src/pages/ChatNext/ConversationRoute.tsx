@@ -11,10 +11,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Button, Space } from "antd";
-import { MessageSquareWarning } from "lucide-react";
+import { GitFork, MessageSquareWarning } from "lucide-react";
+import boundary from "../Chat/ForkBoundary.module.less";
 import styles from "./ConversationRoute.module.less";
 import { ApiError } from "../../api/request";
 import { SessionTitle } from "../Chat/components/ChatHeaderTitle/SessionTitle";
@@ -171,11 +172,31 @@ export default function ConversationRoute({
       ? text
       : undefined;
   const sessions = useSessionListStore((state) => state.sessions);
-  const listedTitle =
+  const listed =
     owner === selectedAgent && chatId
       ? sessions.find((session) => (session.realId ?? session.id) === chatId)
-          ?.name
       : undefined;
+  const currentChat = route.chat?.id === chatId ? route.chat : undefined;
+  const parentId = currentChat?.parent_chat_id ?? listed?.parentChatId;
+  const turnId = currentChat?.fork_turn_id ?? listed?.forkTurnId;
+  const parent =
+    parentId && owner === selectedAgent
+      ? sessions.find((session) => (session.realId ?? session.id) === parentId)
+      : undefined;
+  const label =
+    parentId && turnId
+      ? t("chat.forkBoundary", {
+          name: parent
+            ? parent.name || t("chat.forkParent")
+            : t("chat.forkParentUnavailable"),
+        })
+      : "";
+  const forkLabel = (
+    <>
+      <GitFork size={16} aria-hidden />
+      <span>{label}</span>
+    </>
+  );
   const visit = useRef({ key: location.key, agentId: selectedAgent });
   useLayoutEffect(() => {
     visit.current = { key: location.key, agentId: selectedAgent };
@@ -413,7 +434,37 @@ export default function ConversationRoute({
                   approvalRequestId={approvalRequestId}
                   approvalFocusKey={location.key}
                   target={target}
-                  title={listedTitle ?? route.chat?.name}
+                  title={listed?.name ?? route.chat?.name}
+                  forkSource={
+                    parentId && turnId
+                      ? {
+                          turnId,
+                          content: (
+                            <div className={boundary.boundary} role="separator">
+                              {parent ? (
+                                <Link
+                                  className={boundary.link}
+                                  title={label}
+                                  to={buildChatPath(
+                                    encodeURIComponent(parentId),
+                                  )}
+                                >
+                                  {forkLabel}
+                                </Link>
+                              ) : (
+                                <span
+                                  className={boundary.link}
+                                  aria-disabled="true"
+                                  title={label}
+                                >
+                                  {forkLabel}
+                                </span>
+                              )}
+                            </div>
+                          ),
+                        }
+                      : undefined
+                  }
                   titleControls={
                     <SessionTitle
                       key={JSON.stringify([owner, chatId])}

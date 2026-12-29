@@ -161,6 +161,45 @@ def _open(
 
 
 @pytest.mark.ui_smoke
+@pytest.mark.parametrize("compact", [False, True])
+def test_next_user_message_folds_only_after_six_rendered_lines(page, compact):
+    page.set_viewport_size({"width": 390 if compact else 1366, "height": 705})
+    _switch_fixture(page)
+    page.add_init_script("""
+        localStorage.setItem("qwenpaw_conversation_version", "next");
+        localStorage.setItem("qwenpaw_auth_token", "switch-smoke-token");
+        localStorage.setItem("language", "en");
+    """)
+    six, seven = [
+        "\n".join(f"Line {i}" for i in range(1, count + 1))
+        for count in (6, 7)
+    ]
+    page.route(
+        re.compile(rf"/api/chats/{CHAT_ID}/messages(?:\?|$)"),
+        lambda route: route.fulfill(json={
+            "messages": [
+                {"id": "six", "role": "user", "content": six},
+                {"id": "seven", "role": "user", "content": seven},
+            ],
+            "has_more": False,
+        }),
+    )
+    page.goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    six_row = page.locator('[data-message-id="six"] [data-user-text]')
+    seven_row = page.locator('[data-message-id="seven"] [data-user-text]')
+    expect(six_row).to_be_visible(timeout=20000)
+    expect(six_row.locator("br")).to_have_count(5)
+    six_expand = six_row.get_by_role("button", name="Expand message")
+    expect(six_expand).to_have_count(0)
+    expand = seven_row.get_by_role("button", name="Expand message")
+    expect(expand).to_have_attribute("aria-expanded", "false")
+    expand.press("Enter")
+    collapse = seven_row.get_by_role("button", name="Collapse message")
+    expect(collapse).to_be_visible()
+    assert seven_row.locator("p").inner_text() == seven
+
+
+@pytest.mark.ui_smoke
 def test_next_message_width_alignment(page):
     """Keep the reading column and composer aligned with navigation."""
     _open(page)
@@ -1011,11 +1050,35 @@ def test_next_recording_with_long_plugin_button(page, locale, dark):
             };
         });
     """)
-    _open(page, locale=locale, dark=dark)
+    _open(page, native=True, locale=locale, dark=dark)
     page.route(
         "**/workspace/transcription-provider-type",
         lambda route: route.fulfill(
             json={"transcription_provider_type": "server"},
+        ),
+    )
+    page.route(
+        re.compile(rf"/api/chats/{CHAT_ID}/messages(?:\?|$)"),
+        lambda route: route.fulfill(
+            json={
+                "messages": [
+                    {
+                        "id": "voice-history",
+                        "role": "assistant",
+                        "content": "Previous reply",
+                        "metadata": {
+                            "qwenpaw_turn_usage": {
+                                "context_usage": {
+                                    "estimated_tokens": 500,
+                                    "max_input_length": 2000,
+                                    "context_usage_ratio": 0.25,
+                                },
+                            },
+                        },
+                    },
+                ],
+                "has_more": False,
+            },
         ),
     )
     page.reload()
@@ -1035,10 +1098,14 @@ def test_next_recording_with_long_plugin_button(page, locale, dark):
     expect(send).to_be_visible()
     mic = page.locator('button[aria-keyshortcuts*="Shift+M"]').first
     page.set_viewport_size({"width": 320, "height": 650})
+    attach_label = "添加附件" if locale == "zh" else "Add attachment"
+    expect(page.get_by_label(attach_label, exact=True)).to_be_visible()
+    expect(page.locator("button[data-usage-compact]")).to_be_visible()
     mic.focus()
     mic.press("Enter")
     pending_text = (
-        "等待麦克风授权" if locale == "zh"
+        "等待麦克风授权"
+        if locale == "zh"
         else "Waiting for microphone permission"
     )
     waiting = page.get_by_text(pending_text, exact=True)
@@ -1048,40 +1115,47 @@ def test_next_recording_with_long_plugin_button(page, locale, dark):
     cancel_text = "取消语音输入" if locale == "zh" else "Cancel voice input"
     cancel = page.get_by_role("button", name=cancel_text)
     expect(cancel).to_be_visible()
-    page.set_viewport_size({"width": 390, "height": 650})
-    page.evaluate("""
-        async () => {
-            await new Promise(requestAnimationFrame);
-            await Promise.allSettled(document.getAnimations()
-                .filter(a => a.effect.getTiming().iterations !== Infinity)
-                .map(a => a.finished));
-        }
-    """)
+    stop_label = (
+        "结束录音并转写" if locale == "zh" else "Stop recording and transcribe"
+    )
+    stop = page.get_by_role("button", name=stop_label, exact=True)
     recording_text = "录音中" if locale == "zh" else "Recording"
     status = page.get_by_text(recording_text, exact=True)
-    expect(status).to_be_visible()
-    assert status.evaluate(
-        """e => {
-            const range = document.createRange();
-            range.selectNodeContents(e);
-            return range.getBoundingClientRect().width
-                <= e.getBoundingClientRect().width + 1;
-        }""",
-    )
-    # The sidebar also moves during resize. Wait for actionability before
-    # checking that the toolbar stays stable across successive frames.
-    cancel.click(trial=True)
-    assert cancel.evaluate(
-        """async button => {
-            const positions = new Set();
-            for (let frame = 0; frame < 6; frame++) {
+    for width in (320, 390):
+        page.set_viewport_size({"width": width, "height": 650})
+        page.evaluate("""
+            async () => {
                 await new Promise(requestAnimationFrame);
-                positions.add(button.getBoundingClientRect().x);
+                await Promise.allSettled(document.getAnimations()
+                    .filter(a => a.effect.getTiming().iterations !== Infinity)
+                    .map(a => a.finished));
             }
-            return positions.size === 1;
-        }""",
-    )
-    box = cancel.bounding_box()
-    assert box["x"] + box["width"] <= send.bounding_box()["x"]
+        """)
+        expect(status).to_be_visible()
+        assert status.evaluate(
+            """e => {
+                const range = document.createRange();
+                range.selectNodeContents(e);
+                return range.getBoundingClientRect().width
+                    <= e.getBoundingClientRect().width + 1;
+            }""",
+        )
+        assert cancel.evaluate(
+            """async button => {
+                const positions = new Set();
+                for (let frame = 0; frame < 6; frame++) {
+                    await new Promise(requestAnimationFrame);
+                    positions.add(button.getBoundingClientRect().x);
+                }
+                return positions.size === 1;
+            }""",
+        )
+        stop_box, cancel_box, send_box = (
+            control.bounding_box() for control in (stop, cancel, send)
+        )
+        assert stop_box["x"] + stop_box["width"] <= cancel_box["x"]
+        assert cancel_box["x"] + cancel_box["width"] <= send_box["x"]
+        stop.click(trial=True)
+        cancel.click(trial=True)
     cancel.click()
     expect(editor).to_have_text("draft")
