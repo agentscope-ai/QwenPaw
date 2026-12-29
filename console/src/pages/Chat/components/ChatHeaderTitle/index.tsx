@@ -1,4 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Dropdown } from "antd";
 import { useChatAnywhereSessionsState } from "@agentscope-ai/chat";
 import { Check, ChevronDown, Pencil, X, Clock3 } from "lucide-react";
@@ -13,6 +19,28 @@ import { chatApi } from "../../../../api/modules/chat";
 import { syncSessionsGlobal } from "../../../../stores/sessionListStore";
 import { getBackendId } from "../../../../layouts/useSidebarSessionListData";
 import { useAppMessage } from "../../../../hooks/useAppMessage";
+
+// Intl.DateTimeFormat construction is expensive. The session-switch menu
+// formats a timestamp for every session on render; with hundreds of
+// accumulated sessions that cost dominates the switch transition. Cache one
+// formatter per language instead of rebuilding it for every row.
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+function getSessionDateTimeFormatter(lang: string): Intl.DateTimeFormat {
+  let fmt = dateTimeFormatters.get(lang);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(lang, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    dateTimeFormatters.set(lang, fmt);
+  }
+  return fmt;
+}
 
 const ChatHeaderTitle: React.FC<{ actions?: React.ReactNode }> = ({
   actions,
@@ -53,54 +81,61 @@ const ChatHeaderTitle: React.FC<{ actions?: React.ReactNode }> = ({
 
   const [open, setOpen] = useState(false);
 
-  const handleSessionClick = (sessionId: string) => {
-    navigate(buildChatPath(sessionApi.getEffectiveSessionId(sessionId)), {
-      replace: true,
-    });
-    setOpen(false);
-  };
+  const handleSessionClick = useCallback(
+    (sessionId: string) => {
+      navigate(buildChatPath(sessionApi.getEffectiveSessionId(sessionId)), {
+        replace: true,
+      });
+      setOpen(false);
+    },
+    [navigate],
+  );
 
-  const menuItems = sessions.map((session) => {
-    const item = session as ExtendedSession;
-    const date = new Date(item.updatedAt || item.createdAt || "");
-    const valid = !Number.isNaN(date.getTime());
-    return {
-      key: session.id,
-      label: (
-        <div className={styles.menuItem}>
-          <span className={styles.menuItemContent}>
-            <span className={styles.menuItemName}>
-              {session.name || "New Chat"}
-            </span>
-            <span className={styles.menuItemMeta}>
-              {valid ? (
-                <time dateTime={date.toISOString()}>
-                  {date.toLocaleString(i18n.language, {
-                    year: "numeric",
-                    month: "2-digit",
-                    day: "2-digit",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                    hour12: false,
-                  })}
-                </time>
-              ) : (
-                <span>#{(item.realId || item.id).slice(-8)}</span>
+  // Rebuilding the full menu-item list is expensive with hundreds of sessions;
+  // memoize so unrelated re-renders (e.g. the 60s clock tick) skip it.
+  const menuItems = useMemo(
+    () =>
+      sessions.map((session) => {
+        const item = session as ExtendedSession;
+        const date = new Date(item.updatedAt || item.createdAt || "");
+        const valid = !Number.isNaN(date.getTime());
+        return {
+          key: session.id,
+          label: (
+            <div className={styles.menuItem}>
+              <span className={styles.menuItemContent}>
+                <span className={styles.menuItemName}>
+                  {session.name || "New Chat"}
+                </span>
+                <span className={styles.menuItemMeta}>
+                  {valid ? (
+                    <time dateTime={date.toISOString()}>
+                      {getSessionDateTimeFormatter(i18n.language).format(date)}
+                    </time>
+                  ) : (
+                    <span>#{(item.realId || item.id).slice(-8)}</span>
+                  )}
+                  {item.channel && (
+                    <span className={styles.menuItemChannel}>
+                      {item.channel}
+                    </span>
+                  )}
+                </span>
+              </span>
+              {session === currentSession && (
+                <Check
+                  className={styles.menuItemActive}
+                  size={16}
+                  aria-hidden
+                />
               )}
-              {item.channel && (
-                <span className={styles.menuItemChannel}>{item.channel}</span>
-              )}
-            </span>
-          </span>
-          {session === currentSession && (
-            <Check className={styles.menuItemActive} size={16} aria-hidden />
-          )}
-        </div>
-      ),
-      onClick: () => handleSessionClick(session.id),
-    };
-  });
+            </div>
+          ),
+          onClick: () => handleSessionClick(session.id),
+        };
+      }),
+    [sessions, currentSession, i18n.language, handleSessionClick],
+  );
 
   const className = codingMode
     ? `${styles.chatName} ${styles.chatNameCoding}`
