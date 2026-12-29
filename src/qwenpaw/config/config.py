@@ -946,6 +946,14 @@ class ReMeLightMemoryConfig(BaseModel):
         default="digest",
         description="Subdirectory for digest memory",
     )
+    allow_shared_memory: bool = Field(
+        default=False,
+        description=(
+            "Allow memory retrieval when the memory directories overlap "
+            "those of another agent. Takes effect only if every agent "
+            "involved enables it"
+        ),
+    )
     inbox_push_enabled: bool | None = Field(
         default=None,
         exclude=True,

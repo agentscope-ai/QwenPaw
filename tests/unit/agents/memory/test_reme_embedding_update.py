@@ -61,6 +61,7 @@ def _manager(config: EmbeddingModelConfig):
     manager._active_reme_jobs = 0
     manager._lifecycle_operation = None
     manager.agent_id = "bot"
+    manager.working_dir = "unused-workspace"
     manager._active_embedding_config = config.model_copy(deep=True)
     wrapper = SimpleNamespace(model=object())
     store = SimpleNamespace(

@@ -24,6 +24,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from qwenpaw.agents.memory.action_provider import MemoryActionProvider
+from qwenpaw.agents.memory.memory_scope import MemoryScopeError
 from qwenpaw.agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
     MemoryReindexConflictError,
@@ -1111,6 +1112,22 @@ def memory_tag_backend(fake_config, manager_mock, monkeypatch):
         return_value=SimpleNamespace(memory_manager=memory),
     )
     return memory
+
+
+@pytest.mark.parametrize("path", ["tags", "tag-files?tag=x", "graph"])
+def test_memory_reads_report_a_scope_conflict(
+    client,
+    memory_tag_backend,
+    path,
+):
+    memory_tag_backend.run_action.side_effect = MemoryScopeError(["other"])
+
+    response = client.get(f"/api/agents/bot/memory/{path}")
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "memory_scope_conflict"
+    assert detail["agent_ids"] == ["other"]
 
 
 def test_memory_tags_translate_index_counts_and_request_frequency_order(

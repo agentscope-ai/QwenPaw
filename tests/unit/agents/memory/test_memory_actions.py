@@ -29,6 +29,8 @@ def _job(*, parameters=None, enable_serve=True):
 
 def _manager_with_jobs(jobs):
     manager = object.__new__(ReMeLightMemoryManager)
+    manager.agent_id = "default"
+    manager.working_dir = "unused-workspace"
     manager._reme = SimpleNamespace(
         is_started=True,
         context=SimpleNamespace(jobs=jobs),

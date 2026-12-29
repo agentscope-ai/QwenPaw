@@ -19,6 +19,7 @@ def make_memory_model_manager():
     def make(agent_id="default"):
         manager = ReMeLightMemoryManager.__new__(ReMeLightMemoryManager)
         manager.agent_id = agent_id
+        manager.working_dir = "unused-workspace"
         manager._reme = SimpleNamespace(
             update_component=AsyncMock(),
             start=AsyncMock(),
