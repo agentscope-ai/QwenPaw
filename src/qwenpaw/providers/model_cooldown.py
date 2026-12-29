@@ -77,7 +77,7 @@ def _provider_epoch(key: str) -> int:
 
 
 def cooldown_snapshot(keys: tuple[str | None, ...]) -> dict[str, int]:
-    """Capture the provider version of each leaf at request start."""
+    """Capture the provider version of each leaf in a fallback chain."""
     return {key: _provider_epoch(key) for key in keys if key is not None}
 
 
@@ -176,7 +176,7 @@ def clear_provider_cooldowns(provider_id: str) -> int:
     """Drop every tracked candidate belonging to *provider_id*."""
     if not provider_id:
         return 0
-    # Invalidate in-flight requests even if no failures have been recorded.
+    # Invalidate old connections even if no failures have been recorded.
     _provider_epochs[provider_id] = _provider_epochs.get(provider_id, 0) + 1
     prefix = f"{provider_id}:"
     stale = [key for key in _states if key.startswith(prefix)]

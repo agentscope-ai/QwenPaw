@@ -1070,8 +1070,43 @@ async def test_late_failure_does_not_cool_new_connection(
     assert chunks[-1].content[0][f"text"] == f"ok"
     assert model_cooldown.is_on_cooldown(f"p:primary") is False
 
-    # The same chain must capture the new provider version on its next call.
     await _drain_stream(model)
+    assert model_cooldown.is_on_cooldown(f"p:primary") is False
+
+
+@pytest.mark.parametrize(f"filtered", [False, True])
+async def test_old_chain_failure_does_not_skip_new_primary(
+    filtered: bool,
+) -> None:
+    old_primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
+    memory = _ok_stream_model(f"memory", provider_id=f"m")
+    old = FallbackChatModel([old_primary, _ok_stream_model(f"backup"), memory])
+
+    model_cooldown.clear_provider_cooldowns(f"p")
+    if filtered:
+        old = old.without_models({(f"m", f"memory")})
+        assert isinstance(old, FallbackChatModel)
+    new_primary = _ok_stream_model(f"primary", provider_id=f"p")
+    new = FallbackChatModel([new_primary, _ok_stream_model(f"backup")])
+
+    await _drain_stream(old)
+    await _drain_stream(new)
+    assert (old_primary.calls, new_primary.calls) == (1, 1)
+
+
+async def test_old_chain_success_does_not_clear_new_cooldown() -> None:
+    old_primary = _ok_stream_model(f"primary", provider_id=f"p")
+    old_backup = FakeModel(f"backup", HttpError(503))
+    old = FallbackChatModel([old_primary, old_backup])
+
+    model_cooldown.clear_provider_cooldowns(f"p")
+    new_primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
+    new = FallbackChatModel([new_primary, _ok_stream_model(f"backup")])
+    await _drain_stream(new)
+    assert model_cooldown.is_on_cooldown(f"p:primary") is True
+
+    await _drain_stream(old)
+    assert (old_backup.calls, old_primary.calls) == (1, 1)
     assert model_cooldown.is_on_cooldown(f"p:primary") is True
 
 
