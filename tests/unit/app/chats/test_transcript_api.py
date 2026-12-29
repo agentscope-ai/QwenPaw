@@ -343,7 +343,9 @@ def _append_turn(
 @pytest.mark.parametrize("change", ["append", "finish", "replace"])
 async def test_forward_history_keeps_the_located_snapshot(tmp_path, change):
     identity = dict(
-        session_id="session-1", user_id="user-1", channel="console"
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
     )
     store = TranscriptStore(tmp_path / "session.db")
     try:
@@ -408,12 +410,13 @@ async def test_forward_history_keeps_the_located_snapshot(tmp_path, change):
 
             params = {"after_message_id": "message-1", "limit": 1}
             pinned = await client.get(
-                url, params={**params, "snapshot": snapshot}
+                url,
+                params={**params, "snapshot": snapshot},
             )
             assert pinned.status_code == 200
             assert pinned.json()["snapshot"] == snapshot
             assert [m["id"] for m in pinned.json()["messages"]] == [
-                "message-2"
+                "message-2",
             ]
             tail = await client.get(
                 url,

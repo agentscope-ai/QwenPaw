@@ -725,7 +725,10 @@ class Envelope:
                 out_message.object = "message"
 
             metadata = getattr(event, "metadata", None)
-            if isinstance(metadata, dict) and metadata.get("offloaded") is True:
+            if (
+                isinstance(metadata, dict)
+                and metadata.get("offloaded") is True
+            ):
                 instance_id = metadata.get(QWENPAW_OFFLOAD_INSTANCE_ID_KEY)
                 if isinstance(instance_id, str) and instance_id:
                     out_message.metadata = {

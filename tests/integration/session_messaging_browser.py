@@ -40,7 +40,8 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
         worker.start()
         try:
             register_mock_provider(
-                app_server, f"http://127.0.0.1:{server.server_port}/v1",
+                app_server,
+                f"http://127.0.0.1:{server.server_port}/v1",
             )
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch()
@@ -57,7 +58,9 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
                     context.route(
                         "**/*",
                         lambda route: route.continue_()
-                        if route.request.url.startswith(app_server.base_url + "/")
+                        if route.request.url.startswith(
+                            app_server.base_url + "/",
+                        )
                         else route.abort(),
                     )
                     page.add_init_script(
@@ -68,7 +71,9 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
                     editor.fill("Run the initial workflow")
                     with page.expect_response("**/console/chat") as initial:
                         page.get_by_role(
-                            "button", name="Send", exact=True,
+                            "button",
+                            name="Send",
+                            exact=True,
                         ).click()
                     assert initial.value.ok
                     assert first_entered.wait(10)
@@ -85,15 +90,21 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
                         command = text == questions[0]
                         editor.fill(f"/queue {text}" if command else text)
                         send = page.get_by_role(
-                            "button", name="Send", exact=True,
+                            "button",
+                            name="Send",
+                            exact=True,
                         )
                         stop = page.get_by_role(
-                            "button", name="Stop", exact=True,
+                            "button",
+                            name="Stop",
+                            exact=True,
                         )
                         expect(stop).to_have_count(1)
                         expect(stop).to_be_enabled()
                         expect(send).to_be_enabled()
-                        with page.expect_response("**/console/chat/input") as added:
+                        with page.expect_response(
+                            "**/console/chat/input",
+                        ) as added:
                             if command:
                                 if stop_first:
                                     send.tap()
@@ -101,27 +112,38 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
                                     send.click()
                             else:
                                 editor.press("Control+Enter")
-                        assert added.value.json()["disposition"] == "followup_queued"
+                        assert (
+                            added.value.json()["disposition"]
+                            == "followup_queued"
+                        )
                         assert added.value.request.post_data_json["input"][0][
                             "content"
                         ] == [{"type": "text", "text": text}]
-                        expect(queue.get_by_text(text, exact=True)).to_be_visible()
+                        expect(
+                            queue.get_by_text(text, exact=True),
+                        ).to_be_visible()
 
                     assert page.evaluate(
                         "document.documentElement.scrollWidth"
-                        " <= window.innerWidth"
+                        " <= window.innerWidth",
                     )
                     row = queue.get_by_role("listitem").filter(
                         has_text="Remove this follow-up",
                     )
-                    row.get_by_role("button", name="Delete", exact=True).click()
+                    row.get_by_role(
+                        "button",
+                        name="Delete",
+                        exact=True,
+                    ).click()
                     expect(row).to_have_count(0)
                     editor.fill("Keep my draft")
                     returned = queue.get_by_role("listitem").filter(
                         has_text="Return this follow-up",
                     )
                     returned.get_by_role(
-                        "button", name="Return to draft", exact=True,
+                        "button",
+                        name="Return to draft",
+                        exact=True,
                     ).click()
                     expect(returned).to_have_count(0)
                     expect(editor).to_contain_text("Keep my draft")
@@ -130,7 +152,9 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
                     expect(queue.get_by_role("listitem")).to_have_count(2)
                     chat_id = added.value.json()["session_id"]
                     toggle = page.get_by_role(
-                        "button", name="Message Queue 2", exact=True,
+                        "button",
+                        name="Message Queue 2",
+                        exact=True,
                     )
                     toggle.click()
                     expect(toggle).to_have_attribute("aria-expanded", "false")
@@ -138,7 +162,9 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
                         editor.fill("Unsent draft")
                         with page.expect_response("**/chat/stop*") as stopped:
                             page.get_by_role(
-                                "button", name="Stop", exact=True,
+                                "button",
+                                name="Stop",
+                                exact=True,
                             ).tap()
                         assert stopped.value.json()["stopped"]
                         expect(editor).to_have_text("Unsent draft")
@@ -146,25 +172,38 @@ def test_new_conversation_runs_server_queue_in_order(app_server, stop_first):
                     if stop_first:
                         peer = context.new_page()
                         peer.goto(f"{app_server.base_url}/chat/{chat_id}")
-                        expect(peer.get_by_role(
-                            "button", name="Message Queue 2", exact=True,
-                        )).to_have_attribute("aria-expanded", "true")
+                        expect(
+                            peer.get_by_role(
+                                "button",
+                                name="Message Queue 2",
+                                exact=True,
+                            ),
+                        ).to_have_attribute("aria-expanded", "true")
                         expect(
                             peer.get_by_text("Paused", exact=True),
                         ).to_have_count(1)
-                        expect(peer.get_by_role(
-                            "listitem", name="Paused", exact=True,
-                        )).to_have_count(2)
+                        expect(
+                            peer.get_by_role(
+                                "listitem",
+                                name="Paused",
+                                exact=True,
+                            ),
+                        ).to_have_count(2)
                         peer.get_by_role(
-                            "button", name="Resume queue", exact=True,
+                            "button",
+                            name="Resume queue",
+                            exact=True,
                         ).click()
                     for question in questions:
                         expect(
                             page.get_by_text(question, exact=True),
                         ).to_be_visible(timeout=20000)
-                    expect(page.get_by_role(
-                        "button", name="Message Queue",
-                    )).to_have_count(0, timeout=20000)
+                    expect(
+                        page.get_by_role(
+                            "button",
+                            name="Message Queue",
+                        ),
+                    ).to_have_count(0, timeout=20000)
                     expect(queue).to_have_count(0, timeout=20000)
                     page.wait_for_function(
                         """async ({ chatId, questions }) => {
@@ -250,9 +289,13 @@ def test_two_send_now_clicks_reach_the_successor_in_order(
                         )
                         draft = f"/queue {question}" if command else question
                         composer.fill(draft)
-                        expect(page.get_by_role(
-                            "button", name="Stop generating", exact=True,
-                        )).to_be_enabled()
+                        expect(
+                            page.get_by_role(
+                                "button",
+                                name="Stop generating",
+                                exact=True,
+                            ),
+                        ).to_be_enabled()
                         shortcut = "Enter" if command else "Control+Enter"
                         with page.expect_response("**/chat/input") as added:
                             composer.press(shortcut)
@@ -291,9 +334,10 @@ def test_two_send_now_clicks_reach_the_successor_in_order(
                         with page.expect_response("**/resume?*"):
                             buttons.tap()
                         successor = selections[0].json()["run_id"]
-                        assert attached.value.headers[
-                            "x-qwenpaw-run-id"
-                        ] == successor
+                        assert (
+                            attached.value.headers["x-qwenpaw-run-id"]
+                            == successor
+                        )
                         assert successor in selections[1].url
                     else:
                         with page.expect_response(

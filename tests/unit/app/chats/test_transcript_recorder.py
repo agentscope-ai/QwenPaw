@@ -153,7 +153,9 @@ async def test_offload_receipt_survives_terminal_transcript_commit(
         await recorder.observe(output)
 
     page = store.get_page(
-        session_id="session-1", user_id="user-1", channel="console",
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
     )
     assert page is not None
     result = page.messages[-1]

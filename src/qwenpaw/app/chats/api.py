@@ -169,7 +169,8 @@ async def _read_history_page(
         page = await asyncio.to_thread(store.get_page, **options)
         if page is None and snapshot is not None:
             raise HTTPException(
-                409, "History snapshot or boundary unavailable"
+                409,
+                "History snapshot or boundary unavailable",
             )
         if page is None:
             snapshot = await _read_workspace_legacy_snapshot(workspace, chat)
@@ -2056,7 +2057,8 @@ async def get_chat_messages(
         or before_message_id is not None
     ):
         raise HTTPException(
-            400, "Snapshot requires a forward history boundary"
+            400,
+            "Snapshot requires a forward history boundary",
         )
     if wait_for_migration and snapshot is None:
         await workspace.session.ensure_legacy_migrated(
@@ -2091,10 +2093,12 @@ async def get_chat_messages(
     if page is None:
         if snapshot is not None:
             raise HTTPException(
-                409, "History snapshot or boundary unavailable"
+                409,
+                "History snapshot or boundary unavailable",
             )
         legacy_snapshot = await _read_workspace_legacy_snapshot(
-            workspace, chat
+            workspace,
+            chat,
         )
         if legacy_snapshot is None:
             return ChatMessagePage()

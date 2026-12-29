@@ -124,9 +124,9 @@ async def test_duplicate_chat_identity_blocks_console_requests(
     before = await repo.load()
     register_exception_handlers(app)
     app.include_router(chat_api.router, prefix="/api")
-    app.dependency_overrides[chat_api.get_workspace] = (
-        lambda: console_workspace
-    )
+    app.dependency_overrides[
+        chat_api.get_workspace
+    ] = lambda: console_workspace
     app.dependency_overrides[chat_api.get_chat_manager] = lambda: manager
     message = {"role": "user", "content": [{"type": "text", "text": "hi"}]}
     async with httpx.AsyncClient(

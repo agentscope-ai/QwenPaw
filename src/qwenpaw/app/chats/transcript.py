@@ -2755,7 +2755,10 @@ class TranscriptStore:
             after_turn_seq: int | None = None
             if after_message_id is not None:
                 boundary_filter = "m.superseded_at IS NULL"
-                boundary_params = [session_id, after_message_id]
+                boundary_params: list[str | int] = [
+                    session_id,
+                    after_message_id,
+                ]
                 following_filter = "m.superseded_at IS NULL"
                 following_params = []
                 if pinned:
@@ -2835,8 +2838,10 @@ class TranscriptStore:
                 "AND EXISTS (SELECT 1 FROM transcript_messages m "
                 "WHERE m.session_id = t.session_id "
                 "AND m.turn_id = t.turn_id "
-                "AND " + _VISIBLE_MESSAGE_AT_SNAPSHOT
-                + " AND " + visible_message
+                "AND "
+                + _VISIBLE_MESSAGE_AT_SNAPSHOT
+                + " AND "
+                + visible_message
                 + ") ORDER BY t.turn_seq DESC LIMIT ?"
             )
             params.extend([snapshot_event_seq, *visible_params, limit + 1])
@@ -2860,7 +2865,8 @@ class TranscriptStore:
                 "('turn:' || t.turn_id || ':terminal') "
                 "WHERE t.session_id = ? AND "
                 + _VISIBLE_MESSAGE_AT_SNAPSHOT
-                + " AND " + visible_message
+                + " AND "
+                + visible_message
                 + " AND t.turn_seq IN (SELECT value FROM json_each(?)) "
             )
             status = "t.status"

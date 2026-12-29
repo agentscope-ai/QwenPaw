@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Explicit provider evidence preserved across tool history conversions."""
 
 from typing import Any

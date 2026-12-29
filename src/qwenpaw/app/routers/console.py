@@ -1529,7 +1529,10 @@ async def post_console_chat_stop(
         coordinator = getattr(services, "tool_coordinator", None)
         tool_cancelled = 0
         if coordinator is not None:
-            tool_cancelled, incomplete = await coordinator.cancel_running_for_chat(
+            (
+                tool_cancelled,
+                incomplete,
+            ) = await coordinator.cancel_running_for_chat(
                 runtime_session_id,
                 agent_id=workspace.agent_id,
                 chat_id=resolved_chat_id,
