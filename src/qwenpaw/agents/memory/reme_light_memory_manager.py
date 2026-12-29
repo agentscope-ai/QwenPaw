@@ -85,7 +85,10 @@ from ...providers.fallback_chat_model import (
     FallbackChatModel,
     get_model_identity,
 )
-from ...providers.model_cooldown import resolve_cooldown_policy
+from ...providers.model_cooldown import (
+    CooldownPolicy,
+    resolve_cooldown_policy,
+)
 from ...utils.io_utils import run_sync_io
 
 if TYPE_CHECKING:
@@ -104,6 +107,19 @@ def _supports_images(model: Any) -> bool:
         "qwenpaw_supports_image",
         False,
     )
+
+
+def _resolve_reme_cooldown_policy(agent_config: Any) -> CooldownPolicy:
+    """Enable ReMe cooldown only when agent fallback models are active."""
+    fallback_policy = getattr(agent_config, f"fallback_policy", None)
+    fallback_models = getattr(agent_config, f"fallback_models", None) or ()
+    if (
+        fallback_policy is None
+        or not bool(getattr(fallback_policy, f"enabled", False))
+        or not fallback_models
+    ):
+        return CooldownPolicy(enabled=False)
+    return resolve_cooldown_policy(fallback_policy)
 
 
 logger = logging.getLogger(__name__)
@@ -679,12 +695,8 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                         fallback = None
                     if isinstance(fallback, FallbackChatModel):
                         fallback = fallback.without_models({memory_identity})
-                    cooldown_policy = (
-                        resolve_cooldown_policy(
-                            getattr(agent_config, f"fallback_policy", None),
-                        )
-                        if agent_config is not None
-                        else getattr(fallback, f"_cooldown", None)
+                    cooldown_policy = _resolve_reme_cooldown_policy(
+                        agent_config,
                     )
                     if fallback is None:
                         model = memory_model

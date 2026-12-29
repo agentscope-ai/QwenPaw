@@ -21,8 +21,12 @@ from qwenpaw.providers.provider_manager import ProviderManager
 def fixture_model_setup(monkeypatch, make_memory_model_manager):
     """Wire mocked dependencies while retaining the real fallback wrapper."""
 
-    def setup(*, factory, memory_model):
-        agent_config = AgentProfileConfig(id="default", name="Default")
+    def setup(*, factory, memory_model, fallback_models=None):
+        agent_config = AgentProfileConfig(
+            id="default",
+            name="Default",
+            fallback_models=list(fallback_models or ()),
+        )
         agent_config.running.reme_light_memory_config.memory_model = (
             memory_model
         )
@@ -303,6 +307,7 @@ class _DummyMemoryModel:
         provider_id: str,
         *,
         error: Exception | None = None,
+        text: str = f"ok",
     ) -> None:
         self.model = model_id
         self._provider_id = provider_id
@@ -312,6 +317,7 @@ class _DummyMemoryModel:
         self.parameters = None
         self.credential = None
         self._error = error
+        self._text = text
         self.calls = 0
 
     async def __call__(self, *args, **kwargs):
@@ -319,7 +325,9 @@ class _DummyMemoryModel:
         self.calls += 1
         if self._error is not None:
             raise self._error
-        return SimpleNamespace(content=[{f"type": f"text", f"text": f"ok"}])
+        return SimpleNamespace(
+            content=[{f"type": f"text", f"text": self._text}],
+        )
 
 
 @pytest.mark.parametrize(
@@ -353,6 +361,7 @@ async def test_deduplicated_main_keeps_original_cooldown_epoch(
     manager = model_setup(
         factory=factory,
         memory_model=ModelSlotConfig(provider_id=f"p", model=f"memory"),
+        fallback_models=[ModelSlotConfig(provider_id=f"p", model=f"memory")],
     )
     model = await manager._update_qwenpaw_model()
     # Cool the working candidate so both connections are tried.
@@ -373,7 +382,13 @@ async def test_reme_memory_model_respects_disabled_cooldown(
     make_memory_model_manager,
 ) -> None:
     """Disabling cooldown prevents ReMe's memory model from cooling down."""
-    agent_config = AgentProfileConfig(id=f"default", name=f"Default")
+    agent_config = AgentProfileConfig(
+        id=f"default",
+        name=f"Default",
+        fallback_models=[
+            ModelSlotConfig(provider_id=f"backup-prov", model=f"backup"),
+        ],
+    )
     agent_config.fallback_policy.cooldown_enabled = False
     agent_config.running.reme_light_memory_config.memory_model = (
         ModelSlotConfig(provider_id=f"mem-prov", model=f"mem-fast")
@@ -414,7 +429,13 @@ async def test_reme_memory_model_forwards_custom_cooldown_durations(
     make_memory_model_manager,
 ) -> None:
     """Custom cooldown bounds propagate to ReMe's memory fallback chain."""
-    agent_config = AgentProfileConfig(id=f"default", name=f"Default")
+    agent_config = AgentProfileConfig(
+        id=f"default",
+        name=f"Default",
+        fallback_models=[
+            ModelSlotConfig(provider_id=f"backup-prov", model=f"backup"),
+        ],
+    )
     agent_config.fallback_policy.cooldown_enabled = True
     agent_config.fallback_policy.cooldown_base_seconds = 15.0
     agent_config.fallback_policy.cooldown_max_seconds = 120.0
@@ -444,3 +465,81 @@ async def test_reme_memory_model_forwards_custom_cooldown_durations(
         base_seconds=15.0,
         max_seconds=120.0,
     )
+
+
+@pytest.mark.parametrize(
+    (f"fallback_enabled", f"fallback_models"),
+    [
+        (False, []),
+        (True, []),
+        (
+            False,
+            [ModelSlotConfig(provider_id=f"backup-prov", model=f"backup")],
+        ),
+    ],
+    ids=[f"disabled-no-fallbacks", f"enabled-no-fallbacks", f"disabled-list"],
+)
+async def test_reme_memory_model_disables_cooldown_without_active_fallback(
+    monkeypatch,
+    make_memory_model_manager,
+    fallback_enabled: bool,
+    fallback_models: list[ModelSlotConfig],
+) -> None:
+    """ReMe keeps per-job fallback without cooldown when fallback is off."""
+    agent_config = AgentProfileConfig(
+        id=f"default",
+        name=f"Default",
+        fallback_models=fallback_models,
+    )
+    agent_config.fallback_policy.enabled = fallback_enabled
+    agent_config.fallback_policy.cooldown_enabled = True
+    agent_config.running.reme_light_memory_config.memory_model = (
+        ModelSlotConfig(provider_id=f"mem-prov", model=f"mem-fast")
+    )
+    main_model = _DummyMemoryModel(
+        f"main-chat",
+        f"main-prov",
+        text=f"from-main",
+    )
+    memory_model = _DummyMemoryModel(
+        f"mem-fast",
+        f"mem-prov",
+        error=ConnectionError(f"temporary outage"),
+        text=f"from-memory",
+    )
+    factory = AsyncMock(
+        side_effect=[
+            (main_model, None),
+            (memory_model, None),
+            (main_model, None),
+            (memory_model, None),
+        ],
+    )
+    monkeypatch.setattr(
+        reme_light_memory_manager,
+        f"load_agent_config_async",
+        AsyncMock(return_value=agent_config),
+    )
+    monkeypatch.setattr(
+        reme_light_memory_manager,
+        f"create_model_and_formatter_async",
+        factory,
+    )
+    manager = make_memory_model_manager()
+
+    # First job: memory model fails once and falls back to main model.
+    first_model = await manager._update_qwenpaw_model()
+    assert isinstance(first_model, FallbackChatModel)
+    assert first_model._cooldown.enabled is False
+    first_response = await first_model(messages=[])
+    assert first_response.content[0][f"text"] == f"from-main"
+    assert model_cooldown.is_on_cooldown(f"mem-prov:mem-fast") is False
+
+    # Second job: recovered memory model is used immediately, not skipped.
+    memory_model._error = None
+    second_model = await manager._update_qwenpaw_model()
+    assert isinstance(second_model, FallbackChatModel)
+    assert second_model._cooldown.enabled is False
+    second_response = await second_model(messages=[])
+    assert second_response.content[0][f"text"] == f"from-memory"
+    assert (memory_model.calls, main_model.calls) == (2, 1)
