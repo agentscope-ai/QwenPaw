@@ -25,7 +25,6 @@ import {
 } from "../../features/session-settings/sessionModel";
 import {
   dispatchSessionModelChanged,
-  isModelSlashCommand,
   isMutatingModelSlashCommand,
 } from "../../features/session-settings/sessionModelEvents";
 import {
@@ -4272,7 +4271,7 @@ export default function ChatPage() {
         );
       }
 
-      if (usesQwenPawBackend && !isModelSlashCommand(data.input)) {
+      if (usesQwenPawBackend) {
         const activeModels = await loadSessionModel(entrySnapshot.agentId, {
           sessionId: fallbackLocalChatId || "new",
           chatId: expectedChatId,

@@ -57,13 +57,6 @@ function extractLastMessageText(
   return "";
 }
 
-export function isModelSlashCommand(
-  input: ReadonlyArray<MessageInputItem> | undefined,
-): boolean {
-  const trimmed = extractLastMessageText(input).trim();
-  return /^\/model(?:\s|$)/i.test(trimmed);
-}
-
 export function isMutatingModelSlashCommand(
   input: ReadonlyArray<MessageInputItem> | undefined,
 ): boolean {

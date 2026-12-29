@@ -2432,8 +2432,8 @@ describe("ChatPage coverage", () => {
   });
 
   // ── customFetch: no active model → shows model prompt ─────────────────
-  it("customFetch shows model prompt when no active model", async () => {
-    mockGetActiveModels.mockResolvedValueOnce({
+  it.each(["hello", "/model reset"])("no model: blocks %s", async (text) => {
+    mockGetActiveModels.mockResolvedValue({
       active_llm: { provider_id: null, model: null },
     });
     renderWithProviders(<ChatPage />, {
@@ -2442,21 +2442,16 @@ describe("ChatPage coverage", () => {
     await screen.findByTestId("chat-ui");
     await act(async () => {});
 
-    if (capturedOptions?.api?.fetch) {
-      const result = await capturedOptions.api.fetch({
-        input: [{ role: "user", content: "hello" }],
-        signal: undefined,
-      });
-      // Should return a buildModelError response
-      expect(result).toBeTruthy();
-    }
+    const result = await capturedOptions.api.fetch({
+      input: [{ role: "user", content: text }],
+      signal: undefined,
+    });
+    expect(result.status).toBe(400);
   });
 
-  // ── customFetch: /model control commands bypass missing-model gate ────
   it.each(["/model reset", "/model openai:gpt-4o", "/model list"])(
-    "customFetch bypasses missing-model gate for %s",
+    "customFetch checks the model and syncs state as needed for %s",
     async (command) => {
-      mockGetActiveModels.mockResolvedValue({ active_llm: null });
       const onModelChanged = vi.fn();
       window.addEventListener("session-model-changed", onModelChanged);
 
@@ -2474,7 +2469,7 @@ describe("ChatPage coverage", () => {
           input: [{ role: "user", content: [{ type: "text", text: command }] }],
           signal: undefined,
         });
-        expect(mockGetActiveModels).not.toHaveBeenCalled();
+        expect(mockGetActiveModels).toHaveBeenCalled();
         expect(fetch).toHaveBeenCalledWith(
           "http://localhost:3000/console/chat",
           expect.objectContaining({ method: "POST" }),
