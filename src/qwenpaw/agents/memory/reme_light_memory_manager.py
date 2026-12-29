@@ -630,13 +630,18 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             )
             main_model = None
         model = main_model
-        if memory_slot is not None and (
-            main_model is None
-            or get_model_identity(main_model)
-            != (
-                memory_slot.provider_id,
-                memory_slot.model,
+        primary_identity = None
+        if memory_slot is not None and main_model is not None:
+            # Cooldown changes the first attempt, not the configured primary.
+            primary = (
+                main_model._models[0]  # pylint: disable=protected-access
+                if isinstance(main_model, FallbackChatModel)
+                else main_model
             )
+            primary_identity = get_model_identity(primary)
+        if memory_slot is not None and primary_identity != (
+            memory_slot.provider_id,
+            memory_slot.model,
         ):
             try:
                 memory_model, _ = await create_model_and_formatter_async(
@@ -658,10 +663,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                 )
             else:
                 memory_identity = get_model_identity(memory_model)
-                if (
-                    main_model is not None
-                    and memory_identity == get_model_identity(main_model)
-                ):
+                if memory_identity == primary_identity:
                     # Provider aliases/case can resolve to the same primary.
                     # Reuse its original chain and fallback-trigger policy.
                     model = main_model
