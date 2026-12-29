@@ -340,6 +340,7 @@ class FallbackChatModel(ChatModelBase):
         **kwargs: Any,
     ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
         last_error: Exception | None = None
+        errors: dict[int, Exception] = {}
         fallback_events: list[dict[str, str]] = []
         token: Token | None
         token, plan = self._begin_request()
@@ -352,8 +353,12 @@ class FallbackChatModel(ChatModelBase):
                     response = await model(*args, **kwargs)
                 except Exception as exc:
                     last_error = exc
+                    errors[index] = exc
                     if not self._can_try_next(position, plan, exc):
-                        raise
+                        selected = self._select_final_error(errors, exc)
+                        if selected is exc:
+                            raise
+                        raise selected
                     following = self._models[plan[position + 1]]
                     fallback_events.append(
                         self._record_fallback(model, following, exc),
@@ -371,6 +376,7 @@ class FallbackChatModel(ChatModelBase):
                         kwargs,
                         fallback_events,
                         stream_token,
+                        errors,
                     )
                 self._record_success(model)
                 return self._annotate_response(
@@ -379,7 +385,7 @@ class FallbackChatModel(ChatModelBase):
                     model,
                 )
             assert last_error is not None
-            raise last_error
+            raise self._select_final_error(errors, last_error)
         finally:
             if token is not None:
                 self._end_request(token)
@@ -393,6 +399,7 @@ class FallbackChatModel(ChatModelBase):
         kwargs: dict[str, Any],
         fallback_events: list[dict[str, str]],
         reset_token: Token,
+        errors: dict[int, Exception],
     ) -> AsyncGenerator[ChatResponse, None]:
         try:
             current = stream
@@ -416,12 +423,18 @@ class FallbackChatModel(ChatModelBase):
                     self._record_success(current_model)
                     return
                 except Exception as exc:
-                    if emitted or not self._can_try_next(
+                    if emitted:
+                        raise
+                    errors[current_index] = exc
+                    if not self._can_try_next(
                         current_position,
                         plan,
                         exc,
                     ):
-                        raise
+                        selected = self._select_final_error(errors, exc)
+                        if selected is exc:
+                            raise
+                        raise selected
                     fallback_error = exc
                 finally:
                     await current.aclose()
@@ -433,6 +446,7 @@ class FallbackChatModel(ChatModelBase):
                     args,
                     kwargs,
                     fallback_events,
+                    errors,
                 )
                 current_index = plan[current_position]
                 current_model = self._models[current_index]
@@ -456,12 +470,14 @@ class FallbackChatModel(ChatModelBase):
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
         fallback_events: list[dict[str, str]],
+        errors: dict[int, Exception],
     ) -> tuple[ChatResponse | AsyncGenerator[ChatResponse, None], int]:
         """Start the next usable fallback, skipping pre-stream failures."""
         last_error = error
         for next_position in range(current_position + 1, len(plan)):
             current_model = self._models[plan[next_position - 1]]
-            next_model = self._models[plan[next_position]]
+            next_index = plan[next_position]
+            next_model = self._models[next_index]
             fallback_events.append(
                 self._record_fallback(
                     current_model,
@@ -474,9 +490,41 @@ class FallbackChatModel(ChatModelBase):
                 return await next_model(*args, **kwargs), next_position
             except Exception as exc:
                 last_error = exc
+                errors[next_index] = exc
                 if not self._can_try_next(next_position, plan, exc):
-                    raise
-        raise last_error
+                    selected = self._select_final_error(errors, exc)
+                    if selected is exc:
+                        raise
+                    raise selected
+        raise self._select_final_error(errors, last_error)
+
+    def _select_final_error(
+        self,
+        errors: dict[int, Exception],
+        last_error: Exception,
+    ) -> Exception:
+        """Resolve the terminal error in configured candidate order.
+
+        Cooldown moves cooling candidates to the back of the plan so ready
+        models run first while cooling models remain a last resort.  When
+        every attempted candidate fails before output, replaying the
+        configured gating rule over recorded errors prevents a trailing
+        cooling candidate's availability error from masking an earlier
+        ready candidate's recoverable failure.
+        """
+        selected: Exception | None = None
+        for index in range(len(self._models)):
+            exc = errors.get(index)
+            if exc is None:
+                continue
+            selected = exc
+            if (
+                index == 0
+                and not self._fallback_on_any_error
+                and not is_fallback_eligible(exc)
+            ):
+                return exc
+        return selected if selected is not None else last_error
 
     def _can_try_next(
         self,
@@ -620,6 +668,7 @@ class FallbackChatModel(ChatModelBase):
         **kwargs: Any,
     ) -> Any:
         last_error: Exception | None = None
+        errors: dict[int, Exception] = {}
         fallback_events: list[dict[str, str]] = []
         token, plan = self._begin_request()
         try:
@@ -634,8 +683,12 @@ class FallbackChatModel(ChatModelBase):
                     )
                 except Exception as exc:
                     last_error = exc
+                    errors[index] = exc
                     if not self._can_try_next(position, plan, exc):
-                        raise
+                        selected = self._select_final_error(errors, exc)
+                        if selected is exc:
+                            raise
+                        raise selected
                     following = self._models[plan[position + 1]]
                     fallback_events.append(
                         self._record_fallback(model, following, exc),
@@ -648,6 +701,6 @@ class FallbackChatModel(ChatModelBase):
                     model,
                 )
             assert last_error is not None
-            raise last_error
+            raise self._select_final_error(errors, last_error)
         finally:
             self._end_request(token)

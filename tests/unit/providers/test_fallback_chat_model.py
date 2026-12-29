@@ -23,7 +23,11 @@ from agentscope.model._model_response import ChatResponse, StructuredResponse
 from agentscope.model._model_usage import ChatUsage
 
 from qwenpaw.agents import model_factory, prompt
+from qwenpaw.agents.context.overflow_recovery import (
+    call_with_overflow_recovery,
+)
 from qwenpaw.agents.memory.proactive import proactive_responder
+from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.config.config import (
     AgentProfileConfig,
     FallbackPolicyConfig,
@@ -1108,6 +1112,256 @@ async def test_old_chain_success_does_not_clear_new_cooldown() -> None:
     await _drain_stream(old)
     assert (old_backup.calls, old_primary.calls) == (1, 1)
     assert model_cooldown.is_on_cooldown(f"p:primary") is True
+
+
+@pytest.mark.parametrize(
+    f"ready_error",
+    [
+        HttpError(400, f"maximum context length exceeded"),
+        HttpError(400, f"Range of input length should be [1, 8192]"),
+        HttpError(413, f"request entity too large"),
+    ],
+    ids=[f"context-overflow", f"dashscope-overflow", f"body-overflow"],
+)
+@pytest.mark.parametrize(
+    f"mode",
+    [
+        f"unary",
+        f"stream",
+        f"stream-to-unary",
+        f"unary-to-stream",
+        f"structured",
+    ],
+)
+async def test_cooldown_preserves_ready_recoverable_error_over_cooling_tail(
+    ready_error: HttpError,
+    mode: str,
+) -> None:
+    """Cooling tail's transient error must not mask a ready model's error."""
+    tail_error = HttpError(503)
+    primary_behavior: Any = (
+        (lambda: _stream(error=tail_error))
+        if mode in {f"stream", f"unary-to-stream"}
+        else tail_error
+    )
+    fallback_behavior: Any = (
+        (lambda: _stream(error=ready_error))
+        if mode in {f"stream", f"stream-to-unary"}
+        else ready_error
+    )
+    primary = FakeModel(f"primary", primary_behavior, provider_id=f"p-main")
+    fallback = FakeModel(
+        f"fallback",
+        fallback_behavior,
+        context_size=8_192,
+        provider_id=f"p-small",
+    )
+    model_cooldown.record_model_failure(
+        f"p-main:primary",
+        tail_error,
+        CooldownPolicy(),
+    )
+    model = FallbackChatModel([primary, fallback])
+    assert model._request_plan() == (1, 0)
+
+    with pytest.raises(HttpError) as exc_info:
+        if mode == f"structured":
+            await model.generate_structured_output(messages=[], tools=[])
+        elif mode == f"unary":
+            await model(messages=[], tools=[])
+        else:
+            await _drain_stream(model)
+
+    assert exc_info.value is ready_error
+    assert (primary.calls, fallback.calls) == (1, 1)
+    assert model_cooldown.is_on_cooldown(f"p-main:primary") is True
+    assert model_cooldown.is_on_cooldown(f"p-small:fallback") is False
+
+
+async def test_cooldown_keeps_post_output_stream_error_from_cooling_model() -> None:
+    """Mid-stream failure after output must not be replaced by prior error."""
+    ready_error = HttpError(400, f"maximum context length exceeded")
+    mid_stream_error = HttpError(503)
+    primary = FakeModel(
+        f"primary",
+        lambda: _stream(_response(f"partial"), error=mid_stream_error),
+        provider_id=f"p-main",
+    )
+    fallback = FakeModel(f"fallback", ready_error, provider_id=f"p-small")
+    model_cooldown.record_model_failure(
+        f"p-main:primary",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+    model = FallbackChatModel([primary, fallback])
+
+    response = await model(messages=[], tools=[])
+    seen: list[ChatResponse] = []
+    with pytest.raises(HttpError) as exc_info:
+        async for chunk in cast(AsyncGenerator[ChatResponse, None], response):
+            seen.append(chunk)
+
+    assert len(seen) == 1
+    assert exc_info.value is mid_stream_error
+
+
+@pytest.mark.parametrize(
+    (f"fallback_on_any_error", f"expect_primary"),
+    [(False, True), (True, False)],
+    ids=[f"default-gate", f"fallback-on-any-error"],
+)
+async def test_cooldown_matches_configured_primary_gate_on_auth_error(
+    fallback_on_any_error: bool,
+    expect_primary: bool,
+) -> None:
+    """Primary error gating matches the configured order when all fail."""
+    primary_error = HttpError(401)
+    fallback_error = HttpError(400, f"maximum context length exceeded")
+    primary = FakeModel(f"primary", primary_error, provider_id=f"p-main")
+    fallback = FakeModel(f"fallback", fallback_error, provider_id=f"p-small")
+    model_cooldown.record_model_failure(
+        f"p-main:primary",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+    model = FallbackChatModel(
+        [primary, fallback],
+        fallback_on_any_error=fallback_on_any_error,
+    )
+
+    with pytest.raises(HttpError) as exc_info:
+        await model(messages=[], tools=[])
+
+    expected = primary_error if expect_primary else fallback_error
+    assert exc_info.value is expected
+
+
+@pytest.mark.parametrize(
+    (f"cooling_keys", f"expected_plan"),
+    [
+        ((f"p:a", f"p:b"), (2, 0, 1)),
+        ((f"p:b",), (0, 2, 1)),
+    ],
+    ids=[f"first-two-cooling", f"middle-cooling"],
+)
+async def test_cooldown_three_model_chain_matches_configured_final_error(
+    cooling_keys: tuple[str, ...],
+    expected_plan: tuple[int, ...],
+) -> None:
+    """Reordered 3-model chains preserve the last ready model's error."""
+    overflow = HttpError(400, f"maximum context length exceeded")
+    first = FakeModel(f"a", HttpError(503), provider_id=f"p")
+    second = FakeModel(f"b", HttpError(503), provider_id=f"p")
+    third = FakeModel(f"c", overflow, provider_id=f"p")
+    for key in cooling_keys:
+        model_cooldown.record_model_failure(
+            key,
+            HttpError(503),
+            CooldownPolicy(),
+        )
+    model = FallbackChatModel([first, second, third])
+    assert model._request_plan() == expected_plan
+
+    with pytest.raises(HttpError) as exc_info:
+        await model(messages=[], tools=[])
+
+    assert exc_info.value is overflow
+    assert (first.calls, second.calls, third.calls) == (1, 1, 1)
+
+
+@pytest.mark.parametrize(
+    f"cooldown",
+    [_without_cooldown(), None],
+    ids=[f"cooldown-off", f"cooldown-on"],
+)
+@pytest.mark.parametrize(
+    f"streaming",
+    [False, True],
+    ids=[f"unary", f"stream"],
+)
+async def test_cooldown_allows_overflow_recovery_retry_to_succeed(
+    cooldown: CooldownPolicy | None,
+    streaming: bool,
+) -> None:
+    """Cooldown reordering must not block context-overflow recovery retries."""
+    primary_error = HttpError(503)
+    overflow_error = HttpError(
+        400,
+        f"Range of input length should be [1, 8192]",
+    )
+
+    class _WindowedBackup(FakeModel):
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if len(kwargs.get(f"messages", [])) > 1:
+                if streaming:
+                    return _stream(error=overflow_error)
+                raise overflow_error
+            if streaming:
+                return _stream(_response(f"recovered"))
+            return _response(f"recovered")
+
+    primary = FakeModel(
+        f"primary",
+        (lambda: _stream(error=primary_error)) if streaming else primary_error,
+        context_size=128_000,
+        provider_id=f"p-main",
+    )
+    backup = _WindowedBackup(
+        f"backup",
+        None,
+        context_size=8_192,
+        provider_id=f"p-small",
+    )
+    model = FallbackChatModel([primary, backup], cooldown=cooldown)
+
+    async def invoke(messages: list[str]) -> ChatResponse:
+        result = await model(messages=messages, tools=[])
+        if streaming:
+            chunks = [
+                chunk
+                async for chunk in cast(
+                    AsyncGenerator[ChatResponse, None],
+                    result,
+                )
+            ]
+            return chunks[-1]
+        return cast(ChatResponse, result)
+
+    # First turn falls back to backup and cools primary when cooldown is on.
+    first = await invoke([f"short"])
+    assert first.content[0][f"text"] == f"recovered"
+
+    # Second turn overflows backup; overflow recovery compacts and retries.
+    compacted = 0
+
+    async def recover(exc: Exception) -> Any:
+        nonlocal compacted
+        if not QwenPawAgent._is_context_overflow_error(exc):
+            raise exc
+        compacted += 1
+        return await model(messages=[f"compacted"], tools=[])
+
+    recovered = await call_with_overflow_recovery(
+        model,
+        recover,
+        messages=[f"turn-1", f"turn-2"],
+        tools=[],
+    )
+    if streaming:
+        chunks = [
+            chunk
+            async for chunk in cast(
+                AsyncGenerator[ChatResponse, None],
+                recovered,
+            )
+        ]
+        final = chunks[-1]
+    else:
+        final = cast(ChatResponse, recovered)
+
+    assert compacted == 1
+    assert final.content[0][f"text"] == f"recovered"
 
 
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
