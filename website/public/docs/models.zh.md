@@ -143,6 +143,9 @@ QwenPaw 当前支持的云提供商包括：
 
 - ModelScope
 - DashScope
+- Aliyun Token Plan
+- Qianwen AI Token Plan（千问 AI 平台套餐）
+- Qianwen AI Pay-as-you-go（千问 AI 平台按量付费）
 - Aliyun Coding Plan
 - OpenRouter
 - OpenAI
@@ -182,6 +185,17 @@ QwenPaw 当前支持的云提供商包括：
 如果预设的模型无法满足需求，您也可以在模型管理页面选择 **添加模型** 来添加增加新的模型，添加时需要提供 **模型 ID**（API 实际使用的模型标识，通常可以从提供商文档中获得）以及 **模型名称** （用于在界面中展示）。手动添加的模型同样可以通过 **测试连接** 来验证是否能够正常使用。
 
 ![添加模型](https://img.alicdn.com/imgextra/i2/O1CN01yYjwwEcsEZJ3FPfU_!!6000000001862-2-tps-1600-1000.png)
+
+### 千问 AI 平台
+
+在 **设置 → 模型** 中选择与[千问 AI 平台密钥](https://platform.qianwenai.com/docs/developer-guides/administration/api-keys)匹配的预设，填入密钥并保存。地址已预填。点击供应商卡片上的 **模型**，启用要使用的模型。点击模型旁的 **测试连接** 会发送一次简短请求，消耗该供应商的额度。
+
+| 预设 | 密钥 | 示例模型 |
+| --- | --- | --- |
+| Qianwen AI Token Plan | 个人版或团队版专属密钥（`sk-sp-`） | `qwen4-max`、`qwen3.8-flash` |
+| Qianwen AI Pay-as-you-go | 北京地域按量付费密钥（`sk-ws-`） | `qwen3.8-flash`、`qwen3.8-max` |
+
+两套配置分别保存。在默认模型或会话的模型菜单中手动切换。套餐用完不会自动切换到按量付费。使用阿里云百炼时，请选择对应的 **Aliyun Token Plan** 或 **DashScope**。
 
 ## 自定义供应商配置
 

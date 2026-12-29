@@ -1,0 +1,127 @@
+{
+  "api_urls": [
+    "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+  ],
+  "template_owner": false,
+  "default_model_ids": [
+    "qwen4-max",
+    "qwen3.8-flash",
+    "qwen3.8-max",
+    "qwen3.7-plus",
+    "deepseek-v4.1-flash"
+  ],
+  "models": [
+    {
+      "id": "qwen4-max",
+      "name": "Qwen4 Max",
+      "max_input_length": 1000000,
+      "max_output_length": 262144,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwenpaw",
+          "updated_at": "2026-12-29"
+        }
+      }
+    },
+    {
+      "id": "qwen3.8-flash",
+      "name": "Qwen3.8 Flash",
+      "max_input_length": 1000000,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwenpaw",
+          "updated_at": "2026-12-29"
+        }
+      }
+    },
+    {
+      "id": "qwen3.8-max",
+      "name": "Qwen3.8 Max",
+      "max_input_length": 1000000,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwenpaw",
+          "updated_at": "2026-12-29"
+        }
+      }
+    },
+    {
+      "id": "qwen3.7-plus",
+      "name": "Qwen3.7 Plus",
+      "max_input_length": 1000000,
+      "max_output_length": 65536,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwenpaw",
+          "updated_at": "2026-12-29"
+        }
+      }
+    },
+    {
+      "id": "deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "max_input_length": 1000000,
+      "max_output_length": 65536,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwenpaw",
+          "updated_at": "2026-12-29"
+        }
+      }
+    }
+  ]
+}

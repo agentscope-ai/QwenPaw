@@ -104,6 +104,33 @@ PROVIDER_DASHSCOPE = DashScopeProvider(
     },
 )
 
+_QIANWENAI_KEYS_URL = (
+    "https://platform.qianwenai.com/docs/developer-guides/"
+    "administration/api-keys"
+)
+
+PROVIDER_QIANWENAI_TOKENPLAN = OpenAIProvider(
+    id="qianwenai-tokenplan",
+    name="Qianwen AI Token Plan",
+    base_url="https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+    api_key_prefix="sk-sp-",
+    models=_models("qianwenai-tokenplan"),
+    freeze_url=True,
+    support_connection_check=False,
+    meta={"api_key_url": _QIANWENAI_KEYS_URL},
+)
+
+PROVIDER_QIANWENAI = OpenAIProvider(
+    id="qianwenai",
+    name="Qianwen AI Pay-as-you-go",
+    base_url="https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1",
+    api_key_prefix="sk-ws-",
+    models=_models("qianwenai"),
+    freeze_url=True,
+    support_connection_check=False,
+    meta={"api_key_url": _QIANWENAI_KEYS_URL},
+)
+
 PROVIDER_TYPESAFE = TypeSafeProvider(
     id="typesafe",
     name="TypeSafe",
@@ -549,6 +576,8 @@ BUILTIN_PROVIDERS: tuple[Provider, ...] = (
     PROVIDER_ALIYUN_CODINGPLAN_INTL,
     PROVIDER_ALIYUN_TOKENPLAN,
     PROVIDER_ALIYUN_TOKENPLAN_INTL,
+    PROVIDER_QIANWENAI_TOKENPLAN,
+    PROVIDER_QIANWENAI,
     PROVIDER_OPENCODE,
     PROVIDER_KILO,
     PROVIDER_OPENAI,
@@ -631,6 +660,8 @@ __all__ = [
     "PROVIDER_AGENTSCOPE_PLATFORM",
     "PROVIDER_OPENAI_RESPONSE",
     "PROVIDER_OPENROUTER",
+    "PROVIDER_QIANWENAI_TOKENPLAN",
+    "PROVIDER_QIANWENAI",
     "PROVIDER_SILICONFLOW_CN",
     "PROVIDER_SILICONFLOW_INTL",
     "PROVIDER_VOLCENGINE_CN",

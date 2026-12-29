@@ -143,6 +143,9 @@ Currently supported cloud providers include:
 
 - ModelScope
 - DashScope
+- Aliyun Token Plan
+- Qianwen AI Token Plan
+- Qianwen AI Pay-as-you-go
 - Aliyun Coding Plan
 - OpenRouter
 - OpenAI
@@ -182,6 +185,17 @@ To check a particular model, save the provider settings, open its model list, an
 If the preset models do not meet your needs, you can also click **Add Model** on the model management page to add new models. When adding, you need to provide the **Model ID** (the identifier used by the API, usually found in the provider's documentation) and the **Model Name** (for display in the UI). Manually added models can also be tested using the **Test Connection** button.
 
 ![Add Model](https://img.alicdn.com/imgextra/i1/O1CN01mIFvyZ6D8qI3FPfU_!!6000000008163-2-tps-1600-1000.png)
+
+### Qianwen AI Platform
+
+In **Settings → Models**, choose the preset for your [Qianwen AI API key](https://platform.qianwenai.com/docs/developer-guides/administration/api-keys), enter the key and save. The endpoint is preset. Open **Models** on the provider card and enable the models you want to use. Click **Test Connection** beside a model to send a small request using that provider’s quota.
+
+| Preset | Key | Example models |
+| --- | --- | --- |
+| Qianwen AI Token Plan | Personal or team seat key (`sk-sp-`) | `qwen4-max`, `qwen3.8-flash` |
+| Qianwen AI Pay-as-you-go | Beijing pay-as-you-go key (`sk-ws-`) | `qwen3.8-flash`, `qwen3.8-max` |
+
+The presets store their keys separately. Switch manually in the default model settings or the chat model menu. Exhausting plan credits does not automatically switch to a paid request. For Alibaba Cloud Model Studio, use **Aliyun Token Plan** or **DashScope**.
 
 ## Custom Provider Configuration
 
