@@ -972,6 +972,7 @@ class ProviderManager(
             if model is None:
                 raise ProviderError(message=f"Model '{model_id}' not found")
             if selected is True:
+                candidate.validate_model_type(model.model_type)
                 added, error = await candidate.add_model(
                     model.model_copy(deep=True),
                 )
@@ -1078,8 +1079,10 @@ class ProviderManager(
         async def update(candidate: Provider) -> None:
             configured = candidate.configured_models()
             selected_ids = {model.id for model in configured}
-            pool = await run_sync_io(candidate.discovery_candidates)
             if selected:
+                pool = await run_sync_io(
+                    candidate.selectable_discovery_candidates,
+                )
                 for model in pool:
                     if model.id in selected_ids:
                         continue

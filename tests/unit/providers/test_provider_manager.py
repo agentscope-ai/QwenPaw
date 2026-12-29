@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import httpx2
 import pytest
+from fastapi import FastAPI, HTTPException
 
 import qwenpaw.providers.capability_baseline as capability_baseline_module
 import qwenpaw.providers.provider_manager as provider_manager_module
@@ -39,6 +40,48 @@ from qwenpaw.providers.provider import (
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.providers.typesafe_provider import resolve_decision_model
 from qwenpaw.app.routers.model_validation import validate_model_slot
+from qwenpaw.app.routers import providers
+
+
+@pytest.mark.parametrize("invalid", ["wrong", "https://[broken"])
+async def test_systemone_invalid_address(isolated_secret_dir, invalid):
+    manager = ProviderManager()
+    app = FastAPI()
+    app.include_router(providers.router)
+    app.dependency_overrides[providers.get_provider_manager] = lambda: manager
+    transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
+    create = "/models/custom-providers"
+    edit = "/models/relay/config"
+    payload = {
+        "id": "relay",
+        "name": "Relay",
+        "decision_protocol": "systemone",
+        "default_base_url": invalid,
+        "auto_discover": False,
+    }
+    async with httpx2.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        rejected = await client.post(create, json=payload)
+        assert rejected.status_code == 400
+        payload["default_base_url"] = "https://original.test"
+        assert (await client.post(create, json=payload)).status_code == 201
+        valid = {"base_url": "https://updated.test", "auto_discover": False}
+        missing = await client.put("/models/missing/config", json=valid)
+        assert missing.status_code == 404
+        assert (await client.put(edit, json=valid)).status_code == 200
+        result = await client.put(
+            edit,
+            json={"base_url": invalid, "name": "Changed"},
+        )
+        assert result.status_code == 400
+        expected = {"detail": "SystemOne requires a base URL"}
+        assert result.json() == rejected.json() == expected
+    for current in (manager, ProviderManager()):
+        relay = current.get_provider("relay")
+        assert relay.base_url == valid["base_url"]
+        assert relay.name == "Relay"
 
 
 async def test_custom_systemone_roundtrip(
@@ -133,6 +176,76 @@ async def test_reject_decision_for_chat_custom_provider(isolated_secret_dir):
             ModelInfo(id="judge", name="Judge", model_type="decision"),
         )
     assert not manager.get_provider("chat-only").extra_models
+
+
+@pytest.fixture
+async def decision_only_with_catalog(isolated_secret_dir):
+    manager = ProviderManager()
+    await manager.add_custom_provider(
+        ProviderInfo(
+            id="relay",
+            name="Decision relay",
+            decision_protocol="systemone",
+            api_key="test-key",
+            base_url=(
+                "https://token-plan.cn-beijing.maas.aliyuncs.com"
+                "/compatible-mode/v1"
+            ),
+            discovered_models=[
+                ModelInfo(id="judge", name="Judge", model_type="decision"),
+            ],
+        ),
+    )
+    return manager
+
+
+async def test_decision_only_pool_excludes_chat_catalog(
+    decision_only_with_catalog,
+):
+    from qwenpaw.providers.model_pool import ModelPoolQuery, model_pool_page
+
+    provider = decision_only_with_catalog.get_provider("relay")
+    page = model_pool_page(provider, ModelPoolQuery(tab="candidates"))
+    assert [model.id for model in page.models] == ["judge"]
+
+
+async def test_decision_only_cannot_enable_chat_catalog_model(
+    decision_only_with_catalog,
+):
+    manager = decision_only_with_catalog
+    with pytest.raises((ValueError, ProviderError)):
+        await manager.update_model_pool("relay", "qwen4-max", selected=True)
+    assert not manager.get_provider("relay").extra_models
+
+
+async def test_decision_only_bulk_enable_keeps_only_decision_models(
+    decision_only_with_catalog,
+):
+    manager = decision_only_with_catalog
+    await manager.select_all_models("relay", selected=True)
+    provider = manager.get_provider("relay")
+    assert [model.id for model in provider.extra_models] == ["judge"]
+
+
+@pytest.mark.parametrize("scope", ["global", "agent"])
+async def test_legacy_chat_model_from_decision_only_provider_not_selectable(
+    decision_only_with_catalog,
+    monkeypatch,
+    scope,
+):
+    manager = decision_only_with_catalog
+    provider = manager.get_provider("relay")
+    provider.extra_models.append(ModelInfo(id="legacy-chat", name="Legacy"))
+    if scope == "global":
+        previous = manager.load_active_model()
+        monkeypatch.setattr(manager, "maybe_probe_multimodal", lambda *_: None)
+        with pytest.raises(ProviderError, match="only supports decision"):
+            await manager.activate_model("relay", "legacy-chat")
+        assert manager.load_active_model() == previous
+    else:
+        with pytest.raises(HTTPException) as exc:
+            validate_model_slot(manager, "relay", "legacy-chat")
+        assert exc.value.status_code == 400
 
 
 async def test_typesafe_save_without_listing(isolated_secret_dir):

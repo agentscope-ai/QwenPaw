@@ -918,6 +918,111 @@ plugin = Plugin()
         assert host.resource_snapshot(ctx.plugin_id)["active_calls"] == 0
 
 
+@pytest.fixture
+async def managed_local_decision_provider(tmp_path):
+    source = (
+        SOURCE.replace(
+            "supports_multimodal=False)",
+            'supports_multimodal=False, model_type="decision")',
+        )
+        .replace("native-test", "qwenpaw-local")
+        .replace(
+            "require_api_key=False,",
+            "require_api_key=False, is_local=True,",
+        )
+        .replace(
+            "self.calls += 1",
+            'assert call.connection_purpose == "check"\n        self.calls += 1',
+        )
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        plugin_id = "local-llamacpp"
+        await host.load(
+            make_plugin(
+                tmp_path,
+                source,
+                ["providers", "resources"],
+                plugin_id=plugin_id,
+            ),
+        )
+        instance = host._loader.get_loaded_plugin(plugin_id).instance
+        await instance.provider.select("model-A", model_type="decision")
+        yield ProviderManager.get_instance(), instance
+
+
+async def test_registered_decision_provider_is_available_to_selectors(
+    managed_local_decision_provider,
+):
+    from qwenpaw.app.routers.providers import list_all_providers
+
+    manager, _ = managed_local_decision_provider
+    providers = await list_all_providers(manager)
+    local = next(p for p in providers if p.id == "qwenpaw-local")
+    assert local.decision_protocol == "systemone"
+    assert not local.require_api_key
+    assert ("model-A", "decision") in {
+        (model.id, model.model_type)
+        for model in local.models + local.extra_models
+    }
+
+
+@pytest.mark.parametrize("status", [200, 503])
+async def test_local_decision_probe_uses_one_check_lease(
+    managed_local_decision_provider,
+    monkeypatch,
+    status,
+):
+    import httpx2
+    from typesafe_sdk import AsyncTypeSafeClient
+
+    from qwenpaw.app.routers.providers import TestModelRequest, test_model
+
+    manager, instance = managed_local_decision_provider
+    clients = []
+    requests = []
+
+    async def respond(request):
+        requests.append((str(request.url), json.loads(request.content)))
+        if status == 503:
+            return httpx2.Response(503, json={"error": {"message": "Busy"}})
+        return httpx2.Response(
+            200,
+            json={
+                "model": "model-A",
+                "answers": {"greeting": {"type": "noul", "noul": 0.8}},
+                "usage": {"input_tokens": 2, "output_tokens": 1},
+            },
+        )
+
+    def client(**kwargs):
+        result = AsyncTypeSafeClient(
+            transport=httpx2.MockTransport(respond),
+            **kwargs,
+        )
+        clients.append(result)
+        return result
+
+    monkeypatch.setattr(
+        "qwenpaw.providers.local_decision_model.AsyncTypeSafeClient",
+        client,
+    )
+    result = await test_model(
+        manager,
+        "qwenpaw-local",
+        TestModelRequest(model_id="model-A"),
+    )
+    if status == 200:
+        assert result.success and result.verification == "live", result
+    else:
+        assert not result.success and result.http_status == 503, result
+    assert len(requests) == 1
+    url, payload = requests[0]
+    assert url == "https://prepared.test/v1/systemone"
+    assert payload["model"] == "model-A"
+    assert instance.calls == 1 and instance.active == 0
+    assert len(clients) == 1 and clients[0]._http_client.is_closed
+
+
 @pytest.mark.parametrize(
     ("outcome", "endpoint"),
     [

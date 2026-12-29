@@ -402,15 +402,19 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             getattr(self, "evaluate", None),
         )
 
+    def supports_model_type(self, model_type: str) -> bool:
+        if model_type == "decision":
+            return self.supports_decision
+        if model_type == "chat":
+            return bool(self.chat_model) or not self.supports_decision
+        return True
+
     def validate_model_type(self, model_type: str) -> None:
-        if model_type == "decision" and not self.supports_decision:
+        if self.supports_model_type(model_type):
+            return
+        if model_type == "decision":
             raise ValueError("Decision models require a SystemOne provider")
-        if (
-            model_type == "chat"
-            and not self.chat_model
-            and self.supports_decision
-        ):
-            raise ValueError("This provider only supports decision models")
+        raise ValueError("This provider only supports decision models")
 
     def configuration_snapshot(self) -> Provider:
         """Copy validated configuration without live clients or locks."""
@@ -440,6 +444,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             raise ProviderError(
                 message=f"Model '{model_id}' is not a {model_type} model",
             )
+        if model_type == "chat":
+            try:
+                self.validate_model_type(model_type)
+            except ValueError as exc:
+                raise ProviderError(message=str(exc)) from exc
         if model.availability_status in {
             "permission_denied",
             "model_not_found",
@@ -785,6 +794,13 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             by_id[model_id]
             for model_id in ordered_ids
             if model_id not in removed
+        ]
+
+    def selectable_discovery_candidates(self) -> List[ModelInfo]:
+        return [
+            model
+            for model in self.discovery_candidates()
+            if self.supports_model_type(getattr(model, "model_type", "chat"))
         ]
 
     def discovery_candidates(self) -> List[ModelInfo]:
@@ -1653,7 +1669,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
                 for model in self.discovered_models
             )
         )
-        candidates = self.discovery_candidates() if include_candidates else []
+        candidates = (
+            self.selectable_discovery_candidates()
+            if include_candidates
+            else []
+        )
         pool = candidates if include_candidates else self._resolved_pool
         pool_ids = (
             {model.id for model in pool + self.configured_models()}

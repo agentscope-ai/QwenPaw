@@ -55,6 +55,14 @@ from .provider_update_fields import (
 
 logger = logging.getLogger(__name__)
 
+
+class InvalidSystemOneURL(ValueError):
+    """The custom SystemOne endpoint is not an HTTP(S) URL."""
+
+    def __init__(self) -> None:
+        super().__init__("SystemOne requires a base URL")
+
+
 _LEGACY_LOCAL_PROVIDER_NAME = "QwenPaw Local"
 
 ProviderStorageKind = Literal["builtin", "custom", "plugin"]
@@ -1066,9 +1074,12 @@ class ProviderManagerPersistenceMixin(
             data.get("is_custom")
             and data.get("decision_protocol") == "systemone"
         ):
-            url = urlsplit(str(data.get("base_url") or "").strip())
+            try:
+                url = urlsplit(str(data.get("base_url") or "").strip())
+            except ValueError as exc:
+                raise InvalidSystemOneURL() from exc
             if url.scheme not in {"http", "https"} or not url.hostname:
-                raise ValueError("SystemOne requires a base URL")
+                raise InvalidSystemOneURL()
             data = {**data, "chat_model": "", "require_api_key": True}
             provider_type = TypeSafeProvider
         elif provider_id == "openrouter":

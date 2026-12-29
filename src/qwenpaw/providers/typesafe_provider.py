@@ -5,7 +5,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, ClassVar, List, Mapping
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    ClassVar,
+    List,
+    Mapping,
+)
 
 from agentscope.classifier import (
     BinaryAnswer,
@@ -49,6 +57,36 @@ class TypeSafeEvaluationError(RuntimeError):
         if status_code is not None and status_code >= 500:
             return "upstream_unavailable"
         return "request_failed"
+
+
+async def check_systemone_model(
+    evaluate: Callable[..., Awaitable[ClassifierResponse]],
+    model_id: str,
+    timeout: float,
+) -> ModelConnectionResult:
+    try:
+        response = await evaluate(
+            state="Hello",
+            questions={
+                "greeting": BinaryQuestion(
+                    instructions="Is the state a greeting?",
+                ),
+            },
+            model=model_id,
+            timeout=timeout,
+        )
+    except TypeSafeEvaluationError as exc:
+        return ModelConnectionResult(
+            success=False,
+            message=Provider.connection_error_message(exc),
+            http_status=exc.status_code,
+        )
+    if not isinstance(response.content.get("greeting"), BinaryAnswer):
+        return ModelConnectionResult(
+            success=False,
+            message="Invalid SystemOne greeting answer",
+        )
+    return ModelConnectionResult(success=True)
 
 
 def validate_decision_provider(provider_id: str, provider: Provider | None):
@@ -210,29 +248,7 @@ class SystemOneDecisionProviderMixin:
         model_id: str,
         timeout: float = 5,
     ) -> ModelConnectionResult:
-        try:
-            response = await self.evaluate(
-                state="Hello",
-                questions={
-                    "greeting": BinaryQuestion(
-                        instructions="Is the state a greeting?",
-                    ),
-                },
-                model=model_id,
-                timeout=timeout,
-            )
-        except TypeSafeEvaluationError as exc:
-            return ModelConnectionResult(
-                success=False,
-                message=self.connection_error_message(exc),
-                http_status=exc.status_code,
-            )
-        if not isinstance(response.content.get("greeting"), BinaryAnswer):
-            return ModelConnectionResult(
-                success=False,
-                message="Invalid SystemOne greeting answer",
-            )
-        return ModelConnectionResult(success=True)
+        return await check_systemone_model(self.evaluate, model_id, timeout)
 
 
 class TypeSafeProvider(SystemOneDecisionProviderMixin, Provider):

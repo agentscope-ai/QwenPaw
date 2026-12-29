@@ -59,7 +59,7 @@ def model_pool_page(
     if provider._resolved_pool is None:
         by_id = {
             card.id: card
-            for card in provider.discovery_candidates()
+            for card in provider.selectable_discovery_candidates()
             + provider.configured_models()
         }
         provider._resolved_pool = [

@@ -63,7 +63,11 @@ export function modelSlotLabel(
 
 function supportsModelType(provider: ProviderInfo, type: ModelType) {
   if (provider.enabled === false) return false;
-  if (type !== "decision") return true;
+  if (type === "chat") {
+    return (
+      provider.decision_protocol !== "systemone" || provider.chat_model !== ""
+    );
+  }
   return (
     provider.decision_protocol === "systemone" &&
     (provider.require_api_key === false || Boolean(provider.api_key))

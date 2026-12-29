@@ -30,10 +30,14 @@ class PluginProviderRegistry:
 
     def list_provider_infos(self) -> list[ProviderInfo]:
         """Return plugin provider snapshots without materializing clients."""
-        return [
-            registration["info"]
-            for registration in self._manager.plugin_providers.values()
-        ]
+        infos = []
+        for registration in self._manager.plugin_providers.values():
+            info = registration["info"]
+            protocol = "systemone" if info.supports_decision else None
+            infos.append(
+                info.model_copy(update={"decision_protocol": protocol}),
+            )
+        return infos
 
     def unregister(self, provider_id: str) -> bool:
         """Remove a plugin registration while retaining persisted config."""

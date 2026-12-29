@@ -51,6 +51,7 @@ from ...providers.provider_discovery_policy import (
 )
 from ...config.config import ActiveModelsInfo
 from ...providers.provider_manager import ProviderManager
+from ...providers.provider_manager_persistence import InvalidSystemOneURL
 from ...providers.model_metadata import list_model_templates
 from ...providers.model_resolution import resolve_model_info
 from ...providers.hub_managed import (
@@ -518,7 +519,11 @@ async def configure_provider(
         )
         if saved is not None:
             return saved.model_copy(update={"api_key": saved.masked_api_key()})
-    if not await manager.update_provider_async(provider_id, config):
+    try:
+        updated = await manager.update_provider_async(provider_id, config)
+    except InvalidSystemOneURL as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
         raise HTTPException(
             status_code=404,
             detail=f"Provider '{provider_id}' not found",

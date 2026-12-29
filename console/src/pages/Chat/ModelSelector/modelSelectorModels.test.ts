@@ -83,6 +83,25 @@ describe("modelSelectorModels (#5784 压缩阈值跨 provider 校验)", () => {
       ).toEqual(["relay"]);
     });
 
+    it("excludes decision-only providers from chat even with legacy chat cards", () => {
+      const decisionOnly = makeProvider({
+        id: "relay",
+        is_custom: true,
+        decision_protocol: "systemone",
+        chat_model: "",
+        extra_models: [makeModel("legacy-chat", 1024)],
+      });
+      const mixed = makeProvider({
+        id: "token-plan",
+        decision_protocol: "systemone",
+        models: [makeModel("chat", 1024)],
+      });
+
+      expect(
+        buildEligibleProviders([decisionOnly, mixed], "chat").map((p) => p.id),
+      ).toEqual(["token-plan"]);
+    });
+
     it("keeps enabled callback providers that require neither a key nor a URL", () => {
       const provider = makeProvider({
         id: "sdk-local",
