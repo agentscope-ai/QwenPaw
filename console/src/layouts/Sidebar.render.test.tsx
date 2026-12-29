@@ -425,13 +425,13 @@ describe("Sidebar", () => {
       renderWithProviders(<Sidebar selectedKey="core.chat" />);
       expect(mocks.settingsPanelLoaded).toBe(false);
       fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+      await waitFor(() => expect(mocks.settingsPanelLoaded).toBe(true));
       await act(async () => {
-        await vi.dynamicImportSettled();
+        await import("./SidebarSettingsPanel");
       });
       expect(
         await screen.findByRole("button", { name: "Appearance" }),
       ).toBeInTheDocument();
-      expect(mocks.settingsPanelLoaded).toBe(true);
       await waitFor(() => {
         expect(
           consoleError.mock.calls.filter(([message]) =>

@@ -3394,6 +3394,9 @@ it("reuses the queue id when the receipt lookup returns no admission", async () 
     expect(submit).toHaveBeenCalledTimes(2);
     expect(submit.mock.calls[1][1]).toBe(submit.mock.calls[0][1]);
     expect(screen.queryByText("lookup unavailable")).toBeNull();
+    await act(async () => {
+      await import("../Chat/components/ChatSenderTabsPanel");
+    });
     await screen.findByRole("button", {
       name: i18n.t("chat.queue.title") + " 1",
     });
