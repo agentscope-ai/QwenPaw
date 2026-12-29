@@ -162,11 +162,17 @@ def _open(
 
 @pytest.mark.ui_smoke
 @pytest.mark.parametrize("compact", [False, True])
-def test_next_user_message_folds_only_after_six_rendered_lines(page, compact):
+@pytest.mark.parametrize("saved", [False, True], ids=["default", "saved"])
+def test_next_user_message_folds_only_after_six_rendered_lines(
+    page, compact, saved,
+):
     page.set_viewport_size({"width": 390 if compact else 1366, "height": 705})
     _switch_fixture(page)
+    if saved:
+        page.add_init_script(
+            "localStorage.setItem('qwenpaw_conversation_version', 'next');",
+        )
     page.add_init_script("""
-        localStorage.setItem("qwenpaw_conversation_version", "next");
         localStorage.setItem("qwenpaw_auth_token", "switch-smoke-token");
         localStorage.setItem("language", "en");
     """)

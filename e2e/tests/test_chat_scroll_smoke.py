@@ -29,6 +29,14 @@ CHAT_ID = "88888888-8888-4888-8888-888888888888"
 CHAT_ROUTES = re.compile(r"/api/chats(?:[/?]|$)")
 
 
+@pytest.fixture(autouse=True)
+def _select_legacy_chat(page: Page) -> None:
+    """Exercise the original sender and reverse-scroll layout."""
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_conversation_version', 'legacy');",
+    )
+
+
 def _register_api_mocks(page: Page) -> None:
     parsed_base = urlsplit(config.server.base_url)
     origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
