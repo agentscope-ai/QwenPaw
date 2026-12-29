@@ -4520,6 +4520,15 @@ it.each([ConversationTimeline, ExecutionViewer])(
     expectMarker(failure, "failed", zh.chat.toolStatus.failed);
     expectMarker(retry, "running", zh.chat.toolStatus.running);
     expectMarker(reasoning, "running", zh.chat.toolStatus.running);
+    if (main) {
+      const heading = reasoning.querySelector("summary")!;
+      expect(heading.querySelector(".lucide-dot")).toBeNull();
+      expect(heading.querySelector(".lucide-lightbulb")).toHaveAttribute(
+        "data-state",
+        "running",
+      );
+      expect(summary.querySelector(".lucide-dot")).toBeInTheDocument();
+    }
     expect(screen.getByRole("alert")).toHaveTextContent("First attempt failed");
     expect(screen.getByText("Intermediate text")).toBeVisible();
     expect(screen.getByText("Final answer")).toBeVisible();

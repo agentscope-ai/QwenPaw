@@ -106,13 +106,22 @@
   background: linear-gradient(
     100deg,
     currentColor 38%,
-    var(--app-accent-text) 50%,
+    var(--step-highlight, var(--app-accent-text)) 50%,
     currentColor 62%
   );
   background-size: 275% 100%;
   background-clip: text;
   -webkit-text-fill-color: transparent;
   animation: stepShimmer 2.8s ease-in-out infinite;
+
+  &[data-thinking] {
+    color: var(--app-text-secondary);
+    --step-highlight: #d6d6d6;
+
+    :global(.dark-mode) & {
+      --step-highlight: #ededed;
+    }
+  }
 
   @media (prefers-reduced-motion: reduce), (forced-colors: active) {
     background: none;

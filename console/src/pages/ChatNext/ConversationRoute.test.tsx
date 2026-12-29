@@ -757,16 +757,17 @@ it("keeps the product entry and navigation aligned before and after a saved choi
         </ApprovalProvider>
       </MemoryRouter>,
     );
-  expect(getConversationNavigationVersion()).toBe("legacy");
+  expect(getConversationNavigationVersion()).toBe("next");
   const first = open();
-  await screen.findByText("legacy page");
+  await screen.findByTestId("next-target");
+  expect(screen.queryByText("legacy page")).toBeNull();
   first.unmount();
-  localStorage.setItem("qwenpaw_conversation_version", "next");
+  localStorage.setItem("qwenpaw_conversation_version", "legacy");
   try {
-    expect(getConversationNavigationVersion()).toBe("next");
+    expect(getConversationNavigationVersion()).toBe("legacy");
     open();
-    await screen.findByTestId("next-target");
-    expect(screen.queryByText("legacy page")).toBeNull();
+    await screen.findByText("legacy page");
+    expect(screen.queryByTestId("next-target")).toBeNull();
   } finally {
     localStorage.removeItem("qwenpaw_conversation_version");
   }

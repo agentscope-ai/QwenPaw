@@ -1,8 +1,7 @@
 export type ConversationVersion = "next" | "legacy";
 export const conversationVersionKey = "qwenpaw_conversation_version";
 
-// Keep first visits on legacy until parity and browser acceptance are complete.
-export const initialConversationVersion: ConversationVersion = "legacy";
+export const initialConversationVersion: ConversationVersion = "next";
 
 export function readConversationVersion(
   fallback: ConversationVersion = initialConversationVersion,

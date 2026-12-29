@@ -263,6 +263,7 @@ function toolHeading(
 
 function StepSummaryContent({
   icon: Icon,
+  reasoning,
   label,
   status,
   timing,
@@ -272,6 +273,7 @@ function StepSummaryContent({
 }: {
   extra?: ReactNode;
   icon: LucideIcon;
+  reasoning?: boolean;
   label: string;
   name?: string;
   status?: keyof typeof statusLabels;
@@ -279,12 +281,24 @@ function StepSummaryContent({
   compactStatus?: ExecutionStatus;
 }) {
   const { t } = useTranslation();
-  const Indicator = compactStatus && stepIndicators[compactStatus];
+  const thinking = reasoning && compactStatus === "running";
+  const Indicator = !thinking && compactStatus && stepIndicators[compactStatus];
   return (
     <>
-      <Icon size={15} aria-hidden="true" />
+      <Icon
+        size={15}
+        aria-hidden={thinking ? undefined : true}
+        role={thinking ? "img" : undefined}
+        data-state={thinking ? "running" : undefined}
+        aria-label={
+          thinking
+            ? t("chat.toolStatus.running", statusLabels.running)
+            : undefined
+        }
+      />
       <span className={styles.stepBody}>
         <span
+          data-thinking={thinking || undefined}
           className={
             compactStatus === "running"
               ? `${styles.stepLabel} ${styles.activeStepLabel}`
@@ -361,6 +375,7 @@ function TraceCard({
     >
       <StepSummary
         icon={reasoning ? Lightbulb : Wrench}
+        reasoning={reasoning}
         label={label}
         status={compact ? undefined : status}
         compactStatus={compact ? status : undefined}

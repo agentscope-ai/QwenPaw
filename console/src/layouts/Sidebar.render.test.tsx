@@ -684,13 +684,19 @@ describe("Sidebar", () => {
     expect(quickSettings).toHaveAttribute("aria-expanded", "true");
   });
 
-  it.each(["saved", "mounted"])(
+  afterEach(() => {
+    localStorage.removeItem("qwenpaw_conversation_version");
+  });
+
+  it.each(["default", "saved", "mounted"])(
     "opens next history without legacy preload using the %s version choice",
     async (source) => {
-      localStorage.setItem(
-        "qwenpaw_conversation_version",
-        source === "saved" ? "next" : "legacy",
-      );
+      if (source !== "default") {
+        localStorage.setItem(
+          "qwenpaw_conversation_version",
+          source === "saved" ? "next" : "legacy",
+        );
+      }
       const release =
         source === "mounted"
           ? bindConversationVersion(() => "next")
@@ -715,12 +721,12 @@ describe("Sidebar", () => {
       } finally {
         view.unmount();
         release?.();
-        localStorage.removeItem("qwenpaw_conversation_version");
       }
     },
   );
 
   it("cancels an old preload before next navigation and ignores its late result", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     let resolve!: (value: { realId: string }) => void;
     mocks.preloadSession.mockReturnValueOnce(
       new Promise((done) => {
@@ -754,6 +760,7 @@ describe("Sidebar", () => {
   });
 
   it("handles session clicks by navigating to the resolved session path", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockResolvedValueOnce({ realId: "uuid-1" });
     renderSidebar();
     const openBtn = await screen.findByTestId("sl-click");
@@ -771,6 +778,7 @@ describe("Sidebar", () => {
   });
 
   it("cancels a handed-off switch when browser back returns to its source", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     renderWithProviders(
       <>
         <Sidebar selectedKey="core.chat" />
@@ -808,6 +816,7 @@ describe("Sidebar", () => {
   });
 
   it("clears the sidebar switch on an identity abort without navigating", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockRejectedValueOnce(
       new DOMException("Identity changed", "AbortError"),
     );
@@ -824,6 +833,7 @@ describe("Sidebar", () => {
   });
 
   it("快速接管先清理提交意图时仍释放当前预加载的轮询锁", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     const unsubscribe = useSessionSwitchStore.subscribe(({ intent }) => {
       if (intent?.phase === "handoff") sessionSwitch.complete(intent.requestId);
     });
@@ -842,6 +852,7 @@ describe("Sidebar", () => {
   });
 
   it("从非聊天页打开会话时也保留可见的目标提示", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.sessionList = [{ id: "s-1", name: "Target B" }];
     mocks.preloadSession.mockReturnValueOnce(new Promise(() => {}));
     renderWithProviders(<Sidebar selectedKey="core.workspace" />, {
@@ -852,6 +863,7 @@ describe("Sidebar", () => {
   });
 
   it("重复点击同一待打开目标不重启预加载", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockReturnValueOnce(new Promise(() => {}));
     renderSidebar();
     const button = await screen.findByTestId("sl-click");
@@ -865,6 +877,7 @@ describe("Sidebar", () => {
   it.each([false, true])(
     "改选后旧请求晚到不覆盖新目标，拒绝=%s",
     async (reject) => {
+      localStorage.setItem("qwenpaw_conversation_version", "legacy");
       let settle!: (value: { realId: string }) => void;
       let fail!: (error: Error) => void;
       mocks.preloadSession.mockReturnValueOnce(
@@ -891,6 +904,7 @@ describe("Sidebar", () => {
   );
 
   it("卸载侧栏会取消预加载并保留已离开的导航", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     let finish!: (value: { realId: string }) => void;
     mocks.preloadSession.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -908,6 +922,7 @@ describe("Sidebar", () => {
   });
 
   it("navigates to the effective id when preload fails", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockRejectedValueOnce(new Error("Preload failed"));
     renderSidebar();
     fireEvent.click(await screen.findByTestId("sl-click"));
@@ -936,6 +951,7 @@ describe("Sidebar", () => {
   });
 
   it("cancels an in-flight sidebar switch before opening a new task", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     const controller = new AbortController();
     let completePreload!: (value: { realId: string }) => void;
     const pending = new Promise<{ realId: string }>((resolve) => {
