@@ -20,13 +20,20 @@ const files = (...args) =>
     .filter(Boolean);
 // Check and read the same handle, even if a source file changes during the scan.
 function readSource(file) {
-  const entry = lstatSync(file);
-  if (!entry.isFile()) return null;
-  const fd = openSync(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  let fd;
   try {
+    fd = openSync(
+      file,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    // O_NOFOLLOW rejects a symlink before we can inspect its descriptor.
+    if (error.code === "ELOOP") return null;
+    throw error;
+  }
+  try {
+    const entry = lstatSync(file);
+    if (!entry.isFile()) return null;
     const opened = fstatSync(fd);
     if (
       !opened.isFile() ||

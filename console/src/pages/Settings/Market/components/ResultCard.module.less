@@ -105,7 +105,9 @@
 }
 @media (max-width: 768px) {
   .card {
-    padding: var(--app-space-3) var(--app-space-3) var(--app-space-2);
+    --extension-cardpad: var(--app-space-3) var(--app-space-3)
+      var(--app-space-2);
+    padding: var(--extension-cardpad);
     p {
       margin: 6px 0 3px;
       min-height: 35px;
@@ -115,8 +117,9 @@
   .footer {
     gap: var(--app-space-2);
   }
-  .header {
-    gap: calc(var(--app-space-3) / 2);
+  .header > :first-child {
+    width: var(--app-control-md);
+    height: var(--app-control-md);
   }
   .name {
     display: -webkit-box;

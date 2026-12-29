@@ -182,7 +182,9 @@ describe("BackupsPage load recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
 
     expect(await screen.findByTestId("backup-table")).toHaveTextContent("0");
-    expect(screen.getByTestId("backup-toolbar")).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.getByTestId("backup-toolbar")).toHaveFocus(),
+    );
     expect(screen.getByRole("button", { name: "backup.import" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "backup.create" })).toBeEnabled();
   });

@@ -756,6 +756,34 @@ it.each([
   },
 );
 
+it("preserves empty and multiline arguments when editing a stdio port", async () => {
+  const args = ["--label", "", "--message", "one\ntwo", "--port", "7777"];
+  const expected = [...args.slice(0, -1), "7778"];
+  const { stored, move } = await open(false, { args });
+  const preview = screen.getByLabelText(/acp.args/);
+  expect(preview).toHaveAttribute("readonly");
+  expect(preview).toHaveValue(JSON.stringify(args));
+  fireEvent.click(screen.getByText("common.advancedSettings"));
+  const json = screen.getByLabelText("JSON") as HTMLTextAreaElement;
+  fireEvent.change(json, {
+    target: { value: json.value.replace("7777", "7778") },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+  await tick();
+  expect(api.updateMCPClient.mock.calls).toEqual([
+    [client.key, { args: expected }],
+  ]);
+  expect(stored.args).toEqual(expected);
+  await move(-1);
+  await move(1);
+  await tick();
+  fireEvent.click(screen.getByText("Filesystem"));
+  await tick();
+  expect(screen.getByLabelText(/acp.args/)).toHaveValue(
+    JSON.stringify(expected),
+  );
+});
+
 it("requires replacement of a discarded endpoint's masked bindings before writing", async () => {
   const { stored } = await open(false, { env: { DEMO: "********" } });
   fireEvent.click(screen.getByText("HTTP"));
