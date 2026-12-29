@@ -2928,13 +2928,14 @@ def _apply_model_fallbacks(
             fallback_model,
             compact_threshold=compact_threshold,
         )
-        fallback_models.append(
-            RetryChatModel(
-                recorded_model,
-                retry_config=retry_config,
-                rate_limit_config=rate_limit_config,
-            ),
+        candidate = RetryChatModel(
+            recorded_model,
+            retry_config=retry_config,
+            rate_limit_config=rate_limit_config,
         )
+        candidate.display_name = fallback_info.name
+        candidate.resolved_model_info = fallback_info
+        fallback_models.append(candidate)
         seen_slots.add(fallback_key)
 
     if len(fallback_models) > 1:
@@ -3227,6 +3228,9 @@ def create_model_and_formatter(
         retry_config=settings.retry_config,
         rate_limit_config=settings.rate_limit_config,
     )
+    info = provider.get_model_info(selected_model_id)
+    wrapped_model.display_name = info.name if info else None
+    wrapped_model.resolved_model_info = info or model_info
 
     wrapped_model = _apply_model_fallbacks(
         wrapped_model,
@@ -3249,9 +3253,6 @@ def create_model_and_formatter(
         resize_images_to_max_bytes=resize_images_to_max_bytes,
     )
 
-    info = provider.get_model_info(selected_model_id)
-    wrapped_model.display_name = info.name if info else None
-    wrapped_model.resolved_model_info = info or model_info
     return wrapped_model, formatter
 
 

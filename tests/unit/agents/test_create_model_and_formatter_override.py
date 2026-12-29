@@ -1085,6 +1085,7 @@ def test_preloaded_agent_config_preserves_model_settings(monkeypatch):
         "fallback-provider": _FakeProvider(
             enabled=True,
             get_model_info=lambda _model_name: SimpleNamespace(
+                name=f"Fallback",
                 is_free=False,
                 model_type="chat",
             ),
@@ -1238,6 +1239,7 @@ def test_each_fallback_model_gets_its_own_formatter(monkeypatch):
         "fallback-provider": _FakeProvider(
             enabled=True,
             get_model_info=lambda _model_name: SimpleNamespace(
+                name=f"Fallback",
                 is_free=False,
                 model_type="chat",
             ),

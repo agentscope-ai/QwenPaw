@@ -22,8 +22,13 @@ from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse, StructuredResponse
 from agentscope.model._model_usage import ChatUsage
 
-from qwenpaw.agents import model_factory
-from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.agents import model_factory, prompt
+from qwenpaw.agents.memory.proactive import proactive_responder
+from qwenpaw.config.config import (
+    AgentProfileConfig,
+    FallbackPolicyConfig,
+    ModelSlotConfig,
+)
 from qwenpaw.providers import model_cooldown
 from qwenpaw.providers.capping_formatter import (
     _CappingAnthropicFormatter,
@@ -38,6 +43,7 @@ from qwenpaw.providers.model_selection import (
     current_model_slot,
     runtime_model_context,
 )
+from qwenpaw.providers.provider import ModelInfo
 from qwenpaw.providers.rate_limiter import _limiters
 from qwenpaw.providers.retry_chat_model import (
     RateLimitConfig,
@@ -1491,8 +1497,10 @@ def test_fallback_wrapper_exposes_active_model_formatter() -> None:
     assert model.formatter is fallback_formatter
 
 
-def test_builder_preserves_fallback_formatter_during_cooldown(
+@pytest.mark.parametrize(f"proactive", [False, True])
+async def test_builder_preserves_fallback_formatter_during_cooldown(
     monkeypatch,
+    proactive,
 ) -> None:
     primary = _ok_stream_model(f"primary", provider_id=f"openai")
     primary.formatter = _CappingOpenAIFormatter()
@@ -1511,10 +1519,85 @@ def test_builder_preserves_fallback_formatter_during_cooldown(
         lambda **kwargs: (chain, primary.formatter),
     )
 
-    model, _ = AgentBuilder().build_model(SimpleNamespace(id=f"agent"))
+    config = SimpleNamespace(id=f"agent")
+    if proactive:
+        monkeypatch.setattr(
+            proactive_responder,
+            f"load_agent_config",
+            lambda _: config,
+        )
+        monkeypatch.setattr(
+            prompt,
+            f"get_active_model_supports_multimodal",
+            lambda: False,
+        )
+        agent = await proactive_responder._initialize_single_proactive_agent()
+        model = agent.model
+    else:
+        model, _ = AgentBuilder().build_model(config)
 
     assert model.model == f"backup"
     assert model.formatter is fallback_formatter
+
+
+def test_factory_metadata_follows_cooldown(monkeypatch, cooldown_clock):
+    """The name and image capability follow the planned start model."""
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=ModelSlotConfig(provider_id=f"unit", model=f"text"),
+        fallback_models=[
+            ModelSlotConfig(provider_id=f"unit", model=f"vision"),
+        ],
+        fallback_policy=FallbackPolicyConfig(enabled=True),
+    )
+    infos = {
+        f"text": ModelInfo(id=f"text", name=f"Text", supports_image=False),
+        f"vision": ModelInfo(
+            id=f"vision",
+            name=f"Vision",
+            supports_image=True,
+        ),
+    }
+    provider = SimpleNamespace(
+        id=f"unit",
+        enabled=True,
+        get_model_info=infos.get,
+        resolve_model_info=infos.get,
+        get_context_size=lambda _: 32_768,
+    )
+    monkeypatch.setattr(
+        model_factory.ProviderManager,
+        f"get_instance",
+        lambda: SimpleNamespace(get_provider=lambda _: provider),
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"_create_provider_model",
+        lambda _, name, **kw: FormattingFakeModel(
+            name,
+            None,
+            _CappingOpenAIFormatter(),
+        ),
+    )
+    model_cooldown.record_model_failure(
+        f"unit:text",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+
+    model, _ = model_factory.create_model_and_formatter(
+        agent_id=config.id,
+        agent_config=config,
+    )
+    assert model.model_key == f"unit:vision"
+    assert model.display_name == f"Vision"
+    assert model.resolved_model_info.supports_image is True
+
+    cooldown_clock.value += 61.0
+    assert model.model_key == f"unit:text"
+    assert model.display_name == f"Text"
+    assert model.resolved_model_info.supports_image is False
 
 
 def test_fallback_formatter_assignment_reaches_provider_model() -> None:

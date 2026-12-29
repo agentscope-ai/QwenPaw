@@ -24,6 +24,7 @@ from .model_error_policy import (
     classify_model_error,
     is_fallback_eligible,
 )
+from .model_info import ModelInfo
 from .stream_progress import has_meaningful_stream_content
 
 logger = logging.getLogger(__name__)
@@ -308,6 +309,16 @@ class FallbackChatModel(ChatModelBase):
         key = getattr(self._active_model, "model_key", None)
         name = getattr(self._active_model, "model", None)
         return str(key or name or self.model)
+
+    @property
+    def display_name(self) -> str | None:
+        """Return the active or planned model's display name."""
+        return getattr(self._active_model, f"display_name", None)
+
+    @property
+    def resolved_model_info(self) -> ModelInfo | None:
+        """Return the active or planned model's capabilities."""
+        return getattr(self._active_model, f"resolved_model_info", None)
 
     async def __call__(
         self,
