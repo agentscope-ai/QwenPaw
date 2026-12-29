@@ -1,6 +1,6 @@
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import { MCPFeatureStatus } from "@/components/MCPFeatureStatus";
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import {
   Form,
   Input,
@@ -90,7 +90,11 @@ export function AgentModal({
 }: AgentModalProps) {
   const { t } = useTranslation();
   const [poolSkills, setPoolSkills] = useState<PoolSkillSpec[]>([]);
-  const [loadingSkills, setLoadingSkills] = useState(false);
+  const [catalog, setCatalog] = useState<"loading" | "ready" | "error">(
+    "loading",
+  );
+  const catalogRegion = useRef<HTMLDivElement>(null);
+  const [attempt, setAttempt] = useState(0);
 
   const mailMode = Form.useWatch("mail_mode", form);
   const mailPushMode = Form.useWatch(["mail_push", "mode"], form);
@@ -128,23 +132,25 @@ export function AgentModal({
     if (!open || editingAgent || selectedBackend !== "qwenpaw") return;
 
     let active = true;
-    setLoadingSkills(true);
+    setCatalog("loading");
+    setPoolSkills([]);
+    onSelectedSkillsChange([]);
 
     skillApi
       .listSkillPoolSkills()
       .then((pool) => {
         if (!active) return;
         setPoolSkills(pool);
-        onSelectedSkillsChange([]);
+        setCatalog("ready");
       })
-      .finally(() => {
-        if (active) setLoadingSkills(false);
+      .catch(() => {
+        if (active) setCatalog("error");
       });
 
     return () => {
       active = false;
     };
-  }, [editingAgent, onSelectedSkillsChange, open, selectedBackend]);
+  }, [editingAgent, onSelectedSkillsChange, open, selectedBackend, attempt]);
 
   const toggleSkill = (name: string) => {
     if (selectedSkills.includes(name)) {
@@ -437,7 +443,13 @@ export function AgentModal({
       </Form>
 
       {!editingAgent && selectedBackend === "qwenpaw" && (
-        <div style={{ marginTop: 4 }}>
+        <div
+          ref={catalogRegion}
+          tabIndex={-1}
+          role="group"
+          aria-label={t("agent.initialSkills")}
+          style={{ marginTop: 4 }}
+        >
           <div
             style={{
               display: "flex",
@@ -449,20 +461,39 @@ export function AgentModal({
             <Text type="secondary" style={{ fontSize: 13 }}>
               {t("agent.initialSkills")}
             </Text>
-            <Space size={4}>
-              <Button size="small" type="primary" onClick={handleSelectAll}>
-                {t("agent.selectAll")}
-              </Button>
-              <Button size="small" type="default" onClick={handleSelectBuiltin}>
-                {t("agent.selectBuiltin")}
-              </Button>
-              <Button size="small" type="default" onClick={handleSelectNone}>
-                {t("agent.selectNone")}
-              </Button>
-            </Space>
+            {catalog === "ready" && poolSkills.length > 0 && (
+              <Space size={4} wrap>
+                <Button size="small" type="primary" onClick={handleSelectAll}>
+                  {t("agent.selectAll")}
+                </Button>
+                <Button
+                  size="small"
+                  type="default"
+                  onClick={handleSelectBuiltin}
+                >
+                  {t("agent.selectBuiltin")}
+                </Button>
+                <Button size="small" type="default" onClick={handleSelectNone}>
+                  {t("agent.selectNone")}
+                </Button>
+              </Space>
+            )}
           </div>
 
-          {loadingSkills ? (
+          {catalog === "error" ? (
+            <Space role="alert" wrap>
+              {t("skills.loadFailed")}
+              <Button
+                size="small"
+                onClick={() => {
+                  catalogRegion.current?.focus();
+                  setAttempt((n) => n + 1);
+                }}
+              >
+                {t("common.retry")}
+              </Button>
+            </Space>
+          ) : catalog === "loading" ? (
             <div style={{ textAlign: "center", padding: "16px 0" }}>
               <Spin size="small" />
             </div>
@@ -476,7 +507,9 @@ export function AgentModal({
               {poolSkills.map((skill) => {
                 const selected = selectedSkills.includes(skill.name);
                 return (
-                  <div
+                  <button
+                    type="button"
+                    aria-pressed={selected}
                     key={skill.name}
                     className={`${styles.pickerCard} ${
                       selected ? styles.pickerCardSelected : ""
@@ -488,8 +521,8 @@ export function AgentModal({
                         <CheckOutlined size="1em" />
                       </span>
                     )}
-                    <div className={styles.pickerCardTitle}>{skill.name}</div>
-                  </div>
+                    <span className={styles.pickerCardTitle}>{skill.name}</span>
+                  </button>
                 );
               })}
             </div>

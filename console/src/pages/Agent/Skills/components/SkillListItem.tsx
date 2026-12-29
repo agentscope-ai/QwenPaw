@@ -1,9 +1,9 @@
-import { Button, Checkbox, Switch } from "@agentscope-ai/design";
+import { activateSkill } from "./useSkillReturn";
+import { ItemMenu, Picker } from "./CollectionControls";
+import { Switch } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import type { SkillSpec } from "../../../../api/types";
-import { isSkillBuiltin, normalizeSkillChannels } from "@/utils/skill";
-import { CommunityFeedback } from "@/components/CommunityFeedback";
-import InlineHelp from "@/components/InlineHelp";
+import { normalizeSkillChannels } from "@/utils/skill";
 import { motion, useReducedMotion } from "motion/react";
 import styles from "../index.module.less";
 
@@ -14,6 +14,8 @@ interface SkillListItemProps {
   isSelected: boolean;
   onSelect: () => void;
   onClick: () => void;
+  onDetails: () => void;
+  onUploadToPool: () => void;
   onToggleEnabled: () => Promise<void>;
   onDelete: () => void;
 }
@@ -25,21 +27,19 @@ export function SkillListItem({
   isSelected,
   onSelect,
   onClick,
+  onDetails,
+  onUploadToPool,
   onToggleEnabled,
   onDelete,
 }: SkillListItemProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
-  const isBuiltin = isSkillBuiltin(skill.source);
+
   const channels = normalizeSkillChannels(skill.channels)
-    .map((ch) =>
-      getChannelName
-        ? getChannelName(ch)
-        : ch === "all"
-        ? t("skills.allChannels")
-        : ch,
-    )
+    .filter((channel) => channel !== "all")
+    .map((channel) => getChannelName?.(channel) ?? channel)
     .join(", ");
+  const activateRow = batchModeEnabled ? onSelect : onDetails;
 
   return (
     <motion.div
@@ -53,76 +53,47 @@ export function SkillListItem({
       className={`${styles.skillListItem} ${
         isSelected ? styles.selectedListItem : ""
       }`}
-      onClick={() => {
-        if (batchModeEnabled) onSelect();
-        else onClick();
-      }}
+      onClick={(event) => activateSkill(event, activateRow)}
     >
-      {batchModeEnabled && (
-        <Checkbox
-          aria-label={skill.name}
-          checked={isSelected}
-          onClick={(e) => {
-            e.stopPropagation();
-            onSelect();
-          }}
-        />
-      )}
+      <Picker
+        skill={skill}
+        active={batchModeEnabled}
+        checked={isSelected}
+        toggle={onSelect}
+        open={onDetails}
+      />
       <div className={styles.listItemLeft}>
         <div className={styles.listItemInfo}>
           <div className={styles.listItemHeader}>
-            <CommunityFeedback
-              origin={skill.installation_origin}
-              resourceName={skill.name}
-              variant="inline"
-            />
             <button
+              data-skill-name={skill.name}
               type="button"
               className={styles.skillNameButton}
               onClick={(event) => {
                 event.stopPropagation();
-                if (batchModeEnabled) onSelect();
-                else onClick();
+                activateRow();
               }}
             >
               {skill.name}
             </button>
-            <InlineHelp>
-              {skill.description || t("skills.noDescription")}
-            </InlineHelp>
-            <span className={styles.typeBadge}>
-              {isBuiltin ? t("skills.builtin") : t("skills.custom")}
-            </span>
-            {skill.version_text && (
-              <span className={styles.typeBadge}>
-                {t("skillPool.version")}: {skill.version_text}
-              </span>
-            )}
-            {skill.preload && (
-              <span className={styles.preloadListTag}>
-                {t("skills.preload")}
-              </span>
-            )}
-            <span className={styles.channelBadge}>{channels}</span>
-            {skill.last_updated && (
-              <span className={styles.listItemTime}>
-                {t("skills.lastUpdated")}{" "}
-                {new Date(skill.last_updated).toLocaleDateString(i18n.language)}
-              </span>
+            {channels && (
+              <span className={styles.channelBadge}>{channels}</span>
             )}
           </div>
-          {!!skill.tags?.length && (
-            <div className={styles.listItemTags}>
-              {skill.tags.map((tag) => (
-                <span key={tag} className={styles.tagChip}>
-                  {tag}
-                </span>
-              ))}
-            </div>
-          )}
+          <div className={styles.collectionDescription}>
+            {skill.description || t("skills.noDescription")}
+          </div>
         </div>
       </div>
       <div className={styles.listItemRight}>
+        <ItemMenu
+          name={skill.name}
+          origin={skill.installation_origin}
+          disabled={batchModeEnabled}
+          edit={onClick}
+          upload={onUploadToPool}
+          remove={onDelete}
+        />
         <span onClick={(e) => e.stopPropagation()}>
           <Switch
             aria-label={`${t(
@@ -133,16 +104,6 @@ export function SkillListItem({
             onChange={onToggleEnabled}
           />
         </span>
-        <Button
-          danger
-          disabled={batchModeEnabled}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-        >
-          {t("common.delete")}
-        </Button>
       </div>
     </motion.div>
   );

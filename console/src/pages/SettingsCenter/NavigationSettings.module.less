@@ -11,11 +11,11 @@
   gap: 8px;
 }
 .header {
-  margin: 0 2px 10px;
+  margin: 0 0 10px;
   h3 {
     margin: 0;
-    color: var(--app-text-secondary);
-    font-size: 0.875rem;
+    color: var(--app-text);
+    font-size: var(--app-font-body);
     font-weight: 600;
     line-height: 22px;
   }
@@ -52,9 +52,9 @@
 }
 .preview,
 .library {
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 20px;
-  padding: 20px;
+  border: 1px solid var(--app-border);
+  border-radius: 14px;
+  padding: 14px 18px;
   background: var(--app-surface);
 }
 .previewCard,
@@ -67,7 +67,7 @@
 .previewDrop,
 .libraryGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 158px), 1fr));
   gap: 8px;
   border-radius: 12px;
 }
@@ -134,10 +134,6 @@
   &:active:not(:disabled) {
     cursor: grabbing;
   }
-}
-.grip {
-  flex-shrink: 0;
-  color: var(--app-text-tertiary);
 }
 .icon {
   display: grid;
@@ -217,8 +213,18 @@
     flex-shrink: 0;
   }
 }
-.page[data-editing="true"] :is(.previewDrop, .libraryGrid) {
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+.tileBody[data-editing="true"] .dragHandle {
+  gap: var(--app-space-1);
+  padding-inline: var(--app-space-1);
+}
+.fixedLabel {
+  min-width: 0;
+  display: grid;
+  overflow-wrap: anywhere;
+  small {
+    font-size: var(--app-font-caption);
+    color: var(--app-text-secondary);
+  }
 }
 @media (max-width: 600px) {
   .preview,
@@ -227,7 +233,7 @@
   }
   .previewDrop,
   .libraryGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
   }
   .actions {
     gap: 4px;

@@ -7,9 +7,13 @@ import { isPlatformWebApp } from "../features/platform-web/client";
 export class ApiError extends Error {
   readonly status: number;
 
-  constructor(status: number, message: string) {
+  // An HTTP status alone cannot certify rollback of a non-idempotent write.
+  declare readonly bodyUnavailable?: true;
+
+  constructor(status: number, message: string, bodyUnavailable = false) {
     super(message);
     this.status = status;
+    if (bodyUnavailable) this.bodyUnavailable = true;
     this.name = "ApiError";
   }
 }
@@ -207,12 +211,12 @@ export async function request<T = unknown>(
 
       if (!response.ok) {
         if (response.status === 401) {
-          if (isPlatformWebApp) throw new Error("Not authenticated");
+          if (isPlatformWebApp) throw new ApiError(401, "Not authenticated");
           clearAuthToken();
           if (!isLoginPath(window.location.pathname)) {
             window.location.href = getLoginHref(window.location);
           }
-          throw new Error("Not authenticated");
+          throw new ApiError(401, "Not authenticated");
         }
 
         const text = await response.text().catch(() => "");
@@ -224,7 +228,7 @@ export async function request<T = unknown>(
           ? `${errorMessage} - ${text}`
           : `Request failed: ${response.status} ${response.statusText}`;
 
-        throw new ApiError(response.status, finalMessage);
+        throw new ApiError(response.status, finalMessage, !text.trim());
       }
 
       if (response.status === 204) {

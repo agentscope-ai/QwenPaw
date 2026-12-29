@@ -9,6 +9,20 @@ import {
 
 // Index user-facing settings, never configuration values or credentials.
 // Keys reuse the same translations as their destination pages.
+const MARKET_ROUTES: Record<string, { tab: string; view?: string }> = {
+  "nav.apps": { tab: "apps" },
+  "nav.plugins": { tab: "plugins", view: "installed" },
+  "nav.skills": { tab: "skills" },
+  "communityCompose.nav": { tab: "community" },
+  "appCenter.myApps": { tab: "apps", view: "installed" },
+  "appCenter.officialApps": { tab: "apps", view: "official" },
+  "appCenter.appMarket": { tab: "apps", view: "market" },
+  "pluginManager.installed": { tab: "plugins", view: "installed" },
+  "pluginManager.installBtn": { tab: "plugins", view: "installed" },
+  "pluginManager.officialTitle": { tab: "plugins", view: "official" },
+  "pluginManager.marketTitle": { tab: "plugins", view: "market" },
+};
+
 export const SETTINGS_SEARCH_KEYS: Record<string, string[]> = {
   general: [
     "settingsCenter.appearanceAndLanguage",
@@ -25,6 +39,14 @@ export const SETTINGS_SEARCH_KEYS: Record<string, string[]> = {
   ],
   "cron-jobs": [
     "cronJobs.createJob",
+    "cronJobs.editor.plan",
+    "cronJobs.scheduleType",
+    "cronJobs.editor.delivery",
+    "cronJobs.editor.method",
+    "cronJobs.editor.recipient",
+    "cronJobs.dispatchMode",
+    "cronJobs.editor.advanced",
+    "cronJobs.runtimeToolSafety",
     "cronJobs.scheduleTypeRecurring",
     "cronJobs.scheduleTypeOnce",
     "cronJobs.createFromTemplate",
@@ -108,11 +130,7 @@ export const SETTINGS_SEARCH_KEYS: Record<string, string[]> = {
     "agentConfig.memoryAutoRecordTitle",
     "agentConfig.rerankerTitle",
   ],
-  marketplace: [
-    "pluginManager.installed",
-    "pluginManager.installBtn",
-    "pluginManager.officialTitle",
-  ],
+  marketplace: Object.keys(MARKET_ROUTES),
   agents: [
     "agent.create",
     "agent.workspace",
@@ -183,6 +201,9 @@ for (const group of SETTINGS_SEARCH_GROUPS) {
 }
 
 const SEARCH_LABEL_KEYS: Record<string, string> = {
+  "cronJobs.scheduleTypeRecurring": "cronJobs.editor.recurring",
+  "cronJobs.scheduleTypeOnce": "cronJobs.editor.date",
+  "cronJobs.dispatchChannel": "cronJobs.editor.channel",
   "skills.importSkills": "skills.importHub",
   "skills.uploadSkill": "skills.uploadZip",
   "models.localRuntimeSectionTitle": "models.localCustomGroup",
@@ -245,6 +266,17 @@ export function matchesSettingsSearch(query: string, text: string) {
     .every((word) => haystack.includes(word));
 }
 
+const OPTION_KEYS: Record<string, string[]> = {
+  "cronJobs.editor.delivery": ["cronJobs.editor.more"],
+  "cronJobs.editor.method": [
+    "cronJobs.editor.manual",
+    "cronJobs.editor.pick",
+    "cronJobs.editor.specify",
+  ],
+  "cronJobs.editor.recipient": ["cronJobs.editor.context"],
+  "cronJobs.dispatchMode": ["cronJobs.editor.final", "cronJobs.editor.stream"],
+};
+
 export function searchSettingsItems(
   pageKey: string,
   query: string,
@@ -263,7 +295,9 @@ export function searchSettingsItems(
         " ",
       )} ${settingsSearchLabel(key, t)} ${
         SETTINGS_SEARCH_ALIASES[key] ?? ""
-      } ${t(key)} ${t(key, {
+      } ${(OPTION_KEYS[key] ?? []).map((option) => t(option)).join(" ")} ${t(
+        key,
+      )} ${t(key, {
         lng: "en",
       })} ${t(`${key}Hint`, {
         defaultValue: "",
@@ -309,6 +343,16 @@ export const SETTINGS_SEARCH_TABS: Record<string, string> = {
 };
 
 const CRON_SEARCH_TABS: Record<string, string> = {
+  "cronJobs.editor.plan": "schedule",
+  "cronJobs.scheduleType": "schedule",
+  "cronJobs.scheduleTypeRecurring": "schedule",
+  "cronJobs.scheduleTypeOnce": "schedule",
+  "cronJobs.editor.delivery": "delivery",
+  "cronJobs.editor.method": "delivery",
+  "cronJobs.editor.recipient": "delivery",
+  "cronJobs.dispatchMode": "delivery",
+  "cronJobs.editor.advanced": "runtime",
+  "cronJobs.runtimeToolSafety": "runtime",
   "cronJobs.scheduleTimezone": "schedule",
   "cronJobs.executionModel": "delivery",
   "cronJobs.dispatchChannel": "delivery",
@@ -330,6 +374,22 @@ const MODEL_ROUTING_KEYS = new Set([
 ]);
 
 const SETTINGS_SEARCH_ALIASES: Record<string, string> = {
+  "agentConfig.contextCompactReserveRatio": "上下文保留阈值比例",
+  "agentConfig.contextCompactRatio": "上下文压缩阈值比例",
+  "agentConfig.contextCompactEnabled": "启用上下文压缩",
+  "agentConfig.llmMaxQpm": "每分钟最大请求数 QPM",
+  "agentConfig.llmRetryEnabled": "模型请求自动重试 LLM 自动重试",
+  "agentConfig.llmBackoffBase": "退避基础延迟",
+  "agentConfig.llmBackoffCap": "退避最大延迟",
+  "agentConfig.llmMaxConcurrent": "最大并发请求数",
+  "agentConfig.llmRateLimitPause": "限流暂停时长",
+  "agentConfig.llmRateLimitJitter": "抖动范围",
+  "agentConfig.llmAcquireTimeout": "槽位获取超时",
+  "agentConfig.shellCommandTimeout": "Shell 命令超时",
+  "agentConfig.shellCommandExecutable": "Shell 可执行程序",
+  "agentConfig.memoryImagesTitle": "记忆中包含图片",
+  "agentConfig.memoryScheduledOrganizeTitle": "启用梦境整理",
+  "agentConfig.embeddingBackend": "服务类型 SDK",
   "runtimeDesign.workspace": "ReAct 智能体 ReAct Agent",
   "runtimeDesign.context":
     "上下文管理 上下文压缩配置 Context Management Context Compact Config",
@@ -339,9 +399,19 @@ const SETTINGS_SEARCH_ALIASES: Record<string, string> = {
     "QwenPaw 已知配置 QwenPaw settings known settings",
   "mcp.form.transport": "Stdio Streamable HTTP SSE",
   "acp.env": "客户端环境变量 client environment variables",
+  "nav.apps": "应用中心 App Center",
+  "nav.plugins": "插件管理 Plugin Manager",
+  "nav.skills": "技能市场 Skill Market",
+  "communityCompose.nav": "社区市场 Community Market",
+  "cronJobs.dispatchMode": "分发模式",
+  "cronJobs.dispatchChannel": "目标渠道 投递渠道",
+  "cronJobs.silentDelivery": "静默投递",
+  "heartbeat.every": "心跳间隔",
+  "models.manageModels": "模型管理",
   "cronJobs.scheduleTimezone": "调度时区 任务时区 schedule timezone",
   "modelSelector.subagentModel": "Sub-agent model",
   "cronJobs.runtimeMisfireGraceSeconds": "misfire grace",
+  "channels.custom": "自定义频道 插件频道 custom channels channel plugins",
   "channels.whitelist": "频道白名单 allowlist whitelist",
   "channels.blacklist": "频道黑名单 denylist blacklist",
   "acp.nodePath": "Node.js 路径 Node path",
@@ -361,13 +431,13 @@ export function settingsSearchPath(
   if (MODEL_ROUTING_KEYS.has(key))
     keys.push("runtimeDesign.workspace", "models.llmTitle");
   else if (CRON_SEARCH_TABS[key]) {
-    keys.push(
-      {
-        schedule: "cronJobs.scheduleType",
-        delivery: "heartbeat.target",
-        runtime: "common.advancedSettings",
-      }[CRON_SEARCH_TABS[key]]!,
-    );
+    const section = {
+      schedule: "cronJobs.editor.plan",
+      delivery: "cronJobs.editor.delivery",
+      runtime: "cronJobs.editor.advanced",
+    }[CRON_SEARCH_TABS[key]]!;
+    if (key !== section && key !== "cronJobs.executionModel")
+      keys.push(section);
   } else if (["channels.whitelist", "channels.blacklist"].includes(key)) {
     keys.push("channels.manageAccessControl");
   } else if (
@@ -396,7 +466,9 @@ export function settingsSearchTarget(
   if (MODEL_ROUTING_KEYS.has(key)) target.targetId = key;
   if (CRON_SEARCH_TABS[key])
     Object.assign(target, {
-      targetId: key,
+      targetId: key.startsWith("cronJobs.scheduleType")
+        ? "cronJobs.scheduleType"
+        : key,
       tabId: CRON_SEARCH_TABS[key],
       surface: "cron-job",
     });
@@ -452,11 +524,9 @@ export function settingsSearchTarget(
     "agentConfig.memorySummaryTitle": "remeLightMemory",
   };
   if (modules[key]) target.targetId = `runtime:${modules[key]}`;
-  if (page === "marketplace") {
-    target.query = {
-      tab: "plugins",
-      view: key === "pluginManager.officialTitle" ? "official" : "installed",
-    };
+  if (page === "marketplace" && MARKET_ROUTES[key]) {
+    const { tab, view } = MARKET_ROUTES[key];
+    target.query = view ? { tab, view } : { tab };
     if (key !== "pluginManager.installBtn") target.tab = t(key);
   }
   if (key === "models.localRuntimeSectionTitle") {
@@ -498,6 +568,8 @@ export function settingsSearchTarget(
   if (key === "skills.preload" || (page === "skill-pool" && surfaces[key]))
     target.targetId = key;
   const prerequisites: Record<string, string> = {
+    "agent.initialSkills": "settingsCenter.searchInitialSkills",
+    "skillPool.broadcast": "settingsCenter.searchBroadcastSkill",
     "skillPool.builtinLanguage": "settingsCenter.searchBuiltinSkillLanguage",
     "skillPool.builtinAutoUpdate": "settingsCenter.searchBuiltinSkillUpdate",
     "backup.scopeSecrets": "settingsCenter.searchBackupSecrets",
@@ -569,14 +641,19 @@ export function searchChannelNames(
     ([key, english]) => {
       const label = key in CHANNEL_LABELS ? getChannelLabel(key, t) : english;
       if (
-        !matchesSettingsSearch(query, `${context} ${label} ${english} ${key}`)
+        !matchesSettingsSearch(
+          query,
+          `${context} 渠道 ${label} ${english} ${
+            CHANNEL_LABELS[key] ?? ""
+          } ${key}`,
+        )
       )
         return [];
       return [
         {
           id: `channel:${key}`,
           label,
-          path: label,
+          path: "",
           target: {
             page: "channels",
             label,

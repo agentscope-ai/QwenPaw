@@ -5,8 +5,6 @@
   overflow: hidden;
   background: transparent;
   color: var(--app-text);
-  // Container reference for the bottom bar's full-bleed slack formula.
-  container-type: inline-size;
 }
 .scroll {
   flex: 1;
@@ -16,7 +14,7 @@
 .content {
   max-width: 1280px;
   margin: auto;
-  padding: 28px 32px 48px;
+  padding: 20px 24px 48px;
   h1 {
     font-size: 24px;
     line-height: 1.5;
@@ -103,7 +101,7 @@
     line-height: 1.7;
   }
   &:hover h2 {
-    color: var(--app-accent-text);
+    color: var(--app-control-ink);
   }
   &:focus-visible {
     outline: 2px solid var(--app-accent);
@@ -128,7 +126,7 @@
     overflow: auto;
   }
   a {
-    color: var(--app-accent-text);
+    color: var(--app-control-ink);
   }
 }
 @media (max-width: 768px) {
@@ -370,6 +368,8 @@
   font-size: 12px;
 }
 .postStats {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
@@ -437,11 +437,11 @@
     padding: 10px 12px;
   }
   .detailHeaderTitle {
-    font-size: 16px;
+    font-size: 14px;
+    font-weight: 500;
   }
 }
 .articleCard {
-  // padding: 32px;
   // Flat article surface on the detail page: the outline lives only on the
   // side contents card, so blend the body into the page background.
   border: 0;
@@ -644,18 +644,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 24px;
-  // Full-width strip of the article card: the negative margins compensate the
-  // card padding (left) and padding + TOC column + grid gap (right), so the
-  // strip's side edges sit exactly on the outer card's sides in both the
-  // rested and pinned states. Sticky only within the article body wrapper.
-  // The sticky side column sits above it (higher z-index) so the strip never
-  // paints over the TOC.
-  // When the scroll area is wider than .content's 1280px cap (collapsed side
-  // menu), .content centers and leaves slack on both sides; add half of that
-  // slack (container units) so the strip still reaches the scroll edges.
-  @barSlack: ~"max(0px, (100cqi - 1280px) / 2)";
-  margin: 16px ~"calc(-324px - @{barSlack})" 0 ~"calc(-32px - @{barSlack})";
-  padding: 10px 32px;
+  margin-top: 16px;
+  padding: 10px 0;
   background: var(--app-surface);
   border-top: 1px solid var(--app-border);
   transition:
@@ -687,7 +677,7 @@
   color: var(--app-text-secondary);
   transition: color 0.16s ease;
   &:hover:not(:disabled) {
-    color: var(--app-accent-text);
+    color: var(--app-control-ink);
   }
   &:disabled {
     opacity: 0.5;
@@ -695,7 +685,7 @@
   }
 }
 .barActionActive {
-  color: var(--app-accent-text);
+  color: var(--app-control-ink);
 }
 .barCount {
   font-variant-numeric: tabular-nums;
@@ -747,44 +737,24 @@
   position: sticky;
   // Pin below the sticky title strip (~65px tall) plus a 15px gap.
   top: 80px;
-  // Above the sticky bottom bar so the full-width strip slides underneath
-  // the side column instead of covering it.
   z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  // Opaque backing hides the bar strip passing behind; the hairline vertical
-  // rule separates the TOC from the article column (card itself is borderless).
-  // The backing extends into the card's right padding and stays at least a
-  // viewport tall so the full-width bar never peeks out beside or below it.
   padding-left: 20px;
-  padding-right: 32px;
-  margin-right: -32px;
-  min-height: calc(100vh - 40px);
-  background: var(--app-surface);
   border-left: 1px solid var(--app-border);
 }
 // No table of contents: the reading column takes the full layout width
 // (article column + TOC column of the two-column layout), no side rail.
 .detailLayoutNoToc {
   grid-template-columns: minmax(0, 1fr);
-
-  // No TOC column to span: the strip's right edge returns to the card side
-  // (plus the same centering slack as the base rule).
-  .bottomBar {
-    margin-right: ~"calc(-32px - max(0px, (100cqi - 1280px) / 2))";
-  }
 }
 @media (max-width: 1024px) {
   .detailLayout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .detailSide {
     display: none;
-  }
-  // TOC column collapses: the strip's right edge returns to the card side.
-  .bottomBar {
-    margin-right: -32px;
   }
 }
 .tocCard {
@@ -862,7 +832,7 @@
 }
 .tocItemActive {
   background: var(--app-accent-soft);
-  color: var(--app-accent-text);
+  color: var(--app-control-ink);
   font-weight: 500;
 }
 .relatedBox {
@@ -1077,7 +1047,7 @@
   }
 }
 .emojiTriggerOpen {
-  color: var(--app-accent-text);
+  color: var(--app-control-ink);
 }
 // Quick emoji capsule: trigger + 5 one-tap picks grouped like platform-front.
 .emojiQuickGroup {
@@ -1363,7 +1333,7 @@
     color 0.16s ease;
   &:hover:not(:disabled) {
     border-color: var(--app-accent-border);
-    color: var(--app-accent-text);
+    color: var(--app-control-ink);
   }
   &:disabled {
     opacity: 0.5;
@@ -1414,7 +1384,12 @@
     opacity: 1;
   }
   .composerActions {
+    flex-wrap: wrap;
     justify-content: flex-end;
+  }
+  .composerBox,
+  .inlineComposer {
+    padding: 8px;
   }
   .emojiTrigger {
     height: 28px;
@@ -1481,12 +1456,12 @@
 .commentAuthor {
   display: inline-flex;
   align-items: center;
-  color: var(--app-accent-text);
+  color: var(--app-control-ink);
   font-weight: 500;
   margin-right: 6px;
 }
 .mention {
-  color: var(--app-accent-text);
+  color: var(--app-control-ink);
 }
 .commentMeta {
   display: flex;
@@ -1515,7 +1490,7 @@
   }
 }
 .likeBtnActive {
-  color: var(--app-accent-text);
+  color: var(--app-control-ink);
 }
 .commentContent {
   margin: 12px 0;
@@ -1714,20 +1689,22 @@
     padding: 18px 16px;
     border-radius: 12px;
   }
+  .articleCard {
+    padding: 4px 0;
+  }
+  .discussionCard {
+    padding: 12px 8px;
+  }
   .bottomBar {
-    // One adaptive row: the four actions share the strip width instead of
-    // wrapping onto a second line.
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 4px;
-    // Span the whole scroll area (screen minus the left menu): compensate the
-    // 14px content padding plus the 16px article card padding on each side.
-    margin: 16px -30px 0;
+    margin: 16px -14px 0;
     padding: 8px 14px;
   }
   .barAction {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     justify-content: center;
-    min-width: 0;
+    min-height: 40px;
     gap: 4px;
     font-size: 13px;
     white-space: nowrap;
@@ -1798,7 +1775,7 @@
   font-size: 13px;
   white-space: nowrap;
   &:hover {
-    color: var(--app-accent-text);
+    color: var(--app-control-ink);
   }
 }
 .accountLabel {
@@ -1811,84 +1788,30 @@
   align-items: center;
   gap: 6px;
 }
-.categoryRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 4px 0 16px;
-}
-.categoryChip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 32px;
-  flex-shrink: 0;
-  padding: 4px 14px;
-  border: 1px solid var(--app-border);
-  border-radius: 16px;
-  background: var(--app-surface);
-  color: var(--app-text-secondary);
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  cursor: pointer;
-  transition:
-    color 0.16s ease,
-    border-color 0.16s ease,
-    background-color 0.16s ease;
-  &:hover {
-    color: var(--app-text);
-    border-color: var(--app-accent);
-  }
-}
-.categoryChipActive {
-  border-color: var(--app-accent-border);
-  background: var(--app-accent-soft);
-  color: var(--app-accent-text);
-  font-weight: 500;
-}
-.feedToolbar {
-  display: flex;
-  // Bottom-anchor the row so the tab ink-bar lands on the divider below.
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  border-bottom: 1px solid var(--app-border);
-}
-.sortTabs {
-  flex-shrink: 0;
-  // The app ConfigProvider uses prefixCls="qwenpaw", so match both prefixes.
-  :global(.qwenpaw-tabs-nav),
-  :global(.ant-tabs-nav) {
-    margin-bottom: 0;
-  }
-  // Keep only the accent ink-bar; the row divider comes from .feedToolbar.
-  :global(.qwenpaw-tabs-nav::before),
-  :global(.ant-tabs-nav::before) {
-    border-bottom: 0;
-  }
-  // The empty content holder would stretch the tab block and push the
-  // labels off the search row's centre line.
-  :global(.qwenpaw-tabs-content-holder),
-  :global(.ant-tabs-content-holder) {
-    display: none;
-  }
-  // Extra bottom padding lifts the labels away from the row divider while
-  // the ink-bar stays pinned to it (ink-bar is absolute at nav-list bottom).
-  :global(.qwenpaw-tabs-tab),
-  :global(.ant-tabs-tab) {
-    padding: 12px 0 20px;
-  }
-}
+.feedToolbar,
 .feedActions {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 0 1 400px;
-  // Lift the 32px controls so their centre matches the tab label centre
-  // (tab block is 54px tall: 12px top padding + 22px label + 20px bottom).
-  padding: 0 0 15px;
+  flex-wrap: wrap;
+}
+.feedToolbar {
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--app-border);
+}
+.feedActions {
+  flex: 1 1 400px;
+  justify-content: flex-end;
+}
+.feedActions .searchInput {
+  flex: 1 1 144px;
+  max-width: 320px;
+}
+.groupFilter {
+  min-width: 104px;
+  max-width: 100%;
 }
 .searchInput {
   min-width: 0;
@@ -1917,10 +1840,6 @@
     }
   }
 
-  .categoryChip {
-    min-height: 44px;
-  }
-
   // The account link is not a .qwenpaw-btn, so the global coarse-pointer
   // 44px rule misses it; match the go-post button height.
   .accountBtn {
@@ -1945,42 +1864,15 @@
     min-width: 0;
     justify-content: center;
   }
-  .categoryRow {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    &::-webkit-scrollbar {
-      display: none;
-    }
-  }
-  .feedToolbar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
-    // The divider belongs to the tab row on mobile so the active ink-bar
-    // lands on it; the search/post row below stays undivided.
-    border-bottom: 0;
-  }
-  .sortTabs {
-    border-bottom: 1px solid var(--app-border);
-
-    :global(.qwenpaw-tabs-tab),
-    :global(.ant-tabs-tab) {
-      padding: 8px 0 12px;
-    }
-  }
   .feedActions {
-    flex: 1 1 auto;
-    width: 100%;
-    // The tab row stacks above; drop the desktop centre-line lift.
-    padding-bottom: 0;
-    align-items: center;
-    // Search owns the first row; post dropdown + refresh share the second.
-    flex-wrap: wrap;
-
-    .searchInput {
-      flex: 1 1 100%;
-    }
+    flex-basis: 100%;
+  }
+  .feedActions .searchInput {
+    flex: 1 1 90px;
+    max-width: none;
+  }
+  .groupFilter {
+    min-width: 96px;
   }
 }
 
@@ -1988,11 +1880,11 @@
 .feed {
   display: block;
   gap: 0;
-  margin: 8px 0 24px;
+  margin: 0 0 24px;
 }
 .post {
   display: block;
-  padding: 20px 4px;
+  padding: 16px 0;
   border: 0;
   border-bottom: 1px solid var(--app-border);
   border-radius: 0;
@@ -2035,7 +1927,8 @@
   font-size: 12px;
 }
 .postSummary {
-  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+  margin: 6px 0 0;
   color: var(--app-text-secondary);
   font-size: 13px;
   line-height: 1.7;
@@ -2064,7 +1957,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 8px;
   color: var(--app-text-secondary);
   font-size: 12px;
   span {
@@ -2083,6 +1976,8 @@
   gap: 6px;
 }
 .postTag {
+  overflow-wrap: anywhere;
+  max-width: 100%;
   padding: 2px 8px;
   border-radius: 4px;
   background: var(--app-fill-subtle);
@@ -2112,44 +2007,13 @@
   font-size: 13px;
 }
 
-// ── 去发帖 horizontal dropdown panel (design) ──
-.postMenu {
-  display: flex;
-  gap: 2px;
-  padding: 6px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  box-shadow: 0 6px 20px color-mix(in srgb, var(--app-text) 10%, transparent);
-}
-.postMenuItem {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  min-width: 72px;
-  padding: 10px;
-  border: 0;
-  border-radius: 10px;
-  background: none;
-  color: var(--app-text);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  &:hover {
-    background: var(--app-surface-sunken);
-  }
-}
-.postMenuIcon {
-  display: inline-flex;
-  font-size: 22px;
-}
-.postMenuLabel {
-  white-space: nowrap;
-}
 @media (max-width: 600px) {
+  .postTitle {
+    gap: 4px 10px;
+  }
   .postCover {
-    display: none;
+    width: 64px;
+    height: 48px;
   }
   .post {
     padding: 16px 0;
@@ -2194,5 +2058,20 @@
   to {
     opacity: 1;
     transform: scale(1);
+  }
+}
+@media (max-width: 600px) {
+  .feedActions {
+    gap: 5px;
+  }
+  .feedActions .searchInput {
+    flex: 1 1 66px;
+    min-width: 64px;
+  }
+  .feedActions .postBtn {
+    flex-basis: 100%;
+  }
+  .groupFilter {
+    min-width: 90px;
   }
 }

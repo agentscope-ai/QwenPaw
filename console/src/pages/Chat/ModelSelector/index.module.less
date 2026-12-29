@@ -1672,108 +1672,58 @@
   flex-shrink: 1;
 }
 
-.agentModelSettings[data-surface="settings"] {
-  margin-top: 14px;
-  padding-top: 14px;
+.agentModelSettings[data-surface="settings"][data-auto-save="true"] {
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
   border-top: 1px solid var(--app-border-subtle);
 
   .agentSettingsBody {
-    gap: 6px;
+    gap: 0;
     padding: 0;
   }
-
-  .agentSettingsBody > section {
-    max-width: none;
-    margin-bottom: 6px;
-    padding: 12px;
-    border: 1px solid var(--app-border-subtle);
-    border-radius: 12px;
-    background: var(--app-surface-subtle);
-  }
-
   .settingLine {
-    min-height: 48px;
-    padding: 4px 10px;
-    border: 1px solid transparent;
-    border-radius: 10px;
-    transition:
-      border-color 150ms ease,
-      background-color 150ms ease;
-  }
-
-  .settingLine:hover,
-  .settingLine:focus-within {
-    border-color: var(--app-accent-border);
-    background: var(--app-accent-soft);
-  }
-
-  .thinkingSettingLine {
-    > section {
-      box-sizing: border-box;
+    min-height: max(56px, var(--app-hit-target));
+    padding: 1px 0;
+    font-size: var(--app-font-body);
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    > span:first-child {
+      font-weight: 500;
+      overflow-wrap: anywhere;
+      flex: 1 1 min-content;
       min-width: 0;
-      width: min(440px, 62%);
-      margin-left: auto;
-      padding: 0;
+    }
+    > .pickerAnchor {
+      max-width: 64%;
+    }
+    > button:disabled:not([role="switch"]) {
+      display: none;
     }
   }
-
+  .agentSettingsBody > .settingLine:first-child {
+    border-top: 0;
+  }
+  .thinkingNote {
+    font-size: var(--app-font-secondary);
+    color: var(--app-text-secondary);
+    max-width: 60%;
+    text-align: end;
+    overflow-wrap: anywhere;
+  }
+  .modelChoiceButton {
+    font-size: inherit;
+    max-width: 100%;
+  }
   .modelChoiceButton:hover,
   .modelChoiceButton:focus-visible {
-    background: transparent;
-    color: var(--app-accent-text);
+    background: var(--app-fill-faint);
   }
-
-  .saveAgentSettings {
-    min-width: 112px;
-    min-height: 36px;
-    margin-top: 8px;
-    border-radius: 9px;
-    box-shadow: none;
+  .settingLine button:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: -2px;
   }
 }
-
-.agentModelSettings[data-surface="settings"][data-auto-save="true"] {
-  margin-top: 8px;
-  padding-top: 0;
-  border-top: 0;
-
-  .agentSettingsBody > section {
-    margin-bottom: 2px;
-    padding: 10px 12px;
-  }
-}
-
-@media (max-width: 600px) {
-  .agentModelSettings[data-surface="settings"] {
-    .settingLine {
-      align-items: flex-start;
-      flex-wrap: wrap;
-      padding-block: 10px;
-    }
-
-    .settingLine > span:first-child {
-      width: 100%;
-    }
-
-    .thinkingSettingLine > section {
-      width: auto;
-      max-width: 100%;
-      flex: 1 1 100%;
-      margin-left: 0;
-    }
-
-    .settingLine > .pickerAnchor {
-      max-width: calc(100% - 36px);
-    }
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agentModelSettings[data-surface="settings"] .settingLine {
-    transition: none;
-  }
-}
-
 .embedded .manageButton {
   width: 32px;
   height: 32px;

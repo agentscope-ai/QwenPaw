@@ -32,6 +32,15 @@ describe("FileGuardSection paths", () => {
     mock.get.mockResolvedValue({ enabled: true, paths: ["~/.ssh/"] });
     mock.update.mockResolvedValue({});
   });
+  it("blocks edits on a failed read and retries without overwriting paths", async () => {
+    mock.get.mockRejectedValueOnce(new Error("offline"));
+    render(<FileGuardSection />);
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    expect(screen.queryByRole("switch")).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByText("~/.ssh/");
+    expect(mock.update).not.toHaveBeenCalled();
+  });
   it("preserves Windows paths and flushes the new path on navigation", async () => {
     const view = render(<FileGuardSection />);
     await screen.findByText("~/.ssh/");

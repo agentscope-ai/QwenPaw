@@ -24,6 +24,12 @@ export const tokenUsageApi = {
     request<TokenUsageSummary>(`/token-usage${buildQuery(params)}`),
 
   // New details endpoint (raw records for frontend aggregation)
-  getTokenUsageDetails: (params: GetTokenUsageParams) =>
-    request<TokenUsageRecord[]>(`/token-usage/details${buildQuery(params)}`),
+  getTokenUsageDetails: (
+    params: GetTokenUsageParams,
+    options?: { signal?: AbortSignal },
+  ) =>
+    request<TokenUsageRecord[]>(
+      `/token-usage/details${buildQuery(params)}`,
+      options,
+    ),
 };

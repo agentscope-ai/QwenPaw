@@ -32,8 +32,7 @@ describe("calculateReserveThreshold", () => {
 
 // ---------------------------------------------------------------------------
 // historyRetentionDays warning logic — regression for A#80646153
-// The Form.Item only has `required` validation (no min/max), so any numeric
-// value passes validation. Warnings are non-blocking hints:
+// Integer validation is separate from these non-blocking storage hints:
 // - <= 0: "forever" warning
 // - > 30: "large window" warning
 // - 1..30: no warning

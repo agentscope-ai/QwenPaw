@@ -1,4 +1,13 @@
-import { useCallback, useState, useEffect } from "react";
+import { getApiToken } from "../../../api/config";
+import { runScope, readAttempt, writeAttempt, withRunLock } from "./runGuard";
+import { create } from "zustand";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useEffect,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "../../../hooks/useAppMessage";
 import api from "../../../api";
@@ -60,13 +69,111 @@ function mergeReviewPendingJob(original: CronJob, values: CronJob): CronJob {
   };
 }
 
+// Run requests can outlive both the page and the selected agent. Keep only
+// unsettled submissions and unverified outcomes, never job payloads.
+const emptyRuns = {
+  running: new Set<string>(),
+  uncertain: new Map<string, number>(),
+};
+const useRuns = create(() => new Map<string, typeof emptyRuns>());
+function changeRuns(agent: string, change: (runs: typeof emptyRuns) => void) {
+  useRuns.setState((all) => {
+    const current = all.get(agent) ?? emptyRuns;
+    const runs = {
+      running: new Set(current.running),
+      uncertain: new Map(current.uncertain),
+    };
+    change(runs);
+    const next = new Map(all);
+    if (runs.running.size || runs.uncertain.size) next.set(agent, runs);
+    else next.delete(agent);
+    return next;
+  }, true);
+}
+
 export function useCronJobs() {
   const { selectedAgent } = useAgentStore();
   const [jobs, setJobs] = useState<CronJob[]>([]);
   const [loading, setLoading] = useState(false);
-  const [promotingJobIds, setPromotingJobIds] = useState<Set<string>>(
-    () => new Set(),
+  const locks = useRef(new Map<string, string>());
+  const revisions = useRef(new Map<string, number>());
+  const [localPending, setPending] = useState(new Map<string, string>());
+  const owner = selectedAgent || "default";
+  const [attempt, setAttempt] = useState(0);
+  const [identity, setIdentity] = useState<{
+    owner: string;
+    attempt: number;
+    scope: string | null;
+  }>();
+  const scope =
+    identity?.owner === owner && identity.attempt === attempt
+      ? identity.scope
+      : undefined;
+  useEffect(() => {
+    let active = true;
+    runScope(owner).then(
+      (key) => {
+        if (active) setIdentity({ owner, attempt, scope: key });
+      },
+      () => {
+        if (active) setIdentity({ owner, attempt, scope: null });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [owner, attempt]);
+  const agent = scope ?? owner;
+  // A confirmation is valid only for the mounted identity that issued it.
+  const lifetime = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      lifetime.current++;
+    },
+    [agent],
   );
+  useEffect(() => {
+    if (!scope) return;
+    const restore = (id: string, cleared = false) => {
+      const time = readAttempt(scope + id);
+      if (!time && !cleared) return;
+      changeRuns(agent, (runs) => {
+        if (time) runs.uncertain.set(id, time);
+        else runs.uncertain.delete(id);
+      });
+    };
+    for (const job of jobs) restore(job.id);
+    const sync = (event: StorageEvent) => {
+      if (event.key?.startsWith(scope))
+        restore(event.key.slice(scope.length), event.newValue === null);
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [agent, scope, jobs]);
+  const { running, uncertain } = useRuns((all) => all.get(agent) ?? emptyRuns);
+  const pending = new Map(localPending);
+  for (const id of running) pending.set(id, "run");
+  const mark = (id: string) =>
+    revisions.current.set(id, (revisions.current.get(id) ?? 0) + 1);
+  async function exclusive(
+    id: string,
+    action: string,
+    work: () => Promise<boolean>,
+  ) {
+    const active = locks.current;
+    if (active.has(id) || useRuns.getState().get(agent)?.running.has(id))
+      return false;
+    active.set(id, action);
+    mark(id);
+    setPending(new Map(active));
+    try {
+      return await work();
+    } finally {
+      active.delete(id);
+      mark(id);
+      setPending(new Map(active));
+    }
+  }
   const { message } = useAppMessage();
   const { t } = useTranslation();
 
@@ -150,40 +257,52 @@ export function useCronJobs() {
     return fallback;
   };
 
+  const [loadFailed, setLoadFailed] = useState(false);
+  const listRequest = useRef(0);
   const fetchJobs = useCallback(async () => {
+    const request = ++listRequest.current;
+    const snapshot = new Map(revisions.current);
     setLoading(true);
     try {
       const data = await api.listCronJobs();
-      if (data) {
-        setJobs(data as CronJob[]);
+      if (request !== listRequest.current) return;
+      if (Array.isArray(data)) {
+        // A list read can straddle a write even when it is the latest read.
+        const changed = new Set(
+          [...revisions.current]
+            .filter(
+              ([id, v]) => snapshot.get(id) !== v || locks.current.has(id),
+            )
+            .map(([id]) => id),
+        );
+        setJobs((prev) => {
+          if (!changed.size) return data;
+          const fresh = data.filter((j) => !changed.has(j.id));
+          prev.forEach((j, index) => {
+            if (changed.has(j.id)) fresh.splice(index, 0, j);
+          });
+          return fresh;
+        });
       }
-    } catch (error) {
-      console.error("Failed to load cron jobs", error);
-      message.error("Failed to load Cron Jobs");
+      setLoadFailed(!Array.isArray(data));
+      return Array.isArray(data);
+    } catch {
+      if (request === listRequest.current) setLoadFailed(true);
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
-  }, [message]);
+  }, []);
 
   useEffect(() => {
-    let mounted = true;
-
-    const loadJobs = async () => {
-      await fetchJobs();
-    };
-
-    if (mounted) {
-      loadJobs();
-    }
-
-    return () => {
-      mounted = false;
-    };
+    setJobs([]);
+    setLoadFailed(false);
+    void fetchJobs();
   }, [selectedAgent, fetchJobs]);
 
   const createJob = async (values: CronJob) => {
     try {
       const created = await api.createCronJob(values);
+      mark(created.id);
       setJobs((prev) => [created as CronJob, ...prev]);
       message.success("Created successfully");
       return true;
@@ -232,19 +351,17 @@ export function useCronJobs() {
   };
 
   const deleteJob = async (jobId: string) => {
-    const original = jobs.find((j) => j.id === jobId);
-    setJobs((prev) => prev.filter((j) => j.id !== jobId));
-
     try {
       await api.deleteCronJob(jobId);
-      message.success("Deleted successfully");
+      if (scope) writeAttempt(scope + jobId);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      changeRuns(agent, (runs) => runs.uncertain.delete(jobId));
+      message.success(t("cronJobs.list.deleted"));
       return true;
     } catch (error) {
       console.error("Failed to delete cron job", error);
-      if (original) {
-        setJobs((prev) => [...prev, original]);
-      }
-      message.error("Failed to delete");
+
+      message.error(t("cronJobs.list.deleteFailed"));
       return false;
     }
   };
@@ -262,31 +379,89 @@ export function useCronJobs() {
       setJobs((prev) =>
         prev.map((j) => (j.id === job.id ? (returned as CronJob) : j)),
       );
-      message.success(`${updated.enabled ? "Enabled" : "Disabled"}`);
+      message.success(
+        t(returned.enabled ? "common.enabled" : "common.disabled"),
+      );
       return true;
     } catch (error) {
       console.error("Failed to toggle cron job", error);
       setJobs((prev) => prev.map((j) => (j.id === job.id ? job : j)));
-      message.error("Operation failed");
+      message.error(t("cronJobs.list.rollback"));
       return false;
     }
   };
 
-  const executeNow = async (jobId: string) => {
+  const executeNow = async (jobId: string, verified = false) => {
     const job = jobs.find((candidate) => candidate.id === jobId);
     if (job && requiresCronImportReview(job)) {
       message.error(t("cronJobs.importReviewBlocked"));
       return false;
     }
-    try {
-      await api.triggerCronJob(jobId);
-      message.success("Task triggered successfully");
-      return true;
-    } catch (error) {
-      console.error("Failed to execute cron job", error);
-      message.error("Failed to execute");
+    if (!scope) {
+      message.error(
+        t(scope === null ? "cronJobs.list.identityFailed" : "common.loading"),
+      );
       return false;
     }
+    const generation = lifetime.current;
+    const token = getApiToken();
+    const current = () =>
+      generation === lifetime.current &&
+      (useAgentStore.getState().selectedAgent || "default") === owner &&
+      getApiToken() === token;
+    const key = scope + jobId;
+    const expected = verified ? uncertain.get(jobId) : undefined;
+    const blocked = () => {
+      if (!current()) return false;
+      const saved = key ? readAttempt(key) : undefined;
+      if (saved) changeRuns(agent, (runs) => runs.uncertain.set(jobId, saved));
+      message.error(t("cronJobs.list.unknown"));
+      return false;
+    };
+    const send = async () => {
+      if (!current()) return false;
+      const previous = useRuns.getState().get(agent)?.uncertain.get(jobId);
+      const saved = key ? readAttempt(key) : undefined;
+      if (
+        previous !== expected ||
+        (saved && saved !== expected) ||
+        (verified && !expected)
+      )
+        return blocked();
+      const time = Math.max(Date.now(), (expected ?? 0) + 1);
+      const stored = !!key && writeAttempt(key, time);
+      if (!stored) message.warning(t("cronJobs.list.localOnly"));
+      const clear = () => {
+        if (stored && readAttempt(key) === time) writeAttempt(key);
+        changeRuns(agent, (runs) => runs.uncertain.delete(jobId));
+      };
+      changeRuns(agent, (runs) => runs.running.add(jobId));
+      try {
+        await api.triggerCronJob(jobId, owner);
+        clear();
+        if (current()) message.success(t("cronJobs.list.started"));
+        return true;
+      } catch (error) {
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 404 || status === 409) {
+          if (stored && readAttempt(key) === time) writeAttempt(key, previous);
+          // A remount may have restored the in-flight marker into memory.
+          changeRuns(agent, (runs) => {
+            if (runs.uncertain.get(jobId) !== time) return;
+            if (previous) runs.uncertain.set(jobId, previous);
+            else runs.uncertain.delete(jobId);
+          });
+          if (current()) message.error(t("cronJobs.list.rejected"));
+        } else {
+          changeRuns(agent, (runs) => runs.uncertain.set(jobId, time));
+          if (current()) message.error(t("cronJobs.list.unknown"));
+        }
+        return false;
+      } finally {
+        changeRuns(agent, (runs) => runs.running.delete(jobId));
+      }
+    };
+    return withRunLock(key, send, blocked);
   };
 
   const promoteImportedJob = async (jobId: string) => {
@@ -299,7 +474,6 @@ export function useCronJobs() {
       return false;
     }
 
-    setPromotingJobIds((prev) => new Set(prev).add(jobId));
     try {
       const promoted = await api.promoteCronJob(jobId);
       setJobs((prev) =>
@@ -315,24 +489,33 @@ export function useCronJobs() {
         getDisplayErrorMessage(error, t("cronJobs.importReviewFailed")),
       );
       return false;
-    } finally {
-      setPromotingJobIds((prev) => {
-        const next = new Set(prev);
-        next.delete(jobId);
-        return next;
-      });
     }
   };
 
   return {
     jobs,
     loading,
+    fetchJobs,
+    loadFailed,
     createJob,
-    updateJob,
-    deleteJob,
-    toggleEnabled,
-    executeNow,
-    promoteImportedJob,
-    promotingJobIds,
+    updateJob: (id: string, values: CronJob, automatic = false) =>
+      exclusive(id, "edit", () => updateJob(id, values, automatic)),
+    deleteJob: (id: string) => exclusive(id, "delete", () => deleteJob(id)),
+    toggleEnabled: (job: CronJob) =>
+      exclusive(job.id, "toggle", () => toggleEnabled(job)),
+    identityFailed: scope === null,
+    identityLoading: scope === undefined,
+    retryIdentity: () => setAttempt((value) => value + 1),
+    executeNow: (id: string, verified = false) =>
+      exclusive(id, "run", () => executeNow(id, verified)),
+    promoteImportedJob: (id: string) =>
+      exclusive(id, "review", () => promoteImportedJob(id)),
+    pending,
+    uncertain,
+    promotingJobIds: new Set(
+      [...pending]
+        .filter(([, action]) => action === "review")
+        .map(([id]) => id),
+    ),
   };
 }

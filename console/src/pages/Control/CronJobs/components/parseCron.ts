@@ -32,7 +32,15 @@ const INTEGER_RE = /^\d+$/;
  * Mapping from crontab numeric day to three-letter abbreviation.
  * Supports both crontab (0=Sun) and the common 7=Sun alias.
  */
-const ORDERED_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+export const ORDERED_DAYS = [
+  "mon",
+  "tue",
+  "wed",
+  "thu",
+  "fri",
+  "sat",
+  "sun",
+] as const;
 type DayName = (typeof ORDERED_DAYS)[number];
 
 const NUM_TO_NAME: Record<string, DayName> = {

@@ -1,3 +1,6 @@
+import { SettingsField } from "@/components/interaction/SettingsField";
+import { NumberStepper } from "@/components/interaction/NumberStepper";
+import { useEffect, useRef, useState } from "react";
 import { useAutoSave } from "@/hooks/useAutoSave";
 import { SettingsDrawer as Drawer } from "@/components/interaction/SettingsDrawer";
 import {
@@ -7,9 +10,13 @@ import {
   Switch,
   Button,
   Select,
-  InputNumber,
 } from "@agentscope-ai/design";
-import { ChevronRight, Link as LinkOutlined } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  ChevronRight,
+  Link as LinkOutlined,
+} from "lucide-react";
 import type { FormInstance } from "antd";
 import { useTranslation } from "react-i18next";
 import {
@@ -35,7 +42,7 @@ interface ACPDrawerProps {
   onSubmit: (
     values: Record<string, unknown>,
   ) => boolean | void | Promise<boolean | void>;
-  onDelete?: () => void;
+  onDelete?: (container?: HTMLElement) => void;
 }
 
 const TOOL_PARSE_MODE_OPTIONS: { value: ACPToolParseMode; label: string }[] = [
@@ -86,56 +93,160 @@ export function ACPDrawer({
   onDelete,
 }: ACPDrawerProps) {
   const { t, i18n } = useTranslation();
-  const { schedule, requestClose } = useAutoSave(async () => {
+  const [advanced, setAdvanced] = useState<string[]>([]);
+  useEffect(() => {
+    setAdvanced([]);
+  }, [open, activeKey]);
+  const revealInvalidFields = () => {
+    if (
+      ["envText", "tool_parse_mode", "stdio_buffer_limit_bytes"].some(
+        (field) => form.getFieldError(field).length > 0,
+      )
+    )
+      setAdvanced(["advanced"]);
+  };
+  const [saveState, setSaveState] = useState<
+    "idle" | "pending" | "saved" | "invalid" | "failed"
+  >("idle");
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const revision = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const { schedule, flush, discard, requestClose } = useAutoSave(async () => {
     if (isCreateMode) return;
+    const attempt = revision.current;
+    const current = () => mounted.current && attempt === revision.current;
     const values = form.getFieldsValue(true);
+    if (current()) setSaveState("pending");
     try {
       await form.validateFields();
     } catch {
+      if (current()) {
+        revealInvalidFields();
+        setSaveState("invalid");
+      }
       return false;
     }
-    return await onSubmit(values);
+    try {
+      const saved = (await onSubmit(values)) !== false;
+      if (current()) setSaveState(saved ? "saved" : "failed");
+      return saved;
+    } catch (error) {
+      // Keep the shared hook's recovery path if the editor has unmounted.
+      if (!mounted.current) throw error;
+      if (current()) setSaveState("failed");
+      return false;
+    }
   });
+
+  useEffect(() => {
+    if (!open) {
+      revision.current += 1;
+      discard();
+      setSaveState("idle");
+    }
+  }, [open, discard]);
+
+  const statusText = {
+    idle: t("acp.autoSaveHint"),
+    pending: t("common.saving"),
+    invalid: t("common.autoSaveFailed"),
+    failed: t("common.autoSaveFailed"),
+    saved: t("acp.configSaved"),
+  }[saveState];
 
   return (
     <Drawer
       surfaceId={surfaceId}
       title={
-        isCreateMode
-          ? t("acp.createTitle")
-          : activeKey
-          ? `${t("acp.editTitle")}: ${activeKey}`
-          : t("acp.editTitle")
+        <div className={styles.drawerTitle}>
+          <span>
+            {isCreateMode
+              ? t("acp.createTitle")
+              : activeKey
+              ? `${t("acp.editTitle")}: ${activeKey}`
+              : t("acp.editTitle")}
+          </span>
+          <Button
+            type="text"
+            size="small"
+            icon={<LinkOutlined size="1em" />}
+            onClick={() => openExternalLink(getACPDocsUrl(i18n.language))}
+            title={t("acp.docsHelp")}
+            className={styles.docs}
+          >
+            {t("acp.docs")}
+          </Button>
+        </div>
       }
       open={open}
       onClose={() => void requestClose(onClose)}
       width={640}
       footer={
-        canDelete || isCreateMode ? (
-          <div style={{ display: "flex", justifyContent: "space-between" }}>
-            <div>
-              {canDelete ? (
-                <Button danger onClick={onDelete}>
-                  {t("common.delete")}
-                </Button>
-              ) : null}
-            </div>
-            {isCreateMode && (
-              <div
-                style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}
+        <div className={styles.footer}>
+          {canDelete && !isCreateMode && (
+            <Button
+              danger
+              onClick={(event) =>
+                onDelete?.(
+                  event.currentTarget.closest<HTMLElement>(
+                    "[data-vaul-drawer]",
+                  ) ?? undefined,
+                )
+              }
+            >
+              {t("common.delete")}
+            </Button>
+          )}
+          {isCreateMode ? (
+            <div
+              style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}
+            >
+              <Button onClick={onClose}>{t("common.cancel")}</Button>
+              <Button
+                type="primary"
+                loading={saving}
+                onClick={() => form.submit()}
               >
-                <Button onClick={onClose}>{t("common.cancel")}</Button>
+                {t("common.create")}
+              </Button>
+            </div>
+          ) : (
+            <div
+              className={styles.saveStatus}
+              data-failed={saveState === "failed" || saveState === "invalid"}
+            >
+              <span
+                ref={statusRef}
+                role="status"
+                aria-atomic="true"
+                tabIndex={-1}
+              >
+                {saveState === "saved" && <Check size={15} aria-hidden />}
+                {(saveState === "invalid" || saveState === "failed") && (
+                  <CircleAlert size={15} aria-hidden />
+                )}
+                {statusText}
+              </span>
+              {saveState === "failed" && (
                 <Button
-                  type="primary"
-                  loading={saving}
-                  onClick={() => form.submit()}
+                  htmlType="button"
+                  onClick={() => {
+                    statusRef.current?.focus({ preventScroll: true });
+                    void flush();
+                  }}
                 >
-                  {t("common.create")}
+                  {t("common.retry")}
                 </Button>
-              </div>
-            )}
-          </div>
-        ) : undefined
+              )}
+            </div>
+          )}
+        </div>
       }
       destroyOnHidden
     >
@@ -144,8 +255,17 @@ export function ACPDrawer({
         layout="vertical"
         className={styles.form}
         initialValues={initialValues}
-        onValuesChange={isCreateMode ? undefined : schedule}
-        onFinish={onSubmit}
+        onValuesChange={
+          isCreateMode
+            ? undefined
+            : () => {
+                revision.current += 1;
+                setSaveState("pending");
+                schedule();
+              }
+        }
+        onFinish={isCreateMode ? onSubmit : () => void flush()}
+        onFinishFailed={revealInvalidFields}
       >
         <Form.Item
           name="agentKey"
@@ -177,38 +297,28 @@ export function ACPDrawer({
           <Input placeholder="qwen" />
         </Form.Item>
 
-        <Form.Item
+        <SettingsField
           name="argsText"
           label={t("acp.args")}
           tooltip={t("acp.argsHelp")}
         >
           <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
-        </Form.Item>
-
-        <div className={styles.formTopActions}>
-          <Button
-            type="text"
-            size="small"
-            icon={<LinkOutlined size="1em" />}
-            onClick={() => openExternalLink(getACPDocsUrl(i18n.language))}
-            title={t("acp.docsHelp")}
-            className={styles.docs}
-            style={{ color: "var(--app-accent)" }}
-          >
-            {t("acp.docs")}
-          </Button>
-        </div>
+        </SettingsField>
 
         <div className={styles.switchRow}>
-          <span>{t("acp.trusted")}</span>
+          <div>
+            {t("acp.trusted")}
+            <p className={styles.trustHint}>{t("acp.trustedHelp")}</p>
+          </div>
           <Form.Item name="trusted" valuePropName="checked" noStyle>
             <Switch aria-label={t("acp.trusted")} />
           </Form.Item>
         </div>
-        <p className={styles.trustHint}>{t("acp.trustedHelp")}</p>
 
         <Collapse
           ghost
+          activeKey={advanced}
+          onChange={(keys) => setAdvanced(Array.isArray(keys) ? keys : [keys])}
           className={styles.advanced}
           expandIcon={({ isActive }) => (
             <ChevronRight
@@ -223,7 +333,7 @@ export function ACPDrawer({
               forceRender: true,
               children: (
                 <>
-                  <Form.Item
+                  <SettingsField
                     name="envText"
                     label={t("acp.env")}
                     tooltip={t("acp.envHelp")}
@@ -241,7 +351,7 @@ export function ACPDrawer({
                     ]}
                   >
                     <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
-                  </Form.Item>
+                  </SettingsField>
 
                   <Form.Item
                     name="tool_parse_mode"
@@ -261,7 +371,7 @@ export function ACPDrawer({
                     />
                   </Form.Item>
 
-                  <Form.Item
+                  <SettingsField
                     name="stdio_buffer_limit_bytes"
                     label={t("acp.stdioBufferLimit")}
                     tooltip={t("acp.stdioBufferLimitHelp")}
@@ -277,13 +387,14 @@ export function ACPDrawer({
                       },
                     ]}
                   >
-                    <InputNumber
+                    <NumberStepper
+                      suffix="B"
                       style={{ width: "100%" }}
                       min={1}
                       step={1024}
                       placeholder={String(ACP_DEFAULT_STDIO_BUFFER_LIMIT_BYTES)}
                     />
-                  </Form.Item>
+                  </SettingsField>
                 </>
               ),
             },

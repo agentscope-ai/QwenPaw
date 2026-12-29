@@ -1,8 +1,6 @@
 /**
  * QrcodeAuthBlock - the QR-code authorization block reused by every channel
- * that authenticates by scanning (DingTalk, WeCom, ...). Real caller:
- * `ChannelDrawer.tsx:17` (import) with five render sites at `:397`, `:564`,
- * `:634`, `:1109`, `:1216`.
+ * that authenticates by scanning. See ChannelDrawer for the channel variants.
  *
  * This component is a thin adapter between two independent concerns:
  *   1. four presentational props (label / buttonText / imageAlt / hintText)
@@ -27,15 +25,11 @@
  *     being driven through the API layer: the hook already has its own suite
  *     (`useChannelQrcode.test.ts`), and re-testing its polling here would make
  *     these assertions depend on timers.
- *   - The rgba colour strings asserted below were read off a real jsdom render
- *     (`style.color` serialises WITH the spaces: `rgba(255, 255, 255, 0.45)`),
- *     so they match both the source literal and the observed DOM value.
+ *   - The browser resolves the shared semantic colour in each theme.
  */
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
-
-const theme = vi.hoisted(() => ({ isDark: false }));
 
 const qrState = vi.hoisted(() => ({
   qrcodeImg: "",
@@ -47,10 +41,6 @@ const stopSpy = vi.hoisted(() => vi.fn());
 const resetSpy = vi.hoisted(() => vi.fn());
 /** Every config object the component hands to the hook, in call order. */
 const cfgCalls = vi.hoisted(() => ({ list: [] as unknown[] }));
-
-vi.mock("../../../../contexts/ThemeContext", () => ({
-  useTheme: () => theme,
-}));
 
 vi.mock("./useChannelQrcode", () => ({
   useChannelQrcode: (config: unknown) => {
@@ -326,22 +316,20 @@ describe("QrcodeAuthBlock - theme-aware hint colour", () => {
       (d) => (d as HTMLElement).style.color.length > 0,
     ) as HTMLElement | undefined;
 
-  it("uses the light-theme colour when isDark is false", () => {
-    theme.isDark = false;
-    setState({ qrcodeImg: QR });
-    const { container } = renderBlock();
-    expect(hintEl(container)?.style.color).toBe("rgba(0, 0, 0, 0.45)");
-  });
-
-  it("uses the dark-theme colour when isDark is true", () => {
-    theme.isDark = true;
-    setState({ qrcodeImg: QR });
-    const { container } = renderBlock();
-    expect(hintEl(container)?.style.color).toBe("rgba(255, 255, 255, 0.45)");
-  });
+  it.each(["light", "dark"])(
+    "uses the %s theme's secondary text token",
+    (mode) => {
+      setState({ qrcodeImg: QR });
+      const { container } = renderBlock();
+      container.dataset.theme = mode;
+      const hint = hintEl(container);
+      expect(hint).toHaveTextContent(HINT_TEXT);
+      expect(hint?.style.color).toBe("var(--app-text-secondary)");
+      expect(hint?.style.fontSize).toBe("var(--app-font-caption)");
+    },
+  );
 
   it("does not apply any hint colour when there is no QR image", () => {
-    theme.isDark = true;
     setState({ qrcodeImg: "" });
     const { container } = renderBlock();
     expect(hintEl(container)).toBeUndefined();

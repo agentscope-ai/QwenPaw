@@ -1,31 +1,36 @@
+import { CopyableValue } from "@/components/interaction/CopyableValue";
+import recordStyle from "@/components/interaction/RecordDetail.module.less";
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
-  Descriptions,
-  Drawer,
   Dropdown,
+  Empty,
   Form,
   Input,
-  InputNumber,
+  type InputRef,
   Modal,
   Select,
   Spin,
   Switch,
-  Tag,
-  Tooltip,
 } from "antd";
 import {
   Camera,
-  Copy,
+  GitBranch,
   MoreHorizontal,
   RefreshCw,
   RotateCcw,
   Search,
   Settings2,
   Trash2,
+  X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import BottomSheet from "@/components/interaction/BottomSheet";
+import { IconButton } from "@/components/interaction/IconButton";
+
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { PageHeader } from "@/components/PageHeader";
 import { checkpointsApi } from "@/api/modules/checkpoints";
 import type {
@@ -51,10 +56,22 @@ const EMPTY_SUMMARY: CheckpointGraphResponse["summary"] = {
   heads: 0,
 };
 
+function workspaceLabel(path: string) {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length > 1 ? parts[parts.length - 1] : path;
+}
+
 export default function CheckpointsPage() {
   const { t, i18n } = useTranslation();
   const { message } = useAppMessage();
   const selectedAgent = useAgentStore((state) => state.selectedAgent);
+  const mobile = useIsMobile();
+  const agentName = useAgentStore(
+    (state) => state.agents?.find((agent) => agent.id === selectedAgent)?.name,
+  );
+  const allScope = t("checkpoints.allScope", {
+    agent: agentName || selectedAgent,
+  });
   const [modal, modalContext] = Modal.useModal();
   const [status, setStatus] = useState<CheckpointStatus | null>(null);
   const [graph, setGraph] = useState<CheckpointGraphResponse>({
@@ -84,9 +101,12 @@ export default function CheckpointsPage() {
   const [resetting, setResetting] = useState(false);
   const [gcSettingsForm] = Form.useForm<CheckpointGcSettings>();
   const loadVersion = useRef(0);
+  const savedAutoVersion = useRef(0);
+  const agentSignal = useRef<AbortSignal>();
 
   const load = useCallback(async (quiet = false, signal?: AbortSignal) => {
     const version = ++loadVersion.current;
+    const autoVersion = savedAutoVersion.current;
     if (quiet) {
       setRefreshing(true);
     } else {
@@ -99,12 +119,20 @@ export default function CheckpointsPage() {
         checkpointsApi.graph(500, signal),
       ]);
       if (version !== loadVersion.current) return;
-      setStatus(nextStatus);
+      // A graph refresh can straddle a successful auto-save. Keep only
+      // the newer toggle without discarding unrelated status or graph data.
+      setStatus((current) =>
+        current && autoVersion !== savedAutoVersion.current
+          ? { ...nextStatus, auto_enabled: current.auto_enabled }
+          : nextStatus,
+      );
       setGraph(nextGraph);
       setSelected((current) =>
         current
-          ? nextGraph.nodes.find((node) => node.commit === current.commit) ??
-            null
+          ? nextGraph.nodes.find(
+              (node) =>
+                node.ref === current.ref && node.commit === current.commit,
+            ) ?? null
           : null,
       );
     } catch (caught) {
@@ -123,6 +151,8 @@ export default function CheckpointsPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    agentSignal.current = controller.signal;
+    setAutoSaving(false);
     setStatus(null);
     setGraph({
       nodes: [],
@@ -131,6 +161,7 @@ export default function CheckpointsPage() {
       truncated: false,
     });
     setSelected(null);
+    setRestoreOpen(false);
     setSession("all");
     setSnapshotSession("");
     setResetAgent(null);
@@ -139,7 +170,10 @@ export default function CheckpointsPage() {
     return () => controller.abort();
   }, [selectedAgent, load]);
 
+  const searchRef = useRef<InputRef>(null);
   const sessions = graph.sessions;
+  const canSnapshot = sessions.some((item) => item.session_id);
+  const hasHistory = graph.nodes.length > 0;
 
   useEffect(() => {
     const first = sessions.find((item) => item.session_id);
@@ -172,10 +206,32 @@ export default function CheckpointsPage() {
   const rows = useMemo(() => buildGraphRows(filteredNodes), [filteredNodes]);
   const laneCount = useMemo(() => graphLaneCount(rows), [rows]);
 
+  const filtering = !!search || kind !== "all" || session !== "all";
+  const types = [
+    { value: "all", label: t("common.all"), count: graph.summary.total },
+    {
+      value: "auto",
+      label: t("checkpoints.kind.auto"),
+      count: graph.summary.auto,
+    },
+    {
+      value: "snap",
+      label: t("checkpoints.kind.snapshot"),
+      count: graph.summary.snapshots,
+    },
+    {
+      value: "pre-restore",
+      label: t("checkpoints.kind.safety"),
+      count: graph.summary.safety,
+    },
+  ];
   const toggleAuto = async (enabled: boolean) => {
+    const scope = agentSignal.current;
     setAutoSaving(true);
     try {
       const result = await checkpointsApi.setAuto(enabled);
+      if (scope?.aborted) return;
+      savedAutoVersion.current++;
       setStatus((current) =>
         current ? { ...current, auto_enabled: result.auto_enabled } : current,
       );
@@ -183,9 +239,13 @@ export default function CheckpointsPage() {
         enabled ? t("checkpoints.autoEnabled") : t("checkpoints.autoDisabled"),
       );
     } catch (caught) {
-      message.error((caught as Error).message);
+      if (scope?.aborted) return;
+      const detail = (caught as Error).message;
+      message.error(
+        detail === "Failed to fetch" ? t("tools.networkFailure") : detail,
+      );
     } finally {
-      setAutoSaving(false);
+      if (!scope?.aborted) setAutoSaving(false);
     }
   };
 
@@ -230,18 +290,30 @@ export default function CheckpointsPage() {
     try {
       const preview = await checkpointsApi.previewGc(body);
       if (useAgentStore.getState().selectedAgent !== selectedAgent) return;
-      modal.confirm({
+      // Await the hook modal so a rejected onOk stays open for retry
+      // without Ant Design propagating an unhandled rejection.
+      await modal.confirm({
         title: t(titleKey),
-        content: t(descriptionKey, {
-          count: preview.deleted_refs.length,
-        }),
+        centered: true,
+        content: (
+          <>
+            <p>{allScope}</p>
+            {t(descriptionKey, {
+              count: preview.deleted_refs.length,
+            })}
+          </>
+        ),
         okText: t(confirmKey),
         cancelText: t("common.cancel"),
         okButtonProps: { danger: true },
         autoFocusButton: "cancel",
         onOk: async () => {
           if (useAgentStore.getState().selectedAgent !== selectedAgent) return;
-          const result = await checkpointsApi.gc(body);
+          const result = await checkpointsApi.gc(body).catch((error: Error) => {
+            message.error(error.message);
+            throw error;
+          });
+          if (useAgentStore.getState().selectedAgent !== selectedAgent) return;
           message.success(t(successKey, { count: result.deleted_refs.length }));
           await load(true);
         },
@@ -313,19 +385,131 @@ export default function CheckpointsPage() {
     }
   };
 
-  const openRestore = () => {
-    setRestoreOpen(true);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const focusRow = () => opener.current?.focus({ preventScroll: true });
+  const dismissDetail = () => {
+    setSelected(null);
+    focusRow();
   };
+  const restoreAction = (
+    <Button
+      type="default"
+      icon={<RotateCcw size={15} />}
+      className={styles.restoreAction}
+      block={mobile}
+      onClick={() => setRestoreOpen(true)}
+      disabled={!selected?.session_id}
+    >
+      {t("checkpoints.restore.action")}
+    </Button>
+  );
+  const detailBody = selected && (
+    <div className={recordStyle.body}>
+      <div className={styles.detailTitle}>
+        {selected.is_head && (
+          <div>
+            <span className={styles.headTag}>{t("checkpoints.current")}</span>
+          </div>
+        )}
+        {selected.query || selected.name || selected.subject}
+      </div>
+      {!selected.session_id && <span>{t("checkpoints.missingSession")}</span>}
+      <dl>
+        {" "}
+        <div>
+          <dt>{t("checkpoints.type")}</dt>
+          <dd>
+            {t(
+              `checkpoints.kind.${
+                selected.kind === "snap"
+                  ? "snapshot"
+                  : selected.kind === "pre-restore"
+                  ? "safety"
+                  : selected.kind === "sha"
+                  ? "commit"
+                  : selected.kind
+              }`,
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("checkpoints.session")}</dt>
+          <dd>
+            {selected.session_title ||
+              selected.session_id ||
+              selected.session_key}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("checkpoints.channel")}</dt>
+          <dd>{selected.channel}</dd>
+        </div>
+        <div>
+          <dt>{t("checkpoints.createdAt")}</dt>
+          <dd>
+            {new Intl.DateTimeFormat(i18n.resolvedLanguage, {
+              dateStyle: "medium",
+              timeStyle: "medium",
+            }).format(selected.timestamp_ms)}
+          </dd>
+        </div>
+      </dl>
+      <dl>
+        <div>
+          <dt>{t("checkpoints.commit")}</dt>
+          <dd className={styles.commitValue}>
+            <CopyableValue
+              label={t("checkpoints.commit")}
+              value={selected.commit}
+            />
+          </dd>
+        </div>
+        {selected.parent_commit && (
+          <div>
+            <dt>{t("checkpoints.parent")}</dt>
+            <dd>
+              <code>{selected.parent_commit.slice(0, 12)}</code>
+            </dd>
+          </div>
+        )}
+      </dl>
+    </div>
+  );
+  const detail =
+    selected && !restoreOpen
+      ? {
+          ref: selected.ref,
+          dismiss: dismissDetail,
+          content: !mobile && (
+            <>
+              <div className={styles.detailHeader}>
+                <strong>{t("checkpoints.details")}</strong>
+                <IconButton
+                  type="text"
+                  size="small"
+                  icon={X}
+                  label={t("common.close")}
+                  onClick={dismissDetail}
+                />
+              </div>
+              {detailBody}
+              <div className={styles.detailFooter}>{restoreAction}</div>
+            </>
+          ),
+        }
+      : undefined;
 
   return (
     <div className={styles.page}>
       {modalContext}
       <PageHeader
         className={styles.pageHeader}
-        items={[{ title: t("nav.agent") }, { title: t("checkpoints.title") }]}
+        current={t("checkpoints.title")}
         afterBreadcrumb={
           status?.workspace_dir ? (
-            <span className={styles.workspacePath}>{status.workspace_dir}</span>
+            <span title={status.workspace_dir} className={styles.workspacePath}>
+              {workspaceLabel(status.workspace_dir)}
+            </span>
           ) : null
         }
         extra={
@@ -340,18 +524,16 @@ export default function CheckpointsPage() {
                 onChange={toggleAuto}
               />
             </label>
-            <Tooltip title={t("checkpoints.refresh")}>
-              <Button
-                aria-label={t("checkpoints.refresh")}
-                icon={<RefreshCw size={16} />}
-                loading={refreshing}
-                onClick={() => void load(true)}
-              />
-            </Tooltip>
+            <IconButton
+              label={t("checkpoints.refresh")}
+              icon={RefreshCw}
+              loading={refreshing}
+              onClick={() => void load(true)}
+            />
             <Button
               type="primary"
               icon={<Camera size={16} />}
-              disabled={!sessions.some((item) => item.session_id)}
+              disabled={!canSnapshot}
               onClick={() => setSnapshotOpen(true)}
             >
               {t("checkpoints.snapshot")}
@@ -400,64 +582,89 @@ export default function CheckpointsPage() {
       />
 
       <div className={styles.content}>
-        <div className={styles.summaryBar}>
-          <span>
-            <strong>{graph.summary.total}</strong>{" "}
-            {t("checkpoints.summary.total")}
-          </span>
-          <span>
-            <i className={styles.autoDot} />
-            {graph.summary.auto} {t("checkpoints.kind.auto")}
-          </span>
-          <span>
-            <i className={styles.snapshotDot} />
-            {graph.summary.snapshots} {t("checkpoints.kind.snapshot")}
-          </span>
-          <span>
-            <i className={styles.safetyDot} />
-            {graph.summary.safety} {t("checkpoints.kind.safety")}
-          </span>
-          {graph.truncated && (
-            <Tag bordered={false}>
-              {t("checkpoints.showingLatest", { count: graph.nodes.length })}
-            </Tag>
-          )}
-        </div>
+        {hasHistory && (
+          <>
+            <div className={styles.toolbar}>
+              <div
+                className={styles.tabs}
+                role="group"
+                aria-label={t("checkpoints.type")}
+              >
+                {types.map(({ value, label, count }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={kind === value}
+                    onClick={() => setKind(value)}
+                  >
+                    {label} <small>{count}</small>
+                  </button>
+                ))}
+              </div>
+              <Input
+                ref={searchRef}
+                aria-label={t("checkpoints.search")}
+                allowClear
+                prefix={<Search size={15} />}
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={
+                  mobile
+                    ? t("checkpoints.searchShort")
+                    : t("checkpoints.search")
+                }
+                className={styles.searchInput}
+              />
+              <Select
+                aria-label={t("checkpoints.session")}
+                value={session}
+                onChange={setSession}
+                className={styles.sessionFilter}
+                options={[
+                  { value: "all", label: t("checkpoints.allSessions") },
+                  ...sessions.map((item) => ({
+                    value: item.session_key,
+                    label: item.title || item.session_id || item.session_key,
+                  })),
+                ]}
+              />
+            </div>
 
-        <div className={styles.toolbar}>
-          <Input
-            allowClear
-            prefix={<Search size={15} />}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t("checkpoints.search")}
-            className={styles.searchInput}
-          />
-          <Select
-            value={kind}
-            onChange={setKind}
-            options={[
-              { value: "all", label: t("checkpoints.allTypes") },
-              { value: "auto", label: t("checkpoints.kind.auto") },
-              { value: "snap", label: t("checkpoints.kind.snapshot") },
-              { value: "pre-restore", label: t("checkpoints.kind.safety") },
-            ]}
-          />
-          <Select
-            value={session}
-            onChange={setSession}
-            className={styles.sessionFilter}
-            options={[
-              { value: "all", label: t("checkpoints.allSessions") },
-              ...sessions.map((item) => ({
-                value: item.session_key,
-                label: item.title || item.session_id || item.session_key,
-              })),
-            ]}
-          />
-        </div>
-
-        <div className={styles.mainArea}>
+            {(filtering || graph.truncated) && (
+              <div className={styles.result} role="status">
+                {graph.truncated && (
+                  <span>
+                    {t("checkpoints.showingLatest", {
+                      count: graph.nodes.length,
+                    })}
+                  </span>
+                )}
+                {filtering && (
+                  <>
+                    <span>
+                      {t("checkpoints.matches", { count: rows.length })}
+                    </span>
+                    <Button
+                      type="link"
+                      onClick={() => {
+                        setSearch("");
+                        searchRef.current?.focus();
+                        setKind("all");
+                        setSession("all");
+                      }}
+                    >
+                      {t("checkpoints.clearFilters")}
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+        <div
+          className={styles.mainArea}
+          data-compact={!hasHistory || !!error || loading || undefined}
+        >
           {loading ? (
             <div className={styles.centerState}>
               <Spin />
@@ -469,95 +676,58 @@ export default function CheckpointsPage() {
                 {t("checkpoints.retry")}
               </Button>
             </div>
+          ) : !hasHistory ? (
+            <Empty
+              className={styles.firstUse}
+              image={<GitBranch size={22} aria-hidden />}
+              imageStyle={{ height: "auto" }}
+              description={
+                <div role="status">
+                  <strong>{t("checkpoints.empty")}</strong>
+                  <p>
+                    {t(
+                      canSnapshot
+                        ? "checkpoints.startHistory"
+                        : "checkpoints.needSession",
+                    )}
+                  </p>
+                </div>
+              }
+            />
           ) : (
             <CheckpointGraph
+              key={JSON.stringify([kind, session, search])}
               rows={rows}
               laneCount={laneCount}
               selectedCommit={selected?.commit ?? null}
-              onSelect={setSelected}
-              emptyDescription={
-                graph.nodes.length
-                  ? t("checkpoints.noMatches")
-                  : t("checkpoints.empty")
-              }
+              detail={detail}
+              onSelect={(node, trigger) => {
+                opener.current = trigger;
+                setSelected(node);
+              }}
+              emptyDescription={t("checkpoints.noMatches")}
             />
           )}
         </div>
       </div>
 
-      <Drawer
-        open={!!selected}
-        onClose={() => setSelected(null)}
-        title={t("checkpoints.details")}
-        width={440}
-        extra={
-          <Button
-            type="primary"
-            danger
-            icon={<RotateCcw size={15} />}
-            onClick={openRestore}
-            disabled={!selected?.session_id}
-          >
-            {t("checkpoints.restore.action")}
-          </Button>
-        }
-      >
-        {selected && (
-          <div className={styles.details}>
-            <div className={styles.detailTitle}>
-              {selected.query || selected.name || selected.subject}
-            </div>
-            <Descriptions column={1} size="small" colon={false}>
-              <Descriptions.Item label={t("checkpoints.type")}>
-                {t(
-                  `checkpoints.kind.${
-                    selected.kind === "snap"
-                      ? "snapshot"
-                      : selected.kind === "pre-restore"
-                      ? "safety"
-                      : selected.kind
-                  }`,
-                )}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("checkpoints.commit")}>
-                <span className={styles.commitValue}>
-                  <code>{selected.commit}</code>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<Copy size={14} />}
-                    onClick={() =>
-                      void navigator.clipboard.writeText(selected.commit)
-                    }
-                  />
-                </span>
-              </Descriptions.Item>
-              <Descriptions.Item label={t("checkpoints.session")}>
-                {selected.session_title ||
-                  selected.session_id ||
-                  selected.session_key}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("checkpoints.channel")}>
-                {selected.channel}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("checkpoints.createdAt")}>
-                {new Intl.DateTimeFormat(i18n.resolvedLanguage, {
-                  dateStyle: "medium",
-                  timeStyle: "medium",
-                }).format(selected.timestamp_ms)}
-              </Descriptions.Item>
-              {selected.parent_commit && (
-                <Descriptions.Item label={t("checkpoints.parent")}>
-                  <code>{selected.parent_commit.slice(0, 12)}</code>
-                </Descriptions.Item>
-              )}
-            </Descriptions>
-          </div>
-        )}
-      </Drawer>
+      {mobile && !restoreOpen && (
+        <BottomSheet
+          open={!!selected}
+          title={t("checkpoints.details")}
+          onOpenChange={(visible) => {
+            if (!visible) setSelected(null);
+          }}
+          onCloseFocus={focusRow}
+          footer={restoreAction}
+        >
+          {detailBody}
+        </BottomSheet>
+      )}
 
       <Modal
         open={resetAgent !== null && resetAgent === selectedAgent}
+        centered
         title={t("checkpoints.reset.title")}
         onCancel={() => setResetAgent(null)}
         onOk={reset}
@@ -570,6 +740,7 @@ export default function CheckpointsPage() {
         keyboard={!resetting}
         maskClosable={false}
       >
+        <p>{allScope}</p>
         <p>{t("checkpoints.reset.description")}</p>
         <Checkbox
           checked={resetConfirmed}
@@ -582,6 +753,10 @@ export default function CheckpointsPage() {
 
       <Modal
         open={snapshotOpen}
+        keyboard={!snapshotSaving}
+        maskClosable={false}
+        closable={!snapshotSaving}
+        cancelButtonProps={{ disabled: snapshotSaving }}
         title={t("checkpoints.snapshotDialog.title")}
         onCancel={() => setSnapshotOpen(false)}
         onOk={() => void createSnapshot()}
@@ -591,6 +766,7 @@ export default function CheckpointsPage() {
         <div className={styles.snapshotForm}>
           <label>{t("checkpoints.snapshotDialog.session")}</label>
           <Select
+            disabled={snapshotSaving}
             value={snapshotSession}
             onChange={setSnapshotSession}
             options={sessions
@@ -602,6 +778,7 @@ export default function CheckpointsPage() {
           />
           <label>{t("checkpoints.snapshotDialog.name")}</label>
           <Input
+            disabled={snapshotSaving}
             value={snapshotName}
             maxLength={200}
             onChange={(event) => setSnapshotName(event.target.value)}
@@ -612,6 +789,10 @@ export default function CheckpointsPage() {
 
       <Modal
         open={gcSettingsOpen}
+        keyboard={!gcSettingsSaving}
+        maskClosable={false}
+        closable={!gcSettingsSaving}
+        cancelButtonProps={{ disabled: gcSettingsSaving }}
         title={t("checkpoints.gc.settingsTitle")}
         onCancel={() => setGcSettingsOpen(false)}
         onOk={() => void saveGcSettings()}
@@ -622,7 +803,11 @@ export default function CheckpointsPage() {
         destroyOnHidden
       >
         <Spin spinning={gcSettingsLoading}>
-          <Form form={gcSettingsForm} layout="vertical">
+          <Form
+            disabled={gcSettingsSaving}
+            form={gcSettingsForm}
+            layout="vertical"
+          >
             <Form.Item
               name="gc_keep_count"
               label={t("checkpoints.gc.keepCount")}
@@ -666,7 +851,10 @@ export default function CheckpointsPage() {
       <RestoreModal
         open={restoreOpen}
         node={selected}
-        onClose={() => setRestoreOpen(false)}
+        onClose={() => {
+          setRestoreOpen(false);
+          focusRow();
+        }}
         onRestored={() => {
           if (selected?.chat_id) {
             window.location.assign(

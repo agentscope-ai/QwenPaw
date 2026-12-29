@@ -1,3 +1,4 @@
+import { SelectionReview } from "./components/SelectionReview";
 import {
   useCallback,
   useEffect,
@@ -16,9 +17,13 @@ import { useAgentStore } from "../../../stores/agentStore";
 import { useAppMessage } from "../../../hooks/useAppMessage";
 import api from "../../../api";
 import type { ChannelSchema } from "../../../api/modules/channel";
+import { getAgentDisplayName } from "../../../utils/agentDisplayName";
 import { getChannelLabel } from "../../../utils/channel";
 import { useUploadLimitStore } from "../../../stores/uploadLimitStore";
-import { invalidateSkillCache } from "../../../api/modules/skill";
+import {
+  invalidateSkillCache,
+  readWorkspaceSkills,
+} from "../../../api/modules/skill";
 import type { SecurityScanErrorResponse } from "../../../api/modules/security";
 import { parseErrorDetail } from "../../../utils/error";
 import {
@@ -26,7 +31,7 @@ import {
   showScanErrorModal,
 } from "../../../utils/scanError";
 import { useSkills } from "./useSkills";
-import { useSkillFilter } from "./useSkillFilter";
+import { useBatchGate, useCollection } from "./skillCollection";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -50,7 +55,10 @@ export type DownloadConflict =
 export function useSkillsPage() {
   const { t } = useTranslation();
   const { message } = useAppMessage();
-  const { selectedAgent } = useAgentStore();
+  const { selectedAgent, agents = [] } = useAgentStore();
+  const workspaceId = selectedAgent || "default";
+  const workspace = agents.find((agent) => agent.id === workspaceId);
+  const workspaceName = workspace && getAgentDisplayName(workspace, t);
 
   const {
     skills,
@@ -60,6 +68,7 @@ export function useSkillsPage() {
     ready,
     uploading,
     importing,
+    cancellingImport,
     createSkill,
     uploadSkill,
     importFromHub,
@@ -68,6 +77,7 @@ export function useSkillsPage() {
     deleteSkill,
     captureMutationOwner,
     ownsMutationOwner,
+    ownsReceipt,
     refreshSkills,
     hardRefresh,
   } = useSkills();
@@ -79,7 +89,10 @@ export function useSkillsPage() {
     setSearchTags,
     allTags,
     filteredSkills,
-  } = useSkillFilter(skills);
+    viewMode,
+    setViewMode,
+    collection,
+  } = useCollection(skills);
 
   const {
     showConflictRenameModal,
@@ -107,10 +120,51 @@ export function useSkillsPage() {
   const [poolModal, setPoolModal] = useState<"upload" | "download" | null>(
     null,
   );
+  const download = useRef<{ writing: boolean } | null>(null);
+  const [transferPhase, setTransferPhase] = useState<
+    "idle" | "preview" | "writing"
+  >("idle");
+  const [completed, setCompleted] = useState<string[]>([]);
+  const [rejected, setRejected] = useState<string[]>([]);
+  const [unattempted, setUnattempted] = useState<string[]>([]);
+  const [accessLost, setAccessLost] = useState(false);
+  const accessLostRef = useRef(false);
+  const recordAccess = (lost: boolean) => {
+    accessLostRef.current = lost;
+    setAccessLost(lost);
+  };
+  const [rollbackFailed, setRollbackFailed] = useState<string[]>([]);
+  const [unconfirmed, setUnconfirmed] = useState<{
+    owner: string;
+    names: string[];
+  }>();
+  const uncertain = unconfirmed?.owner === workspaceId ? unconfirmed.names : [];
+  const [catalogState, setCatalogState] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(new Set());
   const [batchModeEnabled, setBatchModeEnabled] = useState(false);
+  const batch = useBatchGate();
+  const recovery = useRef<{ names: Set<string>; enabled: boolean } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!ready) return;
+    const pending = recovery.current;
+    recovery.current = null;
+    const state = new Map(skills.map((s) => [s.name, s.enabled]));
+    setSelectedSkills((prev) => {
+      const remaining = [...prev].filter(
+        (n) =>
+          state.has(n) &&
+          !(pending?.names.has(n) && state.get(n) === pending.enabled),
+      );
+      return remaining.length === prev.size ? prev : new Set(remaining);
+    });
+  }, [skills, ready]);
   const selectionOwnerRef = useRef(selectedAgent || "default");
-  const [viewMode, setViewMode] = useState<"card" | "list">("card");
+
   const [filterOpen, setFilterOpen] = useState(false);
 
   // ── Channel options ─────────────────────────────────────────────────────
@@ -174,12 +228,23 @@ export function useSkillsPage() {
     setEditingSkillName("");
     setImportModalOpen(false);
     setPoolModal(null);
+    setCompleted([]);
+    setUnconfirmed(undefined);
+    setRejected([]);
+    setUnattempted([]);
+    recordAccess(false);
+    setRollbackFailed([]);
+    setTransferPhase("idle");
     setPoolSkills([]);
     formRef.current.resetFields();
     if (fileInputRef.current) fileInputRef.current.value = "";
+    recovery.current = null;
     selectionOwnerRef.current = selectedAgent || "default";
     setSelectedSkills(new Set());
     setBatchModeEnabled(false);
+    return () => {
+      download.current = null;
+    };
   }, [cancelConflictRenameModal, selectedAgent]);
 
   useEffect(() => {
@@ -216,18 +281,6 @@ export function useSkillsPage() {
 
   // ── Derived ─────────────────────────────────────────────────────────────
 
-  const sortedSkills = useMemo(
-    () =>
-      filteredSkills.slice().sort((a, b) => {
-        if (a.enabled && !b.enabled) return -1;
-        if (!a.enabled && b.enabled) return 1;
-        return a.name.localeCompare(b.name);
-      }),
-    [filteredSkills],
-  );
-
-  // Page by identity, then group visually by status. Toggling a skill must
-  // not push its destination outside the mounted slice or reset pagination.
   const renderOrderSkills = useMemo(
     () => filteredSkills.slice().sort((a, b) => a.name.localeCompare(b.name)),
     [filteredSkills],
@@ -246,13 +299,25 @@ export function useSkillsPage() {
   // ── Effects ─────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (poolModal === "upload" || poolModal === "download") {
-      void api
-        .listSkillPoolSkills()
-        .then(setPoolSkills)
-        .catch(() => undefined);
-    }
-  }, [poolModal]);
+    if (!poolModal) return;
+    let active = true;
+    setCatalogState("loading");
+    void api.listSkillPoolSkills().then(
+      (items) => {
+        if (!active) return;
+        setPoolSkills(items);
+        setCatalogState("ready");
+      },
+      () => {
+        if (!active) return;
+        setPoolSkills([]);
+        setCatalogState("error");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [poolModal, catalogAttempt]);
 
   // ── Helpers ─────────────────────────────────────────────────────────────
 
@@ -260,13 +325,14 @@ export function useSkillsPage() {
     title: string,
     okText: string,
     content: ReactNode,
+    danger = true,
   ) =>
     new Promise<boolean>((resolve) => {
       Modal.confirm({
         title,
         content,
         okText,
-        okButtonProps: { danger: true },
+        okButtonProps: { danger },
         autoFocusButton: "cancel",
         cancelText: t("common.cancel"),
         onOk: () => resolve(true),
@@ -284,6 +350,7 @@ export function useSkillsPage() {
   };
 
   const toggleSelect = (name: string) => {
+    setBatchModeEnabled(false);
     setSelectedSkills((prev) => {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
@@ -292,21 +359,90 @@ export function useSkillsPage() {
     });
   };
 
-  const clearSelection = () => setSelectedSkills(new Set());
+  const clearSelection = () => {
+    setSelectedSkills(new Set());
+    setBatchModeEnabled(false);
+  };
 
   const selectAll = () =>
-    setSelectedSkills(new Set(filteredSkills.map((s) => s.name)));
+    setSelectedSkills(
+      (prev) => new Set([...prev, ...filteredSkills.map((s) => s.name)]),
+    );
+
+  const invertMatches = () => {
+    setBatchModeEnabled(true);
+    setSelectedSkills((prev) => {
+      const next = new Set(prev);
+      for (const { name } of filteredSkills) {
+        if (!next.delete(name)) next.add(name);
+      }
+      return next;
+    });
+  };
 
   const toggleBatchMode = () => {
-    if (batchModeEnabled) {
+    if (batchModeEnabled || selectedSkills.size) {
       clearSelection();
-      setBatchModeEnabled(false);
     } else {
       setBatchModeEnabled(true);
     }
   };
 
-  const closePoolModal = () => setPoolModal(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  const [verification, setVerification] = useState<
+    "loading" | "error" | Set<string>
+  >("loading");
+  useEffect(() => {
+    if (poolModal !== "download" || unconfirmed?.owner !== workspaceId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setVerification("loading");
+    // A matching name only proves current presence, never who wrote it.
+    void readWorkspaceSkills(workspaceId, signal)
+      .then((items) => {
+        if (signal.aborted) return;
+        if (!Array.isArray(items) || items.some((item) => !item?.name)) {
+          setVerification("error");
+          return;
+        }
+        setVerification(new Set(items.map((item) => item.name)));
+      })
+      .catch((error: unknown) => {
+        if (signal.aborted) return;
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 401 || status === 403) recordAccess(true);
+        setVerification("error");
+      });
+    return () => controller.abort();
+  }, [poolModal, unconfirmed, workspaceId, checkAttempt]);
+
+  const downloadReturn = useRef<string>();
+  const refreshAfterDownload = () => {
+    downloadReturn.current = workspaceId;
+    return refreshSkills();
+  };
+
+  const resetPoolModal = () => {
+    if (download.current?.writing) return;
+    download.current = null;
+    setTransferPhase("idle");
+    setCompleted([]);
+    setUnconfirmed(undefined);
+    setRejected([]);
+    setUnattempted([]);
+    recordAccess(false);
+    setRollbackFailed([]);
+    setCatalogState("loading");
+    setPoolModal(null);
+  };
+
+  const closePoolModal = () => {
+    if (download.current?.writing) return;
+    resetPoolModal();
+    // Refresh unmounts the picker.
+    // Keep failed selections available until the user leaves or finishes.
+    if (completed.length || uncertain.length) void refreshAfterDownload();
+  };
 
   const handleUploadClick = () => fileInputRef.current?.click();
 
@@ -593,14 +729,32 @@ export function useSkillsPage() {
 
   // ── Pool transfer ───────────────────────────────────────────────────────
 
-  const handleUploadToPool = async (workspaceSkillNames: string[]) => {
+  const handleUploadToPool = async (
+    workspaceSkillNames: string[],
+    single = false,
+  ) => {
     if (workspaceSkillNames.length === 0) return;
+    const owner = captureMutationOwner();
+    if (!owner || owner.agentId !== (selectedAgent || "default")) return;
+    const generation = pageGenerationRef.current;
+    const current = () =>
+      generation === pageGenerationRef.current && ownsMutationOwner(owner);
+    const reloadPool = async () => {
+      try {
+        const next = await api.listSkillPoolSkills();
+        if (current()) setPoolSkills(next);
+      } catch {
+        if (current()) setPoolSkills([]);
+      }
+    };
+    let awaitingResponse = "";
     try {
       const conflictingNames: string[] = [];
       for (const skillName of workspaceSkillNames) {
         try {
+          if (!current()) return;
           await api.uploadWorkspaceSkillToPool({
-            workspace_id: selectedAgent,
+            workspace_id: owner.agentId,
             skill_name: skillName,
             preview_only: true,
           });
@@ -613,34 +767,80 @@ export function useSkillsPage() {
           throw error;
         }
       }
-      if (conflictingNames.length > 0) {
+      if (!current()) return;
+      const overwrite = conflictingNames.length > 0;
+      if (single || overwrite) {
         const confirmed = await confirmOverwrite(
-          t("skillPool.overwriteConfirm"),
-          t("confirmation.overwritePoolSkills"),
-          <div style={{ display: "grid", gap: 8 }}>
-            <div>{t("skills.overwriteExistingList")}</div>
-            <ul style={{ margin: 0, paddingLeft: 20 }}>
-              {conflictingNames.map((name) => (
-                <li key={name}>{name}</li>
-              ))}
+          t(overwrite ? "skillPool.overwriteConfirm" : "skills.uploadToPool"),
+          t(
+            overwrite
+              ? "confirmation.overwritePoolSkills"
+              : "skills.uploadToPool",
+          ),
+          <div style={{ overflowWrap: "anywhere" }}>
+            <p>
+              {owner.agentId} → {t("nav.skillPool")}
+            </p>
+            {overwrite && <p>{t("skills.overwriteExistingList")}</p>}
+            <ul>
+              {(overwrite ? conflictingNames : workspaceSkillNames).map(
+                (name) => (
+                  <li key={name}>{name}</li>
+                ),
+              )}
             </ul>
+            <p>
+              {t(
+                overwrite
+                  ? "skills.overwriteImpact"
+                  : "skills.uploadToPoolHint",
+              )}
+            </p>
           </div>,
+          overwrite,
         );
         if (!confirmed) return;
       }
       for (const skillName of workspaceSkillNames) {
+        if (!current()) return;
+        awaitingResponse = skillName;
         await api.uploadWorkspaceSkillToPool({
-          workspace_id: selectedAgent,
+          workspace_id: owner.agentId,
           skill_name: skillName,
           overwrite: conflictingNames.includes(skillName),
+        });
+        awaitingResponse = "";
+        invalidateSkillCache({ pool: true });
+        if (!current()) return;
+        setSelectedSkills((prev) => {
+          if (!prev.has(skillName)) return prev;
+          const next = new Set(prev);
+          next.delete(skillName);
+          return next;
         });
       }
       message.success(t("skills.uploadedToPool"));
       closePoolModal();
       invalidateSkillCache({ agentId: selectedAgent, pool: true });
       await refreshSkills();
-      setPoolSkills(await api.listSkillPoolSkills());
+      if (current()) await reloadPool();
     } catch (error) {
+      if (awaitingResponse) {
+        invalidateSkillCache({ pool: true, agentId: owner.agentId });
+        if (!current()) return;
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number(error.status)
+            : 0;
+        if (!(status >= 400 && status < 500 && status !== 408)) {
+          message.warning(
+            t("skills.uploadUnknown", { name: awaitingResponse }),
+          );
+          await reloadPool();
+          return;
+        }
+      }
+      if (!current()) return;
       message.error(
         error instanceof Error ? error.message : t("skills.uploadFailed"),
       );
@@ -648,22 +848,50 @@ export function useSkillsPage() {
   };
 
   const handleDownloadFromPool = async (poolSkillNames: string[]) => {
-    if (poolSkillNames.length === 0) return;
+    if (accessLostRef.current) return;
+    const eligible = [...new Set(poolSkillNames)].filter(
+      (name) => !completed.includes(name) && !uncertain.includes(name),
+    );
+    // A retry cannot implicitly start a write that was never attempted.
+    const retries = eligible.filter((name) => rejected.includes(name));
+    const names = retries.length ? retries : eligible;
+    if (!names.length || download.current) return;
+    const owner = captureMutationOwner();
+    if (!owner || owner.agentId !== workspaceId) return;
+    const operation = { writing: false };
+    download.current = operation;
+    const current = () => download.current === operation && ownsReceipt(owner);
+    const maySend = () =>
+      current() && !accessLostRef.current && ownsMutationOwner(owner);
+    setTransferPhase("preview");
+    let inFlight: string | undefined;
     try {
       const conflicts: DownloadConflict[] = [];
-      for (const skillName of poolSkillNames) {
+      for (const skillName of names) {
+        if (!maySend()) return;
         try {
           await api.downloadSkillPoolSkill({
             skill_name: skillName,
-            targets: [{ workspace_id: selectedAgent }],
+            targets: [{ workspace_id: workspaceId }],
             preview_only: true,
           });
         } catch (error) {
           const detail = parseErrorDetail(error);
+          const status = (error as { status?: number } | null)?.status;
+          if (status === 401 || status === 403) throw error;
           const returnedConflicts = Array.isArray(detail?.conflicts)
             ? detail.conflicts
             : [];
-          if (!returnedConflicts.length) throw error;
+          if (
+            !returnedConflicts.length ||
+            returnedConflicts.some(
+              (c) =>
+                !c ||
+                (c.workspace_id && c.workspace_id !== workspaceId) ||
+                (c.skill_name && c.skill_name !== skillName),
+            )
+          )
+            throw error;
           conflicts.push(
             ...returnedConflicts.map((conflict): DownloadConflict => {
               if (conflict?.reason === "builtin_upgrade") {
@@ -690,6 +918,7 @@ export function useSkillsPage() {
           );
         }
       }
+      if (!maySend()) return;
       if (conflicts.length > 0) {
         const allBuiltinUpgrades = conflicts.every(
           (c) => c.reason === "builtin_upgrade",
@@ -749,44 +978,141 @@ export function useSkillsPage() {
         );
         if (!confirmed) return;
       }
-      for (const skillName of poolSkillNames) {
+      for (const skillName of names) {
+        if (!current()) return;
+        if (!maySend()) {
+          const rest = names
+            .slice(names.indexOf(skillName))
+            .filter((n) => !rejected.includes(n));
+          setUnattempted((prev) => [...new Set([...prev, ...rest])]);
+          return;
+        }
+        operation.writing = true;
+        setTransferPhase("writing");
+        inFlight = skillName;
         const shouldOverwrite = conflicts.some(
           (c) => c.skill_name === skillName,
         );
-        await api.downloadSkillPoolSkill({
+        const result = await api.downloadSkillPoolSkill({
           skill_name: skillName,
-          targets: [{ workspace_id: selectedAgent }],
+          targets: [{ workspace_id: workspaceId }],
           overwrite: shouldOverwrite,
         });
+        const receipts = result?.downloaded;
+        if (
+          !Array.isArray(receipts) ||
+          receipts.length !== 1 ||
+          receipts[0]?.workspace_id !== workspaceId ||
+          receipts[0]?.name !== skillName
+        ) {
+          throw new Error(t("skills.importUnconfirmed"));
+        }
+        inFlight = undefined;
+        invalidateSkillCache({ agentId: workspaceId, pool: true });
+        if (!current()) return;
+        setCompleted((prev) => [...prev, skillName]);
+        setRejected((prev) => prev.filter((name) => name !== skillName));
+        setUnattempted((prev) => prev.filter((name) => name !== skillName));
       }
+      if (
+        accessLostRef.current ||
+        uncertain.length ||
+        [...rejected, ...unattempted].some((name) => !names.includes(name))
+      )
+        return;
       message.success(t("skills.downloadedToWorkspace"));
-      closePoolModal();
-      invalidateSkillCache({ agentId: selectedAgent, pool: true });
-      await refreshSkills();
+      operation.writing = false;
+      resetPoolModal();
+      await refreshAfterDownload();
     } catch (error) {
-      message.error(
-        error instanceof Error
-          ? error.message
-          : t("common.download") + " failed",
-      );
+      if (!current()) return;
+      const failure = error as {
+        status?: number;
+        bodyUnavailable?: boolean;
+      } | null;
+      const status = failure?.status;
+      const detail = parseErrorDetail(error);
+      const denied = status === 401 || status === 403;
+      if (denied) recordAccess(true);
+      // ApiError can repeat the body with a separator also present inside
+      // the diagnostic. A failed rollback takes precedence over a 404/409.
+      const rollback =
+        !!detail?.restore_failures?.length ||
+        (error instanceof Error &&
+          /"restore_failures"\s*:\s*\[\s*\{/.test(error.message));
+      if (inFlight) {
+        const failed = inFlight;
+        const tail = names
+          .slice(names.indexOf(failed) + 1)
+          .filter((n) => !rejected.includes(n));
+        setUnattempted((prev) => [
+          ...new Set([...prev.filter((n) => n !== failed), ...tail]),
+        ]);
+        setRejected((prev) => prev.filter((n) => n !== failed));
+      }
+      if (
+        inFlight &&
+        (rollback ||
+          (!denied && failure?.bodyUnavailable) ||
+          !status ||
+          status >= 500 ||
+          status === 408)
+      ) {
+        if (rollback) {
+          const failed = inFlight;
+          setRollbackFailed((prev) => [...prev, failed]);
+        }
+        const name = inFlight;
+        setVerification("loading");
+        setUnconfirmed({ owner: workspaceId, names: [...uncertain, name] });
+        invalidateSkillCache({ agentId: workspaceId, pool: true });
+        if (poolModal !== "download")
+          message.error(t("skills.importUnconfirmed"));
+      } else {
+        if (inFlight) {
+          const failed = inFlight;
+          setRejected((prev) => [...prev, failed]);
+          return;
+        }
+        if (denied) return;
+        const reason =
+          typeof detail === "string"
+            ? detail
+            : error instanceof Error && !detail
+            ? error.message
+            : t("skills.operationFailed");
+        message.error(reason);
+      }
+    } finally {
+      if (download.current === operation) {
+        download.current = null;
+        setTransferPhase("idle");
+      }
     }
   };
 
   // ── Batch enable / disable ───────────────────────────────────────────────
 
-  const handleBatchEnable = async () => {
-    const names = Array.from(selectedSkills);
+  const handleBatchEnable = async (names = Array.from(selectedSkills)) => {
+    const owner = captureMutationOwner();
+    if (
+      !owner ||
+      selectionOwnerRef.current !== owner.agentId ||
+      !ownsMutationOwner(owner)
+    )
+      return;
     if (names.length === 0) return;
     try {
       const { results } = await api.batchEnableSkills(names);
-      const entries = Object.entries(results);
+      if (!ownsMutationOwner(owner)) return;
+      const entries = names.map((n) => [n, results[n]] as const);
       const succeeded = entries
-        .filter(([, r]) => r.success)
+        .filter(([, r]) => r?.success)
         .map(([name]) => name);
-      const failed = entries.filter(([, r]) => r.success === false);
+      const failed = entries.filter(([, r]) => !r?.success);
       for (const [, result] of failed) {
-        const detail = result.detail;
-        if (result.reason !== "security_scan_failed" || !detail) continue;
+        const detail = result?.detail;
+        if (result?.reason !== "security_scan_failed" || !detail) continue;
         showScanErrorModal(detail as SecurityScanErrorResponse, t);
       }
       if (failed.length > 0) {
@@ -801,25 +1127,42 @@ export function useSkillsPage() {
           t("skills.batchEnableSuccess", { count: names.length }),
         );
       }
-      clearSelection();
+      setSelectedSkills(
+        (prev) =>
+          new Set(
+            [...prev].filter((n) => !names.includes(n) || !results[n]?.success),
+          ),
+      );
+      setBatchModeEnabled(false);
       invalidateSkillCache({ agentId: selectedAgent });
       await refreshSkills();
       for (const name of succeeded) {
         await checkScanWarnings(name);
       }
     } catch (error) {
+      if (!ownsMutationOwner(owner)) return;
+      recovery.current = { names: new Set(names), enabled: true };
+      invalidateSkillCache({ agentId: owner.agentId });
+      await refreshSkills();
       message.error(
         error instanceof Error ? error.message : t("skills.batchEnableFailed"),
       );
     }
   };
 
-  const handleBatchDisable = async () => {
-    const names = Array.from(selectedSkills);
+  const handleBatchDisable = async (names = Array.from(selectedSkills)) => {
+    const owner = captureMutationOwner();
+    if (
+      !owner ||
+      selectionOwnerRef.current !== owner.agentId ||
+      !ownsMutationOwner(owner)
+    )
+      return;
     if (names.length === 0) return;
     try {
       const { results } = await api.batchDisableSkills(names);
-      const failed = Object.entries(results).filter(([, r]) => !r.success);
+      if (!ownsMutationOwner(owner)) return;
+      const failed = names.filter((n) => !results[n]?.success);
       if (failed.length > 0) {
         message.warning(
           t("skills.batchDisablePartial", {
@@ -832,10 +1175,20 @@ export function useSkillsPage() {
           t("skills.batchDisableSuccess", { count: names.length }),
         );
       }
-      clearSelection();
+      setSelectedSkills(
+        (prev) =>
+          new Set(
+            [...prev].filter((n) => !names.includes(n) || !results[n]?.success),
+          ),
+      );
+      setBatchModeEnabled(false);
       invalidateSkillCache({ agentId: selectedAgent });
       await refreshSkills();
     } catch (error) {
+      if (!ownsMutationOwner(owner)) return;
+      recovery.current = { names: new Set(names), enabled: false };
+      invalidateSkillCache({ agentId: owner.agentId });
+      await refreshSkills();
       message.error(
         error instanceof Error ? error.message : t("skills.batchDisableFailed"),
       );
@@ -844,7 +1197,7 @@ export function useSkillsPage() {
 
   // ── Batch delete ────────────────────────────────────────────────────────
 
-  const handleBatchDelete = async () => {
+  const handleBatchDelete = async (restoreFocus?: () => void) => {
     const owner = captureMutationOwner();
     if (
       !owner ||
@@ -855,17 +1208,33 @@ export function useSkillsPage() {
     }
     const names = Array.from(selectedSkills);
     if (names.length === 0) return;
+    const hidden = names.filter(
+      (n) => !filteredSkills.some((s) => s.name === n),
+    );
+    // The dialog and the collection refresh can finish in either order.
+    let afterClose!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      afterClose = resolve;
+    });
+    const restore = () => {
+      if (ownsMutationOwner(owner)) restoreFocus?.();
+    };
     const confirmed = await new Promise<boolean>((resolve) => {
       Modal.confirm({
+        afterClose,
         title: t("skills.batchDeleteTitle", { count: names.length }),
         content: (
-          <ul style={{ margin: "8px 0", paddingLeft: 20 }}>
-            {names.map((n) => (
-              <li key={n}>{n}</li>
-            ))}
-          </ul>
+          <>
+            <SelectionReview
+              names={names}
+              hidden={hidden}
+              owner={owner.agentId}
+            />
+            <p>{t("skills.removeImpact", { owner: owner.agentId })}</p>
+          </>
         ),
-        okText: t("confirmation.deleteSelectedSkills"),
+        okText:
+          t("confirmation.deleteSelectedSkills") + " (" + names.length + ")",
         okType: "danger",
         autoFocusButton: "cancel",
         cancelText: t("common.cancel"),
@@ -873,11 +1242,14 @@ export function useSkillsPage() {
         onCancel: () => resolve(false),
       });
     });
-    if (!confirmed || !ownsMutationOwner(owner)) return;
+    if (!confirmed || !ownsMutationOwner(owner)) {
+      void closed.then(restore);
+      return;
+    }
     try {
       const { results } = await api.batchDeleteSkills(names, owner.agentId);
       if (!ownsMutationOwner(owner)) return;
-      const failed = Object.entries(results).filter(([, r]) => !r.success);
+      const failed = names.filter((n) => !results[n]?.success);
       if (failed.length > 0) {
         message.warning(
           t("skills.batchDeletePartial", {
@@ -890,15 +1262,26 @@ export function useSkillsPage() {
           t("skills.batchDeleteSuccess", { count: names.length }),
         );
       }
-      clearSelection();
+      setSelectedSkills(
+        (prev) =>
+          new Set(
+            [...prev].filter((n) => !names.includes(n) || !results[n]?.success),
+          ),
+      );
+      setBatchModeEnabled(false);
       invalidateSkillCache({ agentId: owner.agentId });
       await refreshSkills();
       if (!ownsMutationOwner(owner)) return;
     } catch (error) {
       if (!ownsMutationOwner(owner)) return;
+      // A fresh collection removes only names that actually disappeared.
+      invalidateSkillCache({ agentId: owner.agentId });
+      await refreshSkills();
       message.error(
         error instanceof Error ? error.message : t("skills.batchDeleteFailed"),
       );
+    } finally {
+      void closed.then(restore);
     }
   };
 
@@ -907,7 +1290,7 @@ export function useSkillsPage() {
     getChannelName,
     skills,
     providerSkills,
-    sortedSkills,
+    sortedSkills: renderOrderSkills,
     visibleSkills,
     hasMore,
     sentinelRef,
@@ -920,6 +1303,7 @@ export function useSkillsPage() {
     ready,
     uploading,
     importing,
+    cancellingImport,
     drawerOpen,
     drawerLoading,
     editingSkillName,
@@ -929,9 +1313,36 @@ export function useSkillsPage() {
     form,
     fileInputRef,
     poolModal,
+    downloadReturn,
     setPoolModal,
+    transfer: {
+      owner:
+        workspaceName && workspaceName !== workspaceId
+          ? `${workspaceName} (${workspaceId})`
+          : workspaceId,
+      phase: transferPhase,
+      verification,
+      recheck: () => setCheckAttempt((n) => n + 1),
+      completed,
+      rejected,
+      unattempted,
+      rollbackFailed,
+      accessLost,
+      uncertain,
+      catalogState,
+      retry: () => setCatalogAttempt((n) => n + 1),
+    },
     selectedSkills,
-    batchModeEnabled,
+    deselectHidden: () => {
+      const visible = new Set(filteredSkills.map((s) => s.name));
+      setSelectedSkills(
+        (prev) => new Set([...prev].filter((n) => visible.has(n))),
+      );
+      setBatchModeEnabled(false);
+    },
+    batchModeEnabled: batchModeEnabled || selectedSkills.size > 0,
+    owner: selectedAgent || "default",
+    collection,
     viewMode,
     setViewMode,
     filterOpen,
@@ -946,11 +1357,15 @@ export function useSkillsPage() {
     handleDelete,
     handleDrawerClose,
     handleSubmit,
-    handleUploadToPool,
+    handleUploadToPool: batch.guard(handleUploadToPool),
+    uploadSingle: batch.guard((name: string) =>
+      handleUploadToPool([name], true),
+    ),
     handleDownloadFromPool,
-    handleBatchEnable,
-    handleBatchDisable,
-    handleBatchDelete,
+    batchBusy: batch.busy,
+    handleBatchEnable: batch.guard(handleBatchEnable),
+    handleBatchDisable: batch.guard(handleBatchDisable),
+    handleBatchDelete: batch.guard(handleBatchDelete),
     handleUploadClick,
     handleFileChange,
     handleConfirmImport,
@@ -959,6 +1374,7 @@ export function useSkillsPage() {
     toggleSelect,
     clearSelection,
     selectAll,
+    invertMatches,
     toggleBatchMode,
     toggleEnabled,
     refreshSkills,

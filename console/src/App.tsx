@@ -28,6 +28,7 @@ import { ApprovalProvider } from "./contexts/ApprovalContext";
 import { DesktopUpdateProvider } from "./contexts/DesktopUpdateContext";
 import { UpdateTakeoverGate } from "./components/UpdateTakeoverPage";
 import { lazy } from "react";
+import { RouteLoading } from "./components/PageShell/CollectionLoading";
 import { ChunkRecoverySuspense } from "./components/ChunkRecoverySuspense";
 import { lazyImportWithRetry } from "./utils/lazyWithRetry";
 import {
@@ -57,6 +58,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useDesktopTrayLabels } from "./tauri/useDesktopTrayLabels";
 import { isDesktopTauriRuntime } from "./utils/openExternalLink";
 import { interceptBlankLinkClicks } from "./utils/interceptBlankLinkClicks";
+import { controlAccent } from "./utils/controlAccent";
 import { isSafeCssColor } from "./utils/chatThemeColor";
 import {
   applyUiFontSizeToRoot,
@@ -419,6 +421,11 @@ function AppInner({
       }
     };
 
+    const controls = controlAccent(accent, isDark);
+    setOrRemove("--app-control-fill", controls?.fill);
+    setOrRemove("--app-control-ink", controls?.ink);
+    // Solid actions always use dark lettering, even on light surfaces.
+    setOrRemove("--app-action-fill", controlAccent(accent, true)?.fill);
     setOrRemove("--app-accent", accent);
     setOrRemove("--app-accent-hover", accentHover);
     setOrRemove("--app-accent-soft", accentBg, true);
@@ -468,7 +475,9 @@ function AppInner({
         <Route
           path="/login"
           element={
-            <ChunkRecoverySuspense fallback={null}>
+            <ChunkRecoverySuspense
+              fallback={loadingFallback ?? <RouteLoading />}
+            >
               <LoginPage />
             </ChunkRecoverySuspense>
           }
@@ -481,7 +490,9 @@ function AppInner({
                 loadingFallback={loadingFallback}
                 authStatus={backendInfo.authStatus}
               >
-                <ChunkRecoverySuspense fallback={null}>
+                <ChunkRecoverySuspense
+                  fallback={loadingFallback ?? <RouteLoading />}
+                >
                   <HubPage />
                 </ChunkRecoverySuspense>
               </AuthGuard>

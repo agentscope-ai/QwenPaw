@@ -1,3 +1,7 @@
+import {
+  reserveUpdates,
+  releaseUpdates,
+} from "../../../Settings/PluginManager/pluginOperations";
 // @vitest-environment jsdom
 /**
  * ChannelDrawer render + submit tests.
@@ -252,6 +256,28 @@ afterEach(async () => {
 
 // ---- Builtin channel field branches ---------------------------------------
 
+it("keeps a queued channel update exclusive across pages", () => {
+  expect(reserveUpdates(["first", "matrix"], true)).toBe(true);
+  try {
+    renderDrawer({
+      activeKey: "matrix",
+      initialValues: { enabled: false },
+      channelSchema: {
+        plugin_id: "matrix",
+        update: {
+          installed_version: "1",
+          version: "2",
+          source: "bundled:matrix",
+        },
+      },
+    });
+    expect(
+      screen.getByRole("button", { name: "channels.update.action" }),
+    ).toBeDisabled();
+  } finally {
+    releaseUpdates();
+  }
+});
 it.each(["success", "failure", "cancel", "absent"])(
   "handles channel updates (%s) without changing enabled intent",
   async (outcome) => {
@@ -502,6 +528,31 @@ describe("ChannelDrawer builtin channel rendering", () => {
     expect(screen.getByText("channels.fieldRobotCode")).toBeTruthy();
   });
 
+  it("keeps configured optional Feishu fields registered and omits unavailable QR setup", async () => {
+    const { form } = renderDrawer({
+      activeKey: "feishu",
+      channelSchema: { availability: "running", qrcode_available: false },
+      initialValues: { media_dir: "configured" },
+    });
+    expect(screen.queryByTestId("qr-feishu")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("channels.feishuScanGuide"),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("channels.valuesPresent"),
+    ).toBeInTheDocument();
+    expect(form.getFieldsValue().media_dir).toBe("configured");
+    const header = screen
+      .getByText("channels.optionalConnection")
+      .closest("[aria-expanded]");
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByText("channels.optionalConnection"));
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText("channels.fieldVerificationToken"),
+    ).toBeInTheDocument();
+  });
+
   it("renders feishu, qq, telegram and mqtt fields", () => {
     const { unmount } = renderDrawer({ activeKey: "feishu" });
     expect(screen.getByText("channels.fieldAppID")).toBeTruthy();
@@ -705,6 +756,32 @@ describe("ChannelDrawer builtin channel rendering", () => {
     });
     expect(screen.queryByText("channels.autoCollapseThinking")).toBeNull();
   });
+
+  it.each([
+    ["tool_call_max_length", 6501],
+    ["tool_result_max_length", 0],
+  ] as const)(
+    "preserves exact %s through blur and save",
+    async (name, value) => {
+      const onSubmit = vi.fn();
+      const { form } = renderDrawer({
+        activeKey: "console",
+        onSubmit,
+        initialValues: { show_tool_calls: true, show_tool_results: true },
+      });
+      const input = document.getElementById(name)!;
+      fireEvent.change(input, { target: { value: String(value) } });
+      fireEvent.blur(input);
+      expect(form.getFieldValue(name)).toBe(value);
+      await waitFor(
+        () =>
+          expect(onSubmit).toHaveBeenCalledWith(
+            expect.objectContaining({ [name]: value }),
+          ),
+        { timeout: 2000 },
+      );
+    },
+  );
 
   it.each([
     ["show_tool_calls", "toolCallMaxLength"],
@@ -914,6 +991,28 @@ describe("ChannelDrawer plugin schema rendering", () => {
     expect(screen.queryByText("Custom Fields")).toBeNull();
   });
 
+  it("keeps the reply limit visible and only shows delay guidance while merging", () => {
+    renderDrawer({
+      activeKey: "wechat",
+      initialValues: { enabled: false, message_merge_enabled: false },
+    });
+    expect(
+      screen.getByRole("switch", { name: "channels.enableChannel" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByText("common.enabled")).toBeNull();
+    expect(screen.getByText("channels.wechatContextTokenLimit")).toBeVisible();
+    expect(
+      screen.queryByText("channels.wechatMessageMergeDelayMsTooltip"),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("switch", { name: "channels.wechatMessageMerge" }),
+    );
+    expect(
+      screen.getByText("channels.wechatMessageMergeDelayMsTooltip"),
+    ).toBeVisible();
+    expect(screen.getByText("channels.wechatContextTokenLimit")).toBeVisible();
+  });
+
   it("validates the wechat message merge delay validator", async () => {
     // valid integer passes
     const ok = renderDrawer({
@@ -959,7 +1058,7 @@ describe("ChannelDrawer plugin schema rendering", () => {
 describe("ChannelDrawer doc link", () => {
   it("opens the EN doc URL for builtin channels under the EN UI", () => {
     renderDrawer({ activeKey: "dingtalk" });
-    fireEvent.click(screen.getByText("DingTalk Doc"));
+    fireEvent.click(screen.getByText("header.docs"));
     expect(mockOpenExternalLink).toHaveBeenCalledWith(
       expect.stringContaining("?lang=en#DingTalk"),
     );
@@ -968,7 +1067,7 @@ describe("ChannelDrawer doc link", () => {
   it("opens the ZH doc URL for builtin channels under the ZH UI", () => {
     langRef.current = "zh-CN";
     renderDrawer({ activeKey: "dingtalk" });
-    fireEvent.click(screen.getByText("DingTalk Doc"));
+    fireEvent.click(screen.getByText("header.docs"));
     expect(mockOpenExternalLink).toHaveBeenCalledWith(
       expect.stringContaining("?lang=zh#"),
     );
@@ -984,7 +1083,7 @@ describe("ChannelDrawer doc link", () => {
       },
       initialValues: {},
     });
-    fireEvent.click(screen.getByText("Myplugin Doc"));
+    fireEvent.click(screen.getByText("header.docs"));
     expect(mockOpenExternalLink).toHaveBeenCalledWith(
       "https://example.com/docs",
     );
@@ -997,7 +1096,7 @@ describe("ChannelDrawer doc link", () => {
       channelSchema: { doc_url: "not-a-url", config_fields: [] },
       initialValues: {},
     });
-    expect(screen.queryByText("Myplugin Doc")).toBeNull();
+    expect(screen.queryByText("header.docs")).toBeNull();
   });
 
   it("voice links to the Twilio console", () => {
@@ -1115,6 +1214,37 @@ describe("ChannelDrawer matrix submit", () => {
     await act(async () => mockConfirm.mock.calls[1][0].onOk());
     expect(onClose).toHaveBeenCalledOnce();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("clears a channel's failed save after retrying the captured draft", async () => {
+    const onSubmitSnapshot = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(true);
+    renderDrawer({
+      activeKey: "telegram",
+      initialValues: { enabled: false, bot_token: "demo" },
+      onSubmitSnapshot,
+    });
+    fireEvent.change(document.querySelector("input#http_proxy_auth")!, {
+      target: { value: "draft" },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1300);
+    });
+    expect(
+      await screen.findByText(/common.autoSaveFailed/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText("common.retry"));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/common.autoSaveFailed/),
+      ).not.toBeInTheDocument(),
+    );
+    expect(onSubmitSnapshot).toHaveBeenCalledTimes(2);
+    expect(onSubmitSnapshot.mock.calls[0][0]).toEqual(
+      onSubmitSnapshot.mock.calls[1][0],
+    );
   });
 
   it("offers to discard a valid draft when the save request fails", async () => {

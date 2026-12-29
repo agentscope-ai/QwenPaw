@@ -1,11 +1,10 @@
-import { Card, Space } from "antd";
+import InlineHelp from "@/components/InlineHelp";
+import { SharedModal } from "@/components/interaction/SharedModal";
+import { Select, Space } from "antd";
 import { useEffect, useState } from "react";
 import { request } from "@/api/request";
 import type { ThinkingView } from "@/features/thinking/types";
 import { Link } from "react-router-dom";
-import { Shield, ShieldCheck, ShieldQuestion, ShieldOff } from "lucide-react";
-import InlineHelp from "@/components/InlineHelp";
-import { PolicySelector } from "@/components/interaction/PolicySelector";
 import { useTranslation } from "react-i18next";
 import styles from "../index.module.less";
 
@@ -14,7 +13,6 @@ export type ToolExecutionLevel = "STRICT" | "SMART" | "JEV" | "AUTO" | "OFF";
 interface LevelOption {
   value: ToolExecutionLevel;
   label: string;
-  icon: React.ReactNode;
   description: string;
 }
 
@@ -32,6 +30,8 @@ export function ToolExecutionLevelCard({
   disabled = false,
 }: ToolExecutionLevelCardProps) {
   const { t } = useTranslation();
+  const [pending, setPending] = useState<ToolExecutionLevel>();
+  useEffect(() => setPending(undefined), [agentId, level]);
   const [availability, setAvailability] = useState<{
     agentId: string;
     configured: boolean | undefined;
@@ -63,31 +63,26 @@ export function ToolExecutionLevelCard({
     {
       value: "STRICT",
       label: t("agentConfig.toolExecutionLevel.strict"),
-      icon: <ShieldCheck size={18} />,
       description: t("agentConfig.toolExecutionLevel.strictDesc"),
     },
     {
       value: "SMART",
       label: t("agentConfig.toolExecutionLevel.smart"),
-      icon: <ShieldQuestion size={18} />,
       description: t("agentConfig.toolExecutionLevel.smartDesc"),
     },
     {
       value: "JEV",
       label: t("agentConfig.toolExecutionLevel.jev"),
-      icon: <ShieldQuestion size={18} />,
       description: t("agentConfig.toolExecutionLevel.jevDesc"),
     },
     {
       value: "AUTO",
       label: t("agentConfig.toolExecutionLevel.auto"),
-      icon: <Shield size={18} />,
       description: t("agentConfig.toolExecutionLevel.autoDesc"),
     },
     {
       value: "OFF",
       label: t("agentConfig.toolExecutionLevel.off"),
-      icon: <ShieldOff size={18} />,
       description: t("agentConfig.toolExecutionLevel.offDesc"),
     },
   ];
@@ -95,49 +90,72 @@ export function ToolExecutionLevelCard({
   const selected = levelOptions.find((option) => option.value === level);
 
   return (
-    <Card
-      className={styles.formCard}
-      title={
-        <Space>
-          <Shield size={18} />
-          {t("agentConfig.toolExecutionLevel.title")}
-          <InlineHelp>
-            <Space direction="vertical" size={8}>
-              <span>{t("agentConfig.toolExecutionLevel.alertMessage")}</span>
+    <div className={styles.workspace}>
+      <section>
+        <h2>{t("runtimeDesign.approval")}</h2>
+        <div className={styles.runtimeRows}>
+          <div className={styles.workspaceRow} data-setting-block="">
+            <div className={styles.workspaceLabel}>
               <span>
-                <strong>{selected?.label}：</strong>
-                {selected?.description}
+                {t("runtimeDesign.policy")}{" "}
+                <InlineHelp inline subject={t("runtimeDesign.policy")}>
+                  {t("runtimeDesign.fileProtection")}
+                </InlineHelp>
               </span>
+              <small>{selected?.description}</small>
+            </div>
+            <Select<ToolExecutionLevel>
+              aria-label={t("agentConfig.toolExecutionLevel.title")}
+              variant="borderless"
+              popupMatchSelectWidth={false}
+              value={level}
+              disabled={disabled}
+              onChange={(next) =>
+                next === "OFF" || next === "JEV"
+                  ? setPending(next)
+                  : onChange(next)
+              }
+              options={levelOptions}
+            />
+          </div>
+          <SharedModal
+            open={!!pending}
+            title={levelOptions.find((o) => o.value === pending)?.label}
+            onCancel={() => setPending(undefined)}
+            okButtonProps={{ danger: pending === "OFF", disabled }}
+            onOk={() => {
+              if (pending && !disabled) onChange(pending);
+              setPending(undefined);
+            }}
+          >
+            <p>
+              {pending === "JEV"
+                ? t("agentConfig.toolExecutionLevel.decisionModelPrivacy")
+                : t("agentConfig.toolExecutionLevel.offDesc")}
+            </p>
+          </SharedModal>
+          {level === "JEV" && (
+            <Space
+              direction="vertical"
+              style={{ width: "100%", marginTop: 16 }}
+            >
+              <span>
+                {t("agentConfig.toolExecutionLevel.decisionModelPrivacy")}
+              </span>
+              {configured !== undefined && (
+                <span>
+                  {configured
+                    ? t("agentConfig.toolExecutionLevel.decisionModelConnected")
+                    : t("agentConfig.toolExecutionLevel.jevRequiresDecision")}
+                </span>
+              )}
+              <Link to="/settings/models">
+                {t("agentConfig.toolExecutionLevel.decisionModelConfigure")}
+              </Link>
             </Space>
-          </InlineHelp>
-        </Space>
-      }
-    >
-      <PolicySelector
-        value={level}
-        onChange={onChange}
-        disabled={disabled}
-        label={t("agentConfig.toolExecutionLevel.title")}
-        options={levelOptions}
-        showDescription={false}
-      />
-      {level === "JEV" && (
-        <Space direction="vertical" style={{ width: "100%", marginTop: 16 }}>
-          <span>
-            {t("agentConfig.toolExecutionLevel.decisionModelPrivacy")}
-          </span>
-          {configured !== undefined && (
-            <span>
-              {configured
-                ? t("agentConfig.toolExecutionLevel.decisionModelConnected")
-                : t("agentConfig.toolExecutionLevel.jevRequiresDecision")}
-            </span>
           )}
-          <Link to="/settings/models">
-            {t("agentConfig.toolExecutionLevel.decisionModelConfigure")}
-          </Link>
-        </Space>
-      )}
-    </Card>
+        </div>
+      </section>
+    </div>
   );
 }

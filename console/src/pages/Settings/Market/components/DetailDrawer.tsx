@@ -1,5 +1,8 @@
 import { memo, useMemo } from "react";
-import { Button, Drawer } from "@agentscope-ai/design";
+import { Button } from "@agentscope-ai/design";
+import BottomSheet from "@/components/interaction/BottomSheet";
+import { SharedModal } from "@/components/interaction/SharedModal";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useTranslation } from "react-i18next";
 import type { MarketResult } from "../../../../api/modules/market";
 import { SkillIcon } from "./SkillIcon";
@@ -8,6 +11,9 @@ import styles from "./DetailDrawer.module.less";
 
 interface DetailDrawerProps {
   item: MarketResult | null;
+  progress?: string;
+  actionWithTarget: string;
+  onCloseFocus: () => void;
   onInstall: () => void;
   onClose: () => void;
 }
@@ -33,10 +39,14 @@ function formatStatValue(key: string, value: string | number): string {
 
 export const DetailDrawer = memo(function DetailDrawer({
   item,
+  progress,
+  actionWithTarget,
+  onCloseFocus,
   onInstall,
   onClose,
 }: DetailDrawerProps) {
   const { t } = useTranslation();
+  const mobile = useIsMobile();
   const open = !!item;
   const missing = t("market.detail.missing");
 
@@ -68,56 +78,72 @@ export const DetailDrawer = memo(function DetailDrawer({
     return result;
   }, [item, t, missing]);
 
+  const title = t("market.detail.title");
+  const footer = item ? (
+    <div className={styles.drawerFooter}>
+      <Button
+        className={progress ? styles.progress : undefined}
+        type={progress ? "default" : "primary"}
+        onClick={onInstall}
+      >
+        {progress ? `${progress} · ${t("market.viewTask")}` : actionWithTarget}
+      </Button>
+    </div>
+  ) : null;
+  const body = item && (
+    <>
+      <div className={styles.detailHeader}>
+        <SkillIcon url={item.icon_url} alt={item.name} source={item.source} />
+        <div className={styles.detailHeaderText}>
+          <h3 className={styles.detailTitle}>{item.name}</h3>
+          <div className={styles.detailMeta}>
+            <span className={styles.sourceBadge}>
+              {sourceLabel(item.source, item.source_label)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className={styles.detailDescription}>
+        {item.description || t("market.noDescription")}
+      </div>
+
+      <dl className={styles.detailRows}>
+        {rows.map(([key, value]) => (
+          <div className={styles.detailRow} key={key}>
+            <dt className={styles.detailKey}>{key}</dt>
+            <dd className={styles.detailValue}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+  if (mobile)
+    return (
+      <BottomSheet
+        open={open}
+        title={title}
+        footer={footer}
+        onCloseFocus={onCloseFocus}
+        onOpenChange={(next) => {
+          if (!next) onClose();
+        }}
+      >
+        {body}
+      </BottomSheet>
+    );
   return (
-    <Drawer
-      width={520}
-      placement="right"
-      title={t("market.detail.title")}
+    <SharedModal
       open={open}
-      onClose={onClose}
-      destroyOnHidden
-      footer={
-        item ? (
-          <div className={styles.drawerFooter}>
-            <Button type="primary" onClick={onInstall}>
-              {t("common.save")}
-            </Button>
-          </div>
-        ) : null
-      }
+      width={500}
+      title={title}
+      onCancel={onClose}
+      footer={footer}
+      focusTriggerAfterClose={false}
+      afterClose={onCloseFocus}
+      styles={{ body: { maxHeight: "65dvh", overflow: "auto" } }}
     >
-      {item && (
-        <>
-          <div className={styles.detailHeader}>
-            <SkillIcon
-              url={item.icon_url}
-              alt={item.name}
-              source={item.source}
-            />
-            <div className={styles.detailHeaderText}>
-              <h3 className={styles.detailTitle}>{item.name}</h3>
-              <div className={styles.detailMeta}>
-                <span className={styles.sourceBadge}>
-                  {sourceLabel(item.source, item.source_label)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className={styles.detailDescription}>
-            {item.description || t("market.noDescription")}
-          </div>
-
-          <dl className={styles.detailRows}>
-            {rows.map(([key, value]) => (
-              <div className={styles.detailRow} key={key}>
-                <dt className={styles.detailKey}>{key}</dt>
-                <dd className={styles.detailValue}>{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </>
-      )}
-    </Drawer>
+      {body}
+    </SharedModal>
   );
 });

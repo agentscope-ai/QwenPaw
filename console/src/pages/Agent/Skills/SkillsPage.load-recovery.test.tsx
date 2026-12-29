@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SkillSpec } from "../../../api/types";
 
 const harness = vi.hoisted(() => ({
+  providerOnly: false,
   recoveredSkills: [] as SkillSpec[],
   handleCreate: vi.fn(),
   hardRefresh: vi.fn(),
@@ -15,6 +16,8 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("react-router-dom", () => ({
   useNavigate: () => vi.fn(),
+  useLocation: () => ({ key: "skills", pathname: "/skills" }),
+  useNavigationType: () => "POP",
 }));
 
 vi.mock("motion/react", async () => {
@@ -121,7 +124,9 @@ vi.mock("./useSkillsPage", async () => {
           onRetry: noop,
         },
         getChannelName: (key: string) => key,
-        providerSkills: [],
+        providerSkills: harness.providerOnly
+          ? [{ name: "External", provider_id: "demo", source: "user" }]
+          : [],
         visibleSkills: state.skills,
         sortedSkills: state.skills,
         hasMore: false,
@@ -148,6 +153,7 @@ vi.mock("./useSkillsPage", async () => {
         filterOpen: false,
         setFilterOpen: noop,
         searchQuery: "",
+        collection: { setSource: noop, setStatus: noop },
         setSearchQuery: noop,
         searchTags: [],
         setSearchTags: noop,
@@ -184,9 +190,21 @@ import SkillsPage from ".";
 
 describe("SkillsPage load recovery", () => {
   beforeEach(() => {
+    harness.providerOnly = false;
     harness.recoveredSkills = [];
     harness.handleCreate.mockReset();
     harness.hardRefresh.mockReset();
+  });
+
+  it("does not call the agent empty when provider skills exist", async () => {
+    harness.providerOnly = true;
+    render(<SkillsPage />);
+    await userEvent.click(screen.getByRole("button", { name: "common.retry" }));
+    expect(await screen.findByText("External")).toBeVisible();
+    expect(screen.getByText("skills.qwenpawManaged")).toBeVisible();
+    expect(screen.getByText("skills.readOnly")).toBeVisible();
+    expect(screen.queryByText("skills.emptyStateTitle")).toBeNull();
+    expect(screen.getByText("skills.emptyStateCreate")).toBeVisible();
   });
 
   it.each([

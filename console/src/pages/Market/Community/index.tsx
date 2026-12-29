@@ -1,21 +1,16 @@
+import actionPaint from "@/styles/primaryAction.module.less";
+import { SearchField } from "@/components/interaction/SearchField";
+import layout from "@/components/extensions/ExtensionLayout.module.less";
 import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import {
-  Alert,
-  Avatar,
-  Button,
-  Dropdown,
-  Empty,
-  Input,
-  Spin,
-  Tabs,
-} from "antd";
+import { Alert, Avatar, Button, Dropdown, Empty, Spin, Select } from "antd";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { MessageSquare, RefreshCw, ThumbsUp } from "lucide-react";
@@ -24,7 +19,6 @@ import {
   SparkDocumentLine,
   SparkEditLine,
   SparkMagicNoteLine,
-  SparkSearchLine,
   SparkUserLine,
   SparkVisableLine,
 } from "@agentscope-ai/icons";
@@ -37,10 +31,10 @@ export { PostBody } from "./PostBody";
 import {
   COMMUNITY_FILTER_TYPES,
   COMMUNITY_POST_TYPES,
-  communityPostActionForType,
   communitySortsForType,
+  communityPostActionForType,
 } from "@/constants/community";
-import { communityErrorKey } from "@/utils/communityError";
+import { communityErrorKey, communityAccessLost } from "@/utils/communityError";
 import styles from "./index.module.less";
 import { communityConnectionApi } from "@/api/modules/community";
 import {
@@ -60,11 +54,12 @@ const DraftLibrary = lazy(() =>
   })),
 );
 
-function dedupePosts(posts: Post[]) {
-  return posts.filter(
-    (post, index, all) =>
-      all.findIndex((item) => item.id === post.id) === index,
-  );
+function dedupePosts(posts: Post[], seen = new Set<Post["id"]>()) {
+  return posts.filter(({ id }) => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
 /** Mirrors agentscope-platform-front: "M月D日" for zh, "Mon D" otherwise. */
@@ -161,6 +156,11 @@ export default function CommunityPage() {
   };
   const id = params.get("post");
   const keyword = params.get("keyword") || "";
+  const [searchDraft, setSearchDraft] = useState(keyword);
+  // History navigation must update the draft without remounting the input.
+  useEffect(() => {
+    setSearchDraft(keyword);
+  }, [keyword, id]);
   const requestedType = params.get("type") || "all";
   const type = COMMUNITY_FILTER_TYPES.some((value) => value === requestedType)
     ? requestedType
@@ -169,7 +169,7 @@ export default function CommunityPage() {
   const sort = (communitySortsForType(type) as string[]).includes(requestedSort)
     ? requestedSort
     : "recommended";
-  const postAction = communityPostActionForType(type);
+
   const requestedArticle = params.get("article") || "";
   const articleType = (COMMUNITY_POST_TYPES as readonly string[]).includes(
     requestedArticle,
@@ -183,28 +183,113 @@ export default function CommunityPage() {
   const [autoLoadBlocked, setAutoLoadBlocked] = useState(false);
   const [error, setError] = useState<string>();
   const [reload, setReload] = useState(0);
+  const returnPost = useRef<string | null>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
+  const displaced = useRef<{ node: Element; index: number }>();
+  // Only repair focus if the refresh removed the active row.
+  useLayoutEffect(() => {
+    const previous = displaced.current;
+    displaced.current = undefined;
+    if (
+      !previous ||
+      previous.node.isConnected ||
+      document.activeElement !== document.body
+    )
+      return;
+    const links =
+      feed.current?.querySelectorAll<HTMLAnchorElement>("a[data-post]");
+    const next = links?.[Math.min(previous.index, links.length - 1)];
+    (
+      next ?? actions.current?.querySelector<HTMLInputElement>("input")
+    )?.focus();
+  }, [entries, loading]);
+  const lastQuery = useRef("");
   const pageRef = useRef(1);
   const loadingMoreRef = useRef(false);
   const pageControllerRef = useRef<AbortController | null>(null);
   useEffect(() => {
-    if (id || editor || showingDrafts) return;
+    if (id) {
+      returnPost.current = lastQuery.current ? id : null;
+      return;
+    }
+    if (editor || showingDrafts) return;
+    const query = JSON.stringify([keyword, type, sort]);
+    const sameQuery = lastQuery.current === query;
+    const depth = sameQuery ? pageRef.current : 1;
+    if (!sameQuery) {
+      setEntries([]);
+      setTotal(0);
+      lastQuery.current = query;
+      pageRef.current = 1;
+    }
     const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setError(undefined);
-    communityPostsApi
-      .list(1, keyword, type, sort, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        setEntries(dedupePosts([...(result.pinned || []), ...result.items]));
-        setTotal(result.total);
-        pageRef.current = 1;
-        setAutoLoadBlocked(false);
-      })
+    const rememberFocusedRow = () => {
+      const node = document.activeElement;
+      if (!node?.matches("a[data-post]") || !feed.current?.contains(node))
+        return;
+      displaced.current = {
+        node,
+        index: Array.from(
+          feed.current.querySelectorAll("a[data-post]"),
+        ).indexOf(node),
+      };
+    };
+    // Refresh the loaded prefix atomically. Publishing page one alone
+    // would unmount a restored link while later pages are still in flight.
+    async function refresh() {
+      let page = 1;
+      let result = await communityPostsApi.list(
+        page,
+        keyword,
+        type,
+        sort,
+        signal,
+      );
+      if (signal.aborted) return;
+      // Keep first occurrence order, including pinned posts. Each refresh
+      // owns its IDs so an aborted query cannot contaminate its successor.
+      const seen = new Set<Post["id"]>();
+      const rows = dedupePosts(
+        [...(result.pinned || []), ...result.items],
+        seen,
+      );
+      let count = result.total;
+      while (page < depth && rows.length < count) {
+        result = await communityPostsApi.list(
+          ++page,
+          keyword,
+          type,
+          sort,
+          signal,
+        );
+        if (signal.aborted) return;
+        const added = dedupePosts(result.items, seen);
+        rows.push(...added);
+        count = added.length ? result.total : rows.length;
+      }
+      rememberFocusedRow();
+      setEntries(rows);
+      setTotal(count);
+      pageRef.current = page;
+      setAutoLoadBlocked(false);
+    }
+    void refresh()
       .catch((err) => {
-        if (!controller.signal.aborted) setError(communityErrorKey(err));
+        if (signal.aborted) return;
+        if (communityAccessLost(err)) {
+          rememberFocusedRow();
+          setEntries([]);
+          setTotal(0);
+          pageRef.current = 1;
+        }
+        setError(communityErrorKey(err));
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       });
     return () => {
       controller.abort();
@@ -234,7 +319,13 @@ export default function CommunityPage() {
         );
         pageRef.current += 1;
       })
-      .catch(() => {
+      .catch((err) => {
+        if (!controller.signal.aborted && communityAccessLost(err)) {
+          setEntries([]);
+          setTotal(0);
+          pageRef.current = 1;
+          setError(communityErrorKey(err));
+        }
         // Stop the sentinel from retrying; the manual button stays available.
         if (!controller.signal.aborted) setAutoLoadBlocked(true);
       })
@@ -247,8 +338,19 @@ export default function CommunityPage() {
         setLoadingMore(false);
       });
   }, [entries, keyword, loading, sort, total, type]);
-  const update = (values: Record<string, string>) =>
-    setParams({ tab: "community", keyword, type, sort, ...values });
+  const update = (values: Record<string, string>) => {
+    const next = new URLSearchParams(params);
+    next.delete("page");
+    for (const [key, value] of Object.entries({
+      tab: "community",
+      keyword,
+      type,
+      sort,
+      ...values,
+    }))
+      next.set(key, value);
+    setParams(next);
+  };
   const changeType = (next: string) => {
     const nextSort = (communitySortsForType(next) as string[]).includes(sort)
       ? sort
@@ -266,6 +368,8 @@ export default function CommunityPage() {
     next.set("drafts", "1");
     setParams(next);
   };
+  const postAction = communityPostActionForType(type);
+  const board = postAction?.kind === "write" ? postAction : undefined;
   const postMenuItems = [
     {
       key: "ask",
@@ -274,7 +378,7 @@ export default function CommunityPage() {
     },
     {
       key: "write",
-      label: t("communityPage.writeOnPlatform"),
+      label: t(board?.labelKey ?? "communityPage.writeOnPlatform"),
       Icon: SparkMagicNoteLine,
     },
     {
@@ -294,7 +398,7 @@ export default function CommunityPage() {
   ];
   const handlePostMenu = ({ key }: { key: string }) => {
     if (key === "ask") openEditor("ask");
-    else if (key === "write") openEditor("write");
+    else if (key === "write") openEditor("write", board?.articleType);
     else if (key === "drafts") openDrafts();
     else if (key === "resume" && resumable) {
       const next = new URLSearchParams(params);
@@ -314,32 +418,28 @@ export default function CommunityPage() {
   const postDropdown = (label: string) => (
     <Dropdown
       trigger={["click"]}
-      popupRender={() => (
-        <div className={styles.postMenu}>
-          {postMenuItems.map(({ key, label: itemLabel, Icon }) => (
-            <button
-              key={key}
-              type="button"
-              className={styles.postMenuItem}
-              onClick={() => handlePostMenu({ key })}
-            >
-              <span className={styles.postMenuIcon}>
-                <Icon size={22} />
-              </span>
-              <span className={styles.postMenuLabel}>{itemLabel}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      autoFocus
+      menu={{
+        items: postMenuItems.map(({ key, label: text, Icon }) => ({
+          key,
+          label: text,
+          icon: <Icon size={16} />,
+        })),
+        onClick: handlePostMenu,
+      }}
     >
-      <Button type="primary" className={styles.postBtn}>
+      <Button
+        type="primary"
+        aria-haspopup="menu"
+        className={styles.postBtn + " " + actionPaint.primary}
+      >
         {label}
         <SparkDownLine />
       </Button>
     </Dropdown>
   );
   const headerActions = (
-    <div className={styles.headerActions}>
+    <div className={`${styles.headerActions} ${layout.userPost}`}>
       <Link to="/settings/community" className={styles.accountBtn}>
         <Avatar
           size={20}
@@ -356,7 +456,10 @@ export default function CommunityPage() {
   const locale = i18n.resolvedLanguage || i18n.language;
   return (
     <div className={styles.page}>
-      <MarketplaceHeader activeSection="community" extra={headerActions} />
+      <MarketplaceHeader
+        activeSection="community"
+        extra={editor || showingDrafts || id ? headerActions : undefined}
+      />
       {editor ? (
         <Suspense fallback={<Spin />}>
           <PostComposer
@@ -387,69 +490,39 @@ export default function CommunityPage() {
           </Suspense>
         </div>
       ) : (
-        <div className={styles.scroll}>
+        <div key={id ? "detail" : "feed"} className={styles.scroll}>
           {id ? (
             <PostDetail key={id} id={id} />
           ) : (
-            <div className={styles.content}>
-              <div className={styles.categoryRow}>
-                {COMMUNITY_FILTER_TYPES.map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={type === value}
-                    className={`${styles.categoryChip} ${
-                      type === value ? styles.categoryChipActive : ""
-                    }`}
-                    onClick={() => changeType(value)}
-                  >
-                    {t(`communityPage.${value}`)}
-                  </button>
-                ))}
-              </div>
-              <div className={styles.feedToolbar}>
-                <Tabs
-                  className={styles.sortTabs}
-                  activeKey={sort}
-                  items={communitySortsForType(type).map((value) => ({
-                    key: value,
-                    label: t(`communityPage.${value}`),
-                  }))}
-                  onChange={(value) => update({ sort: value })}
-                  aria-label={t("communityPage.sort")}
-                />
-                <div className={styles.feedActions}>
-                  <Input
-                    key={keyword}
-                    defaultValue={keyword}
-                    allowClear
-                    prefix={<SparkSearchLine />}
+            <div
+              className={`${styles.content} ${layout.xframe} ${layout.communityFrame}`}
+            >
+              <div className={`${styles.feedToolbar} ${layout.feedBar}`}>
+                {headerActions}
+                <div
+                  ref={actions}
+                  className={`${styles.feedActions} ${layout.feedControls}`}
+                >
+                  <SearchField
+                    mode="submit"
+                    enterOnly
                     placeholder={t("communityPage.search")}
-                    aria-label={t("communityPage.search")}
                     className={styles.searchInput}
-                    onPressEnter={(e) =>
-                      update({ keyword: e.currentTarget.value })
-                    }
-                    onChange={(e) => {
-                      if (!e.target.value) update({ keyword: "" });
-                    }}
+                    value={searchDraft}
+                    onChange={setSearchDraft}
+                    onSubmit={(next) => update({ keyword: next })}
                   />
-                  {postAction &&
-                    (postAction.kind === "menu" ? (
-                      postDropdown(t(postAction.labelKey))
-                    ) : (
-                      <Button
-                        type="primary"
-                        className={styles.postBtn}
-                        onClick={() =>
-                          postAction.kind === "ask"
-                            ? openEditor("ask")
-                            : openEditor("write", postAction.articleType)
-                        }
-                      >
-                        {t(postAction.labelKey)}
-                      </Button>
-                    ))}
+                  <Select
+                    className={`${styles.groupFilter} ${layout.scopeFilter}`}
+                    aria-label={t("appCenter.category")}
+                    value={type}
+                    popupMatchSelectWidth={false}
+                    onChange={changeType}
+                    options={COMMUNITY_FILTER_TYPES.map((value) => ({
+                      value,
+                      label: t(`communityPage.${value}`),
+                    }))}
+                  />
                   <Button
                     type="default"
                     className={styles.refreshBtn}
@@ -461,13 +534,41 @@ export default function CommunityPage() {
                   />
                 </div>
               </div>
+              <div
+                className={`${layout.chips} ${layout.communitySort}`}
+                role="group"
+                aria-label={t("communityPage.sort")}
+              >
+                {communitySortsForType(type).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={layout.chip}
+                    aria-pressed={sort === value}
+                    onClick={() => update({ sort: value })}
+                  >
+                    {t("communityPage." + value)}
+                  </button>
+                ))}
+              </div>
               {error && (
                 <Alert
                   type="error"
                   message={t(error)}
-                  description={t("communityPage.loadErrorHelp")}
+                  description={
+                    entries.length
+                      ? t("communityPage.loadErrorHelp")
+                      : undefined
+                  }
                   action={
-                    <Button onClick={() => setReload((v) => v + 1)}>
+                    <Button
+                      onClick={() => {
+                        actions.current
+                          ?.querySelector<HTMLInputElement>("input")
+                          ?.focus();
+                        setReload((v) => v + 1);
+                      }}
+                    >
                       {t("communityPage.retry")}
                     </Button>
                   }
@@ -479,9 +580,15 @@ export default function CommunityPage() {
                     <Spin size="large" />
                   </div>
                 )}
-                <div className={styles.feed}>
+                <div ref={feed} className={`${styles.feed} ${layout.feedList}`}>
                   {!loading && !error && !entries.length && (
-                    <Empty description={t("communityPage.empty")} />
+                    <Empty
+                      description={t(
+                        keyword || type !== "all"
+                          ? "communityPage.noMatches"
+                          : "communityPage.empty",
+                      )}
+                    />
                   )}
                   {entries.map((post) => {
                     const dateText = formatFeedDate(
@@ -495,11 +602,19 @@ export default function CommunityPage() {
                       : "";
                     return (
                       <Link
-                        className={styles.post}
+                        className={`${styles.post} ${layout.feedItem}`}
                         key={post.id}
-                        to={`/market?tab=community&post=${encodeURIComponent(
-                          post.id,
-                        )}&${new URLSearchParams({
+                        data-post={post.id}
+                        ref={(node) => {
+                          if (node && returnPost.current === post.id) {
+                            returnPost.current = null;
+                            node.focus();
+                          }
+                        }}
+                        to={`?${new URLSearchParams({
+                          ...Object.fromEntries(params),
+                          tab: "community",
+                          post: post.id,
                           sort,
                           type,
                           keyword,
@@ -507,16 +622,22 @@ export default function CommunityPage() {
                       >
                         <div className={styles.postMain}>
                           <div className={styles.postContent}>
-                            <div className={styles.postTitle}>
+                            <div
+                              className={`${styles.postTitle} ${layout.feedTitle}`}
+                            >
                               <h2>{post.title}</h2>
                               {dateLabel && (
-                                <span className={styles.postDate}>
+                                <span
+                                  className={`${styles.postDate} ${layout.feedDate}`}
+                                >
                                   {dateLabel}
                                 </span>
                               )}
                             </div>
                             {post.summary && (
-                              <p className={styles.postSummary}>
+                              <p
+                                className={`${styles.postSummary} ${layout.feedSummary}`}
+                              >
                                 {post.summary}
                               </p>
                             )}
@@ -529,8 +650,29 @@ export default function CommunityPage() {
                             />
                           )}
                         </div>
-                        <div className={styles.postFooter}>
-                          <div className={styles.postStats}>
+                        <div className={layout.metrics}>
+                          {" "}
+                          <span>
+                            <ThumbsUp size={14} aria-hidden="true" />
+                            {post.like_count || 0}
+                          </span>
+                          <span>
+                            <MessageSquare size={14} aria-hidden="true" />
+                            {post.comment_count || 0}
+                          </span>
+                          {typeof post.view_count === "number" && (
+                            <span>
+                              <SparkVisableLine size={14} aria-hidden="true" />
+                              {post.view_count}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`${styles.postFooter} ${layout.feedBottom}`}
+                        >
+                          <div
+                            className={`${styles.postStats} ${layout.feedStats}`}
+                          >
                             {post.article_type === "question" ? (
                               <QuestionStatus post={post} />
                             ) : (
@@ -547,30 +689,18 @@ export default function CommunityPage() {
                             )}
                             {(post.article_type === "question" ||
                               post.author_name) && (
-                              <span className={styles.statDivider} aria-hidden>
+                              <span
+                                className={`${styles.statDivider} ${layout.separator}`}
+                                aria-hidden
+                              >
                                 |
-                              </span>
-                            )}
-                            <span>
-                              <ThumbsUp size={14} aria-hidden="true" />
-                              {post.like_count || 0}
-                            </span>
-                            <span>
-                              <MessageSquare size={14} aria-hidden="true" />
-                              {post.comment_count || 0}
-                            </span>
-                            {typeof post.view_count === "number" && (
-                              <span>
-                                <SparkVisableLine
-                                  size={14}
-                                  aria-hidden="true"
-                                />
-                                {post.view_count}
                               </span>
                             )}
                           </div>
                           {!!post.tags?.length && (
-                            <div className={styles.postTags}>
+                            <div
+                              className={`${styles.postTags} ${layout.feedTags}`}
+                            >
                               {post.tags.slice(0, 4).map((tag) => (
                                 <span key={tag} className={styles.postTag}>
                                   {tag}

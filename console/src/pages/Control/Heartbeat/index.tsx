@@ -1,6 +1,6 @@
+import { ConditionalSetting } from "@/components/interaction/ConditionalSetting";
 import { NumberSlider } from "@/components/interaction/NumberSlider";
 import { useAutoSave } from "@/hooks/useAutoSave";
-import { InteractiveCard } from "@/components/interaction/InteractiveCard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Form, Switch } from "@agentscope-ai/design";
 import { Alert, TimePicker, Segmented, Spin } from "antd";
@@ -19,13 +19,20 @@ import styles from "./index.module.less";
 dayjs.extend(customParseFormat);
 
 const TIME_FORMAT = "HH:mm";
+const HEARTBEAT_MIN_TIMEOUT_SECONDS = 1;
 const HEARTBEAT_MAX_TIMEOUT_SECONDS = 3600;
+const TIMEOUT_MARKS = {
+  [HEARTBEAT_MIN_TIMEOUT_SECONDS]: String(HEARTBEAT_MIN_TIMEOUT_SECONDS),
+  [HEARTBEAT_MAX_TIMEOUT_SECONDS]: String(HEARTBEAT_MAX_TIMEOUT_SECONDS),
+};
 
 /** TimePicker that uses "HH:mm" string as value for Form. */
 function TimePickerHHmm({
+  id,
   value,
   onChange,
 }: {
+  id?: string;
   value?: string | null;
   onChange?: (s: string) => void;
 }) {
@@ -33,6 +40,8 @@ function TimePickerHHmm({
     typeof value === "string" ? value : Array.isArray(value) ? value[0] : null;
   return (
     <TimePicker
+      id={id}
+      allowClear={false}
       format={TIME_FORMAT}
       value={strVal ? dayjs(strVal, TIME_FORMAT) : null}
       onChange={(_, str) => {
@@ -66,9 +75,23 @@ const TARGET_OPTIONS = [
   { value: "inbox", labelKey: "heartbeat.targetInbox" },
 ];
 
-function HeartbeatPage() {
+function IntervalSummary({ value = 0 }: { value?: number }) {
   const { t } = useTranslation();
+  const hours = Math.floor(value / 60);
+  const minutes = value % 60;
+  return (
+    <span className={styles.summary}>
+      {hours > 0 && `${hours} ${t("heartbeat.unitHours")}`}
+      {hours > 0 && minutes > 0 && " "}
+      {(minutes > 0 || !hours) && `${minutes} ${t("heartbeat.unitMinutes")}`}
+    </span>
+  );
+}
+
+function HeartbeatPage() {
+  const { t, i18n } = useTranslation();
   const { selectedAgent } = useAgentStore();
+  const [policySaved, setPolicySaved] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [form] = Form.useForm<HeartbeatFormValues>();
@@ -80,6 +103,17 @@ function HeartbeatPage() {
   const agentId = selectedAgent || "default";
   const intervalMinutes = Form.useWatch("intervalMinutes", form) ?? 360;
   const enabled = Form.useWatch("enabled", form) ?? false;
+  const useHours = Form.useWatch("useActiveHours", form);
+  const start = Form.useWatch("activeHoursStart", form);
+  const end = Form.useWatch("activeHoursEnd", form);
+  const nextDay =
+    start && end && end < start
+      ? new Intl.NumberFormat(i18n.language, {
+          style: "unit",
+          unit: "day",
+          signDisplay: "always",
+        }).format(1)
+      : null;
   const target = Form.useWatch("target", form) ?? "main";
 
   const fetchConfig = useCallback(async () => {
@@ -92,6 +126,7 @@ function HeartbeatPage() {
       (useAgentStore.getState().selectedAgent || "default") === requestedAgent;
 
     if (!isCurrentRequest()) return;
+    setPolicySaved(false);
     setLoading(true);
     setLoadFailed(false);
     try {
@@ -171,6 +206,9 @@ function HeartbeatPage() {
       return true;
     }
     await onFinish(values, pendingSave.agentId);
+    if (saveIsCurrent() && isScheduleOwner(pendingSave.agentId)) {
+      setPolicySaved(true);
+    }
     if (saveIsCurrent()) {
       pendingSaveRef.current = null;
     }
@@ -178,6 +216,7 @@ function HeartbeatPage() {
   const scheduleCurrentAgent = () => {
     const currentAgent = useAgentStore.getState().selectedAgent || "default";
     if (!isScheduleOwner(currentAgent)) return;
+    setPolicySaved(false);
     pendingSaveRef.current = {
       agentId: currentAgent,
       revision: ++saveRevisionRef.current,
@@ -192,9 +231,69 @@ function HeartbeatPage() {
   const scheduleReady =
     !scheduleLoading && !loadFailed && loadedAgentRef.current === agentId;
 
+  const intervalGroup = (editing: boolean) => (
+    <div
+      role="group"
+      aria-label={t("heartbeat.every")}
+      className={styles.intervalGroup}
+    >
+      <div className={styles.intervalLabel}>
+        {t(editing ? "heartbeat.every" : "heartbeat.savedInterval")}
+      </div>
+      <Form.Item
+        className={styles.interval}
+        name="intervalMinutes"
+        rules={[
+          {
+            required: true,
+            type: "number",
+            min: 1,
+            message: t("heartbeat.intervalRange"),
+          },
+        ]}
+      >
+        {editing ? (
+          <DurationWheel
+            compact
+            maxHours={Math.max(23, Math.floor(intervalMinutes / 60))}
+          />
+        ) : (
+          <IntervalSummary />
+        )}
+      </Form.Item>
+      {!editing && (
+        <p className={styles.intervalHint}>{t("heartbeat.intervalHint")}</p>
+      )}
+      {editing && (
+        <div className={styles.presets}>
+          {[1, 3, 6, 12].map((value) => (
+            <button
+              key={value}
+              type="button"
+              data-press
+              aria-pressed={intervalMinutes === value * 60}
+              onClick={() => {
+                form.setFieldsValue({ intervalMinutes: value * 60 });
+                scheduleCurrentAgent();
+              }}
+            >
+              {value} {t("heartbeat.unitHours")}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
   return (
-    <div className={styles.heartbeatPage}>
-      <PageHeader items={[{ title: t("heartbeat.title") }]} />
+    <div className={styles.heartbeatPage} data-settings-frame="">
+      <PageHeader
+        items={[{ title: t("heartbeat.title") }]}
+        afterBreadcrumb={
+          <span role="status" className={styles.saved}>
+            {scheduleReady && policySaved ? t("heartbeat.policySaved") : null}
+          </span>
+        }
+      />
       <Form
         form={form}
         layout="vertical"
@@ -223,52 +322,21 @@ function HeartbeatPage() {
             />
           </div>
         ) : (
-          <InteractiveCard
-            tilt={enabled ? 2 : 0}
+          <ConditionalSetting
             className={styles.pulseCard}
-            data-disabled={!enabled}
+            enabled={enabled}
+            header={
+              <div className={styles.pulseHeader}>
+                <h2>{t("heartbeat.enabled")}</h2>
+                <Form.Item name="enabled" valuePropName="checked" noStyle>
+                  <Switch aria-label={t("heartbeat.enabled")} />
+                </Form.Item>
+              </div>
+            }
+            summary={intervalGroup(false)}
           >
-            <div className={styles.pulseHeader}>
-              <h2 id="heartbeat-interval-label">{t("heartbeat.every")}</h2>
-              <Form.Item name="enabled" valuePropName="checked" noStyle>
-                <Switch aria-label={t("heartbeat.enabled")} />
-              </Form.Item>
-            </div>
-            <Form.Item
-              aria-labelledby="heartbeat-interval-label"
-              name="intervalMinutes"
-              rules={[
-                {
-                  required: true,
-                  type: "number",
-                  min: 1,
-                  message: t("heartbeat.intervalRange"),
-                },
-              ]}
-            >
-              <DurationWheel
-                disabled={!enabled}
-                maxHours={Math.max(23, Math.floor(intervalMinutes / 60))}
-              />
-            </Form.Item>
-            <div className={styles.presets}>
-              {[1, 3, 6, 12].map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  data-press
-                  disabled={!enabled}
-                  aria-pressed={intervalMinutes === value * 60}
-                  onClick={() => {
-                    form.setFieldsValue({ intervalMinutes: value * 60 });
-                    scheduleCurrentAgent();
-                  }}
-                >
-                  {value} {t("heartbeat.unitHours")}
-                </button>
-              ))}
-            </div>
-          </InteractiveCard>
+            {intervalGroup(true)}
+          </ConditionalSetting>
         )}
         <HeartbeatInstructions key={agentId} agentId={agentId} />
         {scheduleReady ? (
@@ -292,37 +360,41 @@ function HeartbeatPage() {
               />
             </div>
             <div className={styles.divider} />
-            <div className={styles.hoursHeader}>
-              <h2>{t("heartbeat.activeHours")}</h2>
-              <Form.Item name="useActiveHours" valuePropName="checked" noStyle>
-                <Switch aria-label={t("heartbeat.activeHours")} />
-              </Form.Item>
+            <div className={styles.hours}>
+              <div className={styles.hoursHeader}>
+                <h2>{t("heartbeat.activeHours")}</h2>
+                <Form.Item
+                  name="useActiveHours"
+                  valuePropName="checked"
+                  noStyle
+                >
+                  <Switch aria-label={t("heartbeat.activeHours")} />
+                </Form.Item>
+              </div>
+              {useHours && (
+                <div className={styles.activeHoursRow}>
+                  <Form.Item
+                    name="activeHoursStart"
+                    label={t("heartbeat.activeStart")}
+                  >
+                    <TimePickerHHmm />
+                  </Form.Item>
+                  <Form.Item
+                    name="activeHoursEnd"
+                    label={
+                      <span>
+                        {t("heartbeat.activeEnd")}
+                        {nextDay && (
+                          <span className={styles.nextDay}> {nextDay}</span>
+                        )}
+                      </span>
+                    }
+                  >
+                    <TimePickerHHmm />
+                  </Form.Item>
+                </div>
+              )}
             </div>
-            <Form.Item
-              noStyle
-              shouldUpdate={(prev, cur) =>
-                prev.useActiveHours !== cur.useActiveHours
-              }
-            >
-              {({ getFieldValue }) =>
-                getFieldValue("useActiveHours") ? (
-                  <div className={styles.activeHoursRow}>
-                    <Form.Item
-                      name="activeHoursStart"
-                      label={t("heartbeat.activeStart")}
-                    >
-                      <TimePickerHHmm />
-                    </Form.Item>
-                    <Form.Item
-                      name="activeHoursEnd"
-                      label={t("heartbeat.activeEnd")}
-                    >
-                      <TimePickerHHmm />
-                    </Form.Item>
-                  </div>
-                ) : null
-              }
-            </Form.Item>
             <div className={styles.divider} />
             <div className={styles.timeoutRow}>
               <h2>{t("heartbeat.timeoutSeconds")}</h2>
@@ -332,7 +404,7 @@ function HeartbeatPage() {
                   { required: true, message: t("heartbeat.timeoutRequired") },
                   {
                     type: "number",
-                    min: 1,
+                    min: HEARTBEAT_MIN_TIMEOUT_SECONDS,
                     message: t("heartbeat.timeoutMin"),
                   },
                   {
@@ -343,8 +415,10 @@ function HeartbeatPage() {
                 ]}
               >
                 <NumberSlider
-                  min={1}
+                  stepper={{ id: "timeoutSeconds" }}
+                  min={HEARTBEAT_MIN_TIMEOUT_SECONDS}
                   max={HEARTBEAT_MAX_TIMEOUT_SECONDS}
+                  marks={TIMEOUT_MARKS}
                   label={t("heartbeat.timeoutSeconds")}
                 />
               </Form.Item>

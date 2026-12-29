@@ -1,3 +1,5 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
+import { SearchGlyph } from "@/components/extensions/ExtensionFilters";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -6,7 +8,6 @@ import {
   Form,
   Grid,
   Input,
-  InputNumber,
   Modal,
   Pagination,
   Progress,
@@ -41,6 +42,7 @@ import {
 } from "lucide-react";
 import { clearAuthToken } from "../../api/config";
 import { addRouterBasename } from "../../utils/navigationMode";
+import { ActionConfirmation } from "../../components/interaction/ActionConfirmation";
 import HubShell from "./components/HubShell";
 import OverviewPanel from "./components/OverviewPanel";
 import { useTheme } from "../../contexts/ThemeContext";
@@ -74,16 +76,53 @@ import {
 } from "./pageUtils";
 
 export default function HubPage() {
-  const { message, modal } = App.useApp();
+  // A denied read invalidates the entire authorized view, including open forms
+  // and pending requests. Carry only the destination through reauthentication.
+  const [session, setSession] = useState<{ id: number; denied?: Section }>({
+    id: 0,
+  });
+  const onDenied = useCallback(
+    (section: Section) =>
+      setSession((prev) =>
+        prev.id === session.id ? { id: prev.id + 1, denied: section } : prev,
+      ),
+    [session.id],
+  );
+  return (
+    <HubSession key={session.id} denied={session.denied} onDenied={onDenied} />
+  );
+}
+
+function HubSession({
+  denied,
+  onDenied,
+}: {
+  denied?: Section;
+  onDenied: (section: Section) => void;
+}) {
+  const { message } = App.useApp();
   const { t, i18n } = useTranslation();
   const { isDark, toggleTheme } = useTheme();
+  const [attempt, setAttempt] = useState(0);
+  const [invalidRequest, setInvalidRequest] = useState(false);
+  const [failure, setFailure] = useState<string | undefined>(
+    denied ? "models.availabilityPermissionDenied" : undefined,
+  );
+  const [pending, setPending] = useState(true);
+  const requestId = useRef(0);
+  const requestedPage = useRef(1);
   const [refreshing, setRefreshing] = useState(false);
   const [me, setMe] = useState<HubUser | null>(null);
   const [health, setHealth] = useState<HubHealth | null>(null);
   const [overview, setOverview] = useState<HubOverview | null>(null);
-  const [section, setSection] = useState<Section>("overview");
+  const [section, setSection] = useState<Section>(denied ?? "overview");
   const [sectionTarget, setSectionTarget] = useState<string>();
   const navigate = (next: Section, target?: string) => {
+    if (next !== section) {
+      setFailure(undefined);
+      setInvalidRequest(false);
+      setPending(true);
+    }
     setSectionTarget(target);
     if (next === "runtimes") {
       setRuntimeState(target);
@@ -120,7 +159,7 @@ export default function HubPage() {
   const [credentialScope, setCredentialScope] = useState<string>();
   const [auditQuery, setAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState<string>();
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!denied);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [runtimeModalOpen, setRuntimeModalOpen] = useState(false);
@@ -133,11 +172,14 @@ export default function HubPage() {
   const dockerDataRequest = useRef<Promise<void> | null>(null);
 
   const loadOverview = useCallback(async () => {
-    setOverview(await hubApi.getOverview());
+    const id = requestId.current;
+    const result = await hubApi.getOverview();
+    if (id === requestId.current) setOverview(result);
   }, []);
 
   const loadRuntimes = useCallback(
     async (page = 1) => {
+      const id = requestId.current;
       const result = await hubApi.listRuntimes({
         page,
         pageSize: PAGE_SIZE,
@@ -146,6 +188,7 @@ export default function HubPage() {
         owner: runtimeOwner,
         provisioner: runtimeExecution,
       });
+      if (id !== requestId.current) return;
       setRuntimes({
         items: result.items,
         page: result.page,
@@ -158,6 +201,7 @@ export default function HubPage() {
 
   const loadUsers = useCallback(
     async (page = 1) => {
+      const id = requestId.current;
       const result = await hubApi.listUsers({
         page,
         pageSize: PAGE_SIZE,
@@ -166,6 +210,7 @@ export default function HubPage() {
         disabled:
           userDisabled === undefined ? undefined : userDisabled === "disabled",
       });
+      if (id !== requestId.current) return;
       setUsers({
         items: result.items,
         page: result.page,
@@ -176,6 +221,7 @@ export default function HubPage() {
     [userDisabled, userQuery, userRole],
   );
 
+  const requestFailed = t("hub.governance.errors.requestFailed");
   const loadDockerData = useCallback(() => {
     if (dockerDataRequest.current) return dockerDataRequest.current;
     setDockerImagesLoading(true);
@@ -200,9 +246,7 @@ export default function HubPage() {
         }
       })
       .catch((error) => {
-        message.error(
-          error instanceof Error ? error.message : t("hub.errors.loadFailed"),
-        );
+        message.error(error instanceof Error ? error.message : requestFailed);
       })
       .finally(() => {
         setDockerImagesLoading(false);
@@ -210,10 +254,12 @@ export default function HubPage() {
       });
     dockerDataRequest.current = request;
     return request;
-  }, [message, settingsForm, t]);
+  }, [message, settingsForm, requestFailed]);
 
   const loadSettings = useCallback(async () => {
+    const id = requestId.current;
     const result = await hubApi.getSettings();
+    if (id !== requestId.current) return;
     setSettings(result);
     settingsForm.setFieldsValue({
       publicBaseUrl: result.config.control_plane.public_base_url || undefined,
@@ -259,12 +305,14 @@ export default function HubPage() {
 
   const loadCredentials = useCallback(
     async (page = 1) => {
+      const id = requestId.current;
       const result = await hubApi.listCredentials({
         page,
         pageSize: PAGE_SIZE,
         query: credentialQuery,
         scope: credentialScope,
       });
+      if (id !== requestId.current) return;
       setCredentials({
         items: result.items,
         page: result.page,
@@ -277,12 +325,14 @@ export default function HubPage() {
 
   const loadAudit = useCallback(
     async (page = 1) => {
+      const id = requestId.current;
       const result = await hubApi.listAuditEvents({
         page,
         pageSize: PAGE_SIZE,
         query: auditQuery,
         action: auditAction,
       });
+      if (id !== requestId.current) return;
       setAudit({
         items: result.items,
         page: result.page,
@@ -293,7 +343,16 @@ export default function HubPage() {
     [auditAction, auditQuery],
   );
 
+  const showFailure = useCallback((error: unknown) => {
+    setFailure(
+      (error as { status?: number } | null)?.status === 403
+        ? "models.availabilityPermissionDenied"
+        : "hub.governance.errors.requestFailed",
+    );
+  }, []);
+
   useEffect(() => {
+    if (denied && !attempt) return;
     let cancelled = false;
     Promise.all([hubApi.me(), hubApi.getHealth()])
       .then(async ([identity, runtimeHealth]) => {
@@ -304,55 +363,99 @@ export default function HubPage() {
           setSection("runtimes");
         }
       })
-      .catch((error) => message.error(error.message))
+      .catch((error) => {
+        if (!cancelled) showFailure(error);
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [message]);
+  }, [attempt, denied, showFailure]);
+
+  // The API counts Unicode code points, not UTF-16 code units.
+  const queries: Partial<Record<typeof section, string>> = {
+    credentials: credentialQuery,
+    runtimes: runtimeQuery,
+    users: userQuery,
+    audit: auditQuery,
+  };
+  const query = queries[section];
+  const queriesAvailable = query !== undefined;
+  const queryTooLong =
+    (query !== undefined && Array.from(query).length > 128) ||
+    (section === "runtimes" && Array.from(runtimeOwner).length > 128);
+  const readSection = useCallback(
+    async (page = 1) => {
+      if (!me) return;
+      const id = ++requestId.current;
+      requestedPage.current = page;
+      setFailure(undefined);
+      if (queryTooLong) {
+        setPending(false);
+        return;
+      }
+      setPending(true);
+      try {
+        if (section === "runtimes") await loadRuntimes(page);
+        if (section === "credentials") await loadCredentials(page);
+        if (me.role !== "admin") {
+          if (id === requestId.current) setInvalidRequest(false);
+          return;
+        }
+        if (section === "overview") await loadOverview();
+        if (section === "users") await loadUsers(page);
+        if (section === "audit") await loadAudit(page);
+        if (section === "settings") await loadSettings();
+        if (id === requestId.current) setInvalidRequest(false);
+      } catch (error) {
+        if ((error as { status?: number } | null)?.status === 403) {
+          onDenied(section);
+          return;
+        }
+        if (id !== requestId.current) return;
+        if (
+          queriesAvailable &&
+          (error as { status?: number } | null)?.status === 422
+        ) {
+          setInvalidRequest(true);
+          return;
+        }
+        showFailure(error);
+        if (error instanceof Error && !("status" in error)) {
+          message.error(error.message);
+        }
+      } finally {
+        if (id === requestId.current) setPending(false);
+      }
+    },
+    [
+      me,
+      section,
+      queriesAvailable,
+      queryTooLong,
+      loadOverview,
+      loadRuntimes,
+      loadCredentials,
+      loadUsers,
+      loadAudit,
+      loadSettings,
+      message,
+      showFailure,
+      onDenied,
+    ],
+  );
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const request =
-        section === "overview" && me?.role === "admin"
-          ? loadOverview()
-          : section === "runtimes"
-          ? loadRuntimes(1)
-          : section === "users" && me?.role === "admin"
-          ? loadUsers(1)
-          : section === "credentials"
-          ? loadCredentials(1)
-          : section === "audit" && me?.role === "admin"
-          ? loadAudit(1)
-          : section === "settings" && me?.role === "admin"
-          ? loadSettings()
-          : Promise.resolve();
-      request.catch((error) => message.error(error.message));
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [
-    credentialQuery,
-    credentialScope,
-    auditAction,
-    loadAudit,
-    loadOverview,
-    loadCredentials,
-    loadRuntimes,
-    loadSettings,
-    loadUsers,
-    me?.role,
-    message,
-    runtimeQuery,
-    runtimeOwner,
-    runtimeExecution,
-    runtimeState,
-    section,
-    userQuery,
-    userDisabled,
-    userRole,
-  ]);
+    if (!me) return;
+    setPending(true);
+    const timer = window.setTimeout(() => void readSection(), 250);
+    return () => {
+      requestId.current++;
+      window.clearTimeout(timer);
+    };
+  }, [readSection, me]);
 
   const runtimeOptions = useMemo(
     () =>
@@ -364,19 +467,27 @@ export default function HubPage() {
   );
 
   const refreshSection = async () => {
-    setRefreshing(true);
-    try {
-      if (section === "overview") await loadOverview();
-      if (section === "runtimes") await loadRuntimes(runtimes.page);
-      if (section === "users") await loadUsers(users.page);
-      if (section === "credentials") await loadCredentials(credentials.page);
-      if (section === "audit") await loadAudit(audit.page);
-      if (section === "settings") await loadSettings();
-    } catch (error) {
-      message.error((error as Error).message);
-    } finally {
-      setRefreshing(false);
+    if (!me) {
+      setLoading(true);
+      setFailure(undefined);
+      setAttempt((value) => value + 1);
+      return;
     }
+    setRefreshing(true);
+    await readSection(
+      failure
+        ? requestedPage.current
+        : section === "runtimes"
+        ? runtimes.page
+        : section === "users"
+        ? users.page
+        : section === "audit"
+        ? audit.page
+        : section === "credentials"
+        ? credentials.page
+        : 1,
+    );
+    setRefreshing(false);
   };
 
   const saveSettings = async (values: SettingsFormValues) => {
@@ -467,18 +578,58 @@ export default function HubPage() {
     }
   };
 
+  const [decision, setDecision] = useState<{
+    title: string;
+    content: string;
+    confirmLabel: string;
+    trigger: HTMLElement;
+    execute: () => Promise<unknown>;
+  }>();
+  const [actionError, setActionError] = useState(false);
+  const [acting, setActing] = useState(false);
+  const returnFocus = useRef<HTMLElement | undefined>(undefined);
+  useEffect(() => {
+    if (decision) {
+      returnFocus.current = decision.trigger;
+    } else if (returnFocus.current) {
+      returnFocus.current.focus();
+      returnFocus.current = undefined;
+    }
+  }, [decision]);
+
+  const closeDecision = () => {
+    setDecision(undefined);
+    setActionError(false);
+  };
+
+  const confirmAction = async () => {
+    if (!decision || acting) return;
+    const id = requestId.current;
+    setActing(true);
+    setActionError(false);
+    try {
+      await decision.execute();
+    } catch {
+      setActionError(true);
+      message.error(t("hub.errors.actionFailed"));
+      return;
+    } finally {
+      setActing(false);
+    }
+    setDecision(undefined);
+    if (id === requestId.current) await refreshSection();
+  };
+
   const runRuntimeAction = async (
     runtimeId: string,
-    action: "start" | "stop" | "disable" | "rebuild" | "delete",
+    action: "start" | "stop",
   ) => {
+    const id = requestId.current;
     setBusyId(runtimeId);
     try {
       if (action === "start") await hubApi.startRuntime(runtimeId);
-      if (action === "stop") await hubApi.stopRuntime(runtimeId);
-      if (action === "disable") await hubApi.disableRuntime(runtimeId);
-      if (action === "rebuild") await hubApi.rebuildRuntime(runtimeId);
-      if (action === "delete") await hubApi.deleteRuntime(runtimeId);
-      await loadRuntimes(runtimes.page);
+      else await hubApi.stopRuntime(runtimeId);
+      if (id === requestId.current) await refreshSection();
     } catch (error) {
       message.error(
         error instanceof Error ? error.message : t("hub.errors.actionFailed"),
@@ -517,6 +668,8 @@ export default function HubPage() {
       await loadUsers(1);
       message.success(t("hub.messages.accountCreated"));
     } catch (error) {
+      if ((error as { status?: number } | null)?.status === 403)
+        return onDenied("users");
       message.error(
         error instanceof Error ? error.message : t("hub.errors.createFailed"),
       );
@@ -532,6 +685,8 @@ export default function HubPage() {
       await hubApi.updateUser(user.user_id, patch);
       await loadUsers(users.page);
     } catch (error) {
+      if ((error as { status?: number } | null)?.status === 403)
+        return onDenied("users");
       message.error(
         error instanceof Error ? error.message : t("hub.errors.updateFailed"),
       );
@@ -618,16 +773,28 @@ export default function HubPage() {
     );
   };
 
+  const queryError = queryTooLong ? (
+    <div role="alert" className={styles.runtimeUnavailable}>
+      {t("hub.table.queryLimit", { count: 128 })}
+    </div>
+  ) : invalidRequest && query !== undefined ? (
+    <div role="alert" className={styles.runtimeUnavailable}>
+      {t("hub.governance.errors.requestFailed")}
+      <Button loading={pending} onClick={refreshSection}>
+        {t("common.retry")}
+      </Button>
+    </div>
+  ) : null;
   return (
     <>
       <HubShell
-        navigation={navigation}
+        navigation={me ? navigation : []}
         section={section}
         onNavigate={navigate}
         username={me?.username}
         role={me?.role}
         runtimeCount={overview?.total_runtimes}
-        healthy={runtimeAvailable}
+        healthy={health ? runtimeAvailable : undefined}
         isDark={isDark}
         onToggleTheme={toggleTheme}
         onLogout={logout}
@@ -635,9 +802,16 @@ export default function HubPage() {
         refreshing={refreshing}
         loading={loading}
       >
-        {loading ? (
+        {failure && (
+          <div role="alert" className={styles.runtimeUnavailable}>
+            <ShieldAlert size={20} />
+            <strong>{t(failure)}</strong>
+            <Button onClick={refreshSection}>{t("common.retry")}</Button>
+          </div>
+        )}
+        {loading || (me && pending && section === "overview" && !overview) ? (
           <Skeleton active />
-        ) : (
+        ) : !me || failure ? null : (
           <>
             {health && !runtimeAvailable && (
               <div className={styles.runtimeUnavailable} role="alert">
@@ -662,7 +836,6 @@ export default function HubPage() {
               <section>
                 <PageHeader
                   title={t("hub.runtimes.title")}
-                  description={t("hub.runtimes.description")}
                   action={
                     <Button
                       type="primary"
@@ -675,6 +848,7 @@ export default function HubPage() {
                   }
                 />
                 <DataPanel
+                  queryError={queryError}
                   search={runtimeQuery}
                   onSearch={setRuntimeQuery}
                   searchPlaceholder={t("hub.table.searchRuntimes")}
@@ -683,6 +857,7 @@ export default function HubPage() {
                       {me?.role === "admin" && (
                         <Input
                           allowClear
+                          aria-label={t("hub.table.allOwners")}
                           value={runtimeOwner}
                           placeholder={t("hub.table.allOwners")}
                           className={styles.filterInput}
@@ -693,7 +868,8 @@ export default function HubPage() {
                       )}
                       <Select
                         allowClear
-                        value={runtimeState ?? ""}
+                        aria-label={t("hub.table.allStates")}
+                        value={runtimeState}
                         placeholder={t("hub.table.allStates")}
                         className={styles.filterSelect}
                         onChange={(value) =>
@@ -709,7 +885,8 @@ export default function HubPage() {
                       />
                       <Select
                         allowClear
-                        value={runtimeExecution ?? ""}
+                        aria-label={t("hub.table.allExecutions")}
+                        value={runtimeExecution}
                         placeholder={t("hub.table.allExecutions")}
                         className={styles.filterSelect}
                         onChange={(value) =>
@@ -735,9 +912,9 @@ export default function HubPage() {
                           <th>{t("hub.table.runtime")}</th>
                           <th>{t("hub.table.status")}</th>
                           <th>{t("hub.table.owner")}</th>
-                          <th>{t("hub.table.endpoint")}</th>
+
                           <th>{t("hub.table.execution")}</th>
-                          <th>{t("hub.table.updated")}</th>
+
                           <th />
                         </tr>
                       </thead>
@@ -748,8 +925,25 @@ export default function HubPage() {
                               <EntityCell
                                 icon={<Box size={16} />}
                                 title={runtime.runtime_id}
-                                detail={runtime.tenant_id}
+                                detail={
+                                  runtime.tenant_id !== runtime.runtime_id
+                                    ? runtime.tenant_id
+                                    : ""
+                                }
                               />
+                              <details className={styles.runtimeDetails}>
+                                <summary>
+                                  {t("hub.table.endpoint")} ·{" "}
+                                  {t("hub.table.updated")}
+                                </summary>
+                                <div>{runtime.endpoint || "—"}</div>
+                                <div>
+                                  {formatDate(
+                                    runtime.updated_at,
+                                    i18n.language,
+                                  )}
+                                </div>
+                              </details>
                             </td>
                             <td>
                               <div className={styles.runtimeStateStack}>
@@ -789,9 +983,7 @@ export default function HubPage() {
                                 detail={runtime.owner_user_id}
                               />
                             </td>
-                            <td className={styles.mono}>
-                              {runtime.endpoint || "—"}
-                            </td>
+
                             <td>
                               <strong>
                                 {t(
@@ -803,9 +995,7 @@ export default function HubPage() {
                                   runtime.security_level}
                               </small>
                             </td>
-                            <td>
-                              {formatDate(runtime.updated_at, i18n.language)}
-                            </td>
+
                             <td>
                               <div className={styles.rowActions}>
                                 {me?.role === "admin" &&
@@ -813,6 +1003,7 @@ export default function HubPage() {
                                     <Button
                                       size="small"
                                       icon={<CircleStop size={14} />}
+                                      disabled={acting || busyId !== null}
                                       loading={busyId === runtime.runtime_id}
                                       onClick={() =>
                                         runRuntimeAction(
@@ -827,7 +1018,11 @@ export default function HubPage() {
                                     <Button
                                       size="small"
                                       icon={<Play size={14} />}
-                                      disabled={!runtimeAvailable}
+                                      disabled={
+                                        !runtimeAvailable ||
+                                        acting ||
+                                        busyId !== null
+                                      }
                                       loading={busyId === runtime.runtime_id}
                                       onClick={() =>
                                         runRuntimeAction(
@@ -849,9 +1044,11 @@ export default function HubPage() {
                                       size="small"
                                       danger
                                       icon={<ShieldBan size={14} />}
-                                      loading={busyId === runtime.runtime_id}
-                                      onClick={() =>
-                                        modal.confirm({
+                                      disabled={acting || busyId !== null}
+                                      onClick={(event) => {
+                                        setActionError(false);
+                                        setDecision({
+                                          trigger: event.currentTarget,
                                           title: t(
                                             "hub.runtimes.disableTitle",
                                             { id: runtime.runtime_id },
@@ -859,18 +1056,15 @@ export default function HubPage() {
                                           content: t(
                                             "hub.runtimes.disableDescription",
                                           ),
-                                          okButtonProps: { danger: true },
-                                          okText: t(
+                                          confirmLabel: t(
                                             "confirmation.disableRuntime",
                                           ),
-                                          autoFocusButton: "cancel",
-                                          onOk: () =>
-                                            runRuntimeAction(
+                                          execute: () =>
+                                            hubApi.disableRuntime(
                                               runtime.runtime_id,
-                                              "disable",
                                             ),
-                                        })
-                                      }
+                                        });
+                                      }}
                                     >
                                       {t("hub.actions.disable")}
                                     </Button>
@@ -880,9 +1074,11 @@ export default function HubPage() {
                                     <Button
                                       size="small"
                                       icon={<RefreshCw size={14} />}
-                                      loading={busyId === runtime.runtime_id}
-                                      onClick={() =>
-                                        modal.confirm({
+                                      disabled={acting || busyId !== null}
+                                      onClick={(event) => {
+                                        setActionError(false);
+                                        setDecision({
+                                          trigger: event.currentTarget,
                                           title: t(
                                             "hub.runtimes.rebuildTitle",
                                             { id: runtime.runtime_id },
@@ -890,18 +1086,15 @@ export default function HubPage() {
                                           content: t(
                                             "hub.runtimes.rebuildDescription",
                                           ),
-                                          okText: t(
+                                          confirmLabel: t(
                                             "confirmation.rebuildRuntime",
                                           ),
-                                          okButtonProps: { danger: true },
-                                          autoFocusButton: "cancel",
-                                          onOk: () =>
-                                            runRuntimeAction(
+                                          execute: () =>
+                                            hubApi.rebuildRuntime(
                                               runtime.runtime_id,
-                                              "rebuild",
                                             ),
-                                        })
-                                      }
+                                        });
+                                      }}
                                     >
                                       {t("hub.actions.rebuild")}
                                     </Button>
@@ -910,31 +1103,34 @@ export default function HubPage() {
                                   <Button
                                     size="small"
                                     danger
-                                    disabled={runtime.state === "running"}
                                     aria-label={t("hub.runtimes.removeTitle", {
                                       id: runtime.runtime_id,
                                     })}
                                     icon={<Trash2 size={14} />}
-                                    onClick={() =>
-                                      modal.confirm({
+                                    disabled={
+                                      acting ||
+                                      busyId !== null ||
+                                      runtime.state === "running"
+                                    }
+                                    onClick={(event) => {
+                                      setActionError(false);
+                                      setDecision({
+                                        trigger: event.currentTarget,
                                         title: t("hub.runtimes.removeTitle", {
                                           id: runtime.runtime_id,
                                         }),
                                         content: t(
                                           "hub.runtimes.removeDescription",
                                         ),
-                                        okText: t(
+                                        confirmLabel: t(
                                           "confirmation.removeRegistration",
                                         ),
-                                        autoFocusButton: "cancel",
-                                        okButtonProps: { danger: true },
-                                        onOk: () =>
-                                          runRuntimeAction(
+                                        execute: () =>
+                                          hubApi.deleteRuntime(
                                             runtime.runtime_id,
-                                            "delete",
                                           ),
-                                      })
-                                    }
+                                      });
+                                    }}
                                   />
                                 )}
                               </div>
@@ -943,17 +1139,18 @@ export default function HubPage() {
                         ))}
                         {runtimes.items.length === 0 && (
                           <EmptyRow
-                            colSpan={7}
-                            message={t("hub.runtimes.emptyTitle")}
+                            colSpan={5}
+                            message={t(
+                              pending
+                                ? "common.loading"
+                                : "hub.runtimes.emptyTitle",
+                            )}
                           />
                         )}
                       </tbody>
                     </table>
                   </div>
-                  <PageFooter
-                    page={runtimes}
-                    onChange={(page) => loadRuntimes(page)}
-                  />
+                  <PageFooter page={runtimes} onChange={readSection} />
                 </DataPanel>
               </section>
             )}
@@ -962,19 +1159,21 @@ export default function HubPage() {
             )}
             {section === "users" && me?.role === "admin" && (
               <UserManagement
+                pending={pending}
                 initialUser={sectionTarget}
                 users={users.items}
                 me={me}
                 total={users.total}
                 page={users.page}
                 pageSize={users.pageSize}
+                queryError={queryError}
                 query={userQuery}
                 onQuery={setUserQuery}
                 role={userRole}
                 onRole={setUserRole}
                 state={userDisabled}
                 onState={setUserDisabled}
-                onPage={loadUsers}
+                onPage={readSection}
                 onCreate={() => setUserModalOpen(true)}
                 onUpdate={updateUser}
               />
@@ -995,6 +1194,7 @@ export default function HubPage() {
                   }
                 />
                 <DataPanel
+                  queryError={queryError}
                   search={credentialQuery}
                   onSearch={setCredentialQuery}
                   searchPlaceholder={t("hub.table.searchCredentials")}
@@ -1048,28 +1248,28 @@ export default function HubPage() {
                                     name: credential.name,
                                   })}
                                   icon={<Trash2 size={14} />}
-                                  onClick={() =>
-                                    modal.confirm({
+                                  disabled={acting || busyId !== null}
+                                  onClick={(event) => {
+                                    setActionError(false);
+                                    setDecision({
+                                      trigger: event.currentTarget,
                                       title: t("hub.credentials.deleteTitle", {
                                         name: credential.name,
                                       }),
-                                      content: t(
-                                        "hub.credentials.deleteDescription",
-                                      ),
-                                      okText: t(
+                                      content:
+                                        t("hub.credentials.deleteDescription") +
+                                        " · " +
+                                        credential.scope,
+                                      confirmLabel: t(
                                         "confirmation.deleteCredential",
                                       ),
-                                      autoFocusButton: "cancel",
-                                      okButtonProps: { danger: true },
-                                      onOk: async () => {
-                                        await hubApi.deleteCredential(
+                                      execute: () =>
+                                        hubApi.deleteCredential(
                                           credential.scope,
                                           credential.name,
-                                        );
-                                        await loadCredentials(credentials.page);
-                                      },
-                                    })
-                                  }
+                                        ),
+                                    });
+                                  }}
                                 />
                               </div>
                             </td>
@@ -1078,13 +1278,17 @@ export default function HubPage() {
                         {credentials.items.length === 0 && (
                           <EmptyRow
                             colSpan={4}
-                            message={t("hub.credentials.emptyTitle")}
+                            message={t(
+                              pending
+                                ? "common.loading"
+                                : "hub.credentials.emptyTitle",
+                            )}
                           />
                         )}
                       </tbody>
                     </table>
                   </div>
-                  <PageFooter page={credentials} onChange={loadCredentials} />
+                  <PageFooter page={credentials} onChange={readSection} />
                 </DataPanel>
               </section>
             )}
@@ -1095,6 +1299,7 @@ export default function HubPage() {
                   description={t("hub.audit.description")}
                 />
                 <DataPanel
+                  queryError={queryError}
                   search={auditQuery}
                   onSearch={setAuditQuery}
                   searchPlaceholder={t("hub.table.searchAudit")}
@@ -1139,10 +1344,11 @@ export default function HubPage() {
                 >
                   <AuditTable
                     events={audit.items}
+                    pending={pending}
                     language={i18n.language}
                     t={t}
                   />
-                  <PageFooter page={audit} onChange={loadAudit} />
+                  <PageFooter page={audit} onChange={readSection} />
                 </DataPanel>
               </section>
             )}
@@ -1169,6 +1375,21 @@ export default function HubPage() {
           </>
         )}
       </HubShell>
+      {decision && (
+        <ActionConfirmation
+          title={decision.title}
+          confirmLabel={decision.confirmLabel}
+          danger
+          busy={acting}
+          onClose={closeDecision}
+          onConfirm={confirmAction}
+        >
+          <div className={styles.confirmBody}>{decision.content}</div>
+          {actionError && (
+            <div role="alert">{t("hub.errors.actionFailed")}</div>
+          )}
+        </ActionConfirmation>
+      )}
 
       <Modal
         title={t("hub.runtimeForm.title")}
@@ -1183,6 +1404,7 @@ export default function HubPage() {
           initialValues={{ autoStart: true }}
           onFinish={createRuntime}
         >
+          <p>{t("hub.runtimes.description")}</p>
           <Form.Item
             label={t("hub.runtimeForm.runtimeId")}
             name="runtimeId"
@@ -1991,12 +2213,14 @@ function PageHeader({
 }
 
 function DataPanel({
+  queryError,
   search,
   onSearch,
   searchPlaceholder,
   filter,
   children,
 }: {
+  queryError: React.ReactNode;
   search: string;
   onSearch: (value: string) => void;
   searchPlaceholder: string;
@@ -2006,17 +2230,15 @@ function DataPanel({
   return (
     <div className={styles.dataPanel}>
       <div className={styles.dataToolbar}>
-        <div className={styles.searchBox}>
-          <Search size={15} />
-          <Input
-            variant="borderless"
-            value={search}
-            aria-label={searchPlaceholder}
-            placeholder={searchPlaceholder}
-            onChange={(event) => onSearch(event.target.value)}
-            allowClear
-          />
-        </div>
+        <Input
+          className={`${styles.searchBox} ${styles.searchField}`}
+          prefix={<SearchGlyph />}
+          value={search}
+          aria-label={searchPlaceholder}
+          placeholder={searchPlaceholder}
+          onChange={(event) => onSearch(event.target.value)}
+          allowClear
+        />
         {filter && (
           <div className={styles.filterControl}>
             <ListFilter size={14} />
@@ -2024,7 +2246,7 @@ function DataPanel({
           </div>
         )}
       </div>
-      {children}
+      {queryError ?? children}
     </div>
   );
 }
@@ -2043,7 +2265,7 @@ function EntityCell({
       <span>{icon}</span>
       <div>
         <strong>{title}</strong>
-        <small>{detail}</small>
+        {detail && <small>{detail}</small>}
       </div>
     </div>
   );
@@ -2074,10 +2296,12 @@ function PageFooter<T>({
 
 function AuditTable({
   events,
+  pending,
   language,
   t,
 }: {
   events: HubAuditEvent[];
+  pending: boolean;
   language: string;
   t: (key: string) => string;
 }) {
@@ -2117,7 +2341,10 @@ function AuditTable({
             </tr>
           ))}
           {events.length === 0 && (
-            <EmptyRow colSpan={5} message={t("hub.audit.empty")} />
+            <EmptyRow
+              colSpan={5}
+              message={t(pending ? "common.loading" : "hub.audit.empty")}
+            />
           )}
         </tbody>
       </table>

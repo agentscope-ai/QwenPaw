@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App } from "antd";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   debugApi,
   type BackendDebugLogsResponse,
@@ -19,9 +27,36 @@ export function backendLevelColor(level: BackendLevelFilter): string {
   return "default";
 }
 
+// API errors may include raw response bodies or private paths.
+function readFailure(error: unknown, t: TFunction): string {
+  const status =
+    error instanceof Error && "status" in error ? error.status : undefined;
+  const reason = error instanceof Error ? error.message.split(" - ", 1)[0] : "";
+  if (status === 401 || status === 403)
+    return t("debug.denied", "Access denied.");
+  if (
+    status === 408 ||
+    status === 504 ||
+    /(?:^|[^a-z])(?:timeout|timed out)(?:$|[^a-z])|超时/i.test(reason)
+  )
+    return t("debug.timeout", "Read timed out.");
+  if (/^(offline|failed to fetch|network error)$/i.test(reason))
+    return t("debug.offline", "Network unavailable.");
+  const fallback = t("debug.backend.loadFailed", "Failed to load backend logs");
+  return typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= 400 &&
+    status < 600
+    ? `${fallback} (HTTP ${status})`
+    : fallback;
+}
 export function useDebugLogs() {
   const { t } = useTranslation();
-  const { message: messageApi } = App.useApp();
+  const fetching = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshed, setRefreshed] = useState(false);
+  const refreshTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(refreshTimer.current), []);
 
   const [backendLogs, setBackendLogs] =
     useState<BackendDebugLogsResponse | null>(null);
@@ -36,38 +71,36 @@ export function useDebugLogs() {
   // ── Fetch backend logs ──────────────────────────────────────────────────
 
   const loadBackendLogs = useCallback(
-    async (opts?: { successToast?: boolean }) => {
+    async (manual = false) => {
+      if (fetching.current) return;
+      fetching.current = true;
+      setRefreshing(true);
       const isFirstFetch = !firstFetchDone.current;
       try {
         const res = await debugApi.getBackendLogs(BACKEND_LOG_LINES);
         setBackendLogs(res);
         setBackendError("");
-        if (opts?.successToast) {
-          messageApi.success(
-            t("debug.actions.refreshSuccess", "Logs refreshed"),
+        if (manual) {
+          window.clearTimeout(refreshTimer.current);
+          setRefreshed(true);
+          refreshTimer.current = window.setTimeout(
+            () => setRefreshed(false),
+            2600,
           );
         }
       } catch (error) {
-        setBackendError(
-          error instanceof Error
-            ? error.message
-            : t("debug.backend.loadFailed", "Failed to load backend logs"),
-        );
-        if (opts?.successToast) {
-          messageApi.error(
-            error instanceof Error
-              ? error.message
-              : t("debug.backend.loadFailed", "Failed to load backend logs"),
-          );
-        }
+        setBackendError(readFailure(error, t));
+        setRefreshed(false);
       } finally {
+        fetching.current = false;
+        setRefreshing(false);
         if (isFirstFetch) {
           firstFetchDone.current = true;
           setInitialLoading(false);
         }
       }
     },
-    [t, messageApi],
+    [t],
   );
 
   // ── Initial load ────────────────────────────────────────────────────────
@@ -128,26 +161,52 @@ export function useDebugLogs() {
     });
   }, [backendLines, backendLevel, backendQuery]);
 
-  const filteredBackendText = useMemo(
-    () => filteredBackendLines.join("\n"),
-    [filteredBackendLines],
-  );
-
-  // ── Copy to clipboard ──────────────────────────────────────────────────
-
-  const handleCopyBackend = useCallback(
-    async (text = filteredBackendText) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        messageApi.success(t("common.copied"));
-      } catch {
-        messageApi.error(t("common.copyFailed"));
-      }
-    },
-    [filteredBackendText, t, messageApi],
-  );
-
+  const copyScope = useRef(0);
+  const writing = useRef(false);
+  const [copying, setCopying] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  const [copiedLines, setCopiedLines] = useState(0);
+  const invalidateCopy = useCallback(() => {
+    copyScope.current++;
+    setCopiedLines(0);
+    setCopyError(false);
+  }, []);
+  useLayoutEffect(invalidateCopy, [
+    backendLevel,
+    backendQuery,
+    backendNewestFirst,
+    invalidateCopy,
+  ]);
+  useEffect(() => {
+    if (!copiedLines) return;
+    const timer = window.setTimeout(() => setCopiedLines(0), 2600);
+    return () => window.clearTimeout(timer);
+  }, [copiedLines]);
+  // Copy the reading snapshot even if polling has already advanced.
+  const handleCopyBackend = async (text = filteredBackendLines.join("\n")) => {
+    if (writing.current || !text) return;
+    const scope = copyScope.current;
+    writing.current = true;
+    setCopying(true);
+    setCopyError(false);
+    setCopiedLines(0);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (scope === copyScope.current) setCopiedLines(text.split("\n").length);
+    } catch {
+      if (scope === copyScope.current) setCopyError(true);
+    } finally {
+      writing.current = false;
+      setCopying(false);
+    }
+  };
   return {
+    refreshing,
+    refreshed,
+    copying,
+    copyError,
+    copiedLines,
+    invalidateCopy,
     backendLogs,
     initialLoading,
     backendError,

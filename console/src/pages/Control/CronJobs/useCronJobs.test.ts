@@ -20,8 +20,9 @@ const mockMessage = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
+const agent = vi.hoisted(() => ({ selectedAgent: "agent-1" }));
 vi.mock("../../../stores/agentStore", () => ({
-  useAgentStore: () => ({ selectedAgent: "agent-1" }),
+  useAgentStore: Object.assign(() => agent, { getState: () => agent }),
 }));
 
 vi.mock("../../../hooks/useAppMessage", () => ({
@@ -35,11 +36,25 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+vi.mock("../../../api/modules/auth", () => ({
+  authApi: { getStatus: async () => ({ enabled: false, has_users: false }) },
+}));
+
 vi.mock("../../../api", () => ({
   default: mockApi,
 }));
 
 import { useCronJobs } from "./useCronJobs";
+import { readAttempt, runScope, writeAttempt } from "./runGuard";
+
+// Removing the stored attempt alone leaves the in-memory guard intact.
+// Notify the mounted hook of this key's removal before it unsubscribes.
+function clearTestAttempt(key: string) {
+  act(() => {
+    writeAttempt(key);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+  });
+}
 
 const mockCronJobs: CronJobSpecOutput[] = [
   {
@@ -173,7 +188,7 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
       expect(result.current.jobs.find((j) => j.id === "job-1")!.enabled).toBe(
         true,
       );
-      expect(mockMessage.error).toHaveBeenCalledWith("Operation failed");
+      expect(mockMessage.error).toHaveBeenCalledWith("cronJobs.list.rollback");
     });
   });
 
@@ -195,7 +210,7 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
       expect(success).toBe(true);
       expect(result.current.jobs).toHaveLength(1);
       expect(result.current.jobs[0].id).toBe("job-2");
-      expect(mockMessage.success).toHaveBeenCalledWith("Deleted successfully");
+      expect(mockMessage.success).toHaveBeenCalledWith("cronJobs.list.deleted");
     });
 
     it("deleteJob 失败后恢复已删除的 job", async () => {
@@ -214,7 +229,9 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
 
       expect(success).toBe(false);
       expect(result.current.jobs).toHaveLength(2);
-      expect(mockMessage.error).toHaveBeenCalledWith("Failed to delete");
+      expect(mockMessage.error).toHaveBeenCalledWith(
+        "cronJobs.list.deleteFailed",
+      );
     });
 
     it("createJob 成功后新 job 插入列表头部", async () => {
@@ -265,9 +282,7 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
 
       expect(success).toBe(true);
       expect(result.current.jobs).toHaveLength(2);
-      expect(mockMessage.success).toHaveBeenCalledWith(
-        "Task triggered successfully",
-      );
+      expect(mockMessage.success).toHaveBeenCalledWith("cronJobs.list.started");
     });
   });
 
@@ -346,11 +361,241 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
       // The gate only fires for a job that exists and needs review; an unknown
       // id falls through to the api call.
       expect(ok).toBe(true);
-      expect(mockApi.triggerCronJob).toHaveBeenCalledWith("does-not-exist");
+      expect(mockApi.triggerCronJob).toHaveBeenCalledWith(
+        "does-not-exist",
+        "agent-1",
+      );
       expect(mockMessage.error).not.toHaveBeenCalled();
     });
   });
 
+  it("locks only the affected job and rejects a stale list snapshot after a write", async () => {
+    const { result } = renderHook(() => useCronJobs());
+    await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
+    let read!: (v: unknown) => void, write!: (v: unknown) => void;
+    mockApi.listCronJobs.mockReturnValueOnce(
+      new Promise((done) => (read = done)),
+    );
+    mockApi.replaceCronJob.mockReturnValueOnce(
+      new Promise((done) => (write = done)),
+    );
+    const [first, second] = result.current.jobs;
+    let older!: Promise<unknown>, pending!: Promise<boolean>;
+    act(() => {
+      older = result.current.fetchJobs();
+      pending = result.current.toggleEnabled(first);
+    });
+    await act(async () => {
+      expect(await result.current.toggleEnabled(first)).toBe(false);
+      expect(await result.current.executeNow(first.id)).toBe(false);
+      expect(await result.current.deleteJob(first.id)).toBe(false);
+      mockApi.replaceCronJob.mockResolvedValueOnce({
+        ...second,
+        enabled: true,
+      });
+      expect(await result.current.toggleEnabled(second)).toBe(true);
+      write({ ...first, enabled: false });
+      await pending;
+      read(mockCronJobs);
+      await older;
+    });
+    expect(mockApi.replaceCronJob).toHaveBeenCalledTimes(2);
+    expect(result.current.jobs.map((j) => j.enabled)).toEqual([false, true]);
+    mockApi.listCronJobs.mockResolvedValueOnce([{ ...first, name: "fresh" }]);
+    await act(async () => {
+      await result.current.fetchJobs();
+    });
+    expect(result.current.jobs[0].name).toBe("fresh");
+  });
+  it.each([false, true])(
+    "rejects a delayed lock after an agent change (return=%s)",
+    async (back) => {
+      const hook = renderHook(() => useCronJobs());
+      await vi.waitFor(() => expect(hook.result.current.jobs).toHaveLength(2));
+      let grant!: () => void;
+      const original = Object.getOwnPropertyDescriptor(navigator, "locks");
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request: (
+            _key: string,
+            _options: unknown,
+            callback: (lock: object) => Promise<boolean>,
+          ) =>
+            new Promise((resolve) => {
+              grant = () => resolve(callback({}));
+            }),
+        },
+      });
+      try {
+        const pending = hook.result.current.executeNow("job-2");
+        agent.selectedAgent = "agent-2";
+        hook.unmount();
+        if (back) agent.selectedAgent = "agent-1";
+        grant();
+        expect(await pending).toBe(false);
+        expect(mockApi.triggerCronJob).not.toHaveBeenCalled();
+      } finally {
+        agent.selectedAgent = "agent-1";
+        if (original) Object.defineProperty(navigator, "locks", original);
+        else Reflect.deleteProperty(navigator, "locks");
+      }
+    },
+  );
+  it.each([404, 409])(
+    "clears a remounted attempt rejected with %i",
+    async (status) => {
+      let reject!: (reason: unknown) => void;
+      mockApi.triggerCronJob.mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+      );
+      const mount = async () => {
+        const hook = renderHook(() => useCronJobs());
+        await vi.waitFor(() =>
+          expect(hook.result.current.jobs).toHaveLength(2),
+        );
+        return hook;
+      };
+      const first = await mount();
+      let request!: Promise<boolean>;
+      act(() => {
+        request = first.result.current.executeNow("job-2");
+      });
+      first.unmount();
+      agent.selectedAgent = "agent-2";
+      const other = await mount();
+      expect(other.result.current.pending.has("job-2")).toBe(false);
+      other.unmount();
+      agent.selectedAgent = "agent-1";
+      const second = await mount();
+      expect(second.result.current.pending.get("job-2")).toBe("run");
+      await act(async () => {
+        reject({ status });
+        expect(await request).toBe(false);
+      });
+      expect(second.result.current.uncertain.has("job-2")).toBe(false);
+      expect(second.result.current.pending.has("job-2")).toBe(false);
+    },
+  );
+  it("retains the original run across navigation and isolates reused IDs", async () => {
+    let reject!: (err: Error) => void;
+    mockApi.triggerCronJob.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+    );
+    const mount = async () => {
+      const hook = renderHook(() => useCronJobs());
+      await vi.waitFor(() => expect(hook.result.current.jobs).toHaveLength(2));
+      return hook;
+    };
+    const first = await mount();
+    let request!: Promise<boolean>;
+    act(() => {
+      request = first.result.current.executeNow("job-2");
+    });
+    first.unmount();
+    agent.selectedAgent = "agent-2";
+    const other = await mount();
+    expect(other.result.current.pending.has("job-2")).toBe(false);
+    other.unmount();
+    agent.selectedAgent = "agent-1";
+    const second = await mount();
+    expect(second.result.current.pending.get("job-2")).toBe("run");
+    await act(async () => {
+      expect(await second.result.current.executeNow("job-2")).toBe(false);
+      reject(new Error("timeout"));
+      await request;
+    });
+    const time = second.result.current.uncertain.get("job-2");
+    expect(time).toEqual(expect.any(Number));
+    second.unmount();
+    const third = await mount();
+    expect(third.result.current.uncertain.get("job-2")).toBe(time);
+    await act(async () => {
+      expect(await third.result.current.executeNow("job-2")).toBe(false);
+    });
+    expect(mockApi.triggerCronJob).toHaveBeenCalledTimes(1);
+    mockApi.deleteCronJob.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      await third.result.current.deleteJob("job-2");
+    });
+    expect(third.result.current.uncertain.has("job-2")).toBe(false);
+  });
+
+  it("blocks an unknown identity and restores the existing attempt before a retry", async () => {
+    const { authApi } = await import("../../../api/modules/auth");
+    const key = (await runScope("agent-1")) + "job-1";
+    const time = Date.now();
+    writeAttempt(key, time);
+    const getStatus = vi
+      .spyOn(authApi, "getStatus")
+      .mockRejectedValueOnce(new Error("offline"));
+    const hook = renderHook(() => useCronJobs());
+    try {
+      await vi.waitFor(() =>
+        expect(hook.result.current.identityFailed).toBe(true),
+      );
+      await act(async () => {
+        expect(await hook.result.current.executeNow("job-1")).toBe(false);
+      });
+      await act(async () => hook.result.current.retryIdentity());
+      await vi.waitFor(() =>
+        expect(hook.result.current.uncertain.get("job-1")).toBe(time),
+      );
+      await act(async () => {
+        expect(await hook.result.current.executeNow("job-1")).toBe(false);
+      });
+      expect(mockApi.triggerCronJob).not.toHaveBeenCalled();
+    } finally {
+      getStatus.mockRestore();
+      clearTestAttempt(key);
+      hook.unmount();
+    }
+  });
+
+  it("checks a different tab's attempt at submit time even before the storage event", async () => {
+    const key = (await runScope("agent-1")) + "job-1";
+    const { result } = renderHook(() => useCronJobs());
+    await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
+    writeAttempt(key, 123);
+    await act(async () => {
+      expect(await result.current.executeNow("job-1")).toBe(false);
+    });
+    expect(result.current.uncertain.get("job-1")).toBe(123);
+    writeAttempt(key, 456);
+    await act(async () => {
+      expect(await result.current.executeNow("job-1", true)).toBe(false);
+    });
+    expect(mockApi.triggerCronJob).not.toHaveBeenCalled();
+    expect(result.current.uncertain.get("job-1")).toBe(456);
+    mockApi.triggerCronJob.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      expect(await result.current.executeNow("job-1", true)).toBe(true);
+    });
+    expect(readAttempt(key)).toBeUndefined();
+  });
+
+  it("blocks another run after an ambiguous result until acknowledged", async () => {
+    const { result } = renderHook(() => useCronJobs());
+    await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
+    mockApi.triggerCronJob.mockRejectedValueOnce(new Error("network"));
+    await act(async () => {
+      await result.current.executeNow("job-1");
+    });
+    expect(result.current.uncertain.has("job-1")).toBe(true);
+    await act(async () => {
+      expect(await result.current.executeNow("job-1")).toBe(false);
+    });
+    expect(mockApi.triggerCronJob).toHaveBeenCalledTimes(1);
+    mockApi.triggerCronJob.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      expect(await result.current.executeNow("job-1", true)).toBe(true);
+    });
+    expect(result.current.uncertain.size).toBe(0);
+  });
   describe("受保护合并 mergeReviewPendingJob", () => {
     const reviewJob = {
       id: "job-review",
@@ -916,6 +1161,26 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
   });
 
   describe("加载与删除的边界分支", () => {
+    it("retries a failed list and ignores an older response", async () => {
+      mockApi.listCronJobs.mockRejectedValueOnce(new Error("offline"));
+      const { result } = renderHook(() => useCronJobs());
+      await vi.waitFor(() => expect(result.current.loadFailed).toBe(true));
+      let finish!: (jobs: CronJobSpecOutput[]) => void;
+      mockApi.listCronJobs.mockReturnValueOnce(
+        new Promise<CronJobSpecOutput[]>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      await act(async () => {
+        const older = result.current.fetchJobs();
+        await result.current.fetchJobs();
+        finish([]);
+        await older;
+      });
+      expect(result.current.loadFailed).toBe(false);
+      expect(result.current.jobs).toEqual(mockCronJobs);
+    });
+
     it("listCronJobs 返回空值时不覆盖列表（保留初始空态）", async () => {
       // The `if (data)` guard: a falsy payload must not be written into state.
       // Use a persistent impl (re-established by beforeEach) so no once-queue
@@ -943,7 +1208,9 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
       });
 
       expect(ok).toBe(false);
-      expect(mockMessage.error).toHaveBeenCalledWith("Failed to delete");
+      expect(mockMessage.error).toHaveBeenCalledWith(
+        "cronJobs.list.deleteFailed",
+      );
       // Nothing was removed optimistically, so both jobs remain.
       expect(result.current.jobs).toHaveLength(2);
     });
@@ -960,7 +1227,7 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
       });
 
       expect(ok).toBe(true);
-      expect(mockMessage.success).toHaveBeenCalledWith("Enabled");
+      expect(mockMessage.success).toHaveBeenCalledWith("common.enabled");
       expect(result.current.jobs.find((j) => j.id === "job-2")!.enabled).toBe(
         true,
       );
@@ -978,7 +1245,7 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
         await result.current.toggleEnabled(mockCronJobs[0]);
       });
 
-      expect(mockMessage.success).toHaveBeenCalledWith("Disabled");
+      expect(mockMessage.success).toHaveBeenCalledWith("common.disabled");
     });
 
     it("createJob 失败时不改动列表", async () => {
@@ -997,18 +1264,24 @@ describe("useCronJobs (#2250 + A#80724854 编辑/批量操作)", () => {
       expect(result.current.jobs).toHaveLength(2);
     });
 
-    it("executeNow 失败时提示 Failed to execute", async () => {
-      mockApi.triggerCronJob.mockRejectedValue(new Error("no runner"));
+    it("executeNow 网络异常时提示结果未知", async () => {
+      const key = (await runScope(agent.selectedAgent)) + "job-1";
+      mockApi.triggerCronJob.mockRejectedValueOnce(new Error("no runner"));
       const { result } = renderHook(() => useCronJobs());
-      await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
+      try {
+        await vi.waitFor(() => expect(result.current.jobs).toHaveLength(2));
 
-      let ok = true;
-      await act(async () => {
-        ok = await result.current.executeNow("job-1");
-      });
+        let ok = true;
+        await act(async () => {
+          ok = await result.current.executeNow("job-1");
+        });
 
-      expect(ok).toBe(false);
-      expect(mockMessage.error).toHaveBeenCalledWith("Failed to execute");
+        expect(ok).toBe(false);
+        expect(mockApi.triggerCronJob).toHaveBeenCalledTimes(1);
+        expect(mockMessage.error).toHaveBeenCalledWith("cronJobs.list.unknown");
+      } finally {
+        clearTestAttempt(key);
+      }
     });
   });
 });

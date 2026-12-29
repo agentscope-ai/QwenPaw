@@ -1,0 +1,302 @@
+.scope {
+  container-type: inline-size;
+  min-width: 0;
+  table td {
+    padding-inline: 0 !important;
+  }
+  table td:first-child {
+    text-align: start;
+  }
+}
+.toolbar,
+.actions,
+.batch,
+.name {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  flex-wrap: wrap;
+}
+.toolbar {
+  margin-block: var(--app-space-2) var(--app-space-3);
+  > div:first-child {
+    width: min(190px, 100%);
+    margin-right: auto;
+  }
+  > :nth-child(2) {
+    width: min(240px, 100%);
+    min-width: 0;
+  }
+}
+.record {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--app-space-3);
+  padding-block: var(--app-space-2);
+  overflow-wrap: anywhere;
+  color: var(--app-text);
+}
+.identity {
+  min-width: 0;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+
+  > span {
+    width: fit-content;
+    max-width: 100%;
+  }
+}
+.name {
+  strong {
+    font-size: var(--app-font-body);
+    color: var(--app-text);
+    font-weight: 600;
+  }
+  > span {
+    background: var(--app-fill);
+    border-radius: var(--app-radius);
+    padding: 0 var(--app-space-1);
+  }
+}
+.summary {
+  min-width: 0;
+  > * {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  > span {
+    font-size: var(--app-font-caption);
+    color: var(--app-text-secondary);
+    -webkit-line-clamp: 1;
+  }
+}
+.actions,
+.batch {
+  gap: var(--app-space-1);
+  button {
+    height: auto;
+    min-height: 34px;
+    padding-inline: var(--app-space-2);
+    white-space: normal;
+  }
+  button.allow {
+    background: var(--app-accent-soft);
+    color: var(--app-accent-text);
+    font-weight: 500;
+  }
+}
+.more {
+  grid-column: 1/-1;
+  background: var(--app-fill);
+  padding: var(--app-space-3) var(--app-space-4);
+  border-radius: var(--app-radius);
+  white-space: pre-wrap;
+  small {
+    display: block;
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-caption);
+    margin-bottom: var(--app-space-1);
+  }
+  > div + div {
+    margin-top: var(--app-space-3);
+  }
+}
+.batch {
+  position: sticky;
+  bottom: var(--app-space-2);
+  z-index: 3;
+  margin: auto;
+  justify-content: center;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-card);
+  padding: var(--app-space-2);
+  box-shadow: var(--app-shadow-md);
+}
+@container (max-width:730px) {
+  .record {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--app-space-1);
+  }
+  .actions {
+    justify-content: flex-end;
+    > button:first-child {
+      margin-right: auto;
+    }
+  }
+  .toolbar {
+    > div:first-child {
+      width: 42%;
+    }
+    > :nth-child(2) {
+      flex: 1;
+      min-width: 0;
+      width: auto;
+    }
+  }
+  .toolbar:has(> :nth-child(4)) > :nth-child(2) {
+    flex-basis: 50%;
+  }
+  .toolbar > button:last-child {
+    margin-left: auto;
+  }
+}
+@container (max-width:420px) {
+  .actions,
+  .batch {
+    button {
+      min-height: 38px;
+      padding-inline: var(--app-space-1);
+      font-size: var(--app-font-caption);
+    }
+  }
+  .toolbar > :nth-child(2) {
+    flex-basis: 50%;
+  }
+}
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-2);
+  padding-right: var(--app-space-3);
+  button {
+    background: var(--app-fill);
+    font-size: var(--app-font-secondary);
+    color: var(--app-text-secondary);
+  }
+}
+.tab {
+  display: inline-flex;
+  gap: var(--app-space-1);
+  align-items: center;
+  color: var(--app-text);
+  > span {
+    padding: 0 var(--app-space-1);
+    border-radius: var(--app-radius);
+    font-size: var(--app-font-caption);
+    color: var(--app-text-secondary);
+    background: var(--app-fill);
+  }
+}
+:global([aria-selected="true"]) .tab {
+  color: var(--app-accent-text);
+  font-weight: 600;
+  > span {
+    background: var(--app-accent-soft);
+    color: inherit;
+  }
+}
+.pick {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+}
+.avatar {
+  display: none;
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--app-accent-soft);
+  color: var(--app-accent-text);
+  font-weight: 600;
+  font-size: var(--app-font-caption);
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .scope tr:not(:hover):not(:focus-within) .avatar {
+    display: flex;
+  }
+  .scope tr:not(:hover):not(:focus-within) .avatar + * {
+    opacity: 0;
+  }
+}
+.targets {
+  max-inline-size: min(320px, 65vw);
+  overflow-wrap: anywhere;
+  max-block-size: 32vh;
+  overflow: auto;
+}
+.scope table td:first-child {
+  vertical-align: top;
+  padding-top: var(--app-space-4);
+}
+
+.identity > span {
+  font-family: ui-monospace, monospace;
+  font-size: var(--app-font-secondary);
+}
+@container (max-width:730px) {
+  .toolbar:has(> :nth-child(3)) > :nth-child(2) {
+    flex-basis: 50%;
+  }
+}
+@container (max-width:730px) {
+  .scope table td:first-child {
+    padding-top: var(--app-space-3);
+  }
+  .toolbar {
+    margin-block: 0 var(--app-space-2);
+  }
+  .record {
+    padding-block: var(--app-space-1);
+  }
+}
+:global([data-vaul-drawer]) h2:has(.heading) {
+  flex: 1;
+}
+.heading button {
+  width: auto;
+  border-radius: var(--app-radius);
+  padding-inline: var(--app-space-2);
+}
+.more :global([class*="typography-edit"]) {
+  color: var(--app-text-secondary);
+}
+@container (max-width:420px) {
+  .batch {
+    gap: 0;
+    padding: var(--app-space-1);
+    font-size: var(--app-font-caption);
+  }
+  .batch button {
+    min-width: 38px;
+  }
+}
+
+.summary[data-open="true"] > div {
+  display: block;
+  white-space: pre-wrap;
+}
+
+@container (max-width: 354px) {
+  .record .actions > button {
+    min-inline-size: var(--app-hit-touch);
+    padding-inline: var(--app-space-1);
+    font-size: var(--app-font-caption);
+  }
+  .record .actions {
+    gap: 0;
+  }
+}
+.shortLabel {
+  display: none;
+}
+@container (max-width:354px) {
+  .longLabel {
+    display: none;
+  }
+  .shortLabel {
+    display: inline;
+  }
+}

@@ -1,108 +1,73 @@
+import layout from "@/components/extensions/ExtensionLayout.module.less";
 import type { ReactNode } from "react";
+
 import { useTranslation } from "react-i18next";
-import { Tooltip, Button, Space, Typography } from "antd";
-import { Package, Trash2 } from "lucide-react";
-import type { PluginType, PluginInfo } from "@/api/modules/plugin";
-import { PluginTypeTag } from "../components/PluginTypeTag";
-import { CommunityFeedback } from "@/components/CommunityFeedback";
+import { Package } from "lucide-react";
+import type { PluginInfo } from "@/api/modules/plugin";
 import { PluginStatusTag } from "../components/PluginStatusTag";
 
-const { Text } = Typography;
-
 interface UsePluginColumnsOptions {
-  uninstallingId: string | null;
   renderActivation: (record: PluginInfo) => ReactNode;
-  onUninstall: (record: PluginInfo) => void;
+  isDuplicate: (record: PluginInfo) => boolean;
+  renderMeta: (record: PluginInfo) => ReactNode;
 }
 
 export function usePluginColumns({
-  uninstallingId,
   renderActivation,
-  onUninstall,
+  renderMeta,
+  isDuplicate,
 }: UsePluginColumnsOptions) {
   const { t } = useTranslation();
-
   return [
     {
-      title: t("pluginManager.title"),
-      dataIndex: "name",
+      title: t("pluginManager.pluginName"),
+      width: "26%",
       key: "name",
-      render: (name: string, record: PluginInfo) => (
-        <Space direction="vertical" size={2}>
-          <Space size={8}>
-            <CommunityFeedback
-              origin={record.installation_origin}
-              installedPluginId={record.id}
-              installedVersion={record.version}
-              resourceName={name}
-              variant="inline"
-            />
-            <Package size={16} style={{ flexShrink: 0 }} />
-            <Text strong>{name}</Text>
-          </Space>
-          {record.description && (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {record.description}
-            </Text>
-          )}
-        </Space>
+      render: (_: unknown, x: PluginInfo) => (
+        <div className={layout.rowName}>
+          <Package size={17} />
+          <span>
+            {x.name}
+            {isDuplicate(x) && <small>{x.id}</small>}
+          </span>
+        </div>
       ),
     },
     {
-      title: t("pluginManager.type"),
-      dataIndex: "plugin_type",
-      key: "plugin_type",
-      width: 110,
-      render: (type: PluginType) => <PluginTypeTag type={type ?? "general"} />,
-    },
-    {
-      title: t("pluginManager.version"),
-      dataIndex: "version",
-      key: "version",
-      width: 100,
-      render: (version: string) => (
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {version}
-        </Text>
+      title: t("pluginManager.pluginDescription"),
+      key: "desc",
+      render: (_: unknown, x: PluginInfo) => (
+        <span className={layout.rowDesc}>
+          {x.description || t("market.noDescription")}
+        </span>
       ),
     },
     {
-      title: t("pluginManager.author"),
-      dataIndex: "author",
-      key: "author",
-      width: 140,
-      render: (author: string) => (
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {author || t("pluginManager.unknown")}
-        </Text>
-      ),
+      title: t("pluginManager.versionStatus"),
+      key: "state",
+      width: "max(20cqi, 110px)",
+      render: (_: unknown, x: PluginInfo) =>
+        x.status === "failed" || x.enabled !== x.loaded ? (
+          <PluginStatusTag
+            plugin={x}
+            style={{
+              maxWidth: "100%",
+              marginInlineEnd: 0,
+              whiteSpace: "normal",
+              textWrap: "balance",
+            }}
+          />
+        ) : (
+          <span className={layout.rowV}>{renderMeta(x)}</span>
+        ),
     },
     {
-      title: "Status",
-      dataIndex: "loaded",
-      key: "loaded",
-      width: 110,
-      render: (_loaded: boolean, record: PluginInfo) => (
-        <PluginStatusTag plugin={record} />
-      ),
-    },
-    {
-      title: "",
+      title: t("common.actions"),
       key: "actions",
-      width: 100,
-      render: (_: unknown, record: PluginInfo) => (
-        <Space>
-          {renderActivation(record)}
-          <Tooltip title={t("pluginManager.uninstall")}>
-            <Button
-              type="text"
-              danger
-              icon={<Trash2 size={14} />}
-              loading={uninstallingId === record.id}
-              onClick={() => onUninstall(record)}
-            />
-          </Tooltip>
-        </Space>
+      align: "right" as const,
+      width: "clamp(158px, 24cqi, 216px)",
+      render: (_: unknown, x: PluginInfo) => (
+        <div className={layout.rowEnd}>{renderActivation(x)}</div>
       ),
     },
   ];

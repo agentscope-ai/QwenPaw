@@ -1,3 +1,7 @@
+import { SearchField } from "@/components/interaction/SearchField";
+import layout from "@/components/extensions/ExtensionLayout.module.less";
+import { ExtensionTabs } from "@/pages/Market/components/ExtensionToolbar";
+import { ExtensionControls } from "@/pages/Market/components/ExtensionToolbar";
 /**
  * AppCenter/index.tsx — App Center page: grid of installed PawApps.
  *
@@ -6,26 +10,15 @@
  * (no full-page navigation). The classic console mirrors the app path in the
  * URL; the Desktop OS keeps its single `/os` browser entry point.
  */
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
-import {
-  Empty,
-  Input,
-  Spin,
-  Select,
-  Modal,
-  Button,
-  Dropdown,
-  Tabs,
-} from "antd";
+import { Empty, Spin, Select, Modal, Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
 import {
   AppWindow,
   BadgeCheck,
   CircleX,
-  LayoutGrid,
-  Search,
   RefreshCw,
   Info,
   Store,
@@ -33,6 +26,9 @@ import {
 } from "lucide-react";
 import { MarketplaceHeader } from "@/pages/Market/components/MarketplaceHeader";
 import { useAppMessage } from "@/hooks/useAppMessage";
+import { lookupInstalledPluginLinks } from "@/api/modules/communityReport";
+import type { InstallationOrigin } from "@/api/types/community";
+import { hasCommunityFeedback } from "@/components/CommunityFeedback";
 import { pawappApi } from "../../api/modules/pawapp";
 import type { InstallPluginResult } from "../../api/modules/plugin";
 import { useRoutes } from "../../plugins/registry/hooks";
@@ -78,6 +74,60 @@ function featuredRank(id: string): number {
   return index === -1 ? FEATURED_APP_IDS.length : index;
 }
 
+// The lookup returns the whole catalog. Keep one retry for the collection,
+// and never replace an installation's explicit provenance with a lookup.
+function useCommunityLinks(apps: AppCardData[] | null) {
+  const [links, setLinks] = useState(new Map<string, InstallationOrigin>());
+  const [failed, setFailed] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const lastRetry = useRef(0);
+
+  useEffect(() => {
+    if (!apps) return;
+    const missing = apps.filter(
+      (app) => !hasCommunityFeedback(app.installation_origin),
+    );
+    const force = lastRetry.current !== retry;
+    lastRetry.current = retry;
+    if (!force) {
+      setLinks(new Map());
+      setFailed(false);
+    }
+    if (!missing.length) return;
+    let active = true;
+    setPending(true);
+    lookupInstalledPluginLinks(force)
+      .then(({ resources, lookup_failed_ids }) => {
+        if (!active) return;
+        const resolved = new Map<string, InstallationOrigin>();
+        for (const { local_id, origin } of resources) {
+          if (local_id && hasCommunityFeedback(origin)) {
+            resolved.set(local_id, origin);
+          }
+        }
+        setLinks(resolved);
+        setFailed(missing.some(({ id }) => lookup_failed_ids?.includes(id)));
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      })
+      .finally(() => {
+        if (active) setPending(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apps, retry]);
+
+  return {
+    links,
+    failed,
+    pending,
+    retry: () => setRetry((value) => value + 1),
+  };
+}
+
 export default function AppCenterPage() {
   const { t, i18n } = useTranslation();
   const { appId } = useParams();
@@ -89,6 +139,10 @@ export default function AppCenterPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [activeApp, setActiveApp] = useState<AppCardData | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const aboutOpen = useRef(false);
+  const launcher = useRef<string | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const [loadError, setLoadError] = useState(false);
 
   // View state is URL-driven so refresh / back / forward keep working.
@@ -98,6 +152,10 @@ export default function AppCenterPage() {
     viewParam === "official" || viewParam === "market"
       ? viewParam
       : "installed";
+
+  const community = useCommunityLinks(
+    view === "installed" && !activeApp && !loading && !loadError ? apps : null,
+  );
 
   const switchView = (next: AppCenterView) => {
     const params = new URLSearchParams(searchParams);
@@ -229,6 +287,7 @@ export default function AppCenterPage() {
         addRouterBasename(window.location.pathname, target),
       );
     }
+    launcher.current = app.id;
     setActiveApp(app);
   };
 
@@ -305,17 +364,36 @@ export default function AppCenterPage() {
     return () => window.removeEventListener("popstate", onPop);
   }, [apps]);
 
+  useEffect(() => {
+    if (activeApp) {
+      menuButton.current?.focus();
+    } else {
+      setMenuOpen(false);
+      if (launcher.current) {
+        document.getElementById(`app-center-open-${launcher.current}`)?.focus();
+        launcher.current = null;
+      }
+    }
+  }, [activeApp]);
+
   // ESC key to close app and return to list
   useEffect(() => {
     if (!activeApp) return;
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (
+        e.key === "Escape" &&
+        !e.defaultPrevented &&
+        !e.isComposing &&
+        !e.repeat &&
+        !menuOpen &&
+        !aboutOpen.current
+      ) {
         handleBack();
       }
     };
     window.addEventListener("keydown", handleEsc);
     return () => window.removeEventListener("keydown", handleEsc);
-  }, [activeApp]);
+  }, [activeApp, menuOpen]);
 
   // ── Embedded app view ─────────────────────────────────────────────────────
   if (activeApp) {
@@ -327,11 +405,16 @@ export default function AppCenterPage() {
         icon: <Info size={14} />,
         label: t("appCenter.aboutApp", "关于应用"),
         onClick: () => {
+          aboutOpen.current = true;
           Modal.info({
+            afterClose: () => {
+              aboutOpen.current = false;
+              menuButton.current?.focus();
+            },
             title: activeApp.name,
             width: 500,
             content: (
-              <div style={{ paddingTop: 16 }}>
+              <div className={styles.previewBody}>
                 <p>
                   <strong>{t("appCenter.version", "版本")}:</strong>{" "}
                   {activeApp.version}
@@ -345,7 +428,7 @@ export default function AppCenterPage() {
                     {activeApp.category}
                   </p>
                 )}
-                {activeApp.description && (
+                {pickAppDescription(activeApp, i18n.language) && (
                   <p>
                     <strong>{t("appCenter.description", "描述")}:</strong>{" "}
                     {pickAppDescription(activeApp, i18n.language)}
@@ -373,10 +456,15 @@ export default function AppCenterPage() {
         <div className={styles.floatingCapsule}>
           <Dropdown
             menu={{ items: appMenuItems }}
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
             trigger={["click"]}
             placement="bottomRight"
           >
             <button
+              ref={menuButton}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
               className={styles.capsuleBtn}
               title={t("appCenter.moreOptions", "更多选项")}
             >
@@ -433,41 +521,54 @@ export default function AppCenterPage() {
     <>
       {/* Search & Filter — only useful once apps exist */}
       {apps.length > 0 && (
-        <div className={styles.toolbar}>
-          <Input
-            prefix={<Search size={14} />}
-            placeholder={t("appCenter.search", "Search apps...")}
-            aria-label={t("appCenter.search", "Search apps...")}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className={styles.searchInput}
-            allowClear
-          />
-          {categories.length > 0 && (
-            <Select
-              value={categoryFilter}
-              onChange={setCategoryFilter}
-              className={styles.categorySelect}
-            >
-              <Option value="all">{t("appCenter.allCategories", "All")}</Option>
-              {categories.map((cat) => (
-                <Option key={cat} value={cat}>
-                  {cat}
+        <ExtensionControls panel="installed">
+          <div className={styles.toolbar}>
+            <SearchField
+              mode="instant"
+              className={styles.searchInput}
+              placeholder={t("appCenter.search", "Search apps")}
+              value={searchQuery}
+              onChange={setSearchQuery}
+            />
+            {categories.length > 0 && (
+              <Select
+                aria-label={t("appCenter.category", "Category")}
+                value={categoryFilter}
+                onChange={setCategoryFilter}
+                className={styles.categorySelect}
+              >
+                <Option value="all">
+                  {t("appCenter.allCategories", "All")}
                 </Option>
-              ))}
-            </Select>
-          )}
-          <div className={styles.toolbarSpacer} />
-          <Button
-            type="default"
-            className={styles.refreshBtn}
-            icon={<RefreshCw size={14} />}
-            onClick={fetchApps}
-            disabled={loading}
-            aria-label={t("common.refresh", "Refresh")}
-            title={t("common.refresh", "Refresh")}
-          />
-        </div>
+                {categories.map((cat) => (
+                  <Option key={cat} value={cat}>
+                    {cat}
+                  </Option>
+                ))}
+              </Select>
+            )}
+
+            <Button
+              type="default"
+              className={styles.refreshBtn}
+              icon={<RefreshCw size={14} />}
+              onClick={fetchApps}
+              disabled={loading}
+              aria-label={t("common.refresh", "Refresh")}
+              title={t("common.refresh", "Refresh")}
+            />
+            {community.failed && !loading && !loadError && (
+              <Button
+                type="text"
+                title={t("communityFeedback.lookupFailed")}
+                loading={community.pending}
+                onClick={community.retry}
+              >
+                {t("communityFeedback.retryLookup")}
+              </Button>
+            )}
+          </div>
+        </ExtensionControls>
       )}
 
       {/* App Grid */}
@@ -523,11 +624,12 @@ export default function AppCenterPage() {
           )}
         </Empty>
       ) : (
-        <div className={styles.grid}>
+        <div className={`${styles.grid} ${layout.matrix}`}>
           {filteredApps.map((app) => (
             <AppCard
               key={app.id}
               app={app}
+              communityOrigin={community.links.get(app.id)}
               onClick={handleAppClick}
               onUninstall={handleUninstall}
             />
@@ -541,28 +643,19 @@ export default function AppCenterPage() {
     <div className={styles.page}>
       <MarketplaceHeader activeSection="apps" />
 
-      <div className={styles.pageBody}>
+      <div className={`${styles.pageBody} ${layout.xframe}`}>
         <div className={styles.pageInner}>
-          <p className={styles.subtitle}>
-            {t(
-              "appCenter.subtitle",
-              "管理已安装的应用，或从官方与社区渠道扩展工作空间。",
-            )}
-          </p>
-
           {/* Tabs act purely as the accessible view switcher; content is
               rendered in mutually exclusive branches below so official /
               market data components are only mounted while active. */}
-          <Tabs
+          <ExtensionTabs
             activeKey={view}
             onChange={(key) => switchView(key as AppCenterView)}
-            className={styles.viewTabs}
             items={[
               {
                 key: "installed",
                 label: (
                   <span className={styles.tabLabel}>
-                    <LayoutGrid size={15} />
                     {t("appCenter.myApps", "我的应用")}
                     {!loading && !loadError && (
                       <span
@@ -582,7 +675,6 @@ export default function AppCenterPage() {
                 key: "official",
                 label: (
                   <span className={styles.tabLabel}>
-                    <BadgeCheck size={15} />
                     {t("appCenter.officialApps", "官方应用")}
                   </span>
                 ),
@@ -591,47 +683,48 @@ export default function AppCenterPage() {
                 key: "market",
                 label: (
                   <span className={styles.tabLabel}>
-                    <Store size={15} />
                     {t("appCenter.appMarket", "应用市场")}
                   </span>
                 ),
               },
             ]}
-          />
-
-          {/* Market data is mounted (chunk + request) only while active. */}
-          {view === "official" ? (
-            <Suspense
-              fallback={
-                <div className={styles.stateBlock}>
-                  <Spin />
-                </div>
-              }
-            >
-              <AppMarket
-                channel="official"
-                installedAppVersions={installedAppVersions}
-                installedApps={apps}
-                onInstalled={handleMarketInstalled}
-              />
-            </Suspense>
-          ) : view === "market" ? (
-            <Suspense
-              fallback={
-                <div className={styles.stateBlock}>
-                  <Spin />
-                </div>
-              }
-            >
-              <AppMarket
-                installedAppVersions={installedAppVersions}
-                installedApps={apps}
-                onInstalled={handleMarketInstalled}
-              />
-            </Suspense>
-          ) : (
-            installedContent
-          )}
+          >
+            {/* Market data is mounted (chunk + request) only while active. */}
+            {view === "official" ? (
+              <Suspense
+                fallback={
+                  <div className={styles.stateBlock}>
+                    <Spin />
+                  </div>
+                }
+              >
+                <AppMarket
+                  key="official"
+                  channel="official"
+                  installedAppVersions={installedAppVersions}
+                  installedApps={apps}
+                  onInstalled={handleMarketInstalled}
+                />
+              </Suspense>
+            ) : view === "market" ? (
+              <Suspense
+                fallback={
+                  <div className={styles.stateBlock}>
+                    <Spin />
+                  </div>
+                }
+              >
+                <AppMarket
+                  key="community"
+                  installedAppVersions={installedAppVersions}
+                  installedApps={apps}
+                  onInstalled={handleMarketInstalled}
+                />
+              </Suspense>
+            ) : (
+              installedContent
+            )}
+          </ExtensionTabs>
         </div>
       </div>
     </div>

@@ -59,21 +59,24 @@ describe("request", () => {
   it("GET request does not set Content-Type", async () => {
     mockFetch(200, { data: "ok" });
     await request("/models");
-    const headers: Headers = (fetch as any).mock.calls[0][1].headers;
+    const headers: Headers = vi.mocked(fetch).mock.calls[0][1]!
+      .headers as Headers;
     expect(headers.has("Content-Type")).toBe(false);
   });
 
   it("POST request automatically adds Content-Type: application/json", async () => {
     mockFetch(200, { data: "ok" });
     await request("/models", { method: "POST", body: "{}" });
-    const headers: Headers = (fetch as any).mock.calls[0][1].headers;
+    const headers: Headers = vi.mocked(fetch).mock.calls[0][1]!
+      .headers as Headers;
     expect(headers.get("Content-Type")).toBe("application/json");
   });
 
   it("PUT request automatically adds Content-Type", async () => {
     mockFetch(200, { status: "ok" });
     await request("/models/active", { method: "PUT", body: "{}" });
-    const headers: Headers = (fetch as any).mock.calls[0][1].headers;
+    const headers: Headers = vi.mocked(fetch).mock.calls[0][1]!
+      .headers as Headers;
     expect(headers.get("Content-Type")).toBe("application/json");
   });
 
@@ -83,7 +86,8 @@ describe("request", () => {
       method: "POST",
       headers: { "Content-Type": "multipart/form-data" },
     });
-    const headers: Headers = (fetch as any).mock.calls[0][1].headers;
+    const headers: Headers = vi.mocked(fetch).mock.calls[0][1]!
+      .headers as Headers;
     expect(headers.get("Content-Type")).toBe("multipart/form-data");
   });
 
@@ -109,6 +113,27 @@ describe("request", () => {
   // Error handling
   // ---------------------------------------------------------------------------
 
+  it("preserves 401 for embedded callers without navigating", async () => {
+    vi.resetModules();
+    vi.doMock("../features/platform-web/client", () => ({
+      isPlatformWebApp: true,
+    }));
+    try {
+      const { request: embedded } = await import("./request");
+      mockFetch(401);
+      const href = window.location.href;
+      await expect(embedded("/console/inbox/events")).rejects.toMatchObject({
+        status: 401,
+        message: "Not authenticated",
+      });
+      expect(clearAuthToken).not.toHaveBeenCalled();
+      expect(window.location.href).toBe(href);
+    } finally {
+      vi.doUnmock("../features/platform-web/client");
+      vi.resetModules();
+    }
+  });
+
   it("calls clearAuthToken and redirects to /login on 401", async () => {
     mockFetch(401);
     await expect(request("/models")).rejects.toThrow("Not authenticated");
@@ -132,6 +157,30 @@ describe("request", () => {
     await expect(request("/models")).rejects.toThrow("Not authenticated");
     expect(window.location.href).toBe("");
   });
+
+  it.each([404, 409])(
+    "distinguishes a lost %i error body from a complete refusal",
+    async (status) => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: async () => {
+          throw new TypeError("broken stream");
+        },
+      });
+      await expect(
+        request("/skills/pool/download", { method: "POST" }),
+      ).rejects.toMatchObject({ status, bodyUnavailable: true });
+      mockFetch(status, { detail: "rejected" });
+      const err = await request("/skills/pool/download", {
+        method: "POST",
+      }).catch((e) => e);
+      if (!(err instanceof ApiError)) throw new Error("Expected ApiError");
+      expect(err.status).toBe(status);
+      expect(err.bodyUnavailable).not.toBe(true);
+    },
+  );
 
   it("throws error with status code for non-401 errors", async () => {
     global.fetch = vi.fn().mockResolvedValue({
@@ -168,7 +217,8 @@ describe("request", () => {
     });
     mockFetch(200, {});
     await request("/models");
-    const headers: Headers = (fetch as any).mock.calls[0][1].headers;
+    const headers: Headers = vi.mocked(fetch).mock.calls[0][1]!
+      .headers as Headers;
     expect(headers.get("Authorization")).toBe("Bearer test-token");
   });
 
@@ -251,7 +301,7 @@ describe("request", () => {
     mockFetch(200, { data: "ok" });
     await request("/models");
 
-    const fetchOptions = (fetch as any).mock.calls[0][1];
+    const fetchOptions = vi.mocked(fetch).mock.calls[0][1]!;
     expect(fetchOptions.signal).toBeDefined();
     expect(fetchOptions.signal).toBeInstanceOf(AbortSignal);
   });

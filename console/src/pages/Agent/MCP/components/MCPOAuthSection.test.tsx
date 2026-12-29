@@ -12,7 +12,7 @@
  *      same props with the flag on do render the section;
  *   2. the badge matrix. Five arms, each pinned on all three of its
  *      observable facts at once - label, lucide icon class and inline colour:
- *      expired (ShieldAlert / #e67e22), authorized (ShieldCheck / #27ae60),
+ *      expired (ShieldAlert / warning palette), authorized (ShieldCheck / #27ae60),
  *      waiting (KeyRound / #2980b9), error (ShieldX / #c0392b) and the
  *      not-authorized fallback (ShieldX / #7f8c8d). The two ShieldX arms share
  *      an icon but differ in colour and label, so colour is what separates
@@ -302,7 +302,24 @@ describe("the status badge matrix", () => {
     expect(iconClasses(container)).toContain("lucide lucide-shield-check");
   });
 
-  it("shows the orange ShieldAlert when the stored token is past its expiry", () => {
+  it("shows an expired server record without granting revocation from a timestamp", () => {
+    const { container } = render(
+      <MCPOAuthSection
+        url="u"
+        clientKey="k1"
+        oauthEnabled
+        currentOAuthStatus={status({
+          authorized: false,
+          expires_at: NOW_S - 1,
+          can_revoke: false,
+        })}
+      />,
+    );
+    expect(badgeOf(container).textContent).toContain("mcp.oauth.expired");
+    expect(revokeButton(container)).toBeNull();
+  });
+
+  it("shows the themed ShieldAlert when the stored token is past its expiry", () => {
     const { container } = render(
       <MCPOAuthSection
         url="u"
@@ -313,7 +330,10 @@ describe("the status badge matrix", () => {
     );
     const badge = badgeOf(container);
     expect(badge.textContent).toContain("mcp.oauth.expired");
-    expect(badge.style.color).toBe("rgb(230, 126, 34)");
+    expect(badge.style.color).toBe(
+      "color-mix(in srgb, var(--app-warning-text) 45%, var(--app-text))",
+    );
+    expect(badge.style.background).toBe("var(--app-warning-bg)");
     expect(iconClasses(container)).toContain("lucide lucide-shield-alert");
   });
 
@@ -901,6 +921,79 @@ describe("the waiting poll", () => {
     expect(onAuthChanged).not.toHaveBeenCalled();
     expect(badgeOf(container).textContent).toContain("mcp.oauth.waiting");
   });
+
+  it.each(["startOAuth", "getOAuthStatus", "revokeOAuth"] as const)(
+    "retains the original client error handler across unmount (%s)",
+    async (method) => {
+      const report = vi.fn();
+      const changed = vi.fn();
+      const capture = vi.fn(() => report);
+      let reject!: (reason: unknown) => void;
+      h.api[method].mockReturnValueOnce(
+        new Promise<never>((_, fail) => {
+          reject = fail;
+        }),
+      );
+      const { container, unmount } = render(
+        <MCPOAuthSection
+          url="u"
+          clientKey="k1"
+          oauthEnabled
+          currentOAuthStatus={method === "revokeOAuth" ? status() : null}
+          captureAccessError={capture}
+          onAuthChanged={changed}
+        />,
+      );
+      if (method === "revokeOAuth") await confirmRevoke(container);
+      else if (method === "startOAuth")
+        fireEvent.click(authorizeButton(container));
+      else {
+        await startAndWait(container);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2000);
+        });
+      }
+      expect(h.api[method]).toHaveBeenCalledTimes(1);
+      expect(capture).toHaveBeenCalledWith("k1");
+      unmount();
+      capture.mockClear();
+      const missing = Object.assign(
+        new Error(JSON.stringify({ detail: "MCP client 'k1' not found" })),
+        { status: 404 },
+      );
+      await act(async () => reject(missing));
+      expect(capture).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledExactlyOnceWith(missing);
+      expect(changed).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["MCP client 'k1' not found", "OAuth session expired or not found"])(
+    "distinguishes a missing client from a missing session (%s)",
+    async (detail) => {
+      const error = Object.assign(new Error(JSON.stringify({ detail })), {
+        status: 404,
+      });
+      h.api.getOAuthStatus.mockRejectedValueOnce(error);
+      const report = vi.fn();
+      const { container } = render(
+        <MCPOAuthSection
+          url="u"
+          clientKey="k1"
+          oauthEnabled
+          captureAccessError={(key) => (error) => report(error, key)}
+        />,
+      );
+      await startAndWait(container);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(report).toHaveBeenCalledWith(
+        error,
+        detail.startsWith("MCP") ? "k1" : undefined,
+      );
+    },
+  );
 
   it("swallows a rejected poll instead of falling into the error arm", async () => {
     h.api.getOAuthStatus.mockRejectedValue(new Error("backend down"));

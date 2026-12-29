@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Button, Input, Spin, Alert } from "antd";
-import InlineHelp from "@/components/InlineHelp";
 import { useTranslation } from "react-i18next";
 import api from "@/api";
 import { useAutoSave } from "@/hooks/useAutoSave";
@@ -42,9 +41,9 @@ export function HeartbeatInstructions({ agentId }: { agentId: string }) {
     <section className={styles.instructions}>
       <header>
         <h2>{t("heartbeat.instructionsTitle")}</h2>
-        <InlineHelp>{t("heartbeat.description")}</InlineHelp>
         <span className={styles.fileName}>HEARTBEAT.md</span>
       </header>
+      <p className={styles.policyNote}>{t("heartbeat.description")}</p>
       {loading ? (
         <Spin />
       ) : failed ? (
@@ -61,8 +60,9 @@ export function HeartbeatInstructions({ agentId }: { agentId: string }) {
       ) : (
         <Input.TextArea
           aria-label="HEARTBEAT.md"
+          placeholder={t("heartbeat.instructionsExample")}
           value={content}
-          rows={10}
+          rows={5}
           spellCheck={false}
           onChange={(event) => {
             setContent(event.target.value);

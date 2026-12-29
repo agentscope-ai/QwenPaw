@@ -7,6 +7,20 @@ vi.mock("../request", () => ({
 import { cronJobApi } from "./cronjob";
 import { request } from "../request";
 
+function jobSpec(
+  name: string,
+  cron: string,
+): Parameters<typeof cronJobApi.createCronJob>[0] {
+  return {
+    id: "job-1",
+    name,
+    schedule: { type: "cron", cron },
+    dispatch: {
+      type: "channel",
+      target: { user_id: "test", session_id: "session" },
+    },
+  };
+}
 describe("cronJobApi", () => {
   beforeEach(() => {
     vi.mocked(request).mockResolvedValue(undefined);
@@ -25,7 +39,7 @@ describe("cronJobApi", () => {
   });
 
   it("createCronJob sends POST to /cron/jobs with spec body", async () => {
-    const spec = { name: "cleanup", cron_expression: "0 * * * *" } as any;
+    const spec = jobSpec("cleanup", "0 * * * *");
     const created = { ...spec, id: "job-2" };
     vi.mocked(request).mockResolvedValue(created);
     const result = await cronJobApi.createCronJob(spec);
@@ -47,7 +61,7 @@ describe("cronJobApi", () => {
   });
 
   it("replaceCronJob sends PUT with encoded jobId and spec body", async () => {
-    const spec = { name: "updated", cron_expression: "*/5 * * * *" } as any;
+    const spec = jobSpec("updated", "*/5 * * * *");
     await cronJobApi.replaceCronJob("job-1", spec);
     expect(request).toHaveBeenCalledWith(
       `/cron/jobs/${encodeURIComponent("job-1")}`,
@@ -110,6 +124,13 @@ describe("cronJobApi branches", () => {
     );
   });
 
+  it("pins the confirmed job owner", async () => {
+    await cronJobApi.triggerCronJob("same", "alpha");
+    expect(request).toHaveBeenCalledWith("/cron/jobs/same/run", {
+      method: "POST",
+      headers: { "X-Agent-Id": "alpha" },
+    });
+  });
   it("getCronJobState reads the state endpoint", async () => {
     await cronJobApi.getCronJobState("job-9");
     expect(request).toHaveBeenCalledWith(

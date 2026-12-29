@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ImportBuiltinModal } from "./ImportBuiltinModal";
@@ -10,6 +10,28 @@ vi.mock("react-i18next", () => ({
 vi.mock("@agentscope-ai/design", async () => {
   const { Button, Modal, Tooltip } = await import("antd");
   return { Button, Modal, Tooltip };
+});
+
+it("handles Escape immediately on open, without confirming an import", () => {
+  const onCancel = vi.fn();
+  const onConfirm = vi.fn();
+  render(
+    <ImportBuiltinModal
+      open
+      loading={false}
+      sources={[]}
+      notice={null}
+      defaultLanguage="zh"
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />,
+  );
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) throw new Error("No focused control");
+  expect(screen.getByRole("dialog")).toContainElement(active);
+  fireEvent.keyDown(active, { key: "Escape", keyCode: 27 });
+  expect(onCancel).toHaveBeenCalledOnce();
+  expect(onConfirm).not.toHaveBeenCalled();
 });
 
 describe("ImportBuiltinModal removed language", () => {

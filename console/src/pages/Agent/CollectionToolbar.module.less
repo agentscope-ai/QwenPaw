@@ -1,0 +1,239 @@
+.root {
+  container: collection-bar / inline-size;
+  --toolbar-muted: color-mix(
+    in srgb,
+    var(--app-text-secondary),
+    var(--app-text) 32%
+  );
+  --toolbar-line: color-mix(
+    in srgb,
+    var(--app-border-strong),
+    var(--app-text) 45%
+  );
+  --toolbar-unit: 40px;
+  --toolbar-gap: 8px;
+  --toolbar-pad: 3px;
+  min-width: 0;
+  margin-bottom: 16px;
+  color: var(--app-text);
+}
+.toolbar,
+.controls,
+.tabs,
+.views,
+.search,
+.trailing,
+.summary {
+  display: flex;
+  align-items: center;
+  gap: var(--toolbar-gap);
+  min-width: 0;
+}
+.toolbar,
+.controls,
+.summary {
+  flex-wrap: wrap;
+}
+.toolbar {
+  gap: 10px 12px;
+}
+.controls {
+  row-gap: 10px;
+  flex: 1 0 360px;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+.trailing {
+  flex: none;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.tabs,
+.views {
+  max-width: 100%;
+  background: var(--app-fill-subtle);
+  border-radius: 11px;
+  padding: var(--toolbar-pad);
+  gap: 2px;
+}
+.tabs button,
+.views button,
+.search button,
+.summary button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8125rem;
+  color: var(--toolbar-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 10px;
+  min-height: calc(var(--toolbar-unit) - 2 * var(--toolbar-pad));
+  overflow-wrap: anywhere;
+  &:hover {
+    background: var(--app-state-hover-bg);
+    color: var(--app-text);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 1px;
+  }
+}
+.tabs button {
+  &[aria-pressed="true"] {
+    background: var(--app-surface);
+    color: var(--app-text);
+    font-weight: 600;
+    box-shadow: 0 1px 3px var(--app-border);
+    span {
+      background: var(--app-accent-soft);
+      color: var(--app-text);
+    }
+  }
+  flex-wrap: wrap;
+  min-width: 0;
+  line-height: 1.3;
+  span {
+    padding: 1px 5px;
+    border-radius: 9px;
+    background: var(--app-fill-subtle);
+    font-size: 0.75rem;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.views button {
+  width: calc(var(--toolbar-unit) - 2 * var(--toolbar-pad));
+  padding: 0;
+}
+.search {
+  flex: 1 1 120px;
+  max-width: 320px;
+  height: var(--toolbar-unit);
+  border: 1px solid var(--toolbar-line);
+  border-radius: 10px;
+  background: var(--app-surface);
+  padding: 0 10px;
+  cursor: text;
+  color: var(--toolbar-muted);
+  &:focus-within {
+    border-color: var(--app-focus-ring);
+    box-shadow: 0 0 0 3px var(--app-accent-soft);
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    color: var(--app-text);
+  }
+  input::placeholder {
+    color: var(--toolbar-muted);
+    opacity: 1;
+  }
+  kbd {
+    border: 1px solid var(--app-border);
+    border-radius: 5px;
+    font: 12px/18px system-ui;
+    text-align: center;
+    min-width: 19px;
+  }
+  button {
+    flex: none;
+    width: var(--toolbar-unit);
+    min-height: var(--toolbar-unit);
+    padding: 0;
+    margin-right: -10px;
+  }
+}
+.summary {
+  margin-top: 9px;
+  font-size: 0.8125rem;
+  color: var(--toolbar-muted);
+  button {
+    background: var(--app-fill-subtle);
+    max-width: 100%;
+    min-height: max(32px, var(--app-hit-target));
+  }
+  button:last-child {
+    color: var(--app-accent-text);
+    background: transparent;
+    padding: 0 3px;
+    margin-left: auto;
+  }
+}
+@container collection-bar (width < 760px) {
+  .controls {
+    flex-basis: 100%;
+  }
+  .search {
+    max-width: none;
+  }
+  .search kbd {
+    display: none;
+  }
+}
+@container collection-bar (width < 440px) {
+  .toolbar {
+    --toolbar-gap: 6px;
+  }
+  .tabs {
+    width: 100%;
+  }
+  .tabs button {
+    flex: 1 1 auto;
+    gap: 3px;
+    padding-inline: 2px;
+  }
+  .views {
+    padding: 0;
+    background: transparent;
+  }
+  .views button[aria-pressed="true"] {
+    display: none;
+  }
+  .views button {
+    width: var(--toolbar-unit);
+    height: var(--toolbar-unit);
+    border: 1px solid var(--toolbar-line);
+    color: var(--app-text);
+  }
+  .search {
+    padding-inline: 7px;
+    gap: 4px;
+  }
+  .search button {
+    margin-right: -7px;
+  }
+}
+@container collection-bar (width < 280px) {
+  .controls:has([aria-haspopup="menu"]) .search {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .root {
+    --toolbar-unit: 44px;
+    --toolbar-pad: 0px;
+  }
+  .search kbd {
+    display: none;
+  }
+  .tabs,
+  .views {
+    gap: 0;
+  }
+  .summary button {
+    min-height: 44px;
+  }
+}

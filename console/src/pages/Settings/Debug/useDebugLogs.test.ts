@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { App } from "antd";
+
 import {
   afterEach,
   beforeEach,
@@ -9,13 +9,6 @@ import {
   vi,
   type Mock,
 } from "vitest";
-
-vi.mock("antd", () => {
-  const App = {
-    useApp: vi.fn(),
-  };
-  return { App };
-});
 
 // Both values must be referentially stable. The hook lists `t` in a
 // useCallback dependency array, and that callback drives the mount fetch
@@ -58,8 +51,6 @@ const logsResponse = (content: string): BackendDebugLogsResponse => ({
   content,
 });
 
-let messageApi: { success: Mock; error: Mock };
-
 describe("backendLevelColor", () => {
   it("maps every known level to its badge colour", () => {
     expect(backendLevelColor("error")).toBe("red");
@@ -75,8 +66,6 @@ describe("backendLevelColor", () => {
 
 describe("useDebugLogs", () => {
   beforeEach(() => {
-    messageApi = { success: vi.fn(), error: vi.fn() };
-    (App.useApp as Mock).mockReturnValue({ message: messageApi });
     getBackendLogs.mockReset();
     getBackendLogs.mockResolvedValue(logsResponse("2026-09-15 INFO started"));
   });
@@ -104,15 +93,15 @@ describe("useDebugLogs", () => {
     expect(result.current.backendError).toBe("");
   });
 
-  it("does not raise a toast for the automatic first load", async () => {
-    renderHook(() => useDebugLogs());
+  it("does not announce the automatic first load", async () => {
+    const { result } = renderHook(() => useDebugLogs());
 
     await act(async () => {
       await Promise.resolve();
     });
 
-    expect(messageApi.success).not.toHaveBeenCalled();
-    expect(messageApi.error).not.toHaveBeenCalled();
+    expect(result.current.refreshed).toBe(false);
+    expect(result.current.backendError).toBe("");
   });
 
   it("keeps the loading flag up only until the very first fetch settles", async () => {
@@ -134,19 +123,43 @@ describe("useDebugLogs", () => {
 
   // ── error paths ─────────────────────────────────────────────────────────
 
-  it("surfaces the thrown message when the request rejects with an Error", async () => {
-    getBackendLogs.mockRejectedValueOnce(new Error("gateway 502"));
+  it("keeps the HTTP status without echoing a private response body", async () => {
+    getBackendLogs.mockRejectedValueOnce(
+      Object.assign(new Error('gateway 502 - {"detail":"private path"}'), {
+        status: 502,
+      }),
+    );
     const { result } = renderHook(() => useDebugLogs());
 
     await act(async () => {
       await Promise.resolve();
     });
 
-    expect(result.current.backendError).toBe("gateway 502");
+    expect(result.current.backendError).toBe(
+      "Failed to load backend logs (HTTP 502)",
+    );
     // The failed first fetch still ends the skeleton state.
     expect(result.current.initialLoading).toBe(false);
   });
 
+  it.each([
+    [503, "Read timed out."],
+    [403, "Access denied."],
+  ] as const)(
+    "maps status %s without exposing the request body",
+    async (status, expected) => {
+      getBackendLogs.mockRejectedValueOnce(
+        Object.assign(new Error('DEMO_TIMEOUT - {"detail":"private path"}'), {
+          status,
+        }),
+      );
+      const { result } = renderHook(() => useDebugLogs());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.backendError).toBe(expected);
+    },
+  );
   it("falls back to the translated copy when the rejection is not an Error", async () => {
     getBackendLogs.mockRejectedValueOnce("boom");
     const { result } = renderHook(() => useDebugLogs());
@@ -165,7 +178,7 @@ describe("useDebugLogs", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(result.current.backendError).toBe("offline");
+    expect(result.current.backendError).toBe("Network unavailable.");
 
     await act(async () => {
       await result.current.loadBackendLogs();
@@ -173,20 +186,28 @@ describe("useDebugLogs", () => {
     expect(result.current.backendError).toBe("");
   });
 
-  // ── explicit refresh toasts ─────────────────────────────────────────────
+  // ── explicit refresh feedback ─────────────────────────────────────────────
 
-  it("confirms an explicitly requested refresh with a success toast", async () => {
+  it("confirms an explicitly requested refresh in the status area", async () => {
+    vi.useFakeTimers();
     const { result } = renderHook(() => useDebugLogs());
 
     await act(async () => {
-      await result.current.loadBackendLogs({ successToast: true });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await result.current.loadBackendLogs(true);
     });
 
-    expect(messageApi.success).toHaveBeenCalledWith("Logs refreshed");
-    expect(messageApi.error).not.toHaveBeenCalled();
+    expect(result.current.refreshed).toBe(true);
+    expect(result.current.backendError).toBe("");
+    act(() => {
+      vi.advanceTimersByTime(2600);
+    });
+    expect(result.current.refreshed).toBe(false);
   });
 
-  it("reports an explicitly requested refresh failure with an error toast", async () => {
+  it("reports an explicitly requested refresh failure inline", async () => {
     const { result } = renderHook(() => useDebugLogs());
 
     // Let the automatic mount fetch settle first: it carries no toast, and
@@ -198,15 +219,15 @@ describe("useDebugLogs", () => {
     getBackendLogs.mockRejectedValueOnce(new Error("disk full"));
 
     await act(async () => {
-      await result.current.loadBackendLogs({ successToast: true });
+      await result.current.loadBackendLogs(true);
     });
 
-    expect(messageApi.error).toHaveBeenCalledWith("disk full");
-    expect(messageApi.success).not.toHaveBeenCalled();
-    expect(result.current.backendError).toBe("disk full");
+    expect(result.current.refreshed).toBe(false);
+    expect(result.current.backendLogs?.content).toContain("started");
+    expect(result.current.backendError).toBe("Failed to load backend logs");
   });
 
-  it("uses the translated copy in the error toast for non-Error rejections", async () => {
+  it("uses the translated copy in the inline alert for non-Error rejections", async () => {
     const { result } = renderHook(() => useDebugLogs());
 
     await act(async () => {
@@ -216,12 +237,10 @@ describe("useDebugLogs", () => {
     getBackendLogs.mockRejectedValueOnce(null);
 
     await act(async () => {
-      await result.current.loadBackendLogs({ successToast: true });
+      await result.current.loadBackendLogs(true);
     });
 
-    expect(messageApi.error).toHaveBeenCalledWith(
-      "Failed to load backend logs",
-    );
+    expect(result.current.refreshed).toBe(false);
     expect(result.current.backendError).toBe("Failed to load backend logs");
   });
 
@@ -560,8 +579,10 @@ describe("useDebugLogs", () => {
       await result.current.handleCopyBackend("reading snapshot");
     });
     expect(writeText).toHaveBeenLastCalledWith("reading snapshot");
-    expect(messageApi.success).toHaveBeenCalled();
-    expect(messageApi.error).not.toHaveBeenCalled();
+    expect(result.current.copiedLines).toBe(1);
+    act(() => result.current.setBackendQuery("other"));
+    expect(result.current.copiedLines).toBe(0);
+    expect(result.current.copyError).toBe(false);
   });
 
   it("reports a clipboard failure instead of throwing", async () => {
@@ -581,7 +602,57 @@ describe("useDebugLogs", () => {
       await result.current.handleCopyBackend();
     });
 
-    expect(messageApi.error).toHaveBeenCalled();
-    expect(messageApi.success).not.toHaveBeenCalled();
+    expect(result.current.copyError).toBe(true);
+    expect(result.current.copiedLines).toBe(0);
+    act(() => result.current.setBackendQuery("absent"));
+    expect(result.current.copyError).toBe(false);
+  });
+
+  it.each(["success", "failure"])(
+    "ignores obsolete clipboard %s even if the same filter returns",
+    async (outcome) => {
+      let settle!: () => void;
+      const writeText = vi.fn(
+        () =>
+          new Promise<void>((resolve, fail) => {
+            settle = () =>
+              outcome === "success" ? resolve() : fail(new Error("denied"));
+          }),
+      );
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      const { result } = renderHook(() => useDebugLogs());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => {
+        void result.current.handleCopyBackend("paused");
+        void result.current.handleCopyBackend("duplicate");
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith("paused");
+      act(() => result.current.setBackendQuery("absent"));
+      act(() => result.current.setBackendQuery(""));
+      await act(async () => settle());
+      expect(result.current.copiedLines).toBe(0);
+      expect(result.current.copying).toBe(false);
+      expect(result.current.copyError).toBe(false);
+    },
+  );
+  it("prevents concurrent reads while a manual refresh is pending", async () => {
+    const { result } = renderHook(() => useDebugLogs());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.all([
+        result.current.loadBackendLogs(true),
+        result.current.loadBackendLogs(),
+      ]);
+    });
+    expect(getBackendLogs).toHaveBeenCalledTimes(2);
+    expect(result.current.refreshed).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
+import rollbackJobs from "../../../../../tests/fixtures/pool-rollback.json";
 
 // ---------------------------------------------------------------------------
 // Hoisted mock refs (shared across vi.mock factories)
@@ -147,6 +148,7 @@ vi.mock("../../../stores/agentStore", () => ({
   }),
 }));
 
+import { ApiError } from "../../../api/request";
 import { useSkillPool } from "./useSkillPool";
 
 const {
@@ -292,7 +294,10 @@ describe("useSkillPool — install/upload refreshes list", () => {
     apiMocks.batchDeletePoolSkills.mockResolvedValue({
       results: { "skill-a": { success: true }, "skill-b": { success: true } },
     });
-    apiMocks.listSkillPoolSkills.mockResolvedValueOnce([]);
+    apiMocks.listSkillPoolSkills.mockResolvedValueOnce([
+      poolSkill({ name: "skill-a" }),
+      poolSkill({ name: "skill-b" }),
+    ]);
 
     const { result } = renderHook(() => useSkillPool());
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -479,7 +484,7 @@ describe("useSkillPool — loadData error", () => {
     hoisted.checkScanWarningsMock.mockResolvedValue(undefined);
   });
 
-  it("shows error message when initial load fails", async () => {
+  it("uses inline failure state without a stale load toast", async () => {
     apiMocks.listSkillPoolSkills.mockRejectedValue(new Error("Network error"));
     apiMocks.listSkillWorkspaces.mockResolvedValue([]);
     apiMocks.getPoolBuiltinNotice.mockResolvedValue({
@@ -491,11 +496,12 @@ describe("useSkillPool — loadData error", () => {
     const { result } = renderHook(() => useSkillPool());
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    expect(messageMock.error).toHaveBeenCalledWith("Network error");
+    expect(result.current.loadFailed).toBe(true);
+    expect(messageMock.error).not.toHaveBeenCalled();
     expect(result.current.skills).toEqual([]);
   });
 
-  it("shows generic error message when error is not an Error instance", async () => {
+  it("uses inline failure state for non-Error rejections", async () => {
     apiMocks.listSkillPoolSkills.mockRejectedValue("string error");
     apiMocks.listSkillWorkspaces.mockResolvedValue([]);
     apiMocks.getPoolBuiltinNotice.mockResolvedValue({
@@ -507,7 +513,8 @@ describe("useSkillPool — loadData error", () => {
     const { result } = renderHook(() => useSkillPool());
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    expect(messageMock.error).toHaveBeenCalledWith("Failed to load skill pool");
+    expect(result.current.loadFailed).toBe(true);
+    expect(messageMock.error).not.toHaveBeenCalled();
   });
 });
 
@@ -1546,6 +1553,381 @@ describe("useSkillPool — handleBroadcast", () => {
     hoisted.checkScanWarningsMock.mockResolvedValue(undefined);
   });
 
+  // The job router test pins these receipts to the serialized API response.
+  it.each([rollbackJobs.io, rollbackJobs.cancel])(
+    "excludes the unresolved pair after a $state job and remount",
+    async (receipt) => {
+      const name = "round-" + receipt.job_id;
+      const options = {
+        skills: [{ name }],
+        workspaces: ["x", "y"].map((agent_id) => ({
+          agent_id,
+          skill_names: [],
+        })),
+      };
+      const { result, unmount } = await renderAndLoad(options);
+      apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+        job_id: receipt.job_id,
+        state: "running",
+      });
+      apiMocks.getSkillPoolDownload.mockResolvedValueOnce(receipt);
+      await act(async () => result.current.handleBroadcast([name], ["x", "y"]));
+      act(() => result.current.openBatchBroadcast());
+      expect(result.current.retryIds).toEqual(["y"]);
+      expect(messageMock.warning).toHaveBeenCalledWith(
+        expect.stringContaining(name + " → x"),
+      );
+      unmount();
+      const next = await renderAndLoad(options);
+      await act(async () =>
+        next.result.current.handleBroadcast([name], ["x", "y"]),
+      );
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(2);
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+        skill_name: name,
+        targets: [{ workspace_id: "y" }],
+      });
+    },
+  );
+
+  it("preserves scan findings alongside an incomplete rollback", async () => {
+    const { result } = await renderAndLoad();
+    const scan = {
+      type: "security_scan_failed",
+      skill_name: "blocked",
+      max_severity: "high",
+      findings: [{ title: "blocked", file_path: "SKILL.md" }],
+      restore_failures: [{ workspace_id: "x", step: "manifest" }],
+    };
+    apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+      job_id: "scan",
+      state: "failed",
+      result: scan,
+    });
+    await act(async () =>
+      result.current.handleBroadcast(["blocked"], ["x", "y"]),
+    );
+    expect(result.current.retryIds).toEqual(["y"]);
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      expect.stringContaining("blocked → x"),
+    );
+    expect(hoisted.showScanErrorModalMock).toHaveBeenCalledWith(
+      scan,
+      hoisted.stableT,
+    );
+  });
+
+  it("only retries restored targets after a failed rollback", async () => {
+    const name = "needs-reconciliation";
+    const options = {
+      skills: [{ name }, { name: "other" }],
+      workspaces: ["x", "y"].map((agent_id) => ({ agent_id, skill_names: [] })),
+    };
+    const { result, unmount } = await renderAndLoad(options);
+    act(() => result.current.togglePoolSelect(name));
+    act(() => result.current.openBatchBroadcast());
+    apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+      job_id: "rollback",
+      state: "running",
+    });
+    apiMocks.getSkillPoolDownload.mockResolvedValueOnce({
+      job_id: "rollback",
+      state: "failed",
+      error: "raw rollback detail",
+      result: {
+        restore_failures: [
+          { workspace_id: "x", step: "files" },
+          { workspace_id: "x", step: "manifest" },
+        ],
+      },
+    });
+    await act(async () => result.current.handleBroadcast([name], ["x", "y"]));
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1);
+    act(() => result.current.openBatchBroadcast());
+    expect(result.current.retryIds).toEqual(["y"]);
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      expect.stringContaining("skillPool.unconfirmedDelivery " + name + " → x"),
+    );
+    expect(messageMock.error).not.toHaveBeenCalledWith("raw rollback detail");
+    await act(async () =>
+      result.current.handleBroadcast(
+        result.current.broadcastInitialNames,
+        result.current.retryIds!,
+      ),
+    );
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+      skill_name: name,
+      targets: [{ workspace_id: "y" }],
+    });
+    unmount();
+    const next = await renderAndLoad(options);
+    await act(async () => next.result.current.handleBroadcast([name], ["x"]));
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      next.result.current.handleBroadcast(["other"], ["x"]),
+    );
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(3);
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+      skill_name: "other",
+      targets: [{ workspace_id: "x" }],
+    });
+  });
+
+  it.each(["files", "manifest"])(
+    "holds the submitted group when %s rollback has no matching target",
+    async (step) => {
+      const name = "unmapped-" + step;
+      const { result } = await renderAndLoad();
+      apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+        job_id: "unmapped",
+        state: "failed",
+        result: { restore_failures: [{ workspace_id: "other", step }] },
+      });
+      await act(async () => result.current.handleBroadcast([name], ["x", "y"]));
+      expect(result.current.retryIds).toEqual([]);
+      expect(messageMock.warning).toHaveBeenCalledWith(
+        expect.stringContaining(name + " → x, y"),
+      );
+      await act(async () =>
+        result.current.handleBroadcast([name], ["x", "y", "other"]),
+      );
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(2);
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+        skill_name: name,
+        targets: [{ workspace_id: "other" }],
+      });
+    },
+  );
+
+  it("releases the whole rejected group when a workspace disappears before job creation", async () => {
+    const name = "removed-target";
+    const x = { agent_id: "x", skill_names: [] };
+    const { result, unmount } = await renderAndLoad({
+      skills: [{ name }],
+      workspaces: [x, { agent_id: "y", skill_names: [] }],
+    });
+    apiMocks.startSkillPoolDownload.mockRejectedValueOnce(
+      new ApiError(404, "Workspace 'y' not found"),
+    );
+    await act(async () => result.current.handleBroadcast([name], ["x", "y"]));
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1);
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledWith({
+      skill_name: name,
+      targets: [{ workspace_id: "x" }, { workspace_id: "y" }],
+    });
+    expect(apiMocks.getSkillPoolDownload).not.toHaveBeenCalled();
+    unmount();
+
+    const next = await renderAndLoad({ skills: [{ name }], workspaces: [x] });
+    await act(async () => next.result.current.handleBroadcast([name], ["x"]));
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(2);
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+      skill_name: name,
+      targets: [{ workspace_id: "x" }],
+    });
+    expect(messageMock.warning).not.toHaveBeenCalledWith(
+      "skillPool.unconfirmedDelivery",
+    );
+    expect(messageMock.error).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["timeout", new ApiError(408, "timeout")],
+    ["server error", new ApiError(503, "offline")],
+    ["unreadable response", new ApiError(404, "not found", true)],
+  ] as const)(
+    "keeps delivery locked after a start with %s",
+    async (reason, error) => {
+      const name = "uncertain-" + reason;
+      const { result, unmount } = await renderAndLoad();
+      apiMocks.startSkillPoolDownload.mockRejectedValueOnce(error);
+      await act(async () => result.current.handleBroadcast([name], ["x"]));
+      unmount();
+      const next = await renderAndLoad();
+      await act(async () => next.result.current.handleBroadcast([name], ["x"]));
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1);
+      expect(messageMock.warning).toHaveBeenCalledWith(
+        "skillPool.unconfirmedDelivery",
+      );
+    },
+  );
+
+  it("keeps delivery locked if a created job disappears while polling", async () => {
+    const name = "lost-status";
+    const { result, unmount } = await renderAndLoad();
+    apiMocks.startSkillPoolDownload.mockResolvedValueOnce({
+      job_id: "accepted",
+      state: "running",
+    });
+    apiMocks.getSkillPoolDownload.mockRejectedValueOnce(
+      new ApiError(404, "Job not found"),
+    );
+    await act(async () => result.current.handleBroadcast([name], ["x"]));
+    expect(apiMocks.getSkillPoolDownload).toHaveBeenCalledTimes(1);
+    unmount();
+    const next = await renderAndLoad();
+    await act(async () => next.result.current.handleBroadcast([name], ["x"]));
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1);
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      "skillPool.unconfirmedDelivery",
+    );
+  });
+
+  it.each([false, true])(
+    "blocks lost job receipts even after catalog reload and re-entry (overwrite %s)",
+    async (overwrite) => {
+      const name = overwrite ? "unknown-overwrite" : "unknown-create";
+      const options = {
+        skills: [{ name }],
+        workspaces: [{ agent_id: "x", skill_names: overwrite ? [name] : [] }],
+      };
+      const { result, unmount } = await renderAndLoad(options);
+      if (overwrite) {
+        parseErrorDetailMock.mockReturnValue({
+          conflicts: [{ skill_name: name, workspace_id: "x" }],
+        });
+        apiMocks.downloadSkillPoolSkill.mockRejectedValueOnce(
+          new Error("conflict"),
+        );
+      }
+      apiMocks.startSkillPoolDownload.mockRejectedValueOnce(
+        new Error("receipt lost"),
+      );
+      let run!: Promise<void>;
+      await act(async () => {
+        run = result.current.handleBroadcast([name], ["x"]);
+      });
+      if (overwrite)
+        await act(async () => {
+          result.current.review!.resolve(new Set());
+          await run;
+        });
+      else await run;
+      await act(async () => result.current.retryLoad());
+      await act(async () => result.current.handleBroadcast([name], ["x"]));
+      unmount();
+      const next = await renderAndLoad(options);
+      act(() => next.result.current.openBroadcast());
+      await act(async () => next.result.current.handleBroadcast([name], ["x"]));
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1);
+      expect(apiMocks.downloadSkillPoolSkill).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("reopens only the edited, unskipped and unfinished pairs", async () => {
+    const { result } = await renderAndLoad({
+      skills: ["a", "b", "c", "d"].map((name) => ({ name })),
+      workspaces: ["x", "y"].map((agent_id) => ({ agent_id, skill_names: [] })),
+    });
+    act(() => {
+      result.current.togglePoolSelect("a");
+      result.current.togglePoolSelect("b");
+    });
+    act(() => result.current.openBatchBroadcast());
+    expect(result.current.broadcastInitialNames).toEqual(["a", "b"]);
+    parseErrorDetailMock.mockReturnValue({
+      conflicts: [{ skill_name: "c", workspace_id: "x" }],
+    });
+    apiMocks.downloadSkillPoolSkill
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("conflict"));
+    apiMocks.startSkillPoolDownload
+      .mockResolvedValueOnce(completedDownloadJob("a"))
+      .mockResolvedValueOnce({ job_id: "stopped", state: "failed" });
+    let run!: Promise<void>;
+    await act(async () => {
+      run = result.current.handleBroadcast(["a", "c", "d"], ["x", "y"]);
+    });
+    await act(async () => {
+      result.current.review!.resolve(new Set([JSON.stringify(["c", "x"])]));
+      await run;
+    });
+    expect(result.current.selectedPoolSkills.has("b")).toBe(true);
+    act(() => result.current.openBatchBroadcast());
+    expect(result.current.broadcastInitialNames).toEqual(["c", "d"]);
+    await act(async () =>
+      result.current.handleBroadcast(
+        result.current.broadcastInitialNames,
+        result.current.retryIds!,
+      ),
+    );
+    expect(
+      apiMocks.startSkillPoolDownload.mock.calls.slice(2).map(([p]) => p),
+    ).toEqual([
+      { skill_name: "c", targets: [{ workspace_id: "y" }] },
+      {
+        skill_name: "d",
+        targets: [{ workspace_id: "x" }, { workspace_id: "y" }],
+      },
+    ]);
+    expect([...result.current.selectedPoolSkills]).toEqual(["b"]);
+  });
+
+  it("retries the failed overwrite without repeating the completed installation", async () => {
+    const { result } = await renderAndLoad({
+      skills: [{ name: "a" }],
+      workspaces: [
+        { agent_id: "x", skill_names: [] },
+        { agent_id: "y", skill_names: ["a"] },
+      ],
+    });
+    act(() => result.current.togglePoolSelect("a"));
+    parseErrorDetailMock.mockReturnValue({
+      conflicts: [{ skill_name: "a", workspace_id: "y" }],
+    });
+    apiMocks.downloadSkillPoolSkill.mockRejectedValueOnce(
+      new Error("conflict"),
+    );
+    apiMocks.startSkillPoolDownload
+      .mockResolvedValueOnce(completedDownloadJob("a"))
+      .mockResolvedValueOnce({ job_id: "stop", state: "cancelled" });
+    let run!: Promise<void>;
+    await act(async () => {
+      run = result.current.handleBroadcast(["a"], ["x", "y"]);
+    });
+    await act(async () => {
+      result.current.review!.resolve(new Set());
+      await run;
+    });
+    expect([...result.current.selectedPoolSkills]).toEqual(["a"]);
+    await act(async () => result.current.handleBroadcast(["a"], ["x", "y"]));
+    expect(apiMocks.downloadSkillPoolSkill).toHaveBeenLastCalledWith({
+      skill_name: "a",
+      targets: [{ workspace_id: "y" }],
+      preview_only: true,
+    });
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(3);
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenLastCalledWith({
+      skill_name: "a",
+      targets: [{ workspace_id: "y" }],
+    });
+  });
+
+  it("removes only skipped pairs from the confirmed plan", async () => {
+    const { result } = await renderAndLoad();
+    parseErrorDetailMock.mockReturnValue({
+      conflicts: [{ skill_name: "a", workspace_id: "y" }],
+    });
+    apiMocks.downloadSkillPoolSkill.mockRejectedValueOnce(
+      new Error("conflict"),
+    );
+    let run!: Promise<void>;
+    await act(async () => {
+      run = result.current.handleBroadcast(["a", "b"], ["x", "y"]);
+    });
+    await act(async () => {
+      result.current.review!.resolve(new Set([JSON.stringify(["a", "y"])]));
+      await run;
+    });
+    expect(apiMocks.startSkillPoolDownload.mock.calls.map(([p]) => p)).toEqual([
+      { skill_name: "a", targets: [{ workspace_id: "x" }] },
+      {
+        skill_name: "b",
+        targets: [{ workspace_id: "x" }, { workspace_id: "y" }],
+      },
+    ]);
+  });
+
   it("broadcasts successfully without conflicts", async () => {
     apiMocks.downloadSkillPoolSkill.mockResolvedValue(undefined);
 
@@ -1586,19 +1968,23 @@ describe("useSkillPool — handleBroadcast", () => {
         },
       ],
     });
-    hoisted.modalConfirmMock.mockImplementation(
-      (opts: { onOk: () => void }) => {
-        opts.onOk();
-      },
-    );
 
     const { result } = await renderAndLoad();
 
+    let running!: Promise<void>;
     await act(async () => {
-      await result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+      running = result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+    expect(result.current.review?.conflicts).toHaveLength(1);
+    expect(apiMocks.startSkillPoolDownload).not.toHaveBeenCalled();
+    await act(async () => {
+      result.current.review!.resolve(new Set<string>());
+      await running;
     });
 
-    expect(hoisted.modalConfirmMock).toHaveBeenCalled();
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledWith(
+      expect.objectContaining({ overwrite: true }),
+    );
     expect(messageMock.success).toHaveBeenCalled();
   });
 
@@ -1614,16 +2000,18 @@ describe("useSkillPool — handleBroadcast", () => {
         },
       ],
     });
-    hoisted.modalConfirmMock.mockImplementation(
-      (opts: { onCancel: () => void }) => {
-        opts.onCancel();
-      },
-    );
 
     const { result } = await renderAndLoad();
 
+    let running!: Promise<void>;
     await act(async () => {
-      await result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+      running = result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+    expect(result.current.review?.conflicts).toHaveLength(1);
+    expect(apiMocks.startSkillPoolDownload).not.toHaveBeenCalled();
+    await act(async () => {
+      result.current.review!.resolve(null);
+      await running;
     });
 
     // Should not have called download again for actual broadcast
@@ -1649,16 +2037,18 @@ describe("useSkillPool — handleBroadcast", () => {
         },
       ],
     });
-    hoisted.modalConfirmMock.mockImplementation(
-      (opts: { onOk: () => void }) => {
-        opts.onOk();
-      },
-    );
 
     const { result } = await renderAndLoad();
 
+    let running!: Promise<void>;
     await act(async () => {
-      await result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+      running = result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+    expect(result.current.review?.conflicts).toHaveLength(1);
+    expect(apiMocks.startSkillPoolDownload).not.toHaveBeenCalled();
+    await act(async () => {
+      result.current.review!.resolve(new Set<string>());
+      await running;
     });
 
     expect(messageMock.success).toHaveBeenCalled();
@@ -1681,16 +2071,18 @@ describe("useSkillPool — handleBroadcast", () => {
         },
       ],
     });
-    hoisted.modalConfirmMock.mockImplementation(
-      (opts: { onOk: () => void }) => {
-        opts.onOk();
-      },
-    );
 
     const { result } = await renderAndLoad();
 
+    let running!: Promise<void>;
     await act(async () => {
-      await result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+      running = result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+    expect(result.current.review?.conflicts).toHaveLength(1);
+    expect(apiMocks.startSkillPoolDownload).not.toHaveBeenCalled();
+    await act(async () => {
+      result.current.review!.resolve(new Set<string>());
+      await running;
     });
 
     expect(messageMock.success).toHaveBeenCalled();
@@ -2337,7 +2729,9 @@ describe("useSkillPool — handleBatchDeletePool edge cases", () => {
   });
 
   it("returns early when no skills selected", async () => {
-    const { result } = await renderAndLoad();
+    const { result } = await renderAndLoad({
+      skills: [{ name: "skill-a" }, { name: "skill-b" }],
+    });
 
     await act(async () => {
       await result.current.handleBatchDeletePool();
@@ -2353,7 +2747,9 @@ describe("useSkillPool — handleBatchDeletePool edge cases", () => {
       },
     );
 
-    const { result } = await renderAndLoad();
+    const { result } = await renderAndLoad({
+      skills: [{ name: "skill-a" }, { name: "skill-b" }],
+    });
 
     act(() => {
       result.current.togglePoolSelect("skill-a");
@@ -2366,6 +2762,37 @@ describe("useSkillPool — handleBatchDeletePool edge cases", () => {
     expect(apiMocks.batchDeletePoolSkills).not.toHaveBeenCalled();
   });
 
+  it("reconciles lost responses after a failed first read and removes renamed targets", async () => {
+    const { result } = await renderAndLoad({
+      skills: [{ name: "a" }, { name: "b" }],
+    });
+    act(() => {
+      result.current.togglePoolSelect("a");
+      result.current.togglePoolSelect("b");
+    });
+    hoisted.modalConfirmMock.mockImplementation((opts: { onOk: () => void }) =>
+      opts.onOk(),
+    );
+    apiMocks.batchDeletePoolSkills.mockRejectedValueOnce(new Error("lost"));
+    apiMocks.listSkillPoolSkills.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => result.current.handleBatchDeletePool());
+    expect(result.current.loadFailed).toBe(true);
+    expect(result.current.selectedPoolSkills.size).toBe(2);
+    await act(async () => result.current.handleBatchDeletePool());
+    expect(apiMocks.batchDeletePoolSkills).toHaveBeenCalledTimes(1);
+    apiMocks.listSkillPoolSkills.mockResolvedValueOnce([
+      poolSkill({ name: "b" }),
+    ]);
+    await act(async () => result.current.retryLoad());
+    expect([...result.current.selectedPoolSkills]).toEqual(["b"]);
+    apiMocks.listSkillPoolSkills.mockResolvedValueOnce([
+      poolSkill({ name: "renamed" }),
+    ]);
+    await act(async () => result.current.retryLoad());
+    act(() => result.current.openBatchBroadcast());
+    expect(result.current.selectedPoolSkills.size).toBe(0);
+    expect(result.current.broadcastInitialNames).toEqual([]);
+  });
   it("shows warning on partial failure", async () => {
     hoisted.modalConfirmMock.mockImplementation(
       (opts: { onOk: () => void }) => {
@@ -2379,7 +2806,9 @@ describe("useSkillPool — handleBatchDeletePool edge cases", () => {
       },
     });
 
-    const { result } = await renderAndLoad();
+    const { result } = await renderAndLoad({
+      skills: [{ name: "skill-a" }, { name: "skill-b" }],
+    });
 
     act(() => {
       result.current.togglePoolSelect("skill-a");
@@ -2391,6 +2820,13 @@ describe("useSkillPool — handleBatchDeletePool edge cases", () => {
     });
 
     expect(messageMock.warning).toHaveBeenCalled();
+    expect([...result.current.selectedPoolSkills]).toEqual(["skill-b"]);
+    await act(async () => {
+      await result.current.handleBatchDeletePool();
+    });
+    expect(apiMocks.batchDeletePoolSkills).toHaveBeenLastCalledWith([
+      "skill-b",
+    ]);
   });
 
   it("shows error when batch delete API fails", async () => {
@@ -2401,7 +2837,9 @@ describe("useSkillPool — handleBatchDeletePool edge cases", () => {
     );
     apiMocks.batchDeletePoolSkills.mockRejectedValue(new Error("Batch failed"));
 
-    const { result } = await renderAndLoad();
+    const { result } = await renderAndLoad({
+      skills: [{ name: "skill-a" }, { name: "skill-b" }],
+    });
 
     act(() => {
       result.current.togglePoolSelect("skill-a");
@@ -2422,7 +2860,9 @@ describe("useSkillPool — handleBatchDeletePool edge cases", () => {
     );
     apiMocks.batchDeletePoolSkills.mockRejectedValue("string error");
 
-    const { result } = await renderAndLoad();
+    const { result } = await renderAndLoad({
+      skills: [{ name: "skill-a" }, { name: "skill-b" }],
+    });
 
     act(() => {
       result.current.togglePoolSelect("skill-a");
@@ -2751,5 +3191,96 @@ describe("useSkillPool — handleDelete edge cases", () => {
     });
 
     expect(apiMocks.deleteSkillPoolSkill).toHaveBeenCalledWith("builtin-skill");
+  });
+});
+
+describe("guarded builtin update", () => {
+  const item = {
+    name: "docx",
+    source: "builtin",
+    sync_status: "outdated" as const,
+    version_text: "1",
+    latest_version_text: "2",
+  };
+  beforeEach(() => vi.clearAllMocks());
+  it.each([true, false])(
+    "restores the update trigger after Escape unless focus moved (moved=%s)",
+    async (moved) => {
+      const { result } = await renderAndLoad({ skills: [item] });
+      const opener = document.createElement("button");
+      const other = document.createElement("button");
+      document.body.append(opener, other);
+      try {
+        hoisted.modalConfirmMock.mockImplementationOnce((options) => {
+          options.afterClose();
+          options.onCancel();
+          if (moved) other.focus();
+        });
+        await act(async () => {
+          await result.current.updateBuiltin(item, opener);
+        });
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+        expect(moved ? other : opener).toHaveFocus();
+        expect(apiMocks.updatePoolBuiltin).not.toHaveBeenCalled();
+      } finally {
+        opener.remove();
+        other.remove();
+      }
+    },
+  );
+  it.each(["cancel", "skip", "error", "ok"])("%s", async (outcome) => {
+    const { result } = await renderAndLoad({ skills: [item] });
+    hoisted.modalConfirmMock.mockImplementationOnce((o) =>
+      outcome === "cancel" ? o.onCancel() : o.onOk(),
+    );
+    if (outcome === "error")
+      apiMocks.updatePoolBuiltin.mockRejectedValueOnce(new Error("offline"));
+    else if (outcome !== "cancel")
+      apiMocks.updatePoolBuiltin.mockResolvedValueOnce(
+        outcome === "ok" ? { name: "docx" } : {},
+      );
+    await act(async () => {
+      await result.current.updateBuiltin(item);
+    });
+    if (outcome === "cancel")
+      expect(apiMocks.updatePoolBuiltin).not.toHaveBeenCalled();
+    else
+      expect(apiMocks.updatePoolBuiltin).toHaveBeenCalledWith("docx", "", true);
+    expect(messageMock.success).toHaveBeenCalledTimes(outcome === "ok" ? 1 : 0);
+    if (outcome === "skip") expect(messageMock.warning).toHaveBeenCalled();
+    if (outcome === "error")
+      expect(messageMock.error).toHaveBeenCalledWith("offline");
+  });
+  it("ignores a late confirmation after update eligibility is revoked", async () => {
+    const { result } = await renderAndLoad({ skills: [item] });
+    let confirm!: () => void;
+    hoisted.modalConfirmMock.mockImplementationOnce((options) => {
+      confirm = options.onOk;
+    });
+    const pending = result.current.updateBuiltin(item);
+    expect(hoisted.modalConfirmMock).toHaveBeenCalledOnce();
+    apiMocks.listSkillPoolSkills.mockResolvedValueOnce([
+      poolSkill({ ...item, sync_status: "conflict" }),
+    ]);
+    await act(async () => {
+      await result.current.retryLoad();
+    });
+    await act(async () => {
+      confirm();
+      await pending;
+    });
+    expect(apiMocks.updatePoolBuiltin).not.toHaveBeenCalled();
+    expect(result.current.skills[0].sync_status).toBe("conflict");
+  });
+  it("does not upgrade a custom or current skill", async () => {
+    const { result } = await renderAndLoad();
+    await act(async () => {
+      await result.current.updateBuiltin({ ...item, source: "customized" });
+      await result.current.updateBuiltin({ ...item, sync_status: "synced" });
+    });
+    expect(hoisted.modalConfirmMock).not.toHaveBeenCalled();
+    expect(apiMocks.updatePoolBuiltin).not.toHaveBeenCalled();
   });
 });

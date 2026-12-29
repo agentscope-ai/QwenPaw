@@ -1,6 +1,5 @@
 import { Button, Form } from "@agentscope-ai/design";
 import { Spin } from "antd";
-import { useTheme } from "../../../../contexts/ThemeContext";
 import { useChannelQrcode, type ChannelQrcodeConfig } from "./useChannelQrcode";
 
 interface QrcodeAuthBlockProps extends ChannelQrcodeConfig {
@@ -34,7 +33,6 @@ function AvailableQrcodeAuthBlock({
   hintText,
   ...qrcodeConfig
 }: Omit<QrcodeAuthBlockProps, "available" | "unavailableText">) {
-  const { isDark } = useTheme();
   const qrcode = useChannelQrcode(qrcodeConfig);
 
   return (
@@ -62,8 +60,8 @@ function AvailableQrcodeAuthBlock({
           <div
             style={{
               marginTop: 8,
-              fontSize: 12,
-              color: isDark ? "rgba(255,255,255,0.45)" : "rgba(0,0,0,0.45)",
+              fontSize: "var(--app-font-caption)",
+              color: "var(--app-text-secondary)",
             }}
           >
             {hintText}

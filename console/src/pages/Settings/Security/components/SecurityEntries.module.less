@@ -3,12 +3,20 @@
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  padding: 4px 0 20px;
+  padding-block: 12px;
+  + .settingRow {
+    border-top: 1px solid var(--app-border-subtle);
+  }
   &:last-child {
     padding-bottom: 0;
   }
-  > div {
+  > :first-child {
+    flex: 1 1 0;
     min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  > :last-child {
+    flex-shrink: 0;
   }
 }
 .hint {
@@ -20,7 +28,7 @@
 .paths {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 20px;
+  border-radius: var(--app-radius-card);
   overflow: hidden;
 }
 .pathHeader {
@@ -48,8 +56,16 @@
 }
 .addInput {
   display: flex;
-  width: 100%;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
   padding: 0 20px 16px;
+  > :first-child {
+    flex: 1 1 190px;
+    min-width: 0;
+  }
+  > button {
+    margin-inline-start: auto;
+  }
 }
 .pathList {
   list-style: none;
@@ -61,8 +77,17 @@
   align-items: center;
   gap: 12px;
   border-top: 1px solid var(--app-border-subtle);
-  min-height: 52px;
-  padding: 10px 0;
+  min-height: 56px;
+  padding: var(--app-space-2) 0;
+  > button {
+    flex: none;
+    min-height: 36px;
+    min-width: 36px;
+    @media (pointer: coarse) {
+      min-height: var(--app-hit-touch);
+      min-width: var(--app-hit-touch);
+    }
+  }
   > svg {
     flex-shrink: 0;
     color: var(--app-text-secondary);
@@ -80,7 +105,7 @@
 }
 .confirmPath {
   display: block;
-  max-width: 320px;
+  max-width: min(320px, 55vw);
   overflow-wrap: anywhere;
 }
 .empty {
@@ -91,6 +116,9 @@
   font-size: 13px;
 }
 @media (max-width: 600px) {
+  .pathRow {
+    gap: 6px;
+  }
   .settingRow {
     gap: 16px;
   }
@@ -108,7 +136,16 @@
 
 .inputError {
   margin: -8px 20px 16px;
-  color: var(--app-error);
+  color: var(--app-error-text);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.pathRow .removeAction {
+  color: var(--app-text-secondary);
+  &:hover,
+  &:focus-visible {
+    color: var(--app-error-text);
+    background: var(--app-error-bg);
+  }
 }

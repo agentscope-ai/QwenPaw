@@ -217,11 +217,11 @@ describe("useAgents", () => {
     });
 
     expect(mocks.purgeAgentSpace).not.toHaveBeenCalled();
-    expect(mocks.messageError).toHaveBeenCalledWith("still running");
+    expect(mocks.messageError).not.toHaveBeenCalled();
     expect(mocks.messageSuccess).not.toHaveBeenCalled();
   });
 
-  it("falls back to the translated copy when delete rejects with a non-Error", async () => {
+  it("leaves non-Error delete feedback to the confirmation", async () => {
     const { result } = renderHook(() => useAgents());
 
     await flush();
@@ -231,7 +231,7 @@ describe("useAgents", () => {
       await expect(result.current.deleteAgent("a1")).rejects.toBeUndefined();
     });
 
-    expect(mocks.messageError).toHaveBeenCalledWith("agent.deleteFailed");
+    expect(mocks.messageError).not.toHaveBeenCalled();
   });
 
   it("rethrows a delete failure so callers can keep their own state", async () => {
@@ -319,11 +319,11 @@ describe("useAgents", () => {
     // The optimistic write has to be rolled back by a reload, so the reload
     // must happen even though the call failed.
     expect(mocks.refreshAgents).toHaveBeenCalledTimes(1);
-    expect(mocks.messageError).toHaveBeenCalledWith("conflict");
+    expect(mocks.messageError).not.toHaveBeenCalled();
     expect(mocks.messageSuccess).not.toHaveBeenCalled();
   });
 
-  it("falls back to the translated copy when toggle rejects with a non-Error", async () => {
+  it("leaves non-Error toggle feedback to the confirmation", async () => {
     const { result } = renderHook(() => useAgents());
 
     await flush();
@@ -333,7 +333,7 @@ describe("useAgents", () => {
       await expect(result.current.toggleAgent("a1", false)).rejects.toBe(42);
     });
 
-    expect(mocks.messageError).toHaveBeenCalledWith("agent.toggleFailed");
+    expect(mocks.messageError).not.toHaveBeenCalled();
   });
 
   // ── pinAgent ────────────────────────────────────────────────────────────

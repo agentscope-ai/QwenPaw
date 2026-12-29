@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { ConfigProvider, Grid, type DrawerProps } from "antd";
 import BottomSheet from "./BottomSheet";
 import { SharedModal } from "./SharedModal";
@@ -20,6 +21,18 @@ export function SettingsDrawer({
   tall?: boolean;
 }) {
   const screens = Grid.useBreakpoint();
+  const mobile = screens.md === false;
+  const opener = useRef<HTMLElement | null>(null);
+  // Controlled sheets have no Vaul trigger. Capture focus before the portal mounts.
+  useLayoutEffect(() => {
+    if (open && mobile) {
+      const active = document.activeElement;
+      opener.current =
+        active instanceof HTMLElement && active !== document.body
+          ? active
+          : null;
+    }
+  }, [open, mobile]);
   const content = (
     <ConfigProvider
       getPopupContainer={(trigger) =>
@@ -31,10 +44,19 @@ export function SettingsDrawer({
       <div className={styles.form}>{children}</div>
     </ConfigProvider>
   );
-  if (screens.md === false) {
+  if (mobile) {
     return (
       <BottomSheet
         open={!!open}
+        onCloseFocus={() => {
+          const trigger = opener.current;
+          if (
+            trigger?.isConnected &&
+            document.activeElement === document.body
+          ) {
+            trigger.focus({ preventScroll: true });
+          }
+        }}
         onOpenChange={(next) => {
           if (!next) onClose();
         }}

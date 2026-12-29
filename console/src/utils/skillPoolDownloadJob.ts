@@ -12,6 +12,9 @@ export const POOL_DOWNLOAD_POLL_MS = 1_000;
 /** Upper bound for the backoff applied while status polling keeps failing. */
 export const POOL_DOWNLOAD_RETRY_MAX_MS = 5_000;
 
+/** A target or payload rejected by POST before a job could be registered. */
+export class PoolDownloadStartRejected extends ApiError {}
+
 export interface PoolDownloadHandle {
   /** Resolves once the job reached a terminal state. */
   done: Promise<PoolDownloadJob>;
@@ -162,10 +165,25 @@ export function startPoolDownloadJob(
   // `Promise.resolve` keeps non-thenable responses (and tests that mock a
   // plain job) on the same path as the real, asynchronous request.
   const started = Promise.resolve(api.startSkillPoolDownload(payload));
-  started.then((job) => {
-    accept(job);
-    if (!ended) void poll(job.job_id);
-  }, fail);
+  started.then(
+    (job) => {
+      accept(job);
+      if (!ended) void poll(job.job_id);
+    },
+    (error: unknown) => {
+      // The POST validates the request and resolves every target before
+      // creating the job. A later GET 404 cannot prove a write never ran.
+      if (
+        error instanceof ApiError &&
+        !error.bodyUnavailable &&
+        [400, 404, 422].includes(error.status)
+      ) {
+        fail(new PoolDownloadStartRejected(error.status, error.message));
+      } else {
+        fail(error);
+      }
+    },
+  );
 
   const cancel = async (): Promise<void> => {
     if (ended) return;

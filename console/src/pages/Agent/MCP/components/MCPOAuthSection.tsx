@@ -11,6 +11,8 @@ import {
   Info,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { parseErrorDetail } from "../../../../utils/error";
+import { isOAuthExpired } from "../oauthStatus";
 import api from "../../../../api";
 import type { MCPClientOAuthStatus } from "../../../../api/types";
 import { openExternalLink } from "../../../../utils/openExternalLink";
@@ -22,6 +24,7 @@ interface MCPOAuthSectionProps {
   clientKey?: string;
   /** Called when OAuth auth state changes (authorized or revoked) */
   onAuthChanged?: () => void;
+  captureAccessError?: (key?: string) => (error: unknown) => void;
   /** Whether this section is inside the "create" modal (no clientKey yet) */
   isNewClient?: boolean;
   /** Current OAuth status from the server (for existing clients) */
@@ -51,6 +54,7 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
   url,
   clientKey,
   onAuthChanged,
+  captureAccessError,
   isNewClient = false,
   currentOAuthStatus,
   oauthEnabled = false,
@@ -85,6 +89,8 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
     let active = true;
     let settled = false;
     const timer = setInterval(async () => {
+      const reportClient = captureAccessError?.(clientKey);
+      const reportSession = captureAccessError?.();
       try {
         const st = await api.getOAuthStatus(clientKey, sessionId);
         if (!active || settled) return;
@@ -100,15 +106,19 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
           setPhase("error");
           setErrorMsg(t("mcp.oauth.attemptFailed"));
         }
-      } catch {
-        // ignore
+      } catch (error) {
+        // A missing OAuth session does not mean the client disappeared.
+        const detail: unknown = parseErrorDetail(error);
+        if (detail === "MCP client '" + clientKey + "' not found")
+          reportClient?.(error);
+        else if (active && !settled) reportSession?.(error);
       }
     }, 2000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [phase, clientKey, sessionId, onAuthChanged, t]);
+  }, [phase, clientKey, sessionId, onAuthChanged, captureAccessError, t]);
 
   // Determine combined authorized state
   const isAuthorized =
@@ -118,17 +128,12 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
       currentOAuthStatus?.authorized === true);
 
   const isExpired =
-    !isNewClient &&
-    phase === "idle" &&
-    currentOAuthStatus?.authorized &&
-    currentOAuthStatus.expires_at > 0 &&
-    currentOAuthStatus.expires_at < Date.now() / 1000;
+    !isNewClient && phase === "idle" && isOAuthExpired(currentOAuthStatus);
 
-  // Capture before any type narrowing caused by isAuthorized/isExpired guards
+  // A past deadline alone does not grant revocation.
   const isRevoking = phase === "revoking";
   const canRevoke =
     isAuthorized ||
-    isExpired ||
     isRevoking ||
     (!isNewClient && currentOAuthStatus?.can_revoke);
 
@@ -147,6 +152,7 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
     setErrorMsg("");
     const generation = ++requestGeneration.current;
 
+    const report = captureAccessError?.(clientKey);
     try {
       const resp = await api.startOAuth(clientKey, {
         url,
@@ -162,6 +168,7 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
       openExternalLink(resp.auth_url, "_blank", "popup,width=600,height=700");
       // The existing useEffect polls backend every 2s while phase === "waiting"
     } catch (err: unknown) {
+      report?.(err);
       if (generation !== requestGeneration.current) return;
       const msg =
         err instanceof Error ? err.message : t("mcp.oauth.startFailed");
@@ -174,21 +181,35 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
       setPhase("error");
       setErrorMsg(msg);
     }
-  }, [url, clientKey, scope, clientId, authEndpoint, tokenEndpoint, t]);
+  }, [
+    url,
+    clientKey,
+    scope,
+    clientId,
+    authEndpoint,
+    tokenEndpoint,
+    captureAccessError,
+    t,
+  ]);
 
   const handleRevoke = useCallback(async () => {
     if (!clientKey) return;
     setErrorMsg("");
     setPhase("revoking");
+    const generation = ++requestGeneration.current;
+    const report = captureAccessError?.(clientKey);
     try {
       await api.revokeOAuth(clientKey);
+      if (generation !== requestGeneration.current) return;
       setPhase("idle");
       onAuthChanged?.();
-    } catch {
+    } catch (error) {
+      report?.(error);
+      if (generation !== requestGeneration.current) return;
       setPhase("idle");
       setErrorMsg(t("mcp.oauth.failed"));
     }
-  }, [clientKey, onAuthChanged, t]);
+  }, [clientKey, onAuthChanged, captureAccessError, t]);
 
   if (!oauthEnabled) {
     return null;
@@ -202,7 +223,8 @@ export const MCPOAuthSection: React.FC<MCPOAuthSectionProps> = ({
           <OAuthBadge
             icon={<ShieldAlert size={14} />}
             label={t("mcp.oauth.expired")}
-            color="#e67e22"
+            color="color-mix(in srgb, var(--app-warning-text) 45%, var(--app-text))"
+            background="var(--app-warning-bg)"
           />
         ) : isAuthorized ? (
           <OAuthBadge
@@ -342,10 +364,16 @@ interface OAuthBadgeProps {
   icon: React.ReactNode;
   label: string;
   color: string;
+  background?: string;
 }
 
-const OAuthBadge: React.FC<OAuthBadgeProps> = ({ icon, label, color }) => (
-  <span style={{ ...badgeStyle, color, borderColor: color }}>
+const OAuthBadge: React.FC<OAuthBadgeProps> = ({
+  icon,
+  label,
+  color,
+  background = badgeStyle.background,
+}) => (
+  <span style={{ ...badgeStyle, color, borderColor: color, background }}>
     {icon}
     <span style={{ marginLeft: 4 }}>{label}</span>
   </span>

@@ -1,5 +1,36 @@
 import dayjs from "dayjs";
+import utc from "dayjs/plugin/utc";
+import timezonePlugin from "dayjs/plugin/timezone";
 import { parseCron } from "./parseCron";
+
+dayjs.extend(utc);
+dayjs.extend(timezonePlugin);
+
+// The form serializes wall time and the IANA zone separately.
+function templateSchedule(
+  zone: string,
+  hour: number,
+  minute: number,
+  weekly: boolean,
+) {
+  const now = dayjs().tz(zone);
+  const today = dayjs.utc(now.format("YYYY-MM-DD"));
+  let start = today.hour(hour).minute(minute);
+  if (start.format("HH:mm") <= now.format("HH:mm")) start = start.add(1, "day");
+  if (weekly) start = start.add((5 - start.day() + 7) % 7, "day");
+  return {
+    onceRunAt: start,
+    onceRepeatUntil: weekly
+      ? start.add(2, "month").subtract(1, "day").hour(23).minute(59)
+      : null,
+  };
+}
+
+export function isFutureStart(value: dayjs.Dayjs, zone: string) {
+  const wall = value.format("YYYY-MM-DD HH:mm");
+  const at = dayjs.tz(wall, zone);
+  return at.format("YYYY-MM-DD HH:mm") === wall && at.isAfter(dayjs());
+}
 
 export type CronTemplateCategory = "cron" | "once";
 export type CronTemplateTag = "personal" | "team" | "reminder" | "calendar";
@@ -7,6 +38,7 @@ export type CronTemplateTag = "personal" | "team" | "reminder" | "calendar";
 export interface CronTemplateDefinition {
   id: string;
   category: CronTemplateCategory;
+  taskType: "agent" | "text";
   titleKey: string;
   descriptionKey: string;
   frequencyKey: string;
@@ -55,6 +87,7 @@ const createCustomCronTemplate = (
   titleKey,
   descriptionKey,
   frequencyKey,
+  taskType: options.taskType ?? "text",
   source: "builtin",
   tags,
   showInCalendarRecommended: true,
@@ -120,11 +153,11 @@ const createScheduledTemplate = (
     taskType?: "text" | "agent";
     textContent?: string;
     agentPrompt?: string;
-    runAt?: dayjs.Dayjs;
+    hour?: number;
+    minute?: number;
     repeatEnabled: boolean;
     repeatEveryDays?: number;
     repeatEndType?: "never" | "until" | "count";
-    repeatUntil?: dayjs.Dayjs;
     repeatCount?: number;
   },
   tags: CronTemplateTag[],
@@ -134,21 +167,29 @@ const createScheduledTemplate = (
   titleKey,
   descriptionKey,
   frequencyKey,
+  taskType: options.taskType ?? "text",
   source: "builtin",
   tags,
   showInCalendarRecommended: true,
   toFormValues: (timezone) => {
-    const onceRunAt = options.runAt ?? dayjs("2026-01-01T09:00:00");
+    const dates =
+      options.hour === undefined
+        ? { onceRunAt: null, onceRepeatUntil: null }
+        : templateSchedule(
+            timezone,
+            options.hour,
+            options.minute ?? 0,
+            options.repeatEveryDays === 7,
+          );
     return {
       name: "",
       enabled: true,
       save_result_to_inbox: true,
       scheduleType: "once",
-      onceRunAt,
+      ...dates,
       onceRepeatEnabled: options.repeatEnabled,
       onceRepeatEveryDays: options.repeatEveryDays ?? 1,
       onceRepeatEndType: options.repeatEndType ?? "never",
-      onceRepeatUntil: options.repeatUntil ?? null,
       onceRepeatCount: options.repeatCount ?? 2,
       schedule: {
         type: "once",
@@ -246,8 +287,7 @@ export const CRON_TEMPLATES: CronTemplateDefinition[] = [
     "cronJobs.templates.onceTextBirthdayReminder.frequency",
     {
       taskType: "text",
-      textContent: "xx在1月1日过生日，别忘了送上祝福～",
-      runAt: dayjs("2026-01-01T09:00:00"),
+      textContent: "今天是朋友的生日，别忘了送上祝福～",
       repeatEnabled: false,
     },
     ["personal", "reminder", "calendar"],
@@ -261,7 +301,6 @@ export const CRON_TEMPLATES: CronTemplateDefinition[] = [
       taskType: "agent",
       agentPrompt:
         "我明天要出差，请查询目的地天气，并给出穿衣、携带物品和行程准备建议。",
-      runAt: dayjs("2026-01-01T20:00:00"),
       repeatEnabled: false,
     },
     ["personal", "reminder", "calendar"],
@@ -274,7 +313,7 @@ export const CRON_TEMPLATES: CronTemplateDefinition[] = [
     {
       taskType: "text",
       textContent: "注意身体，别忘记吃药哦。",
-      runAt: dayjs("2026-01-01T09:00:00"),
+      hour: 9,
       repeatEnabled: true,
       repeatEveryDays: 1,
       repeatEndType: "count",
@@ -290,7 +329,7 @@ export const CRON_TEMPLATES: CronTemplateDefinition[] = [
     {
       taskType: "agent",
       agentPrompt: "我最近在增肌，请为我生成今天的饮食建议。",
-      runAt: dayjs("2026-01-01T08:00:00"),
+      hour: 8,
       repeatEnabled: true,
       repeatEveryDays: 1,
       repeatEndType: "count",
@@ -306,11 +345,11 @@ export const CRON_TEMPLATES: CronTemplateDefinition[] = [
     {
       taskType: "text",
       textContent: "15分钟后周会开始。",
-      runAt: dayjs("2026-01-02T08:45:00"),
+      hour: 8,
+      minute: 45,
       repeatEnabled: true,
       repeatEveryDays: 7,
       repeatEndType: "until",
-      repeatUntil: dayjs("2026-03-01T23:59:00"),
     },
     ["team", "reminder", "calendar"],
   ),
@@ -323,11 +362,11 @@ export const CRON_TEMPLATES: CronTemplateDefinition[] = [
       taskType: "agent",
       agentPrompt:
         "请基于最近一周的 memory，生成本周工作总结，供周会前快速回顾。",
-      runAt: dayjs("2026-01-02T08:30:00"),
+      hour: 8,
+      minute: 30,
       repeatEnabled: true,
       repeatEveryDays: 7,
       repeatEndType: "until",
-      repeatUntil: dayjs("2026-03-01T23:59:00"),
     },
     ["team", "calendar"],
   ),

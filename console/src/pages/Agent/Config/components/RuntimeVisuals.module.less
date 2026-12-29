@@ -1,152 +1,67 @@
 .budget,
 .timeline {
-  padding: 24px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 22px;
-  background: var(--app-surface);
-  margin: 8px 0 24px;
-  p {
-    margin: 16px 0 0;
-    color: var(--app-text-tertiary);
-    font-size: 12px;
-    line-height: 1.5;
-  }
+  padding-block: 12px;
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
 }
-.capacity {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  align-items: center;
-  > span {
-    font-size: 13px;
-    color: var(--app-text-secondary);
-  }
+.budget p {
+  margin: var(--app-space-1) 0 0;
+}
+.legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  overflow-wrap: anywhere;
   strong {
-    font-size: 32px;
-    font-weight: 550;
-    letter-spacing: -0.035em;
+    display: block;
+    font-size: var(--app-font-title, 20px);
+    color: var(--app-text);
+    font-variant-numeric: tabular-nums;
   }
-  small {
-    font-size: 12px;
-    color: var(--app-text-tertiary);
-    margin-left: 8px;
-    font-weight: 400;
-    letter-spacing: 0;
+  > div:last-child strong {
+    color: var(--app-accent-text);
   }
 }
 .budgetRail {
-  height: 36px;
-  margin: 24px 0;
-  border-radius: 10px;
-  background: var(--app-fill-subtle);
-  position: relative;
+  margin-top: 8px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--app-border-subtle);
   overflow: hidden;
   > div {
-    position: absolute;
-    inset: 0 auto 0 0;
+    height: 100%;
+    background: var(--app-accent);
     border-radius: inherit;
   }
-  .used {
-    background: var(--app-accent-soft);
-  }
-  .retained {
-    background: var(--app-accent);
-    opacity: 0.8;
-  }
-  > i {
-    position: absolute;
-    inset-block: 0;
-    width: 2px;
-    background: var(--app-accent);
-  }
 }
-.legend {
+
+.timelineHeader,
+.attempts,
+.attempt {
   display: flex;
-  justify-content: space-between;
-  gap: 20px;
-  > div {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    &:last-child {
-      text-align: right;
-    }
-  }
-  span {
-    color: var(--app-text-secondary);
-    font-size: 12px;
-  }
-  strong {
-    font-size: 20px;
-    font-weight: 550;
-  }
-  small {
-    font-size: 11px;
-    color: var(--app-text-tertiary);
-    font-weight: 400;
-  }
-}
-.timelineHeader {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--app-text-secondary);
+  align-items: center;
+  gap: 6px;
 }
 .attempts {
-  display: flex;
-  align-items: flex-end;
-  gap: 16px;
-  min-height: 116px;
-  margin-top: 12px;
+  flex-wrap: wrap;
+  margin-top: 6px;
 }
-.attempt {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  > span {
-    font-size: 18px;
-    font-variant-numeric: tabular-nums;
-  }
-  > div {
-    border-radius: 6px 6px 2px 2px;
-    background: var(--app-accent-soft);
-    border-top: 2px solid var(--app-accent);
-  }
-  small {
-    font-size: 11px;
-    color: var(--app-text-secondary);
-  }
-}
+.attempt > span,
 .remaining {
-  color: var(--app-text-tertiary);
-  align-self: center;
+  padding: 3px 8px;
+  min-width: 32px;
+  text-align: center;
+  color: var(--app-text);
+  background: var(--app-surface-subtle);
+  border-radius: 6px;
+  font-size: var(--app-font-body);
+  font-weight: 500;
 }
-@media (max-width: 600px) {
-  .budget,
-  .timeline {
-    padding: 18px;
-  }
-  .capacity {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .capacity strong {
-    font-size: 28px;
-  }
-  .legend {
-    gap: 10px;
-  }
+.attempt:not(:last-child)::after {
+  content: "›";
+}
+@container (max-width: 440px) {
   .legend strong {
-    font-size: 17px;
-  }
-  .attempts {
-    gap: 6px;
-  }
-  .attempt small {
-    font-size: 10px;
-    overflow-wrap: anywhere;
+    font-size: var(--app-font-subtitle);
   }
 }

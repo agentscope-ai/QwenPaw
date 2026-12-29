@@ -10,31 +10,34 @@ import {
 } from "../utils/traceUtils";
 
 interface TraceData {
-  events: Array<{ at: number; event: Record<string, unknown> }>;
+  events: Array<{ at: number | null; event: Record<string, unknown> }>;
 }
 
 export interface TraceViewerState {
   detailOpen: boolean;
   selectedMessage: PushMessage | null;
   traceLoading: boolean;
+  traceFailed: boolean;
   traceEvents: TraceDisplayItem[];
   expandedTraceMap: Record<string, boolean>;
   traceContainerRef: React.RefObject<HTMLDivElement>;
   openMessageDetail: (messageItem: PushMessage) => void;
-  closeDetail: () => void;
+  closeDetail: (purge?: boolean) => void;
   toggleTracePanel: (key: string, active: boolean) => void;
   copyTraceBlock: (text: string) => Promise<void>;
   handleTraceScroll: (scrollTop: number) => void;
 }
 
 export function useTraceViewer(
-  markMessageAsRead: (id: string) => void,
+  markMessageAsRead: (id: string) => Promise<boolean> | undefined,
 ): TraceViewerState {
   const { t } = useTranslation();
   const [detailOpen, setDetailOpen] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<PushMessage | null>(
     null,
   );
+  const requestVersion = useRef(0);
+  const [traceFailed, setTraceFailed] = useState(false);
   const [traceLoading, setTraceLoading] = useState(false);
   const [traceData, setTraceData] = useState<TraceData | null>(null);
   const [expandedTraceMap, setExpandedTraceMap] = useState<
@@ -65,25 +68,41 @@ export function useTraceViewer(
     }
     const messageId = selectedMessage.id;
     const savedScrollTop = traceScrollTopByMessageRef.current[messageId];
-    const rafId = window.requestAnimationFrame(() => {
+    // A collapsed execution record has no scroll range until first opened.
+    let disclosure: HTMLDetailsElement | null = null;
+    const restore = () => {
       const container = traceContainerRef.current;
       if (!container) return;
+      disclosure = container.closest("details");
+      if (disclosure && !disclosure.open) {
+        disclosure.addEventListener("toggle", restore, { once: true });
+        return;
+      }
       container.scrollTop =
         typeof savedScrollTop === "number"
           ? savedScrollTop
           : container.scrollHeight;
-    });
-    return () => window.cancelAnimationFrame(rafId);
+    };
+    const rafId = window.requestAnimationFrame(restore);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      disclosure?.removeEventListener("toggle", restore);
+    };
   }, [detailOpen, selectedMessage, traceEvents.length, traceLoading]);
 
   const openMessageDetail = useCallback(
     (messageItem: PushMessage) => {
+      const version = ++requestVersion.current;
+      setTraceData(null);
+      setTraceFailed(false);
+      setTraceLoading(false);
+      setSelectedMessage(messageItem);
       if (!messageItem.read) {
-        markMessageAsRead(messageItem.id);
+        void markMessageAsRead(messageItem.id)?.then((ok) => {
+          if (ok && version === requestVersion.current)
+            setSelectedMessage({ ...messageItem, read: true });
+        });
       }
-      setSelectedMessage(
-        messageItem.read ? messageItem : { ...messageItem, read: true },
-      );
       setDetailOpen(true);
 
       if (messageItem.metadata?.sourceType === "community") {
@@ -103,17 +122,30 @@ export function useTraceViewer(
       void api
         .getInboxTrace(runId)
         .then((trace) => {
+          if (version !== requestVersion.current) return;
           setTraceData({ events: trace.events || [] });
         })
         .catch(() => {
+          if (version !== requestVersion.current) return;
+          setTraceFailed(true);
           setTraceData(buildContentFallbackTrace(messageItem));
         })
-        .finally(() => setTraceLoading(false));
+        .finally(() => {
+          if (version === requestVersion.current) setTraceLoading(false);
+        });
     },
     [markMessageAsRead],
   );
 
-  const closeDetail = useCallback(() => {
+  const closeDetail = useCallback((purge = false) => {
+    if (purge === true) {
+      setSelectedMessage(null);
+      setTraceData(null);
+      setExpandedTraceMap({});
+      setTraceLoading(false);
+      setTraceFailed(false);
+    }
+    requestVersion.current++;
     setDetailOpen(false);
   }, []);
 
@@ -146,6 +178,7 @@ export function useTraceViewer(
     detailOpen,
     selectedMessage,
     traceLoading,
+    traceFailed,
     traceEvents,
     expandedTraceMap,
     traceContainerRef,

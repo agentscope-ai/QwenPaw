@@ -15,21 +15,21 @@ export function PluginViewToggle({ value, onChange }: PluginViewToggleProps) {
   const { t } = useTranslation();
   const items: TabsProps["items"] = [
     {
-      key: "list",
-      label: (
-        <Tooltip title={t("skills.listView")}>
-          <span className={styles.viewIcon} aria-label={t("skills.listView")}>
-            <List size={15} />
-          </span>
-        </Tooltip>
-      ),
-    },
-    {
       key: "card",
       label: (
         <Tooltip title={t("skills.gridView")}>
           <span className={styles.viewIcon} aria-label={t("skills.gridView")}>
             <LayoutGrid size={15} />
+          </span>
+        </Tooltip>
+      ),
+    },
+    {
+      key: "list",
+      label: (
+        <Tooltip title={t("skills.listView")}>
+          <span className={styles.viewIcon} aria-label={t("skills.listView")}>
+            <List size={15} />
           </span>
         </Tooltip>
       ),

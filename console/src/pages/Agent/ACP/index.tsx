@@ -1,17 +1,9 @@
-import {
-  Bot,
-  Cable,
-  ArrowRight,
-  Wrench,
-  Plus,
-  SlidersHorizontal,
-  Search,
-} from "lucide-react";
+import actionPaint from "@/styles/primaryAction.module.less";
+import { Plus, SlidersHorizontal, Search } from "lucide-react";
 import { Input, Segmented, Empty } from "antd";
 import InlineHelp from "@/components/InlineHelp";
 import NumberFlow from "@number-flow/react";
 import { SharedModal } from "@/components/interaction/SharedModal";
-import { Cascade } from "@/components/interaction/Cascade";
 import {
   useCallback,
   useEffect,
@@ -20,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Button, Form, Modal, Select } from "@agentscope-ai/design";
+import { Button, Form, Select } from "@agentscope-ai/design";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
@@ -45,7 +37,7 @@ import {
   stringifyArgs,
   stringifyEnv,
 } from "./components/acpFormValues";
-import styles from "../../Control/Channels/index.module.less";
+import styles from "@/components/interaction/ServiceCollection.module.less";
 import stylesACP from "./index.module.less";
 import { useSettingsSearchSurface } from "@/pages/SettingsCenter/SettingsSearchRequest";
 
@@ -153,7 +145,7 @@ type ACPMutationOwner = {
 
 function ACPPage() {
   const { t } = useTranslation();
-  const { message } = useAppMessage();
+  const { message, modal } = useAppMessage();
   const { selectedAgent } = useAgentStore();
   const [agents, setAgents] = useState<Record<string, ACPAgentConfig>>({});
   const [loadedConfig, setLoadedConfig] = useState<ACPConfig | null>(null);
@@ -550,7 +542,7 @@ function ACPPage() {
     }
   };
 
-  const handleDelete = () => {
+  const handleDelete = async (container?: HTMLElement) => {
     const ownerAgent = getWritableOwner();
     if (
       !loadedConfig ||
@@ -560,7 +552,10 @@ function ACPPage() {
     )
       return;
 
-    Modal.confirm({
+    // Await the contextual dialog so a rejected save keeps the retry action
+    // available without propagating an unhandled rejection from the button.
+    await modal.confirm({
+      getContainer: container,
       title: t("acp.deleteTitle", { name: activeKey }),
       content: t("acp.deleteConfirm"),
       okText: t("confirmation.deleteIntegration"),
@@ -587,7 +582,6 @@ function ACPPage() {
           message.success(t("acp.deleteSuccess"));
         } catch (error) {
           if (!ownerIsCurrent(ownerAgent)) return;
-          console.error("❌ Failed to delete ACP config:", error);
           message.error(t("acp.deleteFailed"));
           throw error;
         }
@@ -603,10 +597,12 @@ function ACPPage() {
 
   const renderPageHeader = (showActions: boolean) => (
     <PageHeader
-      className={stylesACP.pageHeader}
+      className={styles.pageHeader}
       current={t("acp.title")}
       afterBreadcrumb={
-        <InlineHelp>{`${t("acp.intro")} ${t("acp.protocolHelp")}`}</InlineHelp>
+        <InlineHelp subject={t("acp.title")}>
+          {t("acp.intro")} {t("acp.protocolHelp")}
+        </InlineHelp>
       }
       extra={
         showActions ? (
@@ -619,6 +615,7 @@ function ACPPage() {
             </Button>
             <Button
               type="primary"
+              className={actionPaint.primary}
               icon={<Plus size={16} />}
               onClick={handleCreateClick}
             >
@@ -637,7 +634,7 @@ function ACPPage() {
 
   if (waitingForCurrentAgent) {
     return (
-      <div className={styles.channelsPage}>
+      <div className={styles.channelsPage} data-settings-frame="">
         {renderPageHeader(false)}
         <div className={styles.loading} role="status">
           <span className={styles.loadingText}>{t("acp.loading")}</span>
@@ -648,11 +645,15 @@ function ACPPage() {
 
   if (loadError) {
     return (
-      <div className={styles.channelsPage}>
+      <div className={styles.channelsPage} data-settings-frame="">
         {renderPageHeader(false)}
         <div className={stylesACP.loadError} role="alert">
           <span>{t("acp.loadError")}</span>
-          <Button type="primary" onClick={() => void fetchACP(selectedAgent)}>
+          <Button
+            type="primary"
+            className={actionPaint.primary}
+            onClick={() => void fetchACP(selectedAgent)}
+          >
             {t("common.retry")}
           </Button>
         </div>
@@ -661,44 +662,37 @@ function ACPPage() {
   }
 
   return (
-    <div className={styles.channelsPage}>
+    <div className={styles.channelsPage} data-settings-frame="">
       {renderPageHeader(true)}
-      <MCPFeatureStatus agentId={selectedAgent} refreshKey={loadedConfig} />
-      <section className={stylesACP.intro}>
-        <div className={stylesACP.connection} aria-label={t("acp.intro")}>
-          <span>
-            <Bot size={18} />
-            {t("acp.currentAgent")}
-          </span>
-          <ArrowRight size={16} aria-hidden />
-          <span className={stylesACP.protocol}>
-            <Cable size={20} />
-            ACP
-          </span>
-          <ArrowRight size={16} aria-hidden />
-          <span>
-            <Wrench size={18} />
-            {t("acp.callableTools")}
-          </span>
-        </div>
-        <div className={stylesACP.metric}>
-          <NumberFlow
-            value={Object.values(agents).filter((item) => item.enabled).length}
-            respectMotionPreference
-          />
-          <span>{t("acp.enabledIntegrations")}</span>
-        </div>
-      </section>
-      <div className={stylesACP.collectionControls}>
-        <Segmented
-          value={filter}
-          onChange={(value) => setFilter(value as FilterType)}
-          options={FILTER_TABS.map((item) => ({
-            value: item.key,
-            label: item.label,
-          }))}
+      <div className={stylesACP.dependency}>
+        <MCPFeatureStatus
+          acp
+          agentId={selectedAgent}
+          refreshKey={loadedConfig}
         />
+      </div>
+      <div className={styles.collectionControls}>
+        <div className={stylesACP.scope}>
+          <Segmented
+            value={filter}
+            onChange={(value) => setFilter(value as FilterType)}
+            options={FILTER_TABS.map((item) => ({
+              value: item.key,
+              label: item.label,
+            }))}
+          />
+          <div className={stylesACP.metric}>
+            <NumberFlow
+              value={
+                Object.values(agents).filter((item) => item.enabled).length
+              }
+              respectMotionPreference
+            />
+            <span>{t("acp.enabledIntegrations")}</span>
+          </div>
+        </div>
         <Input
+          className={stylesACP.search}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           allowClear
@@ -713,42 +707,39 @@ function ACPPage() {
             <span className={styles.loadingText}>{t("acp.loading")}</span>
           </div>
         ) : (
-          <div
-            className={`${styles.channelsGrid} ${stylesACP.channelsGridMobile}`}
-          >
+          <div className={cards.length ? stylesACP.grid : styles.loading}>
             {!cards.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}
-            {cards.map(({ key, config }, index) => (
-              <Cascade key={key} index={index}>
-                <ACPCard
-                  surfaceId={`${surfacePrefix}:${key}`}
-                  agentKey={key}
-                  config={config}
-                  isBuiltin={isBuiltinACPAgent(key)}
-                  onClick={() => handleCardClick(key)}
-                  onToggle={async () => {
-                    const ownerAgent = getWritableOwner();
-                    if (!ownerAgent) return;
-                    try {
-                      await api.updateACPAgentConfig(
-                        key,
-                        {
-                          ...config,
-                          enabled: !config.enabled,
-                        },
-                        ownerAgent.agentId,
-                      );
-                      if (!ownerIsCurrent(ownerAgent)) return;
-                      setAgents((current) => ({
-                        ...current,
-                        [key]: { ...current[key], enabled: !config.enabled },
-                      }));
-                    } catch {
-                      if (!ownerIsCurrent(ownerAgent)) return;
-                      message.error(t("acp.configFailed"));
-                    }
-                  }}
-                />
-              </Cascade>
+            {cards.map(({ key, config }) => (
+              <ACPCard
+                key={key}
+                surfaceId={`${surfacePrefix}:${key}`}
+                agentKey={key}
+                config={config}
+                isBuiltin={isBuiltinACPAgent(key)}
+                onClick={() => handleCardClick(key)}
+                onToggle={async () => {
+                  const ownerAgent = getWritableOwner();
+                  if (!ownerAgent) return;
+                  try {
+                    await api.updateACPAgentConfig(
+                      key,
+                      {
+                        ...config,
+                        enabled: !config.enabled,
+                      },
+                      ownerAgent.agentId,
+                    );
+                    if (!ownerIsCurrent(ownerAgent)) return;
+                    setAgents((current) => ({
+                      ...current,
+                      [key]: { ...current[key], enabled: !config.enabled },
+                    }));
+                  } catch {
+                    if (!ownerIsCurrent(ownerAgent)) return;
+                    message.error(t("acp.configFailed"));
+                  }
+                }}
+              />
             ))}
           </div>
         )}
@@ -778,8 +769,11 @@ function ACPPage() {
           className={stylesACP.nodeSettings}
           data-settings-target="acp.nodePath"
         >
-          <label className={stylesACP.nodeLabel}>{t("acp.nodePath")}</label>
+          <label htmlFor="acp-node-path" className={stylesACP.nodeLabel}>
+            {t("acp.nodePath")}
+          </label>
           <Select
+            id="acp-node-path"
             value={selectedNodeValue}
             options={nodeOptions}
             loading={nodeRuntimeLoading || nodeRuntimeSaving}

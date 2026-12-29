@@ -1,12 +1,13 @@
-import { useConfigAutoSave } from "../configAutoSaveContext";
+import { ConditionalSetting } from "@/components/interaction/ConditionalSetting";
+import { useRuntimeZone, useConfigAutoSave } from "../configAutoSaveContext";
 import { isValidDreamCronShape } from "./dreamCron";
 import { SchedulePicker } from "@/components/interaction/SchedulePicker";
-import { NumberStepper as InputNumber } from "@/components/interaction/NumberStepper";
+import { NumberStepper } from "@/components/interaction/NumberStepper";
 import { SettingsField } from "@/components/interaction/SettingsField";
 import { useEffect, useState } from "react";
-import { Form, Card, Switch, Input } from "@agentscope-ai/design";
+import { Form, Switch, Input } from "@agentscope-ai/design";
 import {
-  AlertTriangle,
+  RefreshCw,
   ChevronRight,
   ExternalLink,
   Gauge,
@@ -30,6 +31,7 @@ export function ReMeLightMemoryCard() {
   const { t } = useTranslation();
   const { message, modal } = useAppMessage();
   const form = Form.useFormInstance();
+  const zone = useRuntimeZone();
   const scheduleSave = useConfigAutoSave();
   const { selectedAgent } = useAgentStore();
   const {
@@ -168,9 +170,13 @@ export function ReMeLightMemoryCard() {
   const diagnostics =
     diagnosticsStatus.type === "healthy" ? diagnosticsStatus.data : null;
   const statusError =
-    runtimeStatus.type === "error" ? runtimeStatus.message : "";
+    runtimeStatus.type === "error"
+      ? runtimeStatus.message || t("agentConfig.memoryStatusCheckFailed")
+      : "";
   const diagnosticsError =
-    diagnosticsStatus.type === "error" ? diagnosticsStatus.message : "";
+    diagnosticsStatus.type === "error"
+      ? diagnosticsStatus.message || t("agentConfig.memoryStatusCheckFailed")
+      : "";
   const backendStatus = runtime?.worker.status;
   const statusBadgeType =
     backendStatus === "error"
@@ -239,129 +245,84 @@ export function ReMeLightMemoryCard() {
   };
 
   return (
-    <Card className={styles.formCard}>
-      <section className={styles.memoryOverview}>
-        <div className={styles.memoryOverviewHeader}>
-          <div>
-            <h3>{t("agentConfig.memoryOverviewTitle")}</h3>
-            <p>{t("agentConfig.memoryPageDescription")}</p>
+    <div className={styles.workspace}>
+      <div className={styles.healthRow}>
+        <div className={styles.memoryOverviewItem}>
+          <span className={styles.memoryOverviewLabel}>
+            <HeartPulse size={14} aria-hidden="true" />
+            {t("agentConfig.memoryRuntimeStatus")}
+          </span>
+
+          <strong
+            className={`${styles.memoryStatusBadge} ${statusBadge.className}`}
+          >
+            <i />
+            {statusBadgeLabel}
+          </strong>
+          <div className={styles.memoryReferences}>
+            <span>{t("agentConfig.memoryPoweredBy")}</span>
+            <a
+              href="https://github.com/agentscope-ai/ReMe"
+              target="_blank"
+              rel="noreferrer"
+            >
+              ReMe
+            </a>
+            <i />
+            <a
+              href="https://qwenpaw.agentscope.io/docs/memory"
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t("agentConfig.memoryDocumentation")}
+            </a>
           </div>
         </div>
-        <div className={styles.memoryOverviewGrid}>
-          <div
-            className={`${styles.memoryOverviewItem} ${styles.memoryServiceStatusItem}`}
-          >
-            <span className={styles.memoryOverviewLabel}>
-              <HeartPulse size={14} aria-hidden="true" />
-              {t("agentConfig.memoryRuntimeStatus")}
-            </span>
-            <div className={styles.memoryServiceStatusLine}>
-              <strong
-                className={`${styles.memoryStatusBadge} ${statusBadge.className}`}
-              >
-                <i />
-                {statusBadgeLabel}
-              </strong>
-              <div className={styles.memoryReferences}>
-                <span>{t("agentConfig.memoryPoweredBy")}</span>
-                <a
-                  href="https://github.com/agentscope-ai/ReMe"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  ReMe
-                </a>
-                <i />
-                <a
-                  href="https://qwenpaw.agentscope.io/docs/memory"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {t("agentConfig.memoryDocumentation")}
-                </a>
-              </div>
-            </div>
-          </div>
 
-          <button
-            type="button"
-            className={`${styles.memoryOverviewItem} ${styles.memoryOverviewClickableItem}`}
-            onClick={() => inspectMemoryStatus("tasks")}
-          >
-            <span className={styles.memoryOverviewLabel}>
-              <ListTodo size={14} aria-hidden="true" />
-              {t("agentConfig.memoryBackgroundTasks")}
-            </span>
-            <strong>{workerStatusLabel}</strong>
-            <small>{queueHint}</small>
-            <ChevronRight size={16} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className={`${styles.memoryOverviewItem} ${styles.memoryOverviewClickableItem}`}
-            onClick={() => inspectMemoryStatus("diagnostics")}
-          >
-            <span className={styles.memoryOverviewLabel}>
-              <Gauge size={14} aria-hidden="true" />
-              {t("agentConfig.memoryDiagnostics")}
-            </span>
-            <div className={styles.memoryOverviewMetrics}>
-              <div>
-                <small>{t("agentConfig.memoryComponentsMetric")}</small>
-                <strong>{diagnostics?.components_total ?? "—"}</strong>
-              </div>
-              <div>
-                <small>{t("agentConfig.memoryProcessMetric")}</small>
-                <strong>{diagnostics?.process_rss ?? "—"}</strong>
-              </div>
-            </div>
-            <small>{t("agentConfig.memoryDiagnosticsHint")}</small>
-            <ChevronRight size={16} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className={`${styles.memoryOverviewItem} ${styles.memoryOverviewClickableItem} ${styles.memoryOverviewMaintenance}`}
-            onClick={rebuildMemoryIndex}
-            disabled={reindexing}
-            aria-busy={reindexing}
-          >
-            <div>
-              <span>
-                <AlertTriangle size={14} aria-hidden="true" />
-                {t("agentConfig.memoryMaintenanceEyebrow")}
-              </span>
-              <strong>{t("agentConfig.rebuildBm25Index")}</strong>
-              <small>{t("agentConfig.rebuildBm25IndexDescription")}</small>
-            </div>
-            <ChevronRight size={16} aria-hidden="true" />
-          </button>
-        </div>
-      </section>
-
-      <section className={styles.memoryConfigPanel}>
-        <div className={styles.memorySectionHeader}>
-          <div
-            className={`${styles.memorySectionIcon} ${styles.memorySectionIconPrimary}`}
-          >
-            LLM
-          </div>
-          <div>
-            <h3>{t("agentConfig.memoryModelTitle")}</h3>
-            <p>{t("agentConfig.memoryModelDescription")}</p>
-          </div>
-        </div>
-        <Form.Item
-          label={t("agentConfig.memoryModelLabel")}
-          name={["reme_light_memory_config", "memory_model"]}
+        <button
+          type="button"
+          className={`${styles.memoryOverviewItem} ${styles.memoryOverviewClickableItem}`}
+          onClick={() => inspectMemoryStatus("tasks")}
         >
-          <MemoryModelChoice />
-        </Form.Item>
-      </section>
+          <span className={styles.memoryOverviewLabel}>
+            <ListTodo size={14} aria-hidden="true" />
+            {t("agentConfig.memoryBackgroundTasks")}
+          </span>
+          {runtime && <strong>{workerStatusLabel}</strong>}
+          {runtime &&
+            (runtime.worker.tasks_running > 0 ||
+              runtime.worker.queue_pending > 0) && <small>{queueHint}</small>}
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
 
-      <div className={styles.memoryConfigGrid}>
-        <section className={styles.memoryConfigPanel}>
+        <button
+          type="button"
+          className={`${styles.memoryOverviewItem} ${styles.memoryOverviewClickableItem}`}
+          onClick={() => inspectMemoryStatus("diagnostics")}
+        >
+          <span className={styles.memoryOverviewLabel}>
+            <Gauge size={14} aria-hidden="true" />
+            {t("agentConfig.memoryDiagnostics")}
+          </span>
+          {diagnostics && (
+            <small>
+              {t("agentConfig.memoryComponentsMetric")}{" "}
+              {diagnostics.components_total} ·{" "}
+              {t("agentConfig.memoryProcessMetric")} {diagnostics.process_rss}
+            </small>
+          )}
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
+      </div>
+      <section>
+        <h2>{t("agentConfig.memoryOverviewTitle")}</h2>
+        <div className={styles.runtimeRows}>
+          <SettingsField
+            label={t("agentConfig.memoryModelTitle")}
+            name={["reme_light_memory_config", "memory_model"]}
+          >
+            <MemoryModelChoice />
+          </SettingsField>
           <div className={styles.memorySectionHeader}>
             <div>
               <h3>{t("agentConfig.memoryJournalTitle")}</h3>
@@ -375,7 +336,14 @@ export function ReMeLightMemoryCard() {
           </div>
 
           <SettingsField
-            label={t("agentConfig.memoryAutoRecordFrequency")}
+            label={
+              <span className={styles.editorTitle}>
+                <span>{t("agentConfig.memoryAutoRecordFrequency")}</span>
+                {autoMemoryInterval === 1 && (
+                  <small>{t("runtimeDesign.perQuery")}</small>
+                )}
+              </span>
+            }
             name={["reme_light_memory_config", "auto_memory_interval"]}
             rules={
               autoMemoryEnabled
@@ -392,11 +360,10 @@ export function ReMeLightMemoryCard() {
                   ]
                 : []
             }
-            tooltip={t("agentConfig.autoMemoryIntervalTooltip")}
           >
-            <InputNumber
-              style={{ width: "100%" }}
+            <NumberStepper
               min={autoMemoryEnabled ? 1 : 0}
+              suffix={t("runtimeDesign.times")}
               step={1}
               precision={0}
               disabled={!autoMemoryEnabled}
@@ -407,7 +374,6 @@ export function ReMeLightMemoryCard() {
           <div className={styles.memoryToggleRow}>
             <div>
               <strong>{t("agentConfig.memoryImagesTitle")}</strong>
-              <span>{t("agentConfig.memoryImagesDescription")}</span>
             </div>
             <SettingsField
               name={["reme_light_memory_config", "auto_memory_include_images"]}
@@ -415,14 +381,16 @@ export function ReMeLightMemoryCard() {
               valuePropName="checked"
               noStyle
             >
-              <Switch aria-label={t("agentConfig.memoryImagesTitle")} />
+              <Switch
+                aria-description={t("agentConfig.memoryImagesDescription")}
+                aria-label={t("agentConfig.memoryImagesTitle")}
+              />
             </SettingsField>
           </div>
 
           <div className={styles.memoryToggleRow}>
             <div>
               <strong>{t("agentConfig.memoryNotifyTitle")}</strong>
-              <span>{t("agentConfig.memoryNotifyDescription")}</span>
             </div>
             <SettingsField
               name={[
@@ -444,7 +412,9 @@ export function ReMeLightMemoryCard() {
           <div className={styles.memoryToggleRow}>
             <div>
               <strong>{t("agentConfig.memoryTagsTitle")}</strong>
-              <span>{t("agentConfig.memoryTagsDescription")}</span>
+              {remeConfig?.auto_memory_generate_tags && (
+                <p>{t("runtimeDesign.tagCalls")}</p>
+              )}
             </div>
             <SettingsField
               name={["reme_light_memory_config", "auto_memory_generate_tags"]}
@@ -452,11 +422,99 @@ export function ReMeLightMemoryCard() {
               valuePropName="checked"
               noStyle
             >
-              <Switch aria-label={t("agentConfig.memoryTagsTitle")} />
+              <Switch
+                aria-description={t("runtimeDesign.tagCalls")}
+                aria-label={t("agentConfig.memoryTagsTitle")}
+              />
             </SettingsField>
           </div>
-
-          <div className={styles.memoryCapabilityDivider} />
+        </div>
+      </section>
+      <section>
+        <h2>{t("runtimeDesign.tasks")}</h2>
+        <div className={styles.runtimeRows}>
+          <ConditionalSetting
+            className={styles.memoryConfigPanel}
+            enabled={dreamCronEnabled}
+            header={
+              <div className={styles.memorySectionHeader} data-setting-block="">
+                <div>
+                  <h3>{t("agentConfig.memoryOrganizeSectionTitle")}</h3>
+                  <p>{t("agentConfig.memoryScheduledOrganizeDescription")}</p>
+                </div>
+                <SettingsField
+                  name={["reme_light_memory_config", "dream_cron_enabled"]}
+                  initialValue={true}
+                  valuePropName="checked"
+                  noStyle
+                >
+                  <Switch
+                    aria-label={t("agentConfig.memoryScheduledOrganizeTitle")}
+                  />
+                </SettingsField>
+              </div>
+            }
+          >
+            <>
+              <SettingsField
+                label={
+                  <span className={styles.editorTitle}>
+                    <span>{t("agentConfig.dreamCron")}</span>
+                    <small>{zone}</small>
+                  </span>
+                }
+                name={["reme_light_memory_config", "dream_cron"]}
+                tooltip={t("agentConfig.dreamCronTooltip")}
+                rules={
+                  dreamCronEnabled
+                    ? [
+                        {
+                          required: true,
+                          whitespace: true,
+                          message: t("agentConfig.dreamCronRequired"),
+                        },
+                        {
+                          validator: (_, value?: string) => {
+                            if (
+                              !value?.trim() ||
+                              isValidDreamCronShape(value)
+                            ) {
+                              return Promise.resolve();
+                            }
+                            return Promise.reject(
+                              new Error(t("agentConfig.dreamCronInvalid")),
+                            );
+                          },
+                        },
+                      ]
+                    : []
+                }
+              >
+                <SchedulePicker disabled={!dreamCronEnabled} />
+              </SettingsField>
+              <div className={styles.memoryToggleRow}>
+                <div>
+                  <strong>{t("agentConfig.memoryNotifyTitle")}</strong>
+                  <span>{t("agentConfig.autoDreamNotifyDescription")}</span>
+                </div>
+                <SettingsField
+                  name={[
+                    "reme_light_memory_config",
+                    "auto_dream_inbox_push_enabled",
+                  ]}
+                  initialValue
+                  valuePropName="checked"
+                  noStyle
+                >
+                  <Switch
+                    aria-label={`${t(
+                      "agentConfig.memoryOrganizeSectionTitle",
+                    )} · ${t("agentConfig.memoryNotifyTitle")}`}
+                  />
+                </SettingsField>
+              </div>
+            </>
+          </ConditionalSetting>
           <div className={styles.memoryCapabilityHeader}>
             <div className={styles.memoryCapabilityTitleRow}>
               <h4>{t("agentConfig.memoryExternalSourcesTitle")}</h4>
@@ -465,7 +523,6 @@ export function ReMeLightMemoryCard() {
               </span>
             </div>
           </div>
-
           <div className={styles.memorySourceCard}>
             <div className={styles.memorySourceHeader}>
               <button
@@ -496,7 +553,6 @@ export function ReMeLightMemoryCard() {
                   {t("agentConfig.dailyPaperDocumentation")}
                   <ExternalLink size={14} aria-hidden="true" />
                 </a>
-                <code>daily-paper</code>
                 <SettingsField
                   name={[
                     "reme_light_memory_config",
@@ -518,9 +574,13 @@ export function ReMeLightMemoryCard() {
             {dailyPaperExpanded && (
               <div className={styles.memorySourceContent}>
                 <SettingsField
-                  label={t("agentConfig.dailyPaperCron")}
+                  label={
+                    <span className={styles.editorTitle}>
+                      <span>{t("agentConfig.dailyPaperCron")}</span>
+                      <small>{zone}</small>
+                    </span>
+                  }
                   name={["reme_light_memory_config", "daily_paper_cron"]}
-                  tooltip={t("agentConfig.dailyPaperCronTooltip")}
                   rules={
                     dailyPaperCronEnabled
                       ? [
@@ -554,7 +614,6 @@ export function ReMeLightMemoryCard() {
                 <SettingsField
                   label={t("agentConfig.dailyPaperTopics")}
                   name={["reme_light_memory_config", "daily_paper_topics"]}
-                  tooltip={t("agentConfig.dailyPaperTopicsTooltip")}
                 >
                   <Input
                     disabled={!dailyPaperCronEnabled}
@@ -608,7 +667,6 @@ export function ReMeLightMemoryCard() {
               </div>
             )}
           </div>
-
           <div className={styles.memorySourceCard}>
             <div className={styles.memorySourceHeader}>
               <button
@@ -639,7 +697,6 @@ export function ReMeLightMemoryCard() {
                   {t("agentConfig.autoFinDocumentation")}
                   <ExternalLink size={14} aria-hidden="true" />
                 </a>
-                <code>auto-fin</code>
                 <SettingsField
                   name={["reme_light_memory_config", "auto_fin_cron_enabled"]}
                   valuePropName="checked"
@@ -658,9 +715,13 @@ export function ReMeLightMemoryCard() {
             {autoFinExpanded && (
               <div className={styles.memorySourceContent}>
                 <SettingsField
-                  label={t("agentConfig.autoFinCron")}
+                  label={
+                    <span className={styles.editorTitle}>
+                      <span>{t("agentConfig.autoFinCron")}</span>
+                      <small>{zone}</small>
+                    </span>
+                  }
                   name={["reme_light_memory_config", "auto_fin_cron"]}
-                  tooltip={t("agentConfig.autoFinCronTooltip")}
                   rules={
                     autoFinCronEnabled
                       ? [
@@ -692,7 +753,6 @@ export function ReMeLightMemoryCard() {
                 <SettingsField
                   label={t("agentConfig.autoFinTopics")}
                   name={["reme_light_memory_config", "auto_fin_topics"]}
-                  tooltip={t("agentConfig.autoFinTopicsTooltip")}
                 >
                   <Input
                     disabled={!autoFinCronEnabled}
@@ -701,9 +761,8 @@ export function ReMeLightMemoryCard() {
                 </SettingsField>
 
                 <SettingsField
-                  label={t("agentConfig.autoFinWindowHours")}
+                  label={<span>{t("agentConfig.autoFinWindowHours")}</span>}
                   name={["reme_light_memory_config", "auto_fin_window_hours"]}
-                  tooltip={t("agentConfig.autoFinWindowHoursTooltip")}
                   rules={
                     autoFinCronEnabled
                       ? [
@@ -729,9 +788,9 @@ export function ReMeLightMemoryCard() {
                       : []
                   }
                 >
-                  <InputNumber
-                    style={{ width: "100%" }}
+                  <NumberStepper
                     min={1}
+                    rootClassName={styles.sourceNumber}
                     max={AUTO_FIN_MAX_WINDOW_HOURS}
                     step={1}
                     disabled={!autoFinCronEnabled}
@@ -767,83 +826,15 @@ export function ReMeLightMemoryCard() {
               </div>
             )}
           </div>
-        </section>
-
-        <div className={styles.memoryConfigStack}>
-          <section className={styles.memoryConfigPanel}>
-            <div className={styles.memorySectionHeader}>
-              <div>
-                <h3>{t("agentConfig.memoryOrganizeSectionTitle")}</h3>
-                <p>{t("agentConfig.memoryScheduledOrganizeDescription")}</p>
-              </div>
-              <SettingsField
-                name={["reme_light_memory_config", "dream_cron_enabled"]}
-                valuePropName="checked"
-                noStyle
-              >
-                <Switch
-                  aria-label={t("agentConfig.memoryScheduledOrganizeTitle")}
-                />
-              </SettingsField>
-            </div>
-            <SettingsField
-              label={t("agentConfig.dreamCron")}
-              name={["reme_light_memory_config", "dream_cron"]}
-              tooltip={t("agentConfig.dreamCronTooltip")}
-              rules={
-                dreamCronEnabled
-                  ? [
-                      {
-                        required: true,
-                        whitespace: true,
-                        message: t("agentConfig.dreamCronRequired"),
-                      },
-                      {
-                        validator: (_, value?: string) => {
-                          if (!value?.trim() || isValidDreamCronShape(value)) {
-                            return Promise.resolve();
-                          }
-                          return Promise.reject(
-                            new Error(t("agentConfig.dreamCronInvalid")),
-                          );
-                        },
-                      },
-                    ]
-                  : []
-              }
-            >
-              <SchedulePicker disabled={!dreamCronEnabled} />
-            </SettingsField>
-            <div className={styles.memoryToggleRow}>
-              <div>
-                <strong>{t("agentConfig.memoryNotifyTitle")}</strong>
-                <span>{t("agentConfig.autoDreamNotifyDescription")}</span>
-              </div>
-              <SettingsField
-                name={[
-                  "reme_light_memory_config",
-                  "auto_dream_inbox_push_enabled",
-                ]}
-                initialValue
-                valuePropName="checked"
-                noStyle
-              >
-                <Switch
-                  aria-label={`${t(
-                    "agentConfig.memoryOrganizeSectionTitle",
-                  )} · ${t("agentConfig.memoryNotifyTitle")}`}
-                />
-              </SettingsField>
-            </div>
-          </section>
-
-          <section className={styles.memoryRecallPanel}>
-            <div className={styles.memorySectionHeader}>
-              <div>
-                <h3>{t("agentConfig.memorySearchSectionTitle")}</h3>
-                <p>{t("agentConfig.memorySearchSectionDescription")}</p>
-              </div>
-            </div>
+        </div>
+      </section>
+      <section>
+        <h2>{t("runtimeDesign.retrieval")}</h2>
+        <div className={styles.runtimeRows}>
+          <section
+            className={styles.memoryRecallPanel}
+            aria-label={t("agentConfig.memorySearchSectionTitle")}
+          >
             <div className={styles.memoryToggleRow}>
               <div>
                 <strong>{t("agentConfig.memorySearchToolTitle")}</strong>
@@ -880,9 +871,15 @@ export function ReMeLightMemoryCard() {
               <div>
                 <strong>
                   {t("agentConfig.autoMaxResults")}
-                  <span className={styles.memoryRequiredMark}>*</span>
+                  {autoSearchEnabled && (
+                    <span
+                      className={styles.memoryRequiredMark}
+                      aria-hidden="true"
+                    >
+                      *
+                    </span>
+                  )}
                 </strong>
-                <span>{t("agentConfig.autoMaxResultsTooltip")}</span>
               </div>
               <SettingsField
                 className={styles.memoryInlineField}
@@ -903,8 +900,7 @@ export function ReMeLightMemoryCard() {
                   },
                 ]}
               >
-                <InputNumber
-                  style={{ width: "100%" }}
+                <NumberStepper
                   min={1}
                   step={1}
                   precision={0}
@@ -916,69 +912,72 @@ export function ReMeLightMemoryCard() {
           </section>
 
           <section className={styles.memoryRecallPanel}>
-            <div className={styles.memorySectionHeader}>
-              <div>
-                <h3>{t("agentConfig.rerankerConfigCollapseLabel")}</h3>
-                <p>{t("agentConfig.rerankerEnableHint")}</p>
-              </div>
+            <div className={styles.memorySourceHeader} data-setting-block="">
               <button
                 type="button"
-                className={styles.memoryRerankerToggle}
+                className={styles.memorySourceToggle}
                 onClick={() => setRerankerExpanded(!rerankerExpanded)}
                 aria-expanded={rerankerExpanded}
                 aria-controls="reranker-details"
+                aria-describedby="reranker-impact"
                 aria-label={
                   rerankerExpanded
                     ? t("agentConfig.rerankerCollapseDetails")
                     : t("agentConfig.rerankerExpandDetails")
                 }
               >
-                <ChevronRight
-                  size={16}
-                  style={{
-                    transform: rerankerExpanded ? "rotate(90deg)" : undefined,
-                  }}
+                <span
+                  className={`${styles.memorySourceChevron} ${
+                    rerankerExpanded ? styles.memorySourceChevronExpanded : ""
+                  }`}
                   aria-hidden="true"
-                />
+                >
+                  <ChevronRight size={18} />
+                </span>
+                <span>
+                  <strong>{t("agentConfig.rerankerTitle")}</strong>
+                  <small id="reranker-impact">
+                    {t("agentConfig.rerankerEnableHint")}
+                  </small>
+                </span>
               </button>
+              <SettingsField
+                noStyle
+                name={[
+                  "reme_light_memory_config",
+                  "reranker_config",
+                  "enabled",
+                ]}
+                initialValue={false}
+                valuePropName="checked"
+              >
+                <Switch
+                  aria-label={t("agentConfig.rerankerEnabled")}
+                  aria-describedby="reranker-impact"
+                  onChange={(checked) => {
+                    if (checked) {
+                      // Validation is driven by the rerankerEnabled effect above:
+                      // at this point the form still holds enabled: false, so the
+                      // required rules are still inactive.
+                      setRerankerExpanded(true);
+                    } else {
+                      // Normalize invalid/empty numeric values back to valid
+                      // defaults and clear their errors. The backend schema
+                      // validates candidate_multiplier/timeout even when
+                      // reranking is disabled, so null must never be submitted.
+                      normalizeRerankerNumbersOnDisable();
+                    }
+                  }}
+                />
+              </SettingsField>
             </div>
-
-            <div className={styles.memoryCapabilityHeader}>
-              <h4>{t("agentConfig.rerankerTitle")}</h4>
-              <code>reranker-search</code>
-            </div>
-
-            <SettingsField
-              label={t("agentConfig.rerankerEnabled")}
-              name={["reme_light_memory_config", "reranker_config", "enabled"]}
-              initialValue={false}
-              valuePropName="checked"
-              tooltip={t("agentConfig.rerankerEnabledTooltip")}
-            >
-              <Switch
-                onChange={(checked) => {
-                  if (checked) {
-                    // Validation is driven by the rerankerEnabled effect above:
-                    // at this point the form still holds enabled: false, so the
-                    // required rules are still inactive.
-                    setRerankerExpanded(true);
-                  } else {
-                    // Normalize invalid/empty numeric values back to valid
-                    // defaults and clear their errors. The backend schema
-                    // validates candidate_multiplier/timeout even when
-                    // reranking is disabled, so null must never be submitted.
-                    normalizeRerankerNumbersOnDisable();
-                  }
-                }}
-              />
-            </SettingsField>
-
             <div
+              className={styles.runtimeDetails}
               id="reranker-details"
               style={{ display: rerankerExpanded ? undefined : "none" }}
             >
               <SettingsField
-                label={t("agentConfig.rerankerBaseUrl")}
+                label={<span>{t("agentConfig.rerankerBaseUrl")}</span>}
                 name={[
                   "reme_light_memory_config",
                   "reranker_config",
@@ -991,7 +990,6 @@ export function ReMeLightMemoryCard() {
                     message: t("agentConfig.rerankerBaseUrlRequired"),
                   },
                 ]}
-                tooltip={t("agentConfig.rerankerBaseUrlTooltip")}
               >
                 <Input
                   placeholder={t("agentConfig.rerankerBaseUrlPlaceholder")}
@@ -1000,7 +998,7 @@ export function ReMeLightMemoryCard() {
               </SettingsField>
 
               <SettingsField
-                label={t("agentConfig.rerankerModelName")}
+                label={<span>{t("agentConfig.rerankerModelName")}</span>}
                 name={[
                   "reme_light_memory_config",
                   "reranker_config",
@@ -1013,7 +1011,6 @@ export function ReMeLightMemoryCard() {
                     message: t("agentConfig.rerankerModelNameRequired"),
                   },
                 ]}
-                tooltip={t("agentConfig.rerankerModelNameTooltip")}
               >
                 <Input
                   placeholder={t("agentConfig.rerankerModelNamePlaceholder")}
@@ -1028,7 +1025,6 @@ export function ReMeLightMemoryCard() {
                   "reranker_config",
                   "api_key",
                 ]}
-                tooltip={t("agentConfig.rerankerApiKeyTooltip")}
               >
                 <Input.Password
                   placeholder={t("agentConfig.rerankerApiKeyPlaceholder")}
@@ -1082,8 +1078,7 @@ export function ReMeLightMemoryCard() {
                 ]}
                 tooltip={t("agentConfig.rerankerCandidateMultiplierTooltip")}
               >
-                <InputNumber
-                  style={{ width: "100%" }}
+                <NumberStepper
                   min={1}
                   step={1}
                   precision={0}
@@ -1092,7 +1087,7 @@ export function ReMeLightMemoryCard() {
               </SettingsField>
 
               <SettingsField
-                label={t("agentConfig.rerankerTimeout")}
+                label={<span>{t("agentConfig.rerankerTimeout")}</span>}
                 name={[
                   "reme_light_memory_config",
                   "reranker_config",
@@ -1110,20 +1105,29 @@ export function ReMeLightMemoryCard() {
                     message: t("agentConfig.rerankerTimeoutMin"),
                   },
                 ]}
-                tooltip={t("agentConfig.rerankerTimeoutTooltip")}
               >
-                <InputNumber
-                  style={{ width: "100%" }}
-                  min={1}
-                  step={1}
-                  disabled={!rerankerEnabled}
-                />
+                <NumberStepper min={1} step={1} disabled={!rerankerEnabled} />
               </SettingsField>
             </div>
           </section>
+          <div className={styles.workspaceRow}>
+            <span className={styles.workspaceLabel}>
+              {t("agentConfig.memoryMaintenanceEyebrow")}
+              <small>{t("agentConfig.rebuildBm25IndexDescription")}</small>
+            </span>
+            <button
+              className={styles.maintenanceButton}
+              type="button"
+              onClick={rebuildMemoryIndex}
+              disabled={reindexing}
+              aria-busy={reindexing}
+            >
+              <RefreshCw size={14} />
+              {t("agentConfig.rebuildBm25Index")}
+            </button>
+          </div>
         </div>
-      </div>
-
+      </section>
       <ReMeStatusModal
         view={statusView}
         loading={
@@ -1139,6 +1143,6 @@ export function ReMeLightMemoryCard() {
         onRefresh={() => void checkMemoryStatus(statusView === "diagnostics")}
         onClose={() => setStatusView(null)}
       />
-    </Card>
+    </div>
   );
 }

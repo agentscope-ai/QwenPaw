@@ -1,3 +1,5 @@
+import hubStyles from "../index.module.less";
+import { SearchGlyph } from "@/components/extensions/ExtensionFilters";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState, useRef } from "react";
 import {
@@ -13,7 +15,7 @@ import {
   Tabs,
   Tag,
 } from "antd";
-import { ArrowUpRight, Search, UserPlus, Users, X } from "lucide-react";
+import { ArrowUpRight, UserPlus, Users, X } from "lucide-react";
 import {
   hubApi,
   type HubUser,
@@ -34,6 +36,7 @@ import { governanceErrorMessage } from "./errors";
 import styles from "./governance.module.less";
 
 type Props = {
+  pending: boolean;
   initialUser?: string;
   users: HubUser[];
   me: HubUser;
@@ -41,6 +44,7 @@ type Props = {
   page: number;
   pageSize: number;
   query: string;
+  queryError?: React.ReactNode;
   onQuery: (value: string) => void;
   role?: string;
   onRole: (value: string | undefined) => void;
@@ -186,9 +190,11 @@ export default function UserManagement(props: Props) {
                 <div className={styles.tablePanel}>
                   <div className={styles.toolbar}>
                     <Input
-                      prefix={<Search size={15} />}
+                      className={hubStyles.searchField}
+                      prefix={<SearchGlyph />}
                       value={props.query}
                       allowClear
+                      aria-label={t("hub.governance.users.search")}
                       placeholder={t("hub.governance.users.search")}
                       onChange={(e) => props.onQuery(e.target.value)}
                     />
@@ -225,109 +231,120 @@ export default function UserManagement(props: Props) {
                       <Button onClick={load}>{t("common.retry")}</Button>
                     </div>
                   )}
-                  <div className={styles.userList}>
-                    <div className={styles.userHead}>
-                      <span>{t("hub.table.user")}</span>
-                      <span>{t("hub.governance.users.status")}</span>
-                      <span>{t("hub.governance.users.monthlyUsage")}</span>
-                      <span>{t("hub.governance.users.monthlyLimit")}</span>
-                      <span />
-                    </div>
-                    {props.users.map((u) => {
-                      const m = report?.members.find(
-                        (item) => item.user_id === u.user_id,
-                      );
-                      return (
-                        <button
-                          key={u.user_id}
-                          className={styles.userRow}
-                          onClick={() => open(u)}
-                        >
-                          <span className={styles.identity}>
-                            <span className={styles.avatar}>
-                              {u.username.slice(0, 1).toUpperCase()}
-                            </span>
-                            <span>
-                              <strong>{u.username}</strong>
-                              <small>
-                                {u.role === "admin"
-                                  ? t("hub.roles.admin")
-                                  : t("hub.governance.users.member")}
-                                {u.user_id === props.me.user_id
-                                  ? ` · ${t("hub.governance.users.you")}`
-                                  : ""}
-                              </small>
-                            </span>
-                          </span>
-                          <span>
-                            <Tag
-                              bordered={false}
-                              color={u.disabled ? "default" : "success"}
+                  {props.queryError ?? (
+                    <>
+                      <div className={styles.userList}>
+                        <div className={styles.userHead}>
+                          <span>{t("hub.table.user")}</span>
+                          <span>{t("hub.governance.users.status")}</span>
+                          <span>{t("hub.governance.users.monthlyUsage")}</span>
+                          <span>{t("hub.governance.users.monthlyLimit")}</span>
+                          <span />
+                        </div>
+                        {props.users.map((u) => {
+                          const m = report?.members.find(
+                            (item) => item.user_id === u.user_id,
+                          );
+                          return (
+                            <button
+                              key={u.user_id}
+                              className={styles.userRow}
+                              onClick={() => open(u)}
                             >
-                              {u.disabled
-                                ? t("common.disabled")
-                                : t("hub.userStates.active")}
-                            </Tag>
-                            <small className={styles.runtimeState}>
-                              {m?.runtime_states?.length
-                                ? m.runtime_states.some(
-                                    (state) => state === "running",
-                                  )
-                                  ? t("hub.governance.users.running")
-                                  : t("hub.governance.users.stopped")
-                                : t("hub.governance.users.noInstance")}
-                            </small>
-                          </span>
-                          <span className={styles.cellValue}>
-                            <small>
-                              {t("hub.governance.users.monthlyUsage")}
-                            </small>
-                            {m
-                              ? `${formatTokens(
-                                  m.charged,
-                                  i18n.language,
-                                )} Token`
-                              : "—"}
-                          </span>
-                          <span className={styles.cellValue}>
-                            <small>
-                              {t("hub.governance.users.monthlyLimit")}
-                            </small>
-                            {m
-                              ? m.token_limit === null
-                                ? t("hub.governance.budget.unlimited")
-                                : m.token_limit === 0
-                                ? t("hub.governance.users.paused")
-                                : formatTokens(m.token_limit, i18n.language)
-                              : "—"}
-                            {m?.inherits_budget && (
-                              <em>{t("hub.governance.users.default")}</em>
-                            )}
-                          </span>
-                          <ArrowUpRight size={15} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {!props.users.length && (
-                    <div className={styles.empty}>
-                      <Users size={28} />
-                      <strong>{t("hub.governance.users.emptyTitle")}</strong>
-                    </div>
+                              <span className={styles.identity}>
+                                <span className={styles.avatar}>
+                                  {u.username.slice(0, 1).toUpperCase()}
+                                </span>
+                                <span>
+                                  <strong>{u.username}</strong>
+                                  <small>
+                                    {u.role === "admin"
+                                      ? t("hub.roles.admin")
+                                      : t("hub.governance.users.member")}
+                                    {u.user_id === props.me.user_id
+                                      ? ` · ${t("hub.governance.users.you")}`
+                                      : ""}
+                                  </small>
+                                </span>
+                              </span>
+                              <span>
+                                <Tag
+                                  bordered={false}
+                                  color={u.disabled ? "default" : "success"}
+                                >
+                                  {u.disabled
+                                    ? t("common.disabled")
+                                    : t("hub.userStates.active")}
+                                </Tag>
+                                <small className={styles.runtimeState}>
+                                  {m?.runtime_states?.length
+                                    ? m.runtime_states.some(
+                                        (state) => state === "running",
+                                      )
+                                      ? t("hub.governance.users.running")
+                                      : t("hub.governance.users.stopped")
+                                    : t("hub.governance.users.noInstance")}
+                                </small>
+                              </span>
+                              <span className={styles.cellValue}>
+                                <small>
+                                  {t("hub.governance.users.monthlyUsage")}
+                                </small>
+                                {m
+                                  ? `${formatTokens(
+                                      m.charged,
+                                      i18n.language,
+                                    )} Token`
+                                  : "—"}
+                              </span>
+                              <span className={styles.cellValue}>
+                                <small>
+                                  {t("hub.governance.users.monthlyLimit")}
+                                </small>
+                                {m
+                                  ? m.token_limit === null
+                                    ? t("hub.governance.budget.unlimited")
+                                    : m.token_limit === 0
+                                    ? t("hub.governance.users.paused")
+                                    : formatTokens(m.token_limit, i18n.language)
+                                  : "—"}
+                                {m?.inherits_budget && (
+                                  <em>{t("hub.governance.users.default")}</em>
+                                )}
+                              </span>
+                              <ArrowUpRight size={15} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {!props.users.length && props.pending && (
+                        <Skeleton active />
+                      )}
+                      {!props.users.length && !props.pending && (
+                        <div className={styles.empty}>
+                          <Users size={28} />
+                          <strong>
+                            {t("hub.governance.users.emptyTitle")}
+                          </strong>
+                        </div>
+                      )}
+                      <div className={styles.tableFooter}>
+                        <span>
+                          {t("hub.governance.users.count", {
+                            count: props.total,
+                          })}
+                        </span>
+                        <Pagination
+                          size="small"
+                          current={props.page}
+                          pageSize={props.pageSize}
+                          total={props.total}
+                          showSizeChanger={false}
+                          onChange={props.onPage}
+                        />
+                      </div>
+                    </>
                   )}
-                  <div className={styles.tableFooter}>
-                    <span>
-                      {t("hub.governance.users.count", { count: props.total })}
-                    </span>
-                    <Pagination
-                      size="small"
-                      current={props.page}
-                      pageSize={props.pageSize}
-                      total={props.total}
-                      showSizeChanger={false}
-                      onChange={props.onPage}
-                    />
-                  </div>
                 </div>
               </>
             ),
@@ -486,7 +503,7 @@ export default function UserManagement(props: Props) {
                       {runtime.map((r) => (
                         <div className={styles.detailRow} key={r.runtime_id}>
                           <span>{r.runtime_id}</span>
-                          <Tag>{r.state}</Tag>
+                          <Tag>{t(`hub.runtimeStates.${r.state}`)}</Tag>
                         </div>
                       ))}
                       {!runtime.length && (

@@ -12,8 +12,13 @@
 .pageContent {
   flex: 1;
   overflow-y: auto;
+  > :global(.qwenpaw-space:empty) {
+    display: none;
+  }
   min-height: 0;
-  padding: 0 32px 28px;
+  padding: 0 var(--collection-inset)
+    calc(var(--app-space-6) + env(safe-area-inset-bottom));
+  container-type: inline-size;
 }
 
 .summaryRow {
@@ -26,12 +31,13 @@
 }
 
 .inboxTabs {
+  :global(.qwenpaw-tabs-nav),
   :global(.ant-tabs-nav) {
-    margin-bottom: 20px;
+    margin-bottom: var(--app-space-1);
   }
 
   :global(.ant-tabs-tab) {
-    padding: 12px 0;
+    padding: 10px 0;
     font-weight: 500;
   }
 }
@@ -44,7 +50,7 @@
 }
 
 .wobbleToggleActive {
-  color: var(--app-accent) !important;
+  color: var(--app-control-ink) !important;
 }
 
 .mailAclButton,
@@ -64,32 +70,99 @@
   }
 }
 
+.messagesToolbar,
+.messagesSelectionTools,
+.commands,
+.selection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--app-space-3);
+}
 .messagesToolbar {
-  display: flex;
-  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--app-surface);
+  padding-block: var(--app-space-2);
+  border-bottom: 1px solid var(--app-border-subtle);
   justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
+  :global(.qwenpaw-select),
+  label,
+  button {
+    min-height: var(--collection-action-height);
+    align-items: center;
+  }
 }
-
-.messagesSelectionTools {
+.selection {
+  background: var(--app-accent-soft);
+  padding-inline: var(--app-space-2);
+  border-radius: var(--app-radius);
+  font-size: var(--app-font-body);
+  [role="status"] {
+    margin-inline-end: auto;
+  }
+}
+.impact {
   display: flex;
-  flex-wrap: wrap;
+  gap: var(--app-space-2);
   align-items: center;
-  gap: 10px;
+  background: var(--app-accent-soft);
+  color: var(--app-text);
+  padding: var(--app-space-3);
+  border-radius: var(--app-radius);
+  svg {
+    color: var(--app-control-ink);
+    flex: none;
+  }
 }
-
-.unreadFilter {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  min-height: 40px;
+.targets {
+  max-height: 42dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  > div {
+    padding-block: var(--app-space-3);
+    border-top: 1px solid var(--app-border-subtle);
+  }
+  small {
+    font-size: var(--app-font-secondary);
+    color: var(--app-text-secondary);
+  }
 }
-
-.selectedCountText {
-  font-size: var(--app-font-caption);
-  color: var(--app-text-secondary);
+.records {
+  min-width: 0;
+}
+.inboxPage {
+  :global(
+      .qwenpaw-checkbox-checked:not(.qwenpaw-checkbox-disabled)
+        .qwenpaw-checkbox-inner
+    ) {
+    background: var(--app-control-fill);
+    border-color: var(--app-control-fill);
+    &:after {
+      border-color: var(--app-switch-thumb);
+    }
+  }
+  :global(.qwenpaw-checkbox-indeterminate .qwenpaw-checkbox-inner:after) {
+    background: var(--app-control-fill);
+  }
+  :global(.qwenpaw-tabs-tab-active) .tabLabel {
+    color: var(--app-control-ink);
+  }
+  .inboxTabs :global(.qwenpaw-tabs-ink-bar) {
+    background: var(--app-control-fill);
+  }
+  .inboxTabs :global(.qwenpaw-pagination-item-active) {
+    border-color: var(--app-control-fill);
+    a {
+      color: var(--app-control-ink);
+    }
+  }
+  :global(.qwenpaw-tabs-content-holder),
+  :global(.qwenpaw-tabs),
+  :global(.ant-tabs) {
+    overflow: visible;
+  }
 }
 
 .messagesError,
@@ -134,7 +207,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .messagesLoadingIcon {
+  .messagesLoadingIcon,
+  .inboxPage .mailAclShake {
     animation: none;
   }
 }
@@ -536,18 +610,6 @@
 }
 
 @media (max-width: 960px) {
-  .pageContent {
-    padding: 14px;
-  }
-
-  .messagesToolbar {
-    flex-wrap: wrap;
-  }
-
-  .inboxTabs {
-    padding: 0;
-  }
-
   .harvestGrid {
     grid-template-columns: 1fr;
     gap: 12px;
@@ -578,57 +640,65 @@
 }
 
 @media (max-width: 768px) {
-  .pageContent {
-    padding: 0 16px 20px;
-  }
-
-  .inboxTabs {
-    :global(.ant-tabs-nav) {
-      overflow-x: auto;
-      white-space: nowrap;
-
-      &::-webkit-scrollbar {
-        display: none;
-      }
-    }
-
-    :global(.ant-tabs-tab) {
-      flex-shrink: 0;
-    }
-  }
-
   .messagesToolbar {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-  }
-
-  .messagesSelectionTools {
-    flex-wrap: wrap;
-    width: 100%;
-
-    :global(.ant-select),
-    :global(.qwenpaw-select) {
-      width: 100% !important;
-    }
-
-    :global(.ant-btn),
-    :global(.qwenpaw-btn) {
-      flex-shrink: 0;
+    gap: 2px 6px;
+    padding-block: 4px 2px;
+    label,
+    button {
+      font-size: var(--app-font-secondary);
       min-height: var(--app-hit-touch);
     }
-
-    :global(.ant-select-selector),
-    :global(.qwenpaw-select-selector) {
-      min-height: var(--app-hit-touch) !important;
+    label > span:last-child {
+      padding-inline: 4px;
     }
-
-    :global(.ant-select-selection-search-input),
-    :global(.qwenpaw-select-selection-search-input) {
-      height: var(--app-hit-touch) !important;
+    button {
+      padding-inline: 3px;
     }
   }
-
+  .messagesSelectionTools {
+    display: contents;
+    > div {
+      flex: 1 1 46%;
+      min-width: 0;
+      max-width: 100%;
+    }
+  }
+  .commands {
+    flex: 1 1 auto;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .selection {
+    width: 100%;
+    gap: 6px;
+    justify-content: space-between;
+    font-size: var(--app-font-secondary);
+  }
+  .inboxTabs :global(.qwenpaw-tabs-tab) {
+    padding-block: 2px;
+  }
+  .tabLabel {
+    gap: var(--app-space-2);
+  }
+  .inboxTabs :global(.qwenpaw-tabs-tab + .qwenpaw-tabs-tab) {
+    margin-inline-start: var(--app-space-3);
+  }
+  @container (max-width:270px) {
+    .tabLabel {
+      gap: 3px;
+      font-size: var(--app-font-secondary);
+    }
+    .inboxTabs :global(.qwenpaw-tabs-tab + .qwenpaw-tabs-tab) {
+      margin-inline-start: 6px;
+    }
+    .messagesToolbar {
+      padding-block: 0;
+      row-gap: 0;
+    }
+    .commands {
+      flex-basis: 100%;
+    }
+  }
   .mailAclButton,
   .wobbleToggle,
   .inboxTabs :global(.ant-tabs-tab-btn),
@@ -712,5 +782,75 @@
 
   > button {
     flex-shrink: 0;
+  }
+}
+
+.runSummary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-space-4);
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  max-height: 62dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  .traceMarkdownBlock {
+    margin: 0;
+  }
+}
+.runMeta,
+.runId {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
+.runMeta > :last-child {
+  margin-inline-start: auto;
+}
+.runWarning {
+  color: var(--app-error);
+}
+.runRecord {
+  border-top: 1px solid var(--app-border);
+  summary {
+    cursor: pointer;
+    padding-block: var(--app-space-3);
+    font-weight: 500;
+    min-height: var(--app-hit-target);
+    &:focus-visible {
+      outline: 2px solid var(--app-control-ink);
+      outline-offset: -2px;
+    }
+    > * {
+      margin-inline-start: var(--app-space-2);
+    }
+  }
+}
+.runId {
+  code {
+    flex: 1;
+    min-width: 0;
+    color: var(--app-text);
+    user-select: all;
+  }
+  button {
+    min-height: var(--app-hit-target);
+    min-width: var(--app-hit-target);
+  }
+}
+.messageDetailTitle > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 768px) {
+  .runMeta > :last-child {
+    width: 100%;
+  }
+  .messageDetailTitle {
+    gap: var(--app-space-2);
+    flex-wrap: wrap;
   }
 }

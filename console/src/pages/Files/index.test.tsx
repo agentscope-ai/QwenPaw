@@ -33,7 +33,8 @@
  * The agent store is stubbed to keep selectedAgent under test control.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
+import { useCodingTabsStore } from "../../stores/codingTabsStore";
 
 import FilesPage from "./index";
 import styles from "./index.module.less";
@@ -132,6 +133,41 @@ describe("FilesPage labels and structure", () => {
     const section = container.querySelector("section");
     expect(section).not.toBeNull();
     expect(section?.getAttribute("aria-label")).toBe("files.agentWorkspace");
+  });
+
+  it("protects unsaved tabs across file switches until the last save", () => {
+    const tabs = useCodingTabsStore.getState();
+    const scope = "agent:agent-alpha";
+    const canUnload = () =>
+      window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    const page = render(<FilesPage />);
+    expect(canUnload()).toBe(true);
+    act(() => {
+      tabs.openTab(scope, {
+        path: "daily::notes.md",
+        displayPath: "notes.md",
+        dirty: true,
+        content: "draft",
+      });
+      tabs.setActiveTab(scope, "daily::notes.md");
+    });
+    expect(page.getByText("notes.md")).toHaveAttribute("tabindex", "0");
+    expect(canUnload()).toBe(false);
+    act(() => {
+      tabs.openTab(scope, { path: "new.txt", dirty: true, content: "2" });
+      tabs.setActiveTab(scope, "new.txt");
+    });
+    expect(page.getByRole("status")).toHaveTextContent("workspace.unsaved · 2");
+    act(() => tabs.setTabDirty(scope, "new.txt", false));
+    expect(canUnload()).toBe(false);
+    act(() => tabs.setTabDirty(scope, "daily::notes.md", false));
+    expect(page.queryByRole("status")).toBeNull();
+    expect(canUnload()).toBe(true);
+    act(() => tabs.setTabDirty(scope, "new.txt", true));
+    page.unmount();
+    expect(canUnload()).toBe(true);
+    tabs.closeTab(scope, "new.txt");
+    tabs.closeTab(scope, "daily::notes.md");
   });
 
   it("puts the title key in the heading", () => {

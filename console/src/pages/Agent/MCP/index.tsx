@@ -1,17 +1,34 @@
+import {
+  reserveCatalog,
+  releaseCatalog,
+  useCatalogBusy,
+} from "../../Settings/PluginManager/pluginOperations";
+import { ResponsiveDetail } from "@/components/interaction/ResponsiveDetail";
+import record from "@/components/interaction/RecordDetail.module.less";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { CollectionToolbar, CollectionViewToggle } from "../CollectionToolbar";
+import { type CollectionView } from "@/components/interaction/ViewToggle";
+
+import { isOAuthExpired } from "./oauthStatus";
+import { transportLabel } from "./transportLabel";
+import { PluginNotice } from "@/components/PluginNotice";
 import { Cascade } from "@/components/interaction/Cascade";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
-import { useState, useCallback, useLayoutEffect, useRef } from "react";
-import { Button, Empty, Input, Select } from "@agentscope-ai/design";
-import { Tabs, Alert, Segmented } from "antd";
+import { useState, useCallback, useLayoutEffect, useRef, useId } from "react";
+import { Button, Input, Select } from "@agentscope-ai/design";
+import { Tabs, Alert } from "antd";
 import InlineHelp from "@/components/InlineHelp";
-import { LockKeyhole, Plus, Server, Search } from "lucide-react";
+import { LockKeyhole, Plus, Globe, Terminal } from "lucide-react";
 import type { MCPClientInfo } from "../../../api/types";
+import { MCPConnectionDialog } from "./components/MCPConnectionDialog";
 import { MCPClientCard } from "./components";
 import { useMCP } from "./useMCP";
 import { useMCPPlugin } from "./useMCPPlugin";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
-import { PageHeader } from "@/components/PageHeader";
+import { Link, useLocation, useNavigationType } from "react-router-dom";
+import { useAgentStore } from "@/stores/agentStore";
+import { settingsOrigin } from "../../SettingsCenter/settingsOrigin";
+import { CollectionPageShell } from "@/components/PageShell";
 import styles from "./index.module.less";
 
 type MCPTransport = "stdio" | "streamable_http" | "sse";
@@ -90,25 +107,261 @@ const defaultForm = {
   cwd: "",
 };
 
+function ReadOnlyServer({
+  server,
+  expired,
+  description,
+  kind,
+}: {
+  server: {
+    name: string;
+    enabled: boolean;
+    transport?: string;
+    key?: string;
+    provider_id?: string;
+  };
+  expired?: boolean;
+  description?: string;
+  kind?: string;
+}) {
+  const { t } = useTranslation();
+  const compact = useIsMobile();
+  const state = t(server.enabled ? "common.enabled" : "common.disabled");
+  const protocol = [kind, transportLabel(server.transport)]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <article className={styles.providerCard}>
+      <span className={styles.glyph} aria-hidden>
+        {server.transport === "stdio" ? (
+          <Terminal size={19} />
+        ) : (
+          <Globe size={19} />
+        )}
+      </span>
+      <div className={styles.providerCardHeader}>
+        <ResponsiveDetail
+          compact={compact}
+          title={server.name}
+          triggerTitle={server.name + " · " + t("skills.itemDetails")}
+          triggerClassName={styles.inspect}
+          trigger={<strong>{server.name}</strong>}
+          bodyClassName={record.body}
+        >
+          {description && <p className={record.description}>{description}</p>}
+          <dl>
+            {(server.key || server.provider_id) && (
+              <div>
+                <dt>ID</dt>
+                <dd>{server.key || server.provider_id}</dd>
+              </div>
+            )}
+            {protocol && (
+              <div>
+                <dt>{t("mcp.form.transport")}</dt>
+                <dd>{protocol}</dd>
+              </div>
+            )}
+            <div>
+              <dt>{t("skills.statusLabel")}</dt>
+              <dd>
+                {state} · {t("mcp.readOnly")}
+              </dd>
+            </div>
+          </dl>
+        </ResponsiveDetail>
+        <div className={styles.providerMeta}>
+          {protocol}
+          {expired && (
+            <span className={styles.expired}>{t("mcp.oauth.expired")}</span>
+          )}
+        </div>
+      </div>
+      {description && (
+        <span className={styles.readDescription}>{description}</span>
+      )}
+      <span className={styles.providerState}>{state}</span>
+    </article>
+  );
+}
+function NameRepair({
+  client,
+  busy,
+  onSave,
+}: {
+  client: MCPClientInfo;
+  busy: boolean;
+  onSave: (name: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const triggerId = useId();
+  const [name, setName] = useState<string | null>(null);
+  const disabled = busy || !name?.trim() || name.trim() === client.name;
+  return (
+    <>
+      <Button
+        id={triggerId}
+        size="small"
+        aria-label={t("mcp.repairName") + " · " + client.name}
+        aria-expanded={name !== null}
+        aria-disabled={busy}
+        onClick={() => {
+          if (!busy) setName(name === null ? client.name : null);
+        }}
+      >
+        {t("mcp.repairName")}
+      </Button>
+      {name !== null && (
+        <form
+          className={styles.nameRepair}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!disabled) void onSave(name);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || event.nativeEvent.isComposing || busy)
+              return;
+            event.preventDefault();
+            setName(null);
+            document.getElementById(triggerId)?.focus({ preventScroll: true });
+          }}
+        >
+          <Input
+            autoFocus
+            size="small"
+            aria-label={t("mcp.form.name") + " · " + client.key}
+            value={name}
+            readOnly={busy}
+            onChange={(event) => setName(event.target.value)}
+          />
+          <Button size="small" htmlType="submit" aria-disabled={disabled}>
+            {t("common.save")}
+          </Button>
+        </form>
+      )}
+    </>
+  );
+}
+
+// One return trip, scoped to this window, history entry and agent. Keep
+// client search terms out of URLs and persisted navigation state.
+let returnTrip:
+  | {
+      key: string;
+      agentId: string;
+      query: string;
+      filter: string;
+      unsubscribe: () => void;
+    }
+  | undefined;
+
+function forgetTrip() {
+  returnTrip?.unsubscribe();
+  returnTrip = undefined;
+}
+
+function usePluginManagerLink(
+  agentId: string,
+  loadFailed: boolean,
+  recovery: boolean,
+) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const focusOnReturn = useRef<{ key: string; agentId: string }>();
+  const { t } = useTranslation();
+  const { key, pathname, state } = useLocation();
+  const action = useNavigationType();
+  const settings = pathname.startsWith("/settings/");
+  const link = useRef<HTMLAnchorElement>(null);
+
+  useLayoutEffect(() => {
+    const saved = returnTrip;
+    if (!saved) return;
+    forgetTrip();
+    if (action !== "POP" || saved.key !== key || saved.agentId !== agentId)
+      return;
+    setQuery(saved.query);
+    setFilter(saved.filter);
+    focusOnReturn.current = { key, agentId };
+  }, [action, key, agentId]);
+
+  // The list can be usable before plugin discovery finishes. A failed
+  // lookup or a new focus target ends the original focus request.
+  useLayoutEffect(() => {
+    const origin = focusOnReturn.current;
+    if (!origin) return;
+    if (
+      origin.key !== key ||
+      origin.agentId !== agentId ||
+      loadFailed ||
+      document.activeElement !== document.body
+    ) {
+      focusOnReturn.current = undefined;
+    } else if (link.current) {
+      focusOnReturn.current = undefined;
+      link.current.focus();
+    }
+  });
+
+  const managerLink = (
+    <Link
+      ref={link}
+      className={recovery ? undefined : styles.manageLink}
+      to={
+        (settings ? "/settings/marketplace" : "/market") +
+        "?tab=plugins&view=installed&plugin=qwenpaw-mcp"
+      }
+      state={settings ? settingsOrigin(state) : null}
+      onClick={(e) => {
+        if (e.button || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)
+          return;
+        forgetTrip();
+        returnTrip = {
+          key,
+          agentId,
+          query,
+          filter,
+          unsubscribe: useAgentStore.subscribe((next) => {
+            if ((next.selectedAgent || "default") !== agentId) forgetTrip();
+          }),
+        };
+      }}
+    >
+      {t("nav.pluginManager")}
+    </Link>
+  );
+  return { query, filter, setQuery, setFilter, managerLink };
+}
+
 function MCPPage({
   managementAvailable = false,
   managementMounted = false,
+  admissionFailed,
+  pluginControls,
 }: {
   managementAvailable?: boolean;
   managementMounted?: boolean;
+  admissionFailed?: boolean;
+  // Older installed wrappers delegate admission recovery to the host.
+  pluginControls?: { agentId: string; error: string; retry: () => void };
 }) {
   const { t } = useTranslation();
   const plugin = useMCPPlugin(managementMounted);
+  const workspace = useMCP(plugin.pendingCheck);
   const activeButUnavailable =
     plugin.state?.status === "active" && plugin.state.available === false;
-  const needsPluginAction =
-    plugin.state &&
-    (plugin.state.status !== "active" ||
-      activeButUnavailable ||
-      plugin.state.workspace?.eligible === false);
   const readOnly =
-    plugin.busy || !managementAvailable || !plugin.state || !!needsPluginAction;
-  const showReadOnlyNotice = readOnly && (plugin.error || needsPluginAction);
+    plugin.busy ||
+    !managementMounted ||
+    admissionFailed ||
+    Boolean(
+      pluginControls &&
+        (pluginControls.error || pluginControls.agentId !== workspace.agentId),
+    ) ||
+    !managementAvailable ||
+    plugin.state?.status !== "active" ||
+    activeButUnavailable ||
+    plugin.state.workspace?.eligible === false;
   const recoveryCodes = [
     ...new Set([
       ...(plugin.state?.diagnostics ?? []),
@@ -118,24 +371,78 @@ function MCPPage({
   const {
     agentId,
     clients,
+    unconfirmed = new Set<string>(),
+    pendingKeys,
     providerServers,
+    providerLoading,
+    providerError,
+    providerWarning,
+    refreshProvider,
     loading,
     error,
     ready,
     toggleEnabled,
     deleteClient,
     createClient,
+    updateClient,
     refreshConnection,
     reconnectClient,
-    updateClient,
+    canStillEdit,
+    captureAccessError,
     updatePolicy,
     refreshClients,
-  } = useMCP();
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("all");
+  } = workspace;
+  const { query, filter, setQuery, setFilter, managerLink } =
+    usePluginManagerLink(
+      agentId,
+      Boolean(plugin.error),
+      recoveryCodes.includes("plugin_runtime_failed"),
+    );
+  // A filter or a poll may remove the trigger while a save is pending.
+  // Only the full authorized collection determines editor membership.
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const editingClient =
+    ready &&
+    !readOnly &&
+    editingKey !== null &&
+    !pendingKeys?.has(editingKey) &&
+    !unconfirmed.has(editingKey)
+      ? clients.find(({ key }) => key === editingKey)
+      : undefined;
+  useLayoutEffect(() => {
+    if (!editingClient) setEditingKey(null);
+  }, [editingClient]);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const recovery = useRef<HTMLSpanElement>(null);
+  const [view, setView] = useState<CollectionView>(() => {
+    try {
+      return localStorage.getItem("qwenpaw.mcp.view") === "list"
+        ? "list"
+        : "card";
+    } catch {
+      return "card";
+    }
+  });
+  const changeView = (next: CollectionView) => {
+    setView(next);
+    try {
+      localStorage.setItem("qwenpaw.mcp.view", next);
+    } catch {
+      /* Session-only preference when storage is unavailable. */
+    }
+  };
+  const confirmed = clients.filter((client) => !unconfirmed.has(client.key));
+  const enabledCount = confirmed.filter((client) => client.enabled).length;
+  const showProvider =
+    providerLoading ||
+    providerError ||
+    providerWarning ||
+    providerServers.length > 0;
   const visibleClients = clients.filter(
     (client) =>
-      (filter === "all" || client.enabled === (filter === "enabled")) &&
+      (filter === "all" ||
+        (!unconfirmed.has(client.key) &&
+          client.enabled === (filter === "enabled"))) &&
       `${client.name} ${client.description ?? ""} ${client.key}`
         .toLocaleLowerCase()
         .includes(query.toLocaleLowerCase().trim()),
@@ -183,20 +490,57 @@ function MCPPage({
     setActiveTab("form");
     setCreateError(null);
   }, []);
+  // A denied grant cannot carry connection details into a renewed grant.
+  useLayoutEffect(() => {
+    if (createModalOpen && !ready && error) {
+      setCreateModalOpen(false);
+      resetModal();
+    }
+  }, [createModalOpen, ready, error, resetModal]);
   const activeAgentRef = useRef(agentId);
 
   useLayoutEffect(() => {
     if (activeAgentRef.current === agentId) return;
     activeAgentRef.current = agentId;
+    setQuery("");
+    setFilter("all");
     setCreateModalOpen(false);
     resetModal();
-  }, [agentId, resetModal]);
+  }, [agentId, resetModal, setFilter, setQuery]);
+
+  // A fast response can resolve before the verification action mounts.
+  // Restore only after this item's pending state has actually committed.
+  const toggleOrigin = useRef<{
+    agent: string;
+    key: string;
+    button: HTMLElement;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const origin = toggleOrigin.current;
+    if (!origin || pendingKeys?.has(origin.key)) return;
+    toggleOrigin.current = null;
+    if (origin.agent !== agentId || document.activeElement !== document.body)
+      return;
+    const target =
+      unconfirmed.has(origin.key) || error
+        ? recovery.current?.querySelector("button")
+        : origin.button.isConnected && !origin.button.matches(":disabled")
+        ? origin.button
+        : null;
+    (target ?? searchBox.current)?.focus({ preventScroll: true });
+  }, [agentId, pendingKeys, unconfirmed, error]);
 
   const handleToggleEnabled = async (
     client: MCPClientInfo,
     e?: React.MouseEvent,
   ) => {
     e?.stopPropagation();
+    const button = document.activeElement;
+    if (
+      button instanceof HTMLElement &&
+      button.getAttribute("role") === "switch"
+    )
+      toggleOrigin.current = { agent: agentId, key: client.key, button };
     await toggleEnabled(client);
   };
 
@@ -341,248 +685,485 @@ function MCPPage({
   const isHttpTransport =
     form.transport === "streamable_http" || form.transport === "sse";
 
+  // The frontend wrapper admits a workspace separately from plugin startup.
+  const awaitingAdmission =
+    managementMounted &&
+    !managementAvailable &&
+    plugin.state?.status === "active" &&
+    !activeButUnavailable &&
+    plugin.state.workspace?.eligible !== false;
+  const legacyAdmission =
+    awaitingAdmission && pluginControls?.error === "admission";
+  const wrapperOwnsNotice =
+    awaitingAdmission &&
+    (admissionFailed || (admissionFailed === undefined && !pluginControls));
+  const checkingPlugin = !plugin.error && (!plugin.state || awaitingAdmission);
+  const missingWrapper =
+    !managementMounted && plugin.state?.status === "active";
+  const busyPlugin = useCatalogBusy();
+  const pluginLocked = plugin.busy || busyPlugin("qwenpaw-mcp");
+  const pluginWriting = useRef(false);
+  const runPluginAction = async (action: () => Promise<void>) => {
+    if (
+      pluginLocked ||
+      pluginWriting.current ||
+      activeAgentRef.current !== agentId
+    )
+      return;
+    if (!reserveCatalog("qwenpaw-mcp")) return;
+    pluginWriting.current = true;
+    try {
+      await action();
+    } finally {
+      releaseCatalog("qwenpaw-mcp");
+      pluginWriting.current = false;
+    }
+  };
+  const activatePlugin = () => void runPluginAction(plugin.activate);
   return (
-    <div className={styles.mcpPage}>
-      <PageHeader
-        current={t("mcp.title")}
-        extra={
-          ready ? (
-            <Button
-              disabled={readOnly}
-              type="primary"
-              icon={<Plus size={14} />}
-              onClick={() => setCreateModalOpen(true)}
-            >
-              {t("mcp.create")}
-            </Button>
-          ) : undefined
-        }
-      />
+    <CollectionPageShell
+      className={styles.mcpPage}
+      title={t("mcp.title")}
+      extra={
+        ready && !readOnly ? (
+          <Button
+            type="primary"
+            icon={<Plus size={14} />}
+            onClick={() => setCreateModalOpen(true)}
+          >
+            {t("mcp.create")}
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className={styles.mcpSections}>
+        <section
+          className={styles.mcpSection}
+          aria-label={t("mcp.qwenpawManaged")}
+        >
+          {!readOnly &&
+            plugin.error &&
+            !plugin.state?.update_diagnostics?.length && (
+              <Alert type="error" showIcon message={t("mcp.plugin.failed")} />
+            )}
 
-      {!readOnly && plugin.error && (
-        <Alert type="error" showIcon message={plugin.error} />
-      )}
-
-      {plugin.state?.legacy_mcp_archived && (
-        <Alert type="warning" showIcon message={t("mcp.legacyArchived")} />
-      )}
-
-      {recoveryCodes.length > 0 && (
-        <Alert
-          type="warning"
-          showIcon
-          message={t("mcp.recovery.title", {
-            defaultValue: "MCP needs attention",
-          })}
-          description={recoveryCodes.map((code) => (
-            <div key={code}>
-              {t(`mcp.recovery.${code}`, {
-                defaultValue: recoveryGuidance[code],
-              })}
-            </div>
-          ))}
-          action={
-            recoveryCodes.includes("plugin_runtime_failed") ? (
-              <Link to="/market?tab=plugins&view=installed&plugin=qwenpaw-mcp">
-                {t("nav.pluginManager")}
-              </Link>
-            ) : (
-              <Button loading={plugin.busy} onClick={plugin.activate}>
-                {t("common.retry", { defaultValue: "Retry" })}
-              </Button>
-            )
-          }
-        />
-      )}
-
-      {showReadOnlyNotice && recoveryCodes.length === 0 && (
-        <Alert
-          type={
-            plugin.error || plugin.state?.status === "failed" ? "error" : "info"
-          }
-          showIcon
-          message={
-            plugin.error ||
-            t(`mcp.plugin.${plugin.state?.status ?? "loading"}`, {
-              defaultValue:
-                plugin.state?.status === "disabled"
-                  ? "MCP plugin is disabled"
-                  : plugin.state?.installed
-                  ? "MCP management is unavailable"
-                  : "Install the MCP plugin to manage servers",
-            })
-          }
-          description={t("mcp.readOnly")}
-          action={
-            (plugin.error ||
-              activeButUnavailable ||
-              (plugin.state && plugin.state.status !== "active")) && (
-              <Button
-                loading={plugin.busy}
-                onClick={
-                  plugin.state?.status === "active"
-                    ? plugin.refresh
-                    : plugin.activate
-                }
-              >
-                {plugin.error ||
-                plugin.state?.status === "failed" ||
-                activeButUnavailable
-                  ? t("common.retry", { defaultValue: "Retry" })
-                  : plugin.state?.installed
-                  ? t("common.enable", { defaultValue: "Enable" })
-                  : t("common.install", { defaultValue: "Install" })}
-              </Button>
-            )
-          }
-        />
-      )}
-
-      {ready && (
-        <div className={styles.collectionToolbar}>
-          <Input
-            aria-label={t("common.search")}
-            placeholder={t("common.search")}
-            prefix={<Search size={16} />}
-            value={query}
-            allowClear
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <Segmented
-            value={filter}
-            onChange={(value) => setFilter(String(value))}
-            options={[
-              { value: "all", label: t("common.all") },
-              { value: "enabled", label: t("common.enabled") },
-              { value: "disabled", label: t("common.disabled") },
-            ]}
-          />
-        </div>
-      )}
-      {!ready ? (
-        <div className={styles.loading}>
-          {error ? (
-            <Alert
-              type="error"
-              showIcon
-              message={error}
-              action={
-                <Button onClick={() => void refreshClients()}>
-                  {t("common.retry")}
-                </Button>
-              }
-            />
-          ) : (
-            <p>{t("common.loading")}</p>
+          {plugin.state?.legacy_mcp_archived && (
+            <Alert type="warning" showIcon message={t("mcp.legacyArchived")} />
           )}
-        </div>
-      ) : (
-        <>
-          {error && (
+
+          {recoveryCodes.length > 0 && (
             <Alert
-              className={styles.loadWarning}
               type="warning"
               showIcon
-              message={error}
+              message={t("mcp.recovery.title", {
+                defaultValue: "MCP needs attention",
+              })}
+              description={recoveryCodes.map((code) => (
+                <div key={code}>
+                  {t(`mcp.recovery.${code}`, {
+                    defaultValue: recoveryGuidance[code],
+                  })}
+                </div>
+              ))}
               action={
-                <Button onClick={() => void refreshClients()}>
+                recoveryCodes.includes("plugin_runtime_failed") ? (
+                  managerLink
+                ) : (
+                  <Button
+                    disabled={pluginLocked}
+                    loading={plugin.busy}
+                    onClick={activatePlugin}
+                  >
+                    {t("common.retry", { defaultValue: "Retry" })}
+                  </Button>
+                )
+              }
+            />
+          )}
+
+          {!readOnly && Boolean(plugin.state?.update_diagnostics?.length) && (
+            <Alert
+              type="warning"
+              showIcon
+              message={t("mcp.plugin.versionCheckUnavailable")}
+              action={
+                <Button onClick={plugin.recheckVersion}>
                   {t("common.retry")}
                 </Button>
               }
             />
           )}
-          {loading ? null : clients.length === 0 &&
-            providerServers.length === 0 ? (
-            <div className={styles.emptyState}>
-              <Empty description={t("mcp.emptyState")} />
-            </div>
-          ) : (
-            <div className={styles.mcpSections}>
-              <section className={styles.mcpSection}>
-                <div className={styles.sectionHeader}>
-                  <div className={styles.sectionIcon}>
-                    <Server size={17} />
-                  </div>
-                  <div>
-                    <h2>{t("mcp.qwenpawManaged")}</h2>
-                    <InlineHelp>{t("mcp.qwenpawManagedHint")}</InlineHelp>
-                  </div>
+          {legacyAdmission && pluginControls.agentId === agentId && (
+            <PluginNotice
+              type="error"
+              message={t("mcp.plugin.active")}
+              action={
+                <Button onClick={pluginControls.retry}>
+                  {t("common.retry")}
+                </Button>
+              }
+            />
+          )}
+          {readOnly &&
+            checkingPlugin &&
+            !wrapperOwnsNotice &&
+            !legacyAdmission &&
+            !admissionFailed &&
+            recoveryCodes.length === 0 && (
+              <span role="status">{t("mcp.plugin.loading")}</span>
+            )}
+          {readOnly &&
+            !checkingPlugin &&
+            !admissionFailed &&
+            recoveryCodes.length === 0 && (
+              <PluginNotice
+                type={
+                  plugin.error || plugin.state?.status === "failed"
+                    ? "error"
+                    : "info"
+                }
+                message={
+                  plugin.error && !plugin.state
+                    ? t("mcpFeature.readFailed")
+                    : plugin.error
+                    ? t("mcp.plugin.failed")
+                    : t("mcp.plugin." + (plugin.state?.status ?? "loading"))
+                }
+                description={
+                  plugin.state ? t("mcpFeature.readOnlyImpact") : undefined
+                }
+                action={
+                  (plugin.error ||
+                    missingWrapper ||
+                    activeButUnavailable ||
+                    (plugin.state && plugin.state.status !== "active")) && (
+                    <Button
+                      disabled={pluginLocked}
+                      loading={plugin.busy}
+                      onClick={
+                        !plugin.state || plugin.state.status === "active"
+                          ? plugin.refresh
+                          : activatePlugin
+                      }
+                    >
+                      {plugin.error ||
+                      plugin.state?.status === "failed" ||
+                      missingWrapper ||
+                      activeButUnavailable
+                        ? t("common.retry", { defaultValue: "Retry" })
+                        : plugin.state?.installed
+                        ? t("common.enable", { defaultValue: "Enable" })
+                        : t("pluginManager.installBtn")}
+                    </Button>
+                  )
+                }
+              />
+            )}
+
+          <div className={styles.sectionHeader}>
+            <h2>{t("mcp.qwenpawManaged")}</h2>
+            <InlineHelp subject={t("mcp.qwenpawManaged")}>
+              {t("mcp.qwenpawManagedHint")}
+              {plugin.state?.version && (
+                <div>
+                  {t("mcp.plugin.version", { version: plugin.state.version })}
                 </div>
-                {visibleClients.length === 0 ? (
-                  <div className={styles.sectionEmpty}>
-                    {t("mcp.emptyState")}
-                  </div>
-                ) : (
-                  <div className={styles.mcpGrid}>
-                    {visibleClients.map((client, index) => (
-                      <Cascade key={`${agentId}:${client.key}`} index={index}>
-                        <MCPClientCard
-                          readOnly={readOnly}
+              )}
+            </InlineHelp>
+            {plugin.state?.installed &&
+              !recoveryCodes.includes("plugin_runtime_failed") &&
+              managerLink}
+          </div>
+          {ready &&
+            !readOnly &&
+            clients.map((client) => {
+              const target = workspace.declinedTarget?.(client.key);
+              if (
+                target === undefined ||
+                target === client.enabled ||
+                unconfirmed.has(client.key)
+              )
+                return null;
+              const busy = loading || pendingKeys?.has(client.key);
+              return (
+                <Alert
+                  key={client.key}
+                  type="warning"
+                  showIcon
+                  message={t("mcp.switchNotApplied", {
+                    name: client.name,
+                    current: t(
+                      client.enabled ? "common.enabled" : "common.disabled",
+                    ),
+                    target: t(target ? "common.enable" : "common.disable"),
+                  })}
+                  description={
+                    <div className={styles.switchRecovery}>
+                      <Button
+                        size="small"
+                        disabled={busy}
+                        onClick={() =>
+                          void workspace.retrySwitch(client.key, target)
+                        }
+                      >
+                        {t(target ? "common.enable" : "common.disable")}
+                      </Button>
+                      <Button
+                        size="small"
+                        disabled={busy}
+                        onClick={() => workspace.dismissSwitch(client.key)}
+                      >
+                        {t("mcp.keepSwitch")}
+                      </Button>
+                    </div>
+                  }
+                />
+              );
+            })}
+          {(error || (ready && unconfirmed.size > 0)) && (
+            <Alert
+              type={ready ? "warning" : "error"}
+              showIcon
+              message={error || t("mcp.verifyToggle")}
+              description={
+                !error &&
+                !readOnly &&
+                clients.map((client) => {
+                  const target = workspace.retryTarget?.(client.key);
+                  if (target === undefined) return null;
+                  const busy = loading || pendingKeys?.has(client.key) || false;
+                  const restoreFocus = (origin: Element | null) =>
+                    requestAnimationFrame(() => {
+                      if (
+                        agentId === activeAgentRef.current &&
+                        origin &&
+                        !origin.isConnected &&
+                        document.activeElement === document.body
+                      ) {
+                        searchBox.current?.focus({ preventScroll: true });
+                      }
+                    });
+                  return (
+                    <div
+                      className={styles.switchRecovery}
+                      key={JSON.stringify([agentId, client.key, target])}
+                    >
+                      <Button
+                        size="small"
+                        aria-disabled={busy}
+                        onClick={async (event) => {
+                          if (busy) return;
+                          const origin = event.currentTarget;
+                          await workspace.retrySwitch(client.key, target);
+                          restoreFocus(origin);
+                        }}
+                      >
+                        <span>
+                          {t("common.retry")} ·{" "}
+                          {t(target ? "common.enable" : "common.disable")} ·{" "}
+                          {client.name}
+                        </span>
+                      </Button>
+                      {workspace.canRepairName(client.key) && (
+                        <NameRepair
                           client={client}
+                          busy={busy}
+                          onSave={async (name) => {
+                            const origin = document.activeElement;
+                            await workspace.repairName(
+                              client.key,
+                              target,
+                              name,
+                            );
+                            restoreFocus(origin);
+                          }}
+                        />
+                      )}
+                    </div>
+                  );
+                })
+              }
+              action={
+                <span ref={recovery}>
+                  <Button
+                    aria-disabled={loading}
+                    onClick={async (event) => {
+                      if (loading) return;
+                      const origin = event.currentTarget;
+                      await refreshClients();
+                      requestAnimationFrame(() => {
+                        if (
+                          agentId === activeAgentRef.current &&
+                          !origin.isConnected &&
+                          document.activeElement === document.body
+                        )
+                          searchBox.current?.focus({ preventScroll: true });
+                      });
+                    }}
+                  >
+                    {t(unconfirmed.size ? "common.refresh" : "common.retry")}
+                  </Button>
+                </span>
+              }
+            />
+          )}
+          {!ready && !error && <p role="status">{t("common.loading")}</p>}
+          {ready && clients.length > 0 && (
+            <>
+              <CollectionToolbar
+                counts={[
+                  clients.length,
+                  enabledCount,
+                  confirmed.length - enabledCount,
+                ]}
+                statusLabels={[
+                  t("common.all"),
+                  t("common.enabled"),
+                  t("common.disabled"),
+                ]}
+                resetLabel={t("mcp.resetFilters")}
+                status={filter}
+                onStatus={setFilter}
+                searchRef={searchBox}
+                placeholder={t("mcp.managedSearch")}
+                query={query}
+                onQuery={setQuery}
+                matched={visibleClients.length}
+                view={view}
+                onView={changeView}
+                onReset={() => {
+                  setQuery("");
+                  setFilter("all");
+                }}
+              />
+              {visibleClients.length === 0 ? (
+                <div role="status" className={styles.sectionEmpty}>
+                  {query.trim() || loading || error
+                    ? t("mcp.noMatches")
+                    : t(
+                        filter === "enabled"
+                          ? "mcp.noneEnabled"
+                          : "mcp.noneDisabled",
+                      )}
+                </div>
+              ) : (
+                <div
+                  className={styles.mcpGrid}
+                  data-view={view}
+                  aria-busy={loading}
+                >
+                  {visibleClients.map((client, index) => (
+                    <Cascade key={`${agentId}:${client.key}`} index={index}>
+                      {readOnly ? (
+                        <ReadOnlyServer
+                          server={client}
+                          expired={isOAuthExpired(client.oauth_status)}
+                          description={client.description}
+                          kind={t(
+                            client.transport === "streamable_http" ||
+                              client.transport === "sse"
+                              ? "mcp.remote"
+                              : "mcp.local",
+                          )}
+                        />
+                      ) : (
+                        <MCPClientCard
+                          list={view === "list"}
+                          client={client}
+                          readOnly={pendingKeys?.has(client.key)}
+                          unconfirmed={unconfirmed.has(client.key)}
                           onToggle={handleToggleEnabled}
-                          onReconnect={reconnectClient}
-                          onRefreshConnection={refreshConnection}
                           onDelete={handleDelete}
-                          onUpdate={updateClient}
+                          onConfigure={setEditingKey}
+                          onRefreshConnection={refreshConnection}
+                          onReconnect={reconnectClient}
+                          canStillEdit={canStillEdit}
+                          captureAccessError={captureAccessError}
                           onUpdatePolicy={updatePolicy}
                           onRefresh={refreshClients}
                         />
-                      </Cascade>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              {providerServers.length > 0 && (
-                <section className={styles.mcpSection}>
-                  <div className={styles.sectionHeader}>
-                    <div className={styles.sectionIcon}>
-                      <LockKeyhole size={17} />
-                    </div>
-                    <div>
-                      <h2>
-                        {t("mcp.providerManaged", {
-                          provider: providerServers[0].provider_id,
-                        })}
-                      </h2>
-                      <InlineHelp>{t("mcp.providerManagedHint")}</InlineHelp>
-                    </div>
-                  </div>
-                  <div className={styles.providerGrid}>
-                    {providerServers.map((server) => (
-                      <article
-                        className={styles.providerCard}
-                        key={`${server.provider_id}:${server.name}`}
-                      >
-                        <div className={styles.providerCardHeader}>
-                          <strong>{server.name}</strong>
-                          <span
-                            className={
-                              server.enabled
-                                ? styles.providerEnabled
-                                : styles.providerDisabled
-                            }
-                          >
-                            {server.enabled
-                              ? t("common.enabled")
-                              : t("common.disabled")}
-                          </span>
-                        </div>
-                        <div className={styles.providerMeta}>
-                          <span>{server.transport}</span>
-                          <span>{t("mcp.providerOnly")}</span>
-                          <span>{t("mcp.readOnly")}</span>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                </section>
+                      )}
+                    </Cascade>
+                  ))}
+                </div>
               )}
+            </>
+          )}
+          {ready && !loading && !error && clients.length === 0 && (
+            <div className={styles.sectionEmpty} role="status">
+              {t(readOnly ? "mcp.noVisibleClients" : "mcp.emptyState")}
             </div>
           )}
-        </>
+        </section>
+        {showProvider && (
+          <section
+            className={styles.mcpSection}
+            aria-label={t("mcp.providerSection")}
+          >
+            <div className={styles.sectionHeader}>
+              <h2>
+                {providerServers.length
+                  ? t("mcp.providerManaged", {
+                      provider: providerServers[0].provider_id,
+                    })
+                  : t("mcp.providerSection")}
+              </h2>
+              <span className={styles.readOnly}>
+                <LockKeyhole size={13} />
+                {t("mcp.readOnly")}
+              </span>
+              <InlineHelp subject={t("mcp.providerSection")}>
+                {t("mcp.providerManagedHint")}
+              </InlineHelp>
+              {(!ready || !clients.length) && !!providerServers.length && (
+                <CollectionViewToggle value={view} onChange={changeView} />
+              )}
+            </div>
+            {providerLoading && <p role="status">{t("common.loading")}</p>}
+            {providerError && (
+              <Alert
+                type="error"
+                showIcon
+                message={providerError}
+                action={
+                  <Button onClick={() => void refreshProvider()}>
+                    {t("common.retry")}
+                  </Button>
+                }
+              />
+            )}
+            {providerWarning && (
+              <Alert type="warning" showIcon message={providerWarning} />
+            )}
+            {providerServers.length > 0 && (
+              <div className={styles.providerGrid} data-view={view}>
+                {providerServers.map((server) => (
+                  <ReadOnlyServer
+                    server={server}
+                    key={server.provider_id + ":" + server.name}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+      {editingClient && (
+        <MCPConnectionDialog
+          key={JSON.stringify([agentId, editingClient.key])}
+          client={editingClient}
+          onUpdate={updateClient}
+          editorFlush={workspace.editorFlush}
+          recovery={workspace.unfinishedEdit?.(editingClient.key)}
+          onEditorExit={workspace.releaseEditor}
+          canStillEdit={canStillEdit}
+          afterClose={() => {
+            setEditingKey(null);
+            if (document.activeElement === document.body)
+              searchBox.current?.focus({ preventScroll: true });
+          }}
+        />
       )}
-
       <Modal
         centered
         title={t("mcp.create")}
@@ -785,7 +1366,7 @@ function MCPPage({
           ]}
         />
       </Modal>
-    </div>
+    </CollectionPageShell>
   );
 }
 

@@ -6,7 +6,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { agentsApi } from "@/api/modules/agents";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { useAgentStore } from "@/stores/agentStore";
 import { useImportJob } from "./useImportJob";
@@ -107,6 +108,86 @@ describe("ImportPage", () => {
       })),
     });
     vi.mocked(actions.detect).mockResolvedValue([]);
+  });
+
+  it("keeps Continue idle during source detection and busy during scan", () => {
+    vi.mocked(useImportJob).mockReturnValue(
+      state({ loading: true, sources: [] }) as never,
+    );
+    const view = renderPage();
+    const button = () =>
+      screen.getByRole("button", { name: /portabilityImport.continue/ });
+    expect(button()).toBeDisabled();
+    expect(button()).toHaveAttribute("aria-busy", "false");
+
+    for (const loading of [false, true, false]) {
+      vi.mocked(useImportJob).mockReturnValue(state({ loading }) as never);
+      view.rerender(
+        <MemoryRouter>
+          <ImportPage />
+        </MemoryRouter>,
+      );
+      expect(button()).toHaveAttribute("aria-busy", String(loading));
+      if (loading) fireEvent.click(button());
+    }
+    expect(actions.scan).not.toHaveBeenCalled();
+    expect(button()).toBeEnabled();
+  });
+
+  describe("direct entry without an agent selector", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("shares a pending refresh and waits for the selected backend", async () => {
+      const { agents, refreshAgents } = useAgentStore.getState();
+      const list = vi
+        .spyOn(agentsApi, "listAgents")
+        .mockResolvedValue({ agents });
+      useAgentStore.setState({ agents: [], selectedAgent: "codex" });
+      const pending = refreshAgents();
+      renderPage();
+      expect(useImportJob).not.toHaveBeenCalled();
+      await act(async () => pending);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("portabilityImport.qwenpawOnly")).toBeVisible();
+      expect(useImportJob).not.toHaveBeenCalled();
+    });
+
+    it.each(["error", "empty", "missing"])(
+      "keeps the target on %s and retries without falling back",
+      async (scenario) => {
+        const { agents } = useAgentStore.getState();
+        const other = { ...agents[0], id: "default" };
+        const list = vi.spyOn(agentsApi, "listAgents");
+        if (scenario === "error")
+          list.mockRejectedValueOnce(new Error("offline"));
+        else
+          list.mockResolvedValueOnce({
+            agents: scenario === "empty" ? [] : [other],
+          });
+        list.mockResolvedValueOnce({ agents: [other, ...agents] });
+        useAgentStore.setState({ agents: [] });
+        vi.mocked(useImportJob).mockReturnValue(state() as never);
+        renderPage();
+        const alert = await screen.findByRole("alert");
+        expect(alert).toHaveTextContent(
+          scenario === "error" ? "agent.loadFailed" : "agent.directory.empty",
+        );
+        expect(alert).toHaveTextContent(
+          scenario === "empty"
+            ? "agent.directory.list (0)"
+            : "portabilityImport.targetAgent:agent",
+        );
+        expect(list).toHaveBeenCalledTimes(1);
+        expect(useImportJob).not.toHaveBeenCalled();
+        expect(useAgentStore.getState().selectedAgent).toBe("agent");
+        fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+        await waitFor(() => expect(actions.detect).toHaveBeenCalledOnce());
+        expect(list).toHaveBeenCalledTimes(2);
+        expect(useAgentStore.getState().selectedAgent).toBe("agent");
+      },
+    );
   });
 
   it.each(["codex", "qoder"])(
@@ -263,6 +344,91 @@ describe("ImportPage", () => {
     expect(actions.retry).not.toHaveBeenCalled();
   });
 
+  it.each(["missing", "failed", "disabled"])(
+    "does not claim detection ran when the plugin is %s",
+    (plugin_state) => {
+      vi.mocked(useImportJob).mockReturnValue(
+        state({
+          sources: [
+            {
+              source: "codex",
+              name: "Codex",
+              plugin_state,
+              plugin_id: "qwenpaw-harness-codex",
+              detected: false,
+            },
+          ],
+        }) as never,
+      );
+      renderPage();
+      expect(
+        screen.getByText("portabilityImport.dependency." + plugin_state),
+      ).toBeVisible();
+      expect(screen.queryByText("portabilityImport.notDetected")).toBeNull();
+      expect(screen.queryByText("portabilityImport.noSources")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "portabilityImport.continue" }),
+      ).toBeDisabled();
+    },
+  );
+  it("explains missing detectors once and preserves both install actions", () => {
+    vi.mocked(useImportJob).mockReturnValue(
+      state({
+        sources: state().sources.map((source) => ({
+          ...source,
+          detected: false,
+          plugin_state: "missing",
+        })),
+      }) as never,
+    );
+    renderPage();
+    expect(
+      screen.getByText(/portabilityImport.detectionRequired/),
+    ).toHaveTextContent("portabilityImport.description");
+    expect(
+      screen.getAllByRole("button", { name: "pluginManager.installBtn" }),
+    ).toHaveLength(2);
+    expect(screen.getByText("portabilityImport.chooseSources")).toBeVisible();
+    expect(screen.queryByText("portabilityImport.notDetected")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "portabilityImport.continue" }),
+    ).toBeDisabled();
+  });
+
+  it("reports negative detection only for checked sources and keeps eligible sources selectable", async () => {
+    vi.mocked(useImportJob).mockReturnValue(
+      state({
+        sources: [
+          {
+            name: "Codex",
+            source: "codex",
+            plugin_state: "missing",
+            detected: false,
+          },
+          {
+            name: "Qoder",
+            source: "qoder",
+            plugin_state: "available",
+            detected: true,
+          },
+          {
+            name: "Other",
+            source: "other",
+            plugin_state: "available",
+            detected: false,
+          },
+        ],
+      }) as never,
+    );
+    renderPage();
+    expect(screen.getAllByText("portabilityImport.notDetected")).toHaveLength(
+      1,
+    );
+    expect(screen.getByRole("checkbox", { name: "Qoder" })).toBeChecked();
+    expect(
+      screen.getByRole("button", { name: "portabilityImport.continue" }),
+    ).toBeEnabled();
+  });
   it("keeps a successful empty detection distinct from failure", () => {
     vi.mocked(useImportJob).mockReturnValue(
       state({ sources: [], error: "" }) as never,
@@ -318,8 +484,10 @@ describe("ImportPage", () => {
       "portabilityImport.cancelling",
       "portabilityImport.cancellingHint",
     ],
-    ["completed", "portabilityImport.finished", "portabilityImport.keepOpen"],
-    ["failed", "portabilityImport.finished", "portabilityImport.keepOpen"],
+    ["completed", "portabilityImport.finished", ""],
+    ["failed", "portabilityImport.states.failed", ""],
+    ["interrupted", "tool.interruptedTitle", ""],
+    ["completed_with_issues", "portabilityImport.withIssues", ""],
   ])("shows %s progress with its matching copy", (jobState, title, hint) => {
     vi.mocked(useImportJob).mockReturnValue(
       state({ job: jobSnapshot(jobState) }) as never,
@@ -328,8 +496,34 @@ describe("ImportPage", () => {
 
     expect(screen.queryByText("portabilityImport.scanning")).toBeNull();
     expect(screen.getByRole("heading", { name: title })).toBeVisible();
-    expect(screen.getByText(hint)).toBeVisible();
+    if (hint) expect(screen.getByText(hint)).toBeVisible();
+    else expect(screen.queryByText("portabilityImport.keepOpen")).toBeNull();
     expect(screen.getByRole("progressbar")).toBeVisible();
+  });
+
+  it("keeps a failed scan cancellable when no provider is ready", () => {
+    vi.mocked(useImportJob).mockReturnValue(
+      state({
+        job: {
+          ...jobSnapshot("awaiting_selection"),
+          providers: [
+            {
+              source: "codex",
+              state: "failed",
+              selection: {},
+              assets: [],
+              error: "Offline",
+            },
+          ],
+        },
+      }) as never,
+    );
+    renderPage();
+    expect(screen.getByText("Offline")).toBeVisible();
+    expect(screen.getByRole("button", { name: "common.cancel" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "portabilityImport.start" }),
+    ).toBeDisabled();
   });
 
   it("shows default-selected conversations and grouped assets", () => {

@@ -1,169 +1,133 @@
-@import (reference) "../../../../styles/skillPresentation.less";
-
-.skillCard {
-  min-height: 220px;
-  height: auto;
+.card {
   display: flex;
   flex-direction: column;
-  gap: 0;
-  border-radius: var(--border-radius, 12px);
-  background: var(--app-surface);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  padding: var(--app-space-4) var(--app-space-4) var(--app-space-3);
   border: 1px solid var(--app-border);
-  box-sizing: border-box;
-  transition:
-    background-color 0.2s ease-in-out,
-    color 0.2s ease-in-out,
-    border-color 0.2s ease-in-out,
-    box-shadow 0.2s ease-in-out,
-    opacity 0.2s ease-in-out,
-    transform 0.2s ease-in-out;
-  position: relative;
-  overflow: hidden;
-
-  // Flex-grow chain (card → body → wrapper) so the wrapper fills the
-  // card's full height; the stats row then pins to the bottom-left
-  // corner via margin-top:auto, independent of description length.
-  :global {
-    .ant-card-body {
-      padding: 0 !important;
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-    }
-
-    .qwenpaw-spark-card-wrapper {
-      padding: 16px !important;
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
+  border-radius: var(--app-radius-card);
+  background: var(--app-surface);
+  color: var(--app-text);
+  transition: border-color var(--app-motion-fast);
+  &:hover,
+  &:focus-within {
+    border-color: var(--app-accent-border);
+    box-shadow: var(--app-shadow-sm);
   }
-
-  &:hover {
-    border-color: var(--app-border-hover);
-    box-shadow: var(--app-shadow-md);
+  p {
+    font-size: 13px;
+    line-height: 21px;
+    min-height: 42px;
+    margin: var(--app-space-3) 0 var(--app-space-2);
+    color: var(--app-readable-muted);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
   }
 }
-
-.cardTopRow {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 12px;
-}
-
-.sourceBadge {
-  .skill-source-badge();
-}
-
-.titleRow {
+.header,
+.footer {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  flex-wrap: nowrap;
+  gap: var(--app-space-3);
+  font-size: 12px;
+  color: var(--app-readable-muted);
 }
-
-.skillTitle {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--app-text);
-  line-height: 22px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.identity {
   flex: 1;
   min-width: 0;
 }
-
-.descriptionText {
-  border-radius: 4px;
-  background: var(--app-fill-faint);
-  box-sizing: border-box;
-  border: 1px solid var(--app-border-subtle);
-  padding: 4px 8px;
-  line-height: 20px;
-  margin: 0;
-  font-size: 13px;
-  color: var(--app-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+.name,
+.save {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+  text-align: start;
+  &:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 2px;
+  }
 }
-
-.statsRow {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  // Pin to the bottom-left corner so downloads/stars stay fixed no
-  // matter the description length (cards stretch to equal row height).
+.name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+  &:hover {
+    color: var(--app-control-ink);
+  }
+}
+.footer {
   margin-top: auto;
-  padding-top: 10px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--app-text-tertiary);
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-1);
+  }
 }
-
-.statItem {
+.save {
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-
-  svg {
-    flex-shrink: 0;
+  justify-content: center;
+  gap: var(--app-space-2);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  padding: 0 14px;
+  min-height: 34px;
+  color: var(--app-control-ink);
+  font-size: 13px;
+  font-weight: 550;
+  &:hover,
+  &[data-active="true"] {
+    background: var(--app-accent-soft);
+    border-color: var(--app-accent-border);
+  }
+  &[data-active="true"]::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    background: var(--app-accent);
+    border-radius: 50%;
   }
 }
-
-.statValue {
-  font-weight: 500;
-  color: var(--app-text-secondary);
+@media (pointer: coarse) {
+  .save {
+    min-height: var(--app-hit-touch);
+  }
 }
-
-.cardFooter {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  width: 100%;
-  box-sizing: border-box;
-  gap: 8px;
-  padding: 10px 16px;
-  background: var(--app-surface-raised);
-  border-top: 1px solid var(--app-border-subtle);
-}
-
-.installButton {
-  margin-left: auto;
-}
-
-/* ─── Mobile ─────────────────────────────────────────────────────────────── */
 @media (max-width: 768px) {
-  .skillCard {
-    min-height: auto;
+  .card {
+    --extension-cardpad: var(--app-space-3) var(--app-space-3)
+      var(--app-space-2);
+    padding: var(--extension-cardpad);
+    p {
+      margin: 6px 0 3px;
+      min-height: 35px;
+    }
   }
-
-  .cardFooter {
-    position: static;
-    margin-top: 12px;
-    padding: 0;
-    background: transparent;
-    border-top: none;
+  .header,
+  .footer {
+    gap: var(--app-space-2);
   }
-}
-
-.cardTopActions {
-  display: flex;
-  align-items: flex-end;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
+  .header > :first-child {
+    width: var(--app-control-md);
+    height: var(--app-control-md);
+  }
+  .name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    max-width: 100%;
+    overflow: hidden;
+    text-wrap: balance;
+    font-size: 15px;
+  }
 }

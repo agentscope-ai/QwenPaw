@@ -9,9 +9,11 @@ import { readConnection, connectionError } from "./connectionValue";
 /** Edit connection essentials directly, retaining arbitrary advanced properties. */
 export function MCPConnectionEditor({
   value,
+  needsBinding,
   onChange,
 }: {
   value: string;
+  needsBinding?: boolean;
   onChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
@@ -19,6 +21,11 @@ export function MCPConnectionEditor({
   const [advanced, setAdvanced] = useState(false);
   const config = readConnection(value);
   const error = connectionError(config);
+  // Only offer one argument per line when that representation is lossless.
+  const args = Array.isArray(config?.args) ? config.args : [];
+  const jsonArgs = args.some(
+    (arg) => typeof arg !== "string" || arg === "" || /[\r\n]/.test(arg),
+  );
   const set = (key: string, next: unknown) =>
     onChange(JSON.stringify({ ...config, [key]: next }, null, 2));
   const field = (key: string, label: string, multiline = false) => (
@@ -31,17 +38,15 @@ export function MCPConnectionEditor({
       {multiline ? (
         <Input.TextArea
           id={`${id}-${key}`}
-          defaultValue={
-            Array.isArray(config?.[key])
-              ? (config[key] as string[]).join("\n")
-              : ""
-          }
-          onChange={(event) =>
+          readOnly={jsonArgs}
+          defaultValue={jsonArgs ? JSON.stringify(args) : args.join("\n")}
+          onChange={(event) => {
+            if (jsonArgs) return;
             set(
               key,
               event.target.value.split("\n").filter((line) => line.length > 0),
-            )
-          }
+            );
+          }}
           autoSize={{ minRows: 2, maxRows: 5 }}
         />
       ) : (
@@ -69,8 +74,12 @@ export function MCPConnectionEditor({
           {t(advanced ? "common.configure" : "common.advancedSettings")}
         </Button>
       </div>
-      {(advanced || !config) && (
-        <p className={styles.hint}>{t("mcp.maskedFieldHint")}</p>
+      {needsBinding ? (
+        <Alert type="warning" showIcon message={t("mcp.maskedFieldHint")} />
+      ) : (
+        (advanced || !config) && (
+          <p className={styles.hint}>{t("mcp.maskedFieldHint")}</p>
+        )
       )}
       {advanced || !config ? (
         <Input.TextArea
@@ -104,7 +113,13 @@ export function MCPConnectionEditor({
           {config.transport === "stdio" ? (
             <>
               {field("command", t("mcp.form.command"))}
-              {field("args", `${t("acp.args")} · ${t("acp.argsHelp")}`, true)}
+              {field(
+                "args",
+                `${t("acp.args")} · ${t(
+                  jsonArgs ? "settingsCenter.mcpJsonConfig" : "acp.argsHelp",
+                )}`,
+                true,
+              )}
             </>
           ) : (
             field("url", t("mcp.form.url"))

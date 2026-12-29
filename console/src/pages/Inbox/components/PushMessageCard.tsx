@@ -1,4 +1,4 @@
-import { Card, Button, Tag, Avatar, Popconfirm, Checkbox } from "antd";
+import { Tag, Avatar, Checkbox } from "antd";
 import {
   MessageCircle,
   Hash,
@@ -8,17 +8,27 @@ import {
   RefreshCw,
   Trash2,
   Brain,
+  Clock3,
+  HeartPulse,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { PushMessage } from "../types";
 import { COMMUNITY_EVENT_LABEL_KEYS } from "../utils/community";
+import { IconButton } from "@/components/interaction/IconButton";
+import { useRowPress } from "../../Control/Sessions/components/useRowPress";
+import { normalizeDetailTaskName } from "../utils/traceUtils";
+import { MessageTime } from "./MessageTime";
 import styles from "./PushMessageCard.module.less";
 
 interface PushMessageCardProps {
   message: PushMessage;
-  onMarkAsRead: (id: string) => void;
   onView: (id: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string, trigger: HTMLButtonElement) => void;
+  selecting?: boolean;
+  busy?: boolean;
+  reviewing?: boolean;
+  compact?: boolean;
+  sourceLabel?: string;
   selected?: boolean;
   onSelectChange?: (id: string, checked: boolean) => void;
 }
@@ -35,135 +45,150 @@ const CHANNEL_ICONS = {
   community: MessageSquare,
 };
 
-const CHANNEL_COLORS = {
-  wechat: "#07C160",
-  slack: "#4A154B",
-  telegram: "#0088CC",
-  discord: "#5865F2",
-  email: "#EA4335",
-  memory: "#7C3AED",
-  heartbeat: "#5865F2",
-  skill: "#1677ff",
-  community: "var(--app-accent)",
-};
-
-const normalizeCronTaskName = (title: string): string =>
-  title
-    .replace(/^(cron result|heartbeat result)\s*[:：]\s*/i, "")
-    .replace(/^(定时任务结果|心跳结果)\s*[:：]\s*/i, "")
-    .trim();
-
-export function PushMessageCard(props: PushMessageCardProps) {
-  const { message, onView, onDelete, selected = false, onSelectChange } = props;
+export function PushMessageCard({
+  message,
+  onView,
+  onDelete,
+  selected = false,
+  selecting = false,
+  busy = false,
+  reviewing = false,
+  compact = false,
+  sourceLabel,
+  onSelectChange,
+}: PushMessageCardProps) {
   const { t } = useTranslation();
-  const IconComponent = CHANNEL_ICONS[message.channelType];
-  const channelColor = CHANNEL_COLORS[message.channelType];
-  const sourceType = (message.metadata?.sourceType || "").toLowerCase();
-  const isCronMessage = sourceType === "cron";
-  const isCommunity = sourceType === "community";
-  const displayTitle = isCronMessage
-    ? t("inbox.pushCronHeader", { name: normalizeCronTaskName(message.title) })
-    : message.title;
-
+  const source = message.metadata?.sourceType?.toLowerCase();
+  const community = source === "community";
+  const Icon =
+    source === "cron"
+      ? Clock3
+      : source === "heartbeat"
+      ? HeartPulse
+      : CHANNEL_ICONS[message.channelType];
+  const name =
+    source === "cron" && message.title
+      ? normalizeDetailTaskName(message.title)
+      : message.title;
+  const title = source === "cron" ? t("inbox.pushCronHeader", { name }) : name;
+  const priority = message.metadata?.priority;
+  const toggle = () => onSelectChange?.(message.id, !selected);
+  const press = useRowPress(!!onSelectChange && !busy && !selecting, toggle);
+  const activate = () => (selecting ? toggle() : onView(message.id));
+  const time = (
+    <MessageTime message={message} compact={compact} selecting={selecting} />
+  );
   return (
-    <Card
-      className={`${styles.messageCard} ${!message.read ? styles.unread : ""} ${
-        isCommunity ? styles.communityCard : ""
-      }`}
-      hoverable
-      styles={{ body: { padding: 14 } }}
-      onClick={() => onView(message.id)}
-      tabIndex={0}
-      role="button"
-      aria-label={displayTitle}
-      onKeyDown={(event) => {
-        if (
-          event.target === event.currentTarget &&
-          (event.key === "Enter" || event.key === " ")
-        ) {
-          event.preventDefault();
-          onView(message.id);
-        }
+    <article
+      {...press}
+      className={[
+        styles.row,
+        selected && styles.selected,
+        selecting && styles.selecting,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) activate();
       }}
     >
-      <div className={styles.cardHeader}>
-        <div className={styles.channelInfo}>
-          {onSelectChange ? (
-            <Checkbox
-              checked={selected}
-              onChange={(event) => {
-                event.stopPropagation();
-                onSelectChange(message.id, event.target.checked);
-              }}
-              onClick={(event) => event.stopPropagation()}
-            />
-          ) : null}
-          <Avatar
-            size={36}
-            src={isCommunity ? message.sender.avatarUrl : undefined}
-            style={{ backgroundColor: channelColor }}
-            icon={<IconComponent size={18} />}
-          />
-          <div className={styles.channelDetails}>
-            <div className={styles.channelName}>{message.channelName}</div>
-            <div className={styles.senderInfo}>
-              {t("inbox.from")} {message.sender.username}
-            </div>
-          </div>
-        </div>
-        <div className={styles.headerRight}>
-          {!message.read ? <span className={styles.unreadDot} /> : null}
-          {isCommunity && (
-            <Tag>
-              {t(
-                COMMUNITY_EVENT_LABEL_KEYS[message.metadata?.eventType || ""] ||
-                  "communityInbox.notification",
-              )}
-            </Tag>
-          )}
-          {message.metadata?.priority &&
-          message.metadata.priority !== "normal" ? (
-            <Tag
-              color={
-                message.metadata.priority === "urgent" ? "error" : "warning"
-              }
-            >
-              {message.metadata.priority.toUpperCase()}
-            </Tag>
-          ) : null}
-          <Popconfirm
-            title={t("inbox.deleteMessageConfirm")}
-            onConfirm={(event) => {
-              event?.stopPropagation();
-              onDelete(message.id);
-            }}
-            onCancel={(event) => {
-              event?.stopPropagation();
-            }}
-            okText={t("confirmation.deleteMessage")}
-            okButtonProps={{ danger: true }}
-            cancelText={t("common.cancel")}
-          >
-            <Button
+      {onSelectChange && (
+        <Checkbox
+          className={styles.check}
+          checked={selected}
+          disabled={busy}
+          aria-label={t("inbox.selectMessage", { name: title })}
+          onChange={(e) => onSelectChange(message.id, e.target.checked)}
+        />
+      )}
+      <button
+        type="button"
+        className={[styles.open, !message.read && styles.unread]
+          .filter(Boolean)
+          .join(" ")}
+        data-inbox-message={message.id}
+        aria-pressed={selecting ? selected : undefined}
+        onClick={activate}
+      >
+        <span className={styles.symbol}>
+          {community && message.sender.avatarUrl ? (
+            <Avatar
+              src={message.sender.avatarUrl}
               size="small"
-              type="text"
-              danger
-              icon={<Trash2 size={14} />}
-              aria-label={t("inbox.deleteMessageConfirm")}
-              onClick={(event) => event.stopPropagation()}
+              icon={<Icon size={16} />}
             />
-          </Popconfirm>
-        </div>
-      </div>
-      <div className={styles.cardBody}>
-        <h4 className={styles.messageTitle}>{displayTitle}</h4>
-        <p className={styles.messageContent}>{message.content}</p>
-        {isCommunity && (
-          <time dateTime={message.createdAt.toISOString()}>
-            {message.createdAt.toLocaleString()}
-          </time>
-        )}
-      </div>
-    </Card>
+          ) : (
+            <Icon size={18} aria-hidden />
+          )}
+          {!message.read && (
+            <span
+              role="img"
+              aria-label={t("inbox.unread")}
+              className={styles.unreadDot}
+            />
+          )}
+        </span>
+        <span className={styles.copy}>
+          <span className={styles.title} title={title}>
+            {name || title}
+          </span>
+          <span className={styles.meta}>
+            <span>{sourceLabel || message.channelName}</span>
+            <span
+              title={t("inbox.fromSender", { name: message.sender.username })}
+            >
+              {message.sender.username}
+            </span>
+            {community && (
+              <span>
+                {t(
+                  COMMUNITY_EVENT_LABEL_KEYS[
+                    message.metadata?.eventType || ""
+                  ] || "communityInbox.notification",
+                )}
+              </span>
+            )}
+            {priority && priority !== "normal" && (
+              <Tag color={priority === "urgent" ? "error" : "warning"}>
+                {priority.toUpperCase()}
+              </Tag>
+            )}
+          </span>
+          <span
+            className={
+              message.metadata?.status === "timeout"
+                ? styles.warning
+                : styles.body
+            }
+          >
+            {message.content}
+          </span>
+        </span>
+        {selecting && time}
+      </button>
+      {!selecting && (
+        <>
+          {time}
+          <IconButton
+            data-row-actions=""
+            className={styles.remove}
+            type="text"
+            icon={Trash2}
+            label={t("common.delete") + " " + title}
+            tooltip={
+              reviewing ||
+              compact ||
+              !window.matchMedia?.("(hover:hover) and (pointer:fine)").matches
+                ? null
+                : undefined
+            }
+            disabled={busy}
+            onClick={(e) =>
+              onDelete(message.id, e.currentTarget as HTMLButtonElement)
+            }
+          />
+        </>
+      )}
+    </article>
   );
 }

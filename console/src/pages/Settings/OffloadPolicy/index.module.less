@@ -1,31 +1,165 @@
 .page {
-  width: 100%;
-  margin: 0;
-}
-.card {
-  margin: 8px 16px;
-  border-radius: 24px;
-  :global(.ant-card-head) {
-    border-bottom: 0;
+  --gutter: var(--app-space-6);
+  @media (max-width: 768px) {
+    --gutter: var(--app-space-4);
   }
-}
-.choices {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-@media (max-width: 650px) {
-  .choices {
-    grid-template-columns: 1fr;
+  :global([data-core-settings="true"]) & {
+    --gutter: 0px;
   }
-  .card {
-    margin: 8px 0;
+  --settings-page-max-width: 1040px;
+  width: min(100%, calc(var(--settings-page-max-width) + 2 * var(--gutter)));
+  --settings-header-inset: 0px;
+  margin-inline: auto;
+  container-type: inline-size;
+
+  [data-page-header] {
+    padding-inline: var(--gutter);
   }
 }
 
 .card {
-  box-shadow: none;
+  margin: var(--app-page-start) var(--gutter);
+  padding: var(--app-space-5) var(--app-space-6) var(--app-space-4);
+  border: 1px solid var(--app-border-subtle);
+  border-radius: var(--app-space-5);
+  background: var(--app-surface);
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+
+  h2 {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-1);
+    margin: 0;
+    font-size: var(--app-font-subtitle);
+    font-weight: 600;
+  }
+
+  [role="radiogroup"] {
+    line-height: 22px;
+
+    label[data-selected] svg {
+      color: var(--app-accent);
+    }
+  }
+
+  [role="radiogroup"] + div {
+    font-size: var(--app-font-body);
+    text-wrap: balance;
+  }
+
+  footer {
+    min-height: calc(var(--app-hit-touch) + var(--app-space-2) + 1px);
+    padding-top: var(--app-space-2);
+    border-top: 1px solid var(--app-border-subtle);
+  }
 }
-.choices > * {
-  min-width: 0;
+
+.scope,
+.row {
+  display: flex;
+  gap: var(--app-space-2);
+  font-size: var(--app-font-secondary);
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+
+  svg {
+    flex: none;
+    margin-top: 0.18em;
+  }
+}
+
+.scope,
+.row:not([data-error="true"]) > span {
+  font-size: var(--app-font-caption);
+  line-height: 1.45;
+}
+
+.scope {
+  margin: var(--app-space-1) 0 var(--app-space-5);
+  text-wrap: balance;
+}
+
+.row {
+  min-height: var(--app-hit-touch);
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: var(--app-space-4);
+
+  > span {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--app-space-2);
+    text-wrap: balance;
+  }
+
+  &[data-error="true"] {
+    color: var(--app-error-text);
+  }
+
+  button {
+    min-height: var(--app-hit-touch);
+    padding-inline: var(--app-space-3);
+    border: 1px solid var(--app-border-subtle);
+    border-radius: var(--app-radius);
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--app-fill-hover);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--app-focus-ring);
+      outline-offset: 2px;
+    }
+    &[aria-disabled="true"] {
+      color: var(--app-text-secondary);
+      cursor: wait;
+    }
+  }
+}
+
+@container (max-width: 650px) {
+  :global(main[data-core-settings="true"]) .page {
+    [data-page-header] {
+      padding-inline: 0;
+    }
+    .card {
+      padding-inline: var(--app-space-4);
+    }
+  }
+
+  .card {
+    margin-block: var(--app-space-4);
+    padding: var(--app-space-3);
+    [role="radiogroup"] + div {
+      min-height: 60px;
+    }
+  }
+
+  .scope {
+    margin-block: 0 var(--app-space-4);
+  }
+
+  .row {
+    justify-content: space-between;
+    column-gap: var(--app-space-2);
+  }
+}
+
+// The direct route also reserves space for the collapsed navigation rail.
+@container (max-width: 319px) {
+  .card [role="radiogroup"] + div {
+    min-height: calc(3lh + var(--app-space-2));
+  }
+
+  .card footer {
+    min-height: calc(4.8em + var(--app-space-2) + 1px);
+  }
+  .card [role="radiogroup"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

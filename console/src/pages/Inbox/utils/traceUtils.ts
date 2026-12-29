@@ -1,7 +1,7 @@
 import type { PushMessage } from "../types";
 
 export type TraceDisplayItem = {
-  at: number;
+  at: number | null;
   eventType: string;
   eventRecord: Record<string, unknown>;
   traceText: string;
@@ -16,7 +16,9 @@ export const buildContentFallbackTrace = (messageItem: PushMessage) => ({
   events: messageItem.content
     ? [
         {
-          at: messageItem.createdAt.getTime() / 1000,
+          at: messageItem.createdAt
+            ? messageItem.createdAt.getTime() / 1000
+            : null,
           event: {
             role: "assistant",
             name: "assistant",
@@ -243,7 +245,7 @@ export const getDetailModalTitle = (
  * Parse raw trace events into grouped display items with tool-call pairing.
  */
 export const buildTraceDisplayItems = (
-  rawEvents: Array<{ at: number; event: Record<string, unknown> }>,
+  rawEvents: Array<{ at: number | null; event: Record<string, unknown> }>,
 ): TraceDisplayItem[] => {
   if (!rawEvents.length) return [];
 

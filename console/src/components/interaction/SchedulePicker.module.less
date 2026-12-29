@@ -3,63 +3,49 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
 }
 .time {
-  display: flex;
+  display: inline-flex;
+  gap: 2px;
   align-items: center;
-  gap: 14px;
-  padding: 10px 14px;
+  justify-content: center;
+  min-height: 36px;
+  width: 112px;
   border: 1px solid var(--app-border);
+  border-radius: 9px;
   background: var(--app-surface);
   color: var(--app-text);
-  font: inherit;
-  cursor: pointer;
-  > span {
-    display: inline-flex;
-    gap: 3px;
-    font-size: 23px;
-    font-weight: 550;
-    font-variant-numeric: tabular-nums;
-  }
-  > svg {
+  svg {
+    margin-inline-end: 5px;
     color: var(--app-text-secondary);
   }
-  &:focus-visible {
+  input {
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    color: inherit;
+    text-align: center;
+    width: 25px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    border-radius: 4px;
+    height: 26px;
+  }
+  &:focus-within {
+    border-color: var(--app-accent);
+  }
+  input:focus {
     outline: 2px solid var(--app-focus-ring);
-  }
-  &:hover {
-    border-color: var(--app-accent-border);
-  }
-  &:disabled {
-    opacity: 0.45;
-    cursor: default;
+    background: var(--app-fill-subtle);
   }
 }
-.days {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  width: 100%;
-  button {
-    border: 1px solid var(--app-border);
-    background: var(--app-surface);
-    border-radius: 10px;
-    padding: 9px 12px;
-    font: inherit;
-    font-size: 12px;
+.expression {
+  display: grid;
+  gap: clamp(2px, 1vw, 5px);
+  flex-basis: 100%;
+  small {
     color: var(--app-text-secondary);
-    cursor: pointer;
-    &[aria-pressed="true"] {
-      background: var(--app-accent-soft);
-      border-color: var(--app-accent-border);
-      color: var(--app-accent-text);
-    }
-    &:disabled {
-      opacity: 0.45;
-      cursor: default;
-    }
-    &:focus-visible {
-      outline: 2px solid var(--app-focus-ring);
-    }
   }
 }

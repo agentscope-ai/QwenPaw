@@ -101,6 +101,14 @@ export function RuleModal({
       okButtonProps={{ disabled: saving }}
       cancelButtonProps={{ disabled: saving }}
       width={640}
+      centered
+      styles={{
+        body: {
+          maxHeight: "min(65dvh, calc(100dvh - 180px))",
+          overflowY: "auto",
+          paddingInline: 20,
+        },
+      }}
       destroyOnHidden
     >
       <Form form={form} layout="vertical" style={{ marginTop: 16 }}>

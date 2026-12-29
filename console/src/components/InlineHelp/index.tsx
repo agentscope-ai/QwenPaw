@@ -26,6 +26,7 @@ export default function InlineHelp({
       <Trigger
         type={inline ? undefined : "button"}
         role={inline ? "button" : undefined}
+        data-inline-help-open={open || undefined}
         tabIndex={inline ? 0 : undefined}
         onClick={(event) => {
           event.preventDefault();

@@ -3,6 +3,7 @@ import { LocalModelManageModal } from "./LocalModelManageModal";
 import { RemoteModelManageModal } from "./RemoteModelManageModal";
 
 interface ModelManageModalProps {
+  activeModels?: import("@/api/types").ActiveModelsInfo | null;
   provider: ProviderInfo;
   open: boolean;
   onClose: () => void;
@@ -12,6 +13,7 @@ interface ModelManageModalProps {
 
 export function ModelManageModal({
   provider,
+  activeModels,
   open,
   onClose,
   onSaved,
@@ -31,6 +33,7 @@ export function ModelManageModal({
 
   return (
     <RemoteModelManageModal
+      {...(activeModels ? { activeModels } : {})}
       key={provider.id}
       provider={provider}
       open={open}

@@ -82,6 +82,34 @@ describe("AgentModelCard", () => {
     });
   });
 
+  it.each(["/agent-config", "/settings/agent-config"])(
+    "keeps %s mounted while managing providers and refreshes only on return",
+    async (path) => {
+      renderWithProviders(<AgentModelCard />, { initialEntries: [path] });
+      await screen.findByTestId("agent-model-settings");
+      const link = screen.getByRole("link", {
+        name: "models.openProvidersTab",
+      });
+      expect(link).toHaveAttribute(
+        "href",
+        path.replace("agent-config", "models"),
+      );
+      expect(link).toHaveAttribute("target", "_blank");
+      const focus = () => window.dispatchEvent(new Event("focus"));
+      focus();
+      expect(apiMocks.listProviders).toHaveBeenCalledTimes(1);
+      link.addEventListener("click", (event) => event.preventDefault());
+      await userEvent.click(link);
+      await act(async () => {
+        focus();
+        focus();
+      });
+      expect(apiMocks.listProviders).toHaveBeenCalledTimes(2);
+      expect(apiMocks.setActiveLlm).not.toHaveBeenCalled();
+      expect(apiMocks.updateModelSettings).not.toHaveBeenCalled();
+    },
+  );
+
   it("renders the selected agent model settings in the work environment", async () => {
     apiMocks.listProviders.mockResolvedValue([
       {
@@ -115,11 +143,15 @@ describe("AgentModelCard", () => {
       "data-decision-models",
       "1",
     );
+    expect(screen.getByRole("button", { name: "gpt-4" })).toBeEnabled();
     expect(
-      screen.getAllByRole("button", {
+      screen.getByText("thinkingControl.modelSource.global"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", {
         name: "thinkingControl.modelSource.global",
       }),
-    ).toHaveLength(2);
+    ).not.toBeInTheDocument();
   });
 
   it("does not show QwenPaw model routing for another backend", async () => {

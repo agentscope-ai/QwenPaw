@@ -190,6 +190,18 @@ describe("RestoreBackupModal", () => {
     expect(
       screen.getByText("confirmation.restoreBackup").closest("button"),
     ).toBeDisabled();
+    apiMocks.getBackup.mockResolvedValue(makeDetail());
+    await user.click(screen.getByText("common.retry"));
+    await waitFor(() =>
+      expect(screen.queryByText("backup.detailLoadFailed")).toBeNull(),
+    );
+    expect(apiMocks.getBackup).toHaveBeenCalledTimes(2);
+    const submit = screen
+      .getByText("confirmation.restoreBackup")
+      .closest("button");
+    expect(submit).toBeDisabled();
+    await user.click(screen.getByText("backup.restoreConfirm"));
+    expect(submit).toBeEnabled();
   });
 
   it.each([
@@ -414,6 +426,8 @@ describe("RestoreBackupModal", () => {
       ),
     );
 
+    expect(trustProps.current?.backupId).toBe("bk-1");
+    expect(trustProps.current?.preserveLocalConfig).toBe(true);
     await user.click(screen.getByText("trust-cancel"));
     await waitFor(() => expect(trustProps.current?.open).toBe(false));
     expect(apiMocks.restoreBackup).toHaveBeenCalledTimes(1);

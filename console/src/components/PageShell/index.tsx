@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, type ReactNode, type Ref } from "react";
+import { PageHeader } from "../PageHeader";
 import styles from "./index.module.less";
 
 type PageShellMode = "standard" | "compat";
@@ -16,6 +17,41 @@ export interface PageShellProps {
 }
 
 const PageShellContext = createContext(false);
+
+type CollectionPageShellProps = Pick<
+  PageShellProps,
+  "title" | "extra" | "children" | "className"
+> & { busy?: boolean; rootRef?: Ref<HTMLDivElement> };
+
+export function CollectionPageShell({
+  title,
+  extra,
+  children,
+  className,
+  rootRef,
+  busy,
+}: CollectionPageShellProps) {
+  const nested = useContext(PageShellContext);
+
+  return (
+    <PageShellContext.Provider value>
+      <div
+        ref={rootRef}
+        data-page-shell="collection"
+        className={`${styles.collection} ${className ?? ""}`.trim()}
+        {...(busy ? { inert: "", "aria-busy": true } : {})}
+      >
+        {!nested && (
+          <h1 className={styles.srOnly} data-page-title="sr-only">
+            {title}
+          </h1>
+        )}
+        <PageHeader current={title} extra={extra} />
+        {children}
+      </div>
+    </PageShellContext.Provider>
+  );
+}
 
 export function PageShell({
   title,

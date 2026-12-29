@@ -7,7 +7,7 @@ const hoisted = vi.hoisted(() => ({
     success: vi.fn(),
     error: vi.fn(),
   },
-  stableT: vi.fn((k: string, _options?: unknown) => k),
+  stableT: vi.fn<(key: string, options?: unknown) => string>((key) => key),
   fetchPluginsMock: vi.fn(),
   fetchPluginCatalogMock: vi.fn(),
   fetchMarketPluginsMock: vi.fn(),
@@ -21,6 +21,8 @@ const hoisted = vi.hoisted(() => ({
   modalConfirmMock: vi.fn(),
   refreshMock: vi.fn(),
   pluginsData: [] as PluginInfo[],
+  service: vi.fn(),
+  failure: false,
 }));
 
 vi.mock("@/hooks/useAppMessage", () => ({
@@ -53,11 +55,12 @@ vi.mock("ahooks", () => ({
     fn: unknown,
     opts: { onError?: () => void } & Record<string, unknown>,
   ) => {
-    void fn;
+    hoisted.service.mockImplementation(fn as () => Promise<PluginInfo[]>);
     void opts;
     return {
       data: hoisted.pluginsData,
       loading: false,
+      error: hoisted.failure ? new Error("offline") : undefined,
       refresh: hoisted.refreshMock,
     };
   },
@@ -100,17 +103,184 @@ describe("usePluginManager", () => {
       plugins: [],
       total: 0,
     });
+    hoisted.failure = false;
     hoisted.pluginsData = [makePlugin()];
   });
 
-  it("initializes plugins from useRequest", () => {
+  it("rejects HTTP errors and malformed lists but accepts a confirmed empty list", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("{}", { status: 503 }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response("{}"))
+      .mockResolvedValueOnce(new Response("[]"));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const { result } = renderHook(() => usePluginManager());
+      await waitFor(() => expect(result.current.updatesLoading).toBe(false));
+      await expect(hoisted.service()).rejects.toThrow();
+      await expect(hoisted.service()).rejects.toThrow();
+      await expect(hoisted.service()).rejects.toThrow();
+      await expect(hoisted.service()).resolves.toEqual([]);
+      expect(fetcher.mock.calls[0][0]).toMatch(/\/plugins$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("invalidates pending confirmations and blocks writes against stale installed data", async () => {
+    const plugin = hoisted.pluginsData[0];
+    const { result, rerender } = renderHook(() => usePluginManager());
+    act(() => result.current.handleUninstall(plugin));
+    const confirm = modalConfirmMock.mock.calls[0][0].onOk;
+    hoisted.failure = true;
+    rerender();
+    expect(result.current.loadError).toBe(true);
+    expect(result.current.plugins).toEqual([plugin]);
+    await act(async () => {
+      await confirm();
+      await result.current.enableOne(plugin);
+      await result.current.repairOne(plugin);
+      await result.current.disableOne(plugin);
+    });
+    expect(uninstallPluginMock).not.toHaveBeenCalled();
+    expect(hoisted.setPluginEnabledMock).not.toHaveBeenCalled();
+    expect(hoisted.repairPluginDependenciesMock).not.toHaveBeenCalled();
+    hoisted.failure = false;
+    hoisted.pluginsData = [makePlugin()];
+    rerender();
+    await act(async () => {
+      await confirm();
+    });
+    expect(uninstallPluginMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "refreshes the mounted reader after activation=%s across navigation",
+    async (enabled) => {
+      const plugin = makePlugin();
+      let settle!: () => void;
+      hoisted.setPluginEnabledMock.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }).then(() => ({ enabled, loaded: enabled })),
+      );
+      const previous = vi.fn();
+      const next = vi.fn();
+      hoisted.refreshMock = previous;
+      try {
+        const first = renderHook(() => usePluginManager());
+        let task!: Promise<void> | void;
+        act(() => {
+          task = enabled
+            ? first.result.current.enableOne(plugin)
+            : first.result.current.disableOne(plugin);
+        });
+        first.unmount();
+        hoisted.refreshMock = next;
+        const second = renderHook(() => usePluginManager());
+        expect(second.result.current.reserved.has(plugin.id)).toBe(true);
+        await act(async () => {
+          settle();
+          await task;
+        });
+        expect(previous).not.toHaveBeenCalled();
+        expect(next).toHaveBeenCalledOnce();
+        expect(second.result.current.reserved.has(plugin.id)).toBe(false);
+        second.unmount();
+      } finally {
+        hoisted.refreshMock = refreshMock;
+      }
+    },
+  );
+  it("confirms MCP disable and shares reservations with updates and removal", async () => {
+    const plugin = { ...makePlugin(), id: "qwenpaw-mcp", version: "1.0.0" };
+    hoisted.pluginsData = [plugin];
+    hoisted.fetchPluginCatalogMock.mockResolvedValue({
+      plugins: [
+        {
+          plugin_id: plugin.id,
+          version: "1.0.1",
+          install_url: "bundled:qwenpaw-mcp",
+          upgrade_available: true,
+        },
+      ],
+    });
+    const { result } = renderHook(() => usePluginManager());
+    await waitFor(() =>
+      expect(result.current.updates.has(plugin.id)).toBe(true),
+    );
+    result.current.disableOne(plugin);
+    expect(modalConfirmMock.mock.calls[0][0]).toMatchObject({
+      content: "mcp.plugin.disableImpact",
+      autoFocusButton: "cancel",
+    });
+    expect(hoisted.setPluginEnabledMock).not.toHaveBeenCalled();
+    let finish!: () => void;
+    hoisted.setPluginEnabledMock.mockImplementationOnce(() =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }).then(() => ({ enabled: false, loaded: false })),
+    );
+    let wait!: Promise<void>;
+    await act(async () => {
+      wait = modalConfirmMock.mock.calls[0][0].onOk();
+    });
+    await act(async () => {
+      await result.current.updateOne(plugin);
+      result.current.handleUninstall(plugin);
+    });
+    expect(modalConfirmMock).toHaveBeenCalledOnce();
+    expect(hoisted.installPluginMock).not.toHaveBeenCalled();
+    await act(async () => {
+      finish();
+      await wait;
+    });
+    expect(hoisted.setPluginEnabledMock).toHaveBeenCalledExactlyOnceWith(
+      plugin.id,
+      false,
+    );
+    expect(result.current.reserved.has(plugin.id)).toBe(false);
+    let release!: () => void;
+    hoisted.installPluginMock.mockImplementationOnce(() =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }).then(() => ({ id: plugin.id, enabled: true, loaded: true })),
+    );
+    await act(async () => {
+      wait = result.current.updateOne(plugin);
+    });
+    expect(result.current.reserved.has(plugin.id)).toBe(true);
+    result.current.disableOne(plugin);
+    expect(modalConfirmMock).toHaveBeenCalledOnce();
+    await act(async () => {
+      release();
+      await wait;
+    });
+  });
+  it("initializes plugins from useRequest", async () => {
     const { result } = renderHook(() => usePluginManager());
 
     expect(result.current.plugins).toEqual([makePlugin()]);
     expect(result.current.loading).toBe(false);
+    await waitFor(() => expect(result.current.updatesLoading).toBe(false));
   });
 
-  it("handleUninstall opens Modal.confirm with okType 'danger'", () => {
+  it("reports a failed update source and clears the warning after retry", async () => {
+    hoisted.fetchPluginCatalogMock.mockRejectedValueOnce(new Error("offline"));
+    const { result, rerender } = renderHook(() => usePluginManager());
+    await waitFor(() =>
+      expect(result.current.updateWarning).toBe(
+        "pluginManager.catalogLoadFailed",
+      ),
+    );
+    hoisted.pluginsData = [makePlugin()];
+    rerender();
+    await waitFor(() => expect(result.current.updatesLoading).toBe(false));
+    expect(result.current.updateWarning).toBe("");
+  });
+
+  it("handleUninstall opens Modal.confirm with okType 'danger'", async () => {
     const { result } = renderHook(() => usePluginManager());
 
     act(() => {
@@ -124,6 +294,7 @@ describe("usePluginManager", () => {
     };
     expect(opts.title).toBe("pluginManager.confirmTitle");
     expect(opts.okType).toBe("danger");
+    await waitFor(() => expect(result.current.updatesLoading).toBe(false));
   });
 
   it("Modal.confirm onOk success calls uninstallPlugin, success message, and refresh", async () => {
@@ -139,14 +310,29 @@ describe("usePluginManager", () => {
     };
 
     await act(async () => {
-      await opts.onOk();
+      await Promise.all([opts.onOk(), opts.onOk()]);
     });
 
+    expect(uninstallPluginMock).toHaveBeenCalledOnce();
     expect(uninstallPluginMock).toHaveBeenCalledWith("p1");
     expect(messageMock.success).toHaveBeenCalledWith(
       "pluginManager.uninstallSuccess",
     );
     expect(refreshMock).toHaveBeenCalled();
+  });
+
+  it("releases the uninstall guard after a failed request", async () => {
+    uninstallPluginMock.mockRejectedValueOnce(new Error("offline"));
+    const { result } = renderHook(() => usePluginManager());
+    result.current.handleUninstall(makePlugin());
+    await act(async () => modalConfirmMock.mock.calls[0][0].onOk());
+    expect(messageMock.error).toHaveBeenCalledOnce();
+    expect(result.current.uninstallingId).toBeNull();
+    expect(refreshMock).not.toHaveBeenCalled();
+    result.current.handleUninstall(makePlugin());
+    await act(async () => modalConfirmMock.mock.calls[1][0].onOk());
+    expect(uninstallPluginMock).toHaveBeenCalledTimes(2);
+    expect(refreshMock).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])(
@@ -281,6 +467,155 @@ describe("usePluginManager", () => {
     },
   );
 
+  it.each(["one", "all"])(
+    "protects %s updates against stale uninstall confirmation and remount",
+    async (mode) => {
+      const plugin = { ...makePlugin(), version: "1.0.0" };
+      hoisted.pluginsData = [plugin];
+      hoisted.fetchPluginCatalogMock.mockResolvedValue({
+        plugins: [
+          {
+            plugin_id: "p1",
+            name: "demo",
+            version: "2.0.0",
+            install_url: "https://example.com/demo.zip",
+            upgrade_available: true,
+          },
+        ],
+      });
+      hoisted.installPluginMock.mockResolvedValue({ name: "demo" });
+
+      const { result } = renderHook(() => usePluginManager());
+      await waitFor(() => expect(result.current.updates.size).toBe(1));
+
+      result.current.handleUninstall(plugin);
+      let release!: (value: unknown) => void;
+      hoisted.installPluginMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      let pending!: Promise<void>;
+      act(() => {
+        pending =
+          mode === "one"
+            ? result.current.updateOne(plugin)
+            : result.current.updateAll();
+      });
+      const other = renderHook(() => usePluginManager());
+      try {
+        await act(async () => {
+          await modalConfirmMock.mock.calls[0][0].onOk();
+        });
+        other.result.current.handleUninstall(plugin);
+        expect(uninstallPluginMock).not.toHaveBeenCalled();
+        expect(modalConfirmMock).toHaveBeenCalledTimes(1);
+      } finally {
+        await act(async () => {
+          release({ name: "demo" });
+          await pending;
+        });
+      }
+      await act(async () => {
+        await modalConfirmMock.mock.calls[0][0].onOk();
+      });
+      expect(uninstallPluginMock).not.toHaveBeenCalled();
+      other.result.current.handleUninstall(plugin);
+      expect(modalConfirmMock).toHaveBeenCalledTimes(2);
+    },
+  );
+  it("blocks both update paths until uninstall settles", async () => {
+    const plugin = { ...makePlugin(), version: "1.0.0" };
+    hoisted.pluginsData = [plugin];
+    hoisted.fetchPluginCatalogMock.mockResolvedValue({
+      plugins: [
+        {
+          plugin_id: "p1",
+          name: "demo",
+          version: "2.0.0",
+          install_url: "https://example.com/demo.zip",
+          upgrade_available: true,
+        },
+      ],
+    });
+    hoisted.installPluginMock.mockResolvedValue({ name: "demo" });
+
+    const { result } = renderHook(() => usePluginManager());
+    await waitFor(() => expect(result.current.updates.size).toBe(1));
+
+    let release!: () => void;
+    uninstallPluginMock.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    result.current.handleUninstall(plugin);
+    let pending!: Promise<void>;
+    act(() => {
+      pending = modalConfirmMock.mock.calls[0][0].onOk();
+    });
+    try {
+      await act(async () => {
+        await result.current.updateOne(plugin);
+        await result.current.updateAll();
+      });
+      expect(hoisted.installPluginMock).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        release();
+        await pending;
+      });
+    }
+  });
+  it.each([true, false])(
+    "accepts only the bundled MCP update and checks activation (%s)",
+    async (loaded) => {
+      const plugin = {
+        ...makePlugin(),
+        id: "qwenpaw-mcp",
+        version: "1.0.0",
+        market_id: "@owner/qwenpaw-mcp",
+      };
+      hoisted.pluginsData = [plugin];
+      const entry = {
+        plugin_id: plugin.id,
+        name: "MCP",
+        upgrade_available: true,
+      };
+      hoisted.fetchPluginCatalogMock.mockResolvedValue({
+        plugins: [
+          { ...entry, version: "1.0.1", install_url: "bundled:qwenpaw-mcp" },
+          {
+            ...entry,
+            version: "4.0.0",
+            install_url: "https://example.com/other.zip",
+          },
+        ],
+      });
+      hoisted.fetchMarketPluginsMock.mockResolvedValue({
+        plugins: [
+          { id: plugin.market_id, display_name: "MCP", version: "5.0.0" },
+        ],
+        total: 1,
+      });
+      hoisted.installPluginMock.mockResolvedValue({
+        id: plugin.id,
+        enabled: true,
+        loaded,
+      });
+      const { result } = renderHook(() => usePluginManager());
+      await waitFor(() => expect(result.current.updates.size).toBe(1));
+      await act(async () => {
+        await result.current.updateOne(plugin);
+      });
+      expect(hoisted.installPluginMock).toHaveBeenCalledExactlyOnceWith(
+        "bundled:qwenpaw-mcp",
+        { force: true },
+      );
+      expect(messageMock.success).toHaveBeenCalledTimes(loaded ? 1 : 0);
+      expect(messageMock.error).toHaveBeenCalledTimes(loaded ? 0 : 1);
+    },
+  );
   it("detects official updates and updates one plugin without reloading", async () => {
     const plugin = { ...makePlugin(), version: "1.0.0" };
     hoisted.pluginsData = [plugin];

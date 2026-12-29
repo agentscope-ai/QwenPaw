@@ -1,3 +1,7 @@
+import { useEffect } from "react";
+import { Select } from "antd";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useLocation, useNavigate } from "react-router-dom";
 import InlineHelp from "@/components/InlineHelp";
 import { Button, Tabs } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
@@ -13,7 +17,15 @@ import {
 import { PageHeader } from "@/components/PageHeader";
 import styles from "./index.module.less";
 
+const tabLabels = {
+  toolGuard: "security.toolGuardTitle",
+  fileGuard: "security.fileGuard.title",
+  skillScanner: "security.skillScanner.title",
+  allowNoAuthHosts: "security.allowNoAuthHosts.title",
+};
+
 function SecurityPage() {
+  const compact = useIsMobile();
   const { t } = useTranslation();
 
   const {
@@ -61,11 +73,32 @@ function SecurityPage() {
     fetchAll,
   } = useSecurityPage();
 
+  const location = useLocation();
+  const navigate = useNavigate();
+  const requestedTab = new URLSearchParams(location.search).get("tab");
+  const target = location.state?.settingsSearchTarget;
+  const choices = Object.entries(tabLabels).map(([value, key]) => ({
+    value,
+    label: t(key),
+  }));
+  const searchTab =
+    target?.page === "security"
+      ? choices.find(({ label }) => label === (target.tab ?? target.label))
+          ?.value
+      : undefined;
+  const linkedTab =
+    searchTab ?? choices.find(({ value }) => value === requestedTab)?.value;
+
+  useEffect(() => {
+    if (linkedTab) setActiveTab(linkedTab);
+  }, [linkedTab, setActiveTab, location.key]);
+
   // Loading state
   if (loading) {
     return (
-      <div className={styles.securityPage}>
-        <div className={styles.centerState}>
+      <div className={styles.securityPage} data-settings-frame="">
+        <PageHeader current={t("security.security")} />
+        <div role="status" className={styles.centerState}>
           <span className={styles.stateText}>{t("common.loading")}</span>
         </div>
       </div>
@@ -75,9 +108,18 @@ function SecurityPage() {
   // Error state
   if (error) {
     return (
-      <div className={styles.securityPage}>
+      <div className={styles.securityPage} data-settings-frame="">
+        <PageHeader current={t("security.security")} />
         <div className={styles.centerState}>
-          <span className={styles.stateTextError}>{error}</span>
+          <span className={styles.stateTextError} role="alert">
+            {t("security.loadFailed")}
+          </span>
+          {error !== t("security.loadFailed") && (
+            <details>
+              <summary>{t("chunkError.details")}</summary>
+              {error}
+            </details>
+          )}
           <Button size="small" onClick={fetchAll} style={{ marginTop: 12 }}>
             {t("environments.retry")}
           </Button>
@@ -86,47 +128,74 @@ function SecurityPage() {
     );
   }
 
+  const help =
+    activeTab !== "allowNoAuthHosts" ? (
+      <InlineHelp
+        subject={t(
+          activeTab === "toolGuard"
+            ? "security.toolGuardTitle"
+            : `security.${activeTab}.title`,
+        )}
+      >
+        {t(
+          activeTab === "toolGuard"
+            ? "security.toolGuardDescription"
+            : `security.${activeTab}.description`,
+        )}
+      </InlineHelp>
+    ) : undefined;
+  const changeTab = (value: string) => {
+    void (activeTab === "toolGuard"
+      ? flushSave()
+      : activeTab === "fileGuard"
+      ? fileGuardHandlers?.save()
+      : activeTab === "allowNoAuthHosts"
+      ? allowNoAuthHostsHandlers?.save()
+      : undefined);
+    if (requestedTab) {
+      const params = new URLSearchParams(location.search);
+      params.set("tab", value);
+      navigate(
+        { search: params.toString(), hash: location.hash },
+        {
+          replace: true,
+          state: { ...location.state, settingsSearchTarget: undefined },
+        },
+      );
+    }
+    setActiveTab(value);
+  };
+
   return (
-    <div className={styles.securityPage}>
+    <div className={styles.securityPage} data-settings-frame="">
       <PageHeader current={t("security.security")} />
 
       <div className={styles.content}>
         <Tabs
           className={styles.mainTabs}
           activeKey={activeTab}
-          tabBarExtraContent={
-            activeTab !== "allowNoAuthHosts" ? (
-              <InlineHelp
-                subject={t(
-                  activeTab === "toolGuard"
-                    ? "security.toolGuardTitle"
-                    : `security.${activeTab}.title`,
-                )}
-              >
-                {t(
-                  activeTab === "toolGuard"
-                    ? "security.toolGuardDescription"
-                    : `security.${activeTab}.description`,
-                )}
-              </InlineHelp>
-            ) : undefined
+          tabBarExtraContent={help}
+          renderTabBar={
+            compact
+              ? () => (
+                  <div className={styles.tabPicker}>
+                    <Select
+                      aria-label={t("security.security")}
+                      value={activeTab}
+                      options={choices}
+                      onChange={changeTab}
+                      virtual={false}
+                    />
+                    {help}
+                  </div>
+                )
+              : undefined
           }
-          onChange={(value) => {
-            void (activeTab === "toolGuard"
-              ? flushSave()
-              : activeTab === "fileGuard"
-              ? fileGuardHandlers?.save()
-              : allowNoAuthHostsHandlers?.save());
-            setActiveTab(value);
-          }}
+          onChange={changeTab}
           items={[
             {
               key: "toolGuard",
-              label: (
-                <span className={styles.tabLabel}>
-                  {t("security.toolGuardTitle")}
-                </span>
-              ),
+              label: t(tabLabels.toolGuard),
               children: (
                 <ToolGuardTab
                   onValuesChange={scheduleSave}
@@ -152,11 +221,7 @@ function SecurityPage() {
             },
             {
               key: "fileGuard",
-              label: (
-                <span className={styles.tabLabel}>
-                  {t("security.fileGuard.title")}
-                </span>
-              ),
+              label: t(tabLabels.fileGuard),
               children: (
                 <div className={styles.tabContent}>
                   <div className={styles.sectionFileGuardContainer}>
@@ -176,26 +241,16 @@ function SecurityPage() {
             },
             {
               key: "skillScanner",
-              label: (
-                <span className={styles.tabLabel}>
-                  {t("security.skillScanner.title")}
-                </span>
-              ),
+              label: t(tabLabels.skillScanner),
               children: (
                 <div className={styles.tabContent}>
-                  <div className={styles.sectionSkillScannerContainer}>
-                    <SkillScannerSection />
-                  </div>
+                  <SkillScannerSection />
                 </div>
               ),
             },
             {
               key: "allowNoAuthHosts",
-              label: (
-                <span className={styles.tabLabel}>
-                  {t("security.allowNoAuthHosts.title")}
-                </span>
-              ),
+              label: t(tabLabels.allowNoAuthHosts),
               children: (
                 <AllowNoAuthHostsTab onSave={onAllowNoAuthHostsHandlersReady} />
               ),

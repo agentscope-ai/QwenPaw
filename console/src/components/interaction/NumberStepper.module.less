@@ -3,13 +3,18 @@
   align-items: center;
   gap: 0;
   min-width: 0;
-  max-width: 180px;
+  width: var(--number-stepper-width, auto);
+  max-width: min(100%, 180px);
   padding: 1px;
   border-radius: 8px;
   border: 1px solid var(--app-border);
   background: var(--app-surface);
   &:focus-within {
     border-color: var(--app-accent);
+  }
+  // Keep the number stationary and remove idle controls from hit testing and Tab order.
+  &:not(:focus-within) > button {
+    visibility: var(--number-stepper-idle-buttons, visible);
   }
   > button {
     display: grid;

@@ -22,7 +22,6 @@ const providersMock = vi.hoisted(() => ({
   error: null as string | null,
   fetchAll: vi.fn(),
 }));
-const modalPropsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("./useProviders", () => ({
   useProviders: () => providersMock,
@@ -108,10 +107,6 @@ vi.mock("@agentscope-ai/design", async (importOriginal) => {
     ...original,
     Input: antd.Input,
     Button: antd.Button,
-    Modal: (props: React.ComponentProps<typeof antd.Modal>) => {
-      modalPropsMock(props);
-      return React.createElement(antd.Modal, props);
-    },
   };
 });
 
@@ -160,9 +155,10 @@ describe("ModelsPage", () => {
     renderWithProviders(<ModelsPage />, { initialEntries: ["/models"] });
 
     const header = screen
-      .getByText("models.llmTitle")
+      .getAllByText("nav.models")
+      .find((item) => item.closest("[data-page-header]"))!
       .closest("[data-page-header]");
-    expect(header).not.toHaveClass(styles.pageHeader);
+    expect(header?.parentElement).not.toHaveClass(styles.settingsEntry);
     expect(screen.queryByText("nav.settings")).not.toBeInTheDocument();
   });
 
@@ -172,9 +168,10 @@ describe("ModelsPage", () => {
     });
 
     const header = screen
-      .getByText("models.llmTitle")
+      .getAllByText("nav.models")
+      .find((item) => item.closest("[data-page-header]"))!
       .closest("[data-page-header]");
-    expect(header).toHaveClass(styles.pageHeader);
+    expect(header?.parentElement).toHaveClass(styles.settingsEntry);
     expect(screen.queryByText("nav.settings")).not.toBeInTheDocument();
     expect(screen.queryByText("models.scope.agent")).not.toBeInTheDocument();
   });
@@ -240,6 +237,36 @@ describe("ModelsPage", () => {
     expect(localStorage.getItem("models_tab")).toBe("local");
   });
 
+  it("moves provider tab focus without activating until Enter or Space", async () => {
+    const user = userEvent.setup();
+    setProviders([
+      makeProvider({ id: "atlas", require_api_key: false }),
+      makeProvider({ id: "device", is_local: true, require_api_key: false }),
+    ]);
+    renderWithProviders(<ModelsPage />, {
+      initialEntries: ["/settings/models"],
+    });
+    const [cloud, local] = screen.getAllByRole("tab");
+    await user.click(cloud);
+    await user.keyboard("{ArrowRight}");
+    expect(local).toHaveFocus();
+    expect(cloud).toHaveAttribute("aria-selected", "true");
+    expect(localStorage.getItem("models_tab")).toBe("cloud");
+    await user.keyboard("{Enter}");
+    expect(local).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("provider-card:device")).toBeInTheDocument();
+    await user.keyboard("{ArrowLeft} ");
+    expect(cloud).toHaveFocus();
+    expect(cloud).toHaveAttribute("aria-selected", "true");
+    await user.tab();
+    const search = screen.getByPlaceholderText("models.searchPlaceholder");
+    expect(search).toHaveFocus();
+    await user.keyboard("abc{ArrowLeft}");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("abc");
+    expect(cloud).toHaveAttribute("aria-selected", "true");
+  });
+
   it("restores the last-used tab from localStorage", () => {
     localStorage.setItem("models_tab", "local");
     setProviders([
@@ -291,14 +318,16 @@ describe("ModelsPage", () => {
     expect(screen.queryByText("models.noConfigured")).not.toBeInTheDocument();
   });
 
-  it("refreshes providers via the refresh button", async () => {
-    const user = userEvent.setup();
+  it("refreshes providers on return without a permanent refresh action", () => {
     setProviders([
       makeProvider({ id: "openai", name: "OpenAI", api_key: "sk-x" }),
     ]);
     renderWithProviders(<ModelsPage />, { initialEntries: ["/models"] });
 
-    await user.click(screen.getByRole("button", { name: "common.refresh" }));
+    expect(
+      screen.queryByRole("button", { name: "common.refresh" }),
+    ).not.toBeInTheDocument();
+    fireEvent.focus(window);
     expect(providersMock.fetchAll).toHaveBeenCalled();
   });
 
@@ -345,9 +374,10 @@ describe("ModelsPage", () => {
     renderWithProviders(<ModelsPage />, { initialEntries: ["/models"] });
 
     await user.click(screen.getByTestId("icon:azure-a"));
-    await waitFor(() =>
-      expect(screen.getByText(/models\.selectVariant/)).toBeInTheDocument(),
-    );
+    expect(
+      await screen.findByRole("button", { name: "Azure A" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Azure B" })).toBeInTheDocument();
   });
 
   it("tears down the variant selector and supports reopening it", async () => {
@@ -374,33 +404,19 @@ describe("ModelsPage", () => {
     expect(trigger).not.toBeNull();
 
     await user.click(trigger!);
-    await screen.findByText(/models\.selectVariant/);
-    expect(modalPropsMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ destroyOnHidden: true }),
-    );
-    expect(modalPropsMock.mock.lastCall?.[0]).not.toHaveProperty(
-      "destroyOnClose",
-    );
-
-    await user.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() =>
-      expect(modalPropsMock.mock.lastCall?.[0]).toEqual(
-        expect.objectContaining({ open: false }),
-      ),
-    );
+    await screen.findByRole("group", { name: /models.selectVariant/ });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
     await user.click(trigger!);
     await waitFor(() =>
-      expect(modalPropsMock.mock.lastCall?.[0]).toEqual(
-        expect.objectContaining({ open: true }),
-      ),
+      expect(screen.queryByText("Azure B")).not.toBeInTheDocument(),
     );
-    await user.click(await screen.findByText("Azure B"));
-
+    await user.click(trigger!);
+    await user.click(await screen.findByRole("button", { name: "Azure B" }));
     await waitFor(() =>
       expect(screen.getByTestId("config-modal:azure-b")).toBeInTheDocument(),
     );
-    expect(modalPropsMock.mock.lastCall?.[0]).toEqual(
-      expect.objectContaining({ open: false }),
+    await waitFor(() =>
+      expect(screen.queryByText("Azure B")).not.toBeInTheDocument(),
     );
   });
 
@@ -440,7 +456,12 @@ describe("ModelsPage", () => {
     renderWithProviders(<ModelsPage />, { initialEntries: ["/models"] });
     expect(
       screen.getByRole("button", { name: "models.defaultChatModel" }),
-    ).toHaveTextContent("OpenAI / gpt-x");
+    ).toHaveTextContent("gpt-x");
+    expect(
+      screen
+        .getByRole("button", { name: "models.defaultChatModel" })
+        .closest("section"),
+    ).toHaveTextContent("OpenAI");
     expect(
       screen.getByRole("button", { name: "models.defaultDecisionModel" }),
     ).toHaveTextContent("models.notSet");
@@ -467,5 +488,63 @@ describe("ModelsPage", () => {
 
     // The whole group is pulled into configured because one variant is
     expect(screen.getByTestId("group-card:azure")).toBeInTheDocument();
+  });
+
+  it("counts saved connections independently of activation and keeps pending custom rows reachable", async () => {
+    const user = userEvent.setup();
+    setProviders([
+      makeProvider({
+        id: "pending",
+        name: "Missing",
+        is_custom: true,
+        base_url: "",
+        api_key: "",
+        require_api_key: true,
+      }),
+      makeProvider({
+        id: "off",
+        name: "Disabled",
+        is_custom: true,
+        base_url: "https://example.invalid",
+        enabled: false,
+      }),
+      makeProvider({ id: "qwenpaw-local", name: "Embedded", is_local: true }),
+    ]);
+    renderWithProviders(<ModelsPage />, { initialEntries: ["/models"] });
+    await user.click(
+      screen.getByRole("tab", { name: /models.localCustomGroup/ }),
+    );
+    expect(screen.getByTestId("provider-card:pending")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /models.configuredGroup/ }),
+    ).toHaveTextContent(
+      "models.configuredGroup 2 · models.cardStatus.unconfigured 1",
+    );
+  });
+
+  it("keeps an opted-in OpenCode connection reachable without counting it as configured", () => {
+    setProviders([
+      makeProvider({
+        id: "opencode",
+        name: "OpenCode",
+        enabled: true,
+        api_key: "",
+        require_api_key: true,
+      }),
+      makeProvider({
+        id: "configured",
+        name: "Example",
+        api_key: "masked",
+        enabled: false,
+        require_api_key: true,
+      }),
+    ]);
+    renderWithProviders(<ModelsPage />, { initialEntries: ["/models"] });
+    expect(screen.getByTestId("provider-card:opencode")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /models.configuredGroup/ }),
+    ).toHaveTextContent(
+      "models.configuredGroup 1 · models.cardStatus.unconfigured 1",
+    );
   });
 });

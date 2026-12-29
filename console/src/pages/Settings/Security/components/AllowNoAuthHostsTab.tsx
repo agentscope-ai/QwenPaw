@@ -1,8 +1,15 @@
 import { useAutoSave } from "@/hooks/useAutoSave";
 import { useState, useEffect, useCallback } from "react";
-import { Button, Input, Popconfirm, Tag, Alert } from "@agentscope-ai/design";
+import {
+  Button,
+  Input,
+  Modal,
+  Popconfirm,
+  Tag,
+  Alert,
+} from "@agentscope-ai/design";
 import { useAppMessage } from "../../../../hooks/useAppMessage";
-import { Space, Spin } from "antd";
+import { Spin } from "antd";
 import { Network, Plus, Trash2, AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import api from "../../../../api";
@@ -25,6 +32,7 @@ export function AllowNoAuthHostsTab({ onSave }: AllowNoAuthHostsTabProps = {}) {
   const [loading, setLoading] = useState(true);
   const saving = false;
   const [loaded, setLoaded] = useState(false);
+  const [pendingHost, setPendingHost] = useState<string | null>(null);
   const [inputError, setInputError] = useState("");
   const reduced = useReducedMotion();
   const [newHost, setNewHost] = useState("");
@@ -77,11 +85,18 @@ export function AllowNoAuthHostsTab({ onSave }: AllowNoAuthHostsTabProps = {}) {
       return;
     }
 
-    setHosts((prev) => [...prev, trimmed]);
+    setPendingHost(trimmed);
+  }, [newHost, hosts, t, loaded]);
+
+  const confirmAdd = () => {
+    if (!pendingHost || !loaded || loading || hosts.includes(pendingHost))
+      return;
+    setHosts((prev) => [...prev, pendingHost]);
+    setPendingHost(null);
     schedule();
     setNewHost("");
     setInputError("");
-  }, [newHost, hosts, t, loaded, schedule]);
+  };
 
   const handleRemove = useCallback(
     (host: string) => {
@@ -111,6 +126,18 @@ export function AllowNoAuthHostsTab({ onSave }: AllowNoAuthHostsTabProps = {}) {
 
   return (
     <div className={styles.tabContent}>
+      <Modal
+        open={pendingHost !== null}
+        title={t("security.allowNoAuthHosts.title")}
+        onCancel={() => setPendingHost(null)}
+        onOk={confirmAdd}
+        okButtonProps={{ danger: true }}
+        okText={t("security.allowNoAuthHosts.add")}
+        cancelText={t("common.cancel")}
+      >
+        <code className={entries.confirmPath}>{pendingHost}</code>
+        <p>{t("security.allowNoAuthHosts.warningDescription")}</p>
+      </Modal>
       <Alert
         message={t("security.allowNoAuthHosts.warningTitle")}
         description={t("security.allowNoAuthHosts.warningDescription")}
@@ -133,7 +160,7 @@ export function AllowNoAuthHostsTab({ onSave }: AllowNoAuthHostsTabProps = {}) {
             <Button onClick={fetchData}>{t("common.retry")}</Button>
           )}
         </div>
-        <Space.Compact className={entries.addInput}>
+        <div className={entries.addInput}>
           <Input
             value={newHost}
             onChange={(e) => {
@@ -157,7 +184,7 @@ export function AllowNoAuthHostsTab({ onSave }: AllowNoAuthHostsTabProps = {}) {
           >
             {t("security.allowNoAuthHosts.add")}
           </Button>
-        </Space.Compact>
+        </div>
         {inputError && (
           <p id="host-input-error" role="alert" className={entries.inputError}>
             {inputError}
@@ -187,7 +214,9 @@ export function AllowNoAuthHostsTab({ onSave }: AllowNoAuthHostsTabProps = {}) {
                   )}
                   <Popconfirm
                     title={t("security.allowNoAuthHosts.removeConfirm")}
-                    description={<code>{host}</code>}
+                    description={
+                      <code className={entries.confirmPath}>{host}</code>
+                    }
                     onConfirm={() => handleRemove(host)}
                     okText={t("confirmation.removeFromAllowlist")}
                     cancelText={t("common.cancel")}
@@ -195,7 +224,7 @@ export function AllowNoAuthHostsTab({ onSave }: AllowNoAuthHostsTabProps = {}) {
                   >
                     <Button
                       type="text"
-                      danger
+                      className={entries.removeAction}
                       icon={<Trash2 size={16} />}
                       aria-label={`${t(
                         "confirmation.removeFromAllowlist",

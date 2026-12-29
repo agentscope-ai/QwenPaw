@@ -31,6 +31,13 @@ describe("hubApi pagination", () => {
 
   afterEach(() => vi.clearAllMocks());
 
+  it.each([403, 422])("retains HTTP %i for admin reads", async (status) => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "invalid" }), { status }),
+    );
+    await expect(hubApi.listUsers({})).rejects.toMatchObject({ status });
+  });
+
   it("serializes runtime pagination, search, and state filters", async () => {
     await hubApi.listRuntimes({
       page: 2,

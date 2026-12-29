@@ -1,5 +1,7 @@
+import hubStyles from "../index.module.less";
+import { SearchGlyph } from "@/components/extensions/ExtensionFilters";
 import { useState } from "react";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { Input } from "antd";
 import { useTranslation } from "react-i18next";
 import { ModelPickerPopover } from "../../Chat/ModelSelector/ModelPickerPopover";
@@ -34,7 +36,8 @@ export function DefaultModelPicker({
         <div className={styles.panel}>
           <Input
             autoFocus
-            prefix={<Search size={15} />}
+            className={hubStyles.searchField}
+            prefix={<SearchGlyph />}
             value={query}
             aria-label={t("modelSelector.searchModels")}
             placeholder={t("modelSelector.searchModels")}

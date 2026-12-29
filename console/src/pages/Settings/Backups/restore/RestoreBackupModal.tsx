@@ -7,9 +7,10 @@
  * since we need workspace_stats to build the explicit agent_ids list.
  * A "confirmed" checkbox gates the submit button to prevent accidental data loss.
  */
-import { useState, useEffect, useMemo } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import {
   Modal,
+  Button,
   Checkbox,
   Alert,
   Input,
@@ -87,6 +88,8 @@ export default function RestoreBackupModal({
 
   const [backupDetail, setBackupDetail] = useState<BackupDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const source = useRef<HTMLDivElement>(null);
+  const [attempt, retry] = useState(0);
   const [detailFailed, setDetailFailed] = useState(false);
 
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
@@ -109,23 +112,32 @@ export default function RestoreBackupModal({
 
   useEffect(() => {
     if (!open) return;
+    let active = true;
+    setConfirmed(false);
     setDetailLoading(true);
     setDetailFailed(false);
     setBackupDetail(null);
     api
       .getBackup(backup.id)
       .then((detail) => {
+        if (!active) return;
         setBackupDetail(detail);
         setSelectedAgents(Object.keys(detail.workspace_stats));
       })
       .catch(() => {
+        if (!active) return;
         setDetailFailed(true);
         message.error(t("backup.detailLoadFailed"));
       })
-      .finally(() => setDetailLoading(false));
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
+    return () => {
+      active = false;
+    };
     // keying on backup.id is intentional: re-fetch when a different backup is opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, backup.id]);
+  }, [open, backup.id, attempt]);
 
   useEffect(() => {
     if (!open) return;
@@ -279,6 +291,7 @@ export default function RestoreBackupModal({
   };
 
   const handleOk = async () => {
+    if (okDisabled) return;
     const request = buildRestoreRequest();
     setLoading(true);
     try {
@@ -327,14 +340,25 @@ export default function RestoreBackupModal({
   // OK is disabled when detail hasn't loaded (we need workspace_stats to build agent_ids),
   // or when the user hasn't confirmed the destructive action.
   const okDisabled =
-    !confirmed || detailFailed || (detailLoading && !backupDetail);
+    !confirmed ||
+    detailFailed ||
+    detailLoading ||
+    !backupDetail ||
+    loading ||
+    !!trustPrompt;
 
   return (
     <>
       <Modal
         title={t("backup.restoreTitle")}
         open={open}
-        onCancel={onClose}
+        onCancel={() => {
+          if (!loading && !trustPrompt) onClose();
+        }}
+        closable={!loading}
+        cancelButtonProps={{ disabled: loading }}
+        keyboard={!loading && !trustPrompt}
+        maskClosable={false}
         onOk={handleOk}
         confirmLoading={loading}
         okButtonProps={{ disabled: okDisabled, danger: true }}
@@ -350,11 +374,13 @@ export default function RestoreBackupModal({
           },
         }}
       >
-        <div className={styles.modalBody}>
-          <div className={styles.backupInfoSection}>
+        <div className={styles.modalBody} {...(loading ? { inert: "" } : {})}>
+          <div ref={source} tabIndex={-1} className={styles.backupInfoSection}>
+            <div>{t("backup.restoreSource")}</div>
             <Text strong style={{ fontSize: 14 }}>
               {backup.name}
-            </Text>
+            </Text>{" "}
+            <code>{backup.id}</code>
             {backup.description && (
               <div className={styles.backupDescription}>
                 {backup.description}
@@ -374,7 +400,7 @@ export default function RestoreBackupModal({
             message={
               trustState === false
                 ? t("backup.trustLocalBanner", {
-                    defaultValue: "Local backup - full restore by default",
+                    defaultValue: "Local backup",
                   })
                 : trustState === true
                 ? t("backup.trustForeignBanner", {
@@ -394,6 +420,16 @@ export default function RestoreBackupModal({
               type="error"
               showIcon
               message={t("backup.detailLoadFailed")}
+              action={
+                <Button
+                  onClick={() => {
+                    source.current?.focus();
+                    retry((n) => n + 1);
+                  }}
+                >
+                  {t("common.retry")}
+                </Button>
+              }
               className={styles.fullRestoreAlert}
             />
           )}
@@ -412,6 +448,7 @@ export default function RestoreBackupModal({
               <Input
                 value={defaultWorkspaceDir}
                 onChange={(e) => setDefaultWorkspaceDir(e.target.value)}
+                aria-label={t("backup.defaultWorkspaceDir")}
                 placeholder={t("backup.defaultWorkspaceDirPlaceholder")}
               />
             </div>
@@ -568,6 +605,10 @@ export default function RestoreBackupModal({
         open={!!trustPrompt}
         mode={trustPrompt?.mode ?? "legacy"}
         backupName={backup.name}
+        backupId={backup.id}
+        preserveLocalConfig={
+          trustPrompt?.request.preserve_local_protected_config
+        }
         confirmLoading={trustLoading}
         onConfirm={handleTrustConfirm}
         onCancel={() => setTrustPrompt(null)}

@@ -280,8 +280,9 @@ html.dark-mode .ant-input-affix-wrapper {
 }
 
 /* Select */
-html.dark-mode .qwenpaw-select-selector,
-html.dark-mode .ant-select-selector {
+html.dark-mode
+  .qwenpaw-select-selector:where(:not(.qwenpaw-select-borderless *)),
+html.dark-mode .ant-select-selector:where(:not(.ant-select-borderless *)) {
   background: var(--app-surface-raised) !important;
   border-color: var(--app-border-strong) !important;
   color: var(--app-text) !important;
@@ -1179,8 +1180,8 @@ html.dark-mode .ant-empty-image {
   opacity: 0.75;
 }
 
-html.dark-mode .qwenpaw-empty-description,
-html.dark-mode .ant-empty-description {
+html .qwenpaw-empty-description,
+html .ant-empty-description {
   color: var(--app-text-secondary) !important;
 }
 

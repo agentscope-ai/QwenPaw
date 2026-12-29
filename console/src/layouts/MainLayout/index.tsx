@@ -1,6 +1,13 @@
+import { sectionRoutes } from "@/pages/SettingsCenter/sectionRoutes";
 import { useCallback, useMemo } from "react";
-import { Layout, Spin } from "antd";
-import { Routes, Route, useLocation, useNavigate } from "react-router-dom";
+import { Layout } from "antd";
+import {
+  Routes,
+  Route,
+  useLocation,
+  useMatch,
+  useNavigate,
+} from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import Sidebar from "../Sidebar";
 import AmbientLight from "../AmbientLight";
@@ -9,6 +16,7 @@ import ConsolePollService from "../../components/ConsolePollService";
 import { AgentStatusPollingController } from "../../components/AgentStatusPollingController";
 import { SessionListPollingController } from "../../components/SessionListPollingController";
 import { ChunkErrorBoundary } from "../../components/ChunkErrorBoundary";
+import { RouteLoading } from "@/components/PageShell/CollectionLoading";
 import { ChunkRecoverySuspense } from "../../components/ChunkRecoverySuspense";
 import { useSyncCodingMode } from "../../stores/useSyncCodingMode";
 import styles from "../index.module.less";
@@ -92,6 +100,20 @@ export default function MainLayout({ hubMode = false }: { hubMode?: boolean }) {
   const settingsCenterActive =
     selectedKey === "core.settings-center" ||
     Boolean(SettingsCenterPage && pluginSettingsContext);
+  // The compatibility shell owns the single h1, including on nested routes.
+  const section = useMatch("/settings/:section")?.params.section;
+  const sectionId =
+    section && Object.prototype.hasOwnProperty.call(sectionRoutes, section)
+      ? sectionRoutes[section as keyof typeof sectionRoutes]
+      : undefined;
+  const sectionRoute =
+    sectionId && routes.find((route) => route.id === sectionId);
+  const settingsTitle =
+    !section || section === "general"
+      ? t("settingsCenter.pages.general", "General")
+      : sectionRoute
+      ? getRouteTitle(sectionRoute, i18n.language)
+      : undefined;
   const pageTitle = getRouteTitle(selectedRoute, i18n.language);
 
   // PawApp inline routes (`/apps/<id>`) are rendered *inside* the App Center
@@ -149,10 +171,7 @@ export default function MainLayout({ hubMode = false }: { hubMode?: boolean }) {
               >
                 <ChunkRecoverySuspense
                   fallback={
-                    <Spin
-                      aria-label={t("common.loading")}
-                      style={{ display: "block", margin: "20vh auto" }}
-                    />
+                    <RouteLoading routeId={selectedKey} title={pageTitle} />
                   }
                 >
                   <Routes>
@@ -163,7 +182,11 @@ export default function MainLayout({ hubMode = false }: { hubMode?: boolean }) {
                         caseSensitive={r.caseSensitive}
                         element={
                           <PageShell
-                            title={getRouteTitle(r, i18n.language)}
+                            title={
+                              r.id === "core.settings-center" && settingsTitle
+                                ? settingsTitle
+                                : getRouteTitle(r, i18n.language)
+                            }
                             mode="compat"
                           >
                             {SettingsCenterPage &&

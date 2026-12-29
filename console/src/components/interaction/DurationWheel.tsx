@@ -3,20 +3,21 @@ import { useLayoutEffect, useRef, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import styles from "./DurationWheel.module.less";
 
-const ROW_HEIGHT = 72;
-
 /** Native scrolling owns touch momentum and snapping; only settled values commit. */
 function DurationColumn({
   value,
   count,
+  compact,
   label,
   onChange,
 }: {
   value: number;
   count: number;
+  compact: boolean;
   label: string;
   onChange: (value: number) => void;
 }) {
+  const rowHeight = compact ? 36 : 72;
   const reduced = useReducedMotion();
   const root = useRef<HTMLDivElement>(null);
   const initialized = useRef(false);
@@ -39,7 +40,7 @@ function DurationColumn({
         initialized.current = false;
         return;
       }
-      const current = Math.round(wheel.scrollTop / ROW_HEIGHT);
+      const current = Math.round(wheel.scrollTop / rowHeight);
       const cycle = Math.max(
         0,
         Math.min(2, Math.round((current - value) / count)),
@@ -48,7 +49,7 @@ function DurationColumn({
         ? cycle * count + value
         : count + value;
       wheel.scrollTo({
-        top: target * ROW_HEIGHT,
+        top: target * rowHeight,
         behavior: initialized.current && !reduced ? "smooth" : "instant",
       });
       initialized.current = true;
@@ -60,17 +61,17 @@ function DurationColumn({
     });
     observer.observe(wheel);
     return () => observer.disconnect();
-  }, [value, count, reduced]);
+  }, [value, count, reduced, rowHeight]);
 
   useLayoutEffect(() => {
     const wheel = root.current!;
     const settle = () => {
       if (drag.current || !wheel.clientHeight) return;
-      const next = wrap(Math.round(wheel.scrollTop / ROW_HEIGHT));
+      const next = wrap(Math.round(wheel.scrollTop / rowHeight));
       const userEdit = !externalScroll.current;
       externalScroll.current = true;
       // Recenter equivalent cycles without a visible jump at either boundary.
-      wheel.scrollTo({ top: (count + next) * ROW_HEIGHT, behavior: "instant" });
+      wheel.scrollTo({ top: (count + next) * rowHeight, behavior: "instant" });
       if (userEdit && next !== value) onChange(next);
     };
     wheel.addEventListener("scrollend", settle);
@@ -92,7 +93,7 @@ function DurationColumn({
     if (cancelled) {
       externalScroll.current = true;
       wheel.scrollTo({
-        top: (count + value) * ROW_HEIGHT,
+        top: (count + value) * rowHeight,
         behavior: "instant",
       });
       return;
@@ -102,10 +103,10 @@ function DurationColumn({
         onChange(active.clicked);
       return;
     }
-    const target = Math.round(wheel.scrollTop / ROW_HEIGHT) * ROW_HEIGHT;
+    const target = Math.round(wheel.scrollTop / rowHeight) * rowHeight;
     externalScroll.current = false;
     if (Math.abs(wheel.scrollTop - target) < 1) {
-      const next = wrap(Math.round(target / ROW_HEIGHT));
+      const next = wrap(Math.round(target / rowHeight));
       externalScroll.current = true;
       if (next !== value) onChange(next);
     } else {
@@ -117,6 +118,7 @@ function DurationColumn({
     <div
       ref={root}
       className={styles.wheel}
+      style={{ "--row-height": `${rowHeight}px` } as React.CSSProperties}
       role="spinbutton"
       tabIndex={0}
       aria-label={label}
@@ -154,7 +156,7 @@ function DurationColumn({
         const delta = active.y - event.clientY;
         if (!active.moved && Math.abs(delta) < 3) return;
         active.moved = true;
-        const cycle = count * ROW_HEIGHT;
+        const cycle = count * rowHeight;
         const top = active.top + delta;
         const centered = cycle + (((top % cycle) + cycle) % cycle);
         event.currentTarget.scrollTop = centered;
@@ -193,6 +195,7 @@ function DurationColumn({
           <div
             key={index}
             data-value={wrap(index)}
+            data-current={(compact && wrap(index) === value) || undefined}
             className={styles.option}
             onClick={() => onChange(wrap(index))}
           >
@@ -209,8 +212,10 @@ export function DurationWheel({
   onChange,
   disabled = false,
   maxHours = 23,
+  compact = false,
 }: {
   maxHours?: number;
+  compact?: boolean;
   disabled?: boolean;
   value?: number;
   onChange?: (value: number) => void;
@@ -233,7 +238,11 @@ export function DurationWheel({
     },
   ];
   return (
-    <div className={styles.duration} aria-disabled={disabled}>
+    <div
+      className={styles.duration}
+      aria-disabled={disabled}
+      data-compact={compact || undefined}
+    >
       <div className={styles.columns}>
         {columns.map((column, index) => (
           <div key={index} role="group" aria-label={column.label}>
@@ -245,6 +254,7 @@ export function DurationWheel({
               <DurationColumn
                 value={column.value}
                 count={column.count}
+                compact={compact}
                 label={column.label}
                 onChange={column.change}
               />

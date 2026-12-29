@@ -1,8 +1,8 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import InlineHelp from "@/components/InlineHelp";
 import { useState, useCallback } from "react";
 import {
   Card,
-  InputNumber,
   Table,
   Tag,
   Button,
@@ -54,27 +54,21 @@ function FindingsModal({
         rowKey={(_, idx) => String(idx)}
         pagination={false}
         size="small"
+        showHeader={false}
         columns={[
           {
-            title: "Title",
-            dataIndex: "title",
-            key: "title",
-            width: 200,
-          },
-          {
-            title: "File",
-            key: "location",
-            width: 160,
-            render: (_: unknown, record: BlockedSkillFinding) =>
-              record.line_number
-                ? `${record.file_path}:${record.line_number}`
-                : record.file_path,
-          },
-          {
-            title: "Description",
-            dataIndex: "description",
-            key: "description",
-            ellipsis: true,
+            key: "finding",
+            render: (_: unknown, record: BlockedSkillFinding) => (
+              <div className={styles.finding}>
+                <strong>{record.title}</strong>
+                <code>
+                  {record.line_number
+                    ? `${record.file_path}:${record.line_number}`
+                    : record.file_path}
+                </code>
+                <span>{record.description}</span>
+              </div>
+            ),
           },
         ]}
       />
@@ -91,6 +85,8 @@ export function SkillScannerSection() {
     blockedHistory,
     whitelist,
     loading,
+    error,
+    fetchAll,
     updateConfig,
     addToWhitelist,
     removeFromWhitelist,
@@ -98,7 +94,7 @@ export function SkillScannerSection() {
     clearBlockedHistory,
   } = useSkillScanner();
 
-  const { message } = useAppMessage();
+  const { message, modal } = useAppMessage();
   const [saving, setSaving] = useState(false);
   const [findingsModal, setFindingsModal] = useState<{
     open: boolean;
@@ -138,7 +134,8 @@ export function SkillScannerSection() {
       const ok = await addToWhitelist(record.skill_name, record.content_hash);
       if (ok) {
         message.success(t("security.skillScanner.whitelist.addSuccess"));
-        await removeBlockedEntry(index);
+        if (!(await removeBlockedEntry(index)))
+          message.error(t("confirmation.deleteFailed"));
       } else {
         message.error(t("security.skillScanner.whitelist.addFailed"));
       }
@@ -148,9 +145,12 @@ export function SkillScannerSection() {
 
   const handleRemoveWhitelist = useCallback(
     async (skillName: string) => {
-      Modal.confirm({
+      modal.confirm({
         title: t("security.skillScanner.whitelist.removeConfirm"),
-        content: t("security.skillScanner.whitelist.removeWillDisable"),
+        content: `${skillName} — ${t(
+          "security.skillScanner.whitelist.removeWillDisable",
+        )}`,
+        okButtonProps: { danger: true },
         okText: t("confirmation.removeAndDisable"),
         autoFocusButton: "cancel",
         onOk: async () => {
@@ -170,11 +170,11 @@ export function SkillScannerSection() {
         },
       });
     },
-    [message, removeFromWhitelist, t],
+    [message, modal, removeFromWhitelist, t],
   );
 
   const handleClearHistory = useCallback(() => {
-    Modal.confirm({
+    modal.confirm({
       title: t("security.skillScanner.scanAlerts.clearConfirm"),
       okText: t("confirmation.clearScanHistory"),
       okButtonProps: { danger: true },
@@ -187,8 +187,15 @@ export function SkillScannerSection() {
         }
       },
     });
-  }, [clearBlockedHistory, message, t]);
+  }, [clearBlockedHistory, message, modal, t]);
 
+  if (error)
+    return (
+      <div role="alert" className={styles.centerState}>
+        {error}
+        <Button onClick={fetchAll}>{t("common.retry")}</Button>
+      </div>
+    );
   if (loading || !config) return null;
 
   const enabled = config.mode !== "off";
@@ -231,7 +238,7 @@ export function SkillScannerSection() {
       key: "actions",
       width: 200,
       render: (_: unknown, record: BlockedSkillRecord) => (
-        <Space size="small">
+        <Space size="small" wrap>
           <Tooltip title={t("security.skillScanner.scanAlerts.viewFindings")}>
             <Button
               type="text"
@@ -256,7 +263,21 @@ export function SkillScannerSection() {
               style={darkBtnStyle}
               aria-label={t("security.skillScanner.scanAlerts.allowSkill")}
               onClick={() =>
-                handleAllowSkill(record, blockedHistory.indexOf(record))
+                modal.confirm({
+                  title: t("security.skillScanner.scanAlerts.allowSkill"),
+                  content: (
+                    <div className={styles.finding}>
+                      <strong>{record.skill_name}</strong>
+                      <code>{record.content_hash}</code>
+                      {t("security.skillScanner.description")}
+                    </div>
+                  ),
+                  okText: t("security.skillScanner.scanAlerts.allowSkill"),
+                  cancelText: t("common.cancel"),
+                  autoFocusButton: "cancel",
+                  onOk: () =>
+                    handleAllowSkill(record, blockedHistory.indexOf(record)),
+                })
               }
             >
               <ShieldCheck size={14} />
@@ -268,7 +289,10 @@ export function SkillScannerSection() {
               size="middle"
               danger
               aria-label={t("security.skillScanner.scanAlerts.remove")}
-              onClick={() => removeBlockedEntry(blockedHistory.indexOf(record))}
+              onClick={async () => {
+                if (!(await removeBlockedEntry(blockedHistory.indexOf(record))))
+                  message.error(t("confirmation.deleteFailed"));
+              }}
             >
               <Trash2 size={14} />
             </Button>
@@ -297,7 +321,7 @@ export function SkillScannerSection() {
             <code className={styles.codeHash}>{hash.substring(0, 16)}...</code>
           </Tooltip>
         ) : (
-          <span style={{ color: "#999" }}>any</span>
+          <span className={styles.emptyText}>any</span>
         ),
     },
     {
@@ -323,6 +347,7 @@ export function SkillScannerSection() {
             type="text"
             size="middle"
             danger
+            aria-label={t("security.skillScanner.whitelist.remove")}
             onClick={() => handleRemoveWhitelist(record.skill_name)}
           >
             <Trash2 size={14} />
@@ -339,7 +364,6 @@ export function SkillScannerSection() {
           <div className={styles.skillScannerConfigItem}>
             <span className={styles.skillScannerLabel}>
               {t("security.skillScanner.mode")}
-              <InlineHelp>{t("security.skillScanner.modeTooltip")}</InlineHelp>
             </span>
             <Select
               aria-label={t("security.skillScanner.mode")}
@@ -373,7 +397,7 @@ export function SkillScannerSection() {
               onChange={(v) => setPendingTimeout(v)}
               onBlur={handleTimeoutBlur}
               onPressEnter={handleTimeoutBlur}
-              disabled={!enabled}
+              disabled={!enabled || saving}
               style={{ width: 100 }}
             />
           </div>
@@ -396,7 +420,7 @@ export function SkillScannerSection() {
               </span>
             ),
             children: (
-              <div className={styles.tabPanelContent}>
+              <div>
                 {blockedHistory.length > 0 && (
                   <div className={styles.tabPanelHeader}>
                     <Button size="small" danger onClick={handleClearHistory}>
@@ -425,7 +449,6 @@ export function SkillScannerSection() {
                         hideOnSinglePage: true,
                         showSizeChanger: false,
                       }}
-                      scroll={{ x: 640 }}
                       size="small"
                     />
                   )}
@@ -444,7 +467,7 @@ export function SkillScannerSection() {
               </span>
             ),
             children: (
-              <div className={styles.tabPanelContent}>
+              <div>
                 <Card className={styles.tableCard}>
                   {whitelist.length === 0 ? (
                     <div className={styles.emptyState}>
@@ -466,7 +489,6 @@ export function SkillScannerSection() {
                         hideOnSinglePage: true,
                         showSizeChanger: false,
                       }}
-                      scroll={{ x: 640 }}
                       size="small"
                     />
                   )}

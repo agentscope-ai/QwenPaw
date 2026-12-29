@@ -64,3 +64,47 @@
     }
   }
 }
+.review {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 110px;
+  overflow: auto;
+  min-width: 0;
+}
+.chosen span {
+  padding: 4px 8px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+  color: var(--app-text);
+  background: var(--app-fill);
+}
+
+.audit {
+  margin-block: 0 14px;
+  font-size: var(--app-font-body);
+  overflow-wrap: anywhere;
+  summary {
+    cursor: pointer;
+    font-weight: 550;
+  }
+  details > div,
+  .conflicts {
+    display: grid;
+    gap: 8px;
+    max-height: min(24dvh, 180px);
+    overflow: auto;
+    padding-block: 8px;
+  }
+  label {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+  }
+}

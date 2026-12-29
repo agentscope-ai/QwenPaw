@@ -1,0 +1,19 @@
+@import (reference) "../../styles/controlStates.less";
+
+.slot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--app-space-3);
+  min-height: 44px;
+  flex: none;
+  [role="switch"] {
+    position: relative;
+    flex: none;
+    margin: 0;
+    .switch-hit-area();
+  }
+  @container (max-width: 620px) {
+    gap: var(--app-space-2);
+  }
+}

@@ -1,3 +1,4 @@
+import { trackPluginUpgrade } from "./pluginOperations";
 import { Modal } from "antd";
 import type { TFunction } from "i18next";
 import { buildAuthHeaders } from "@/api/authHeaders";
@@ -49,6 +50,7 @@ function pendingIds(key: string): string[] {
 }
 
 function remember(key: string, id: string, keep: boolean) {
+  if (!keep) trackPluginUpgrade(JSON.stringify([key, id]));
   const ids = new Set(pendingIds(key));
   if (keep) ids.add(id);
   else ids.delete(id);
@@ -192,6 +194,8 @@ async function followUpgrade(
           { code: operation.error?.code, instructions: operation.instructions },
         );
       }
+      if (operation.status !== "needs_confirmation")
+        trackPluginUpgrade(JSON.stringify([key, id]), pluginId);
       if (operation.status === "needs_confirmation") {
         if (submitted)
           throw new Error(
@@ -221,6 +225,7 @@ async function followUpgrade(
           throw new Error(t("pluginManager.dependencyUpgrade.resume"));
         }
         remember(key, id, true);
+        trackPluginUpgrade(JSON.stringify([key, id]), pluginId);
         submitted = true;
         try {
           operation = await applyDependencyUpgrade(id);

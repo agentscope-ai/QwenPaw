@@ -7,7 +7,10 @@ interface Filterable {
   tags?: string[];
 }
 
-export function useSkillFilter<T extends Filterable>(skills: T[]) {
+export function useSkillFilter<T extends Filterable>(
+  skills: T[],
+  label?: (item: T) => string,
+) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchTags, setSearchTags] = useState<string[]>([]);
 
@@ -25,10 +28,11 @@ export function useSkillFilter<T extends Filterable>(skills: T[]) {
   );
 
   const filteredSkills = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return skills.filter((skill) => {
       const matchesText =
         !q ||
+        label?.(skill).toLowerCase().includes(q) ||
         skill.name.toLowerCase().includes(q) ||
         (skill.description || "").toLowerCase().includes(q);
       const matchesTag =
@@ -36,7 +40,7 @@ export function useSkillFilter<T extends Filterable>(skills: T[]) {
         selectedTags.some((tag) => skill.tags?.includes(tag));
       return matchesText && matchesTag;
     });
-  }, [skills, searchQuery, selectedTags]);
+  }, [skills, searchQuery, selectedTags, label]);
 
   return {
     searchQuery,

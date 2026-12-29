@@ -86,7 +86,10 @@ async function selectProviderAndModel(desktop: boolean) {
   const provider = await screen.findByRole("combobox", {
     name: "models.provider",
   });
-  const model = screen.getByRole("combobox", { name: "models.model" });
+  const model = screen.getByLabelText("models.model", {
+    selector: "input[role=combobox]",
+  });
+  expect(model).not.toBeVisible();
 
   expect(model).toBeDisabled();
   await user.click(provider);

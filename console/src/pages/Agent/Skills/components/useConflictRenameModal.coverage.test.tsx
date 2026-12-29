@@ -34,8 +34,17 @@ import {
 import React from "react";
 
 vi.mock("@agentscope-ai/design", async () => {
-  const actual = await vi.importActual<any>("@agentscope-ai/design");
-  const Modal = ({ open, title, children, onOk, onCancel, zIndex }: any) => {
+  const actual = await vi.importActual<typeof import("@agentscope-ai/design")>(
+    "@agentscope-ai/design",
+  );
+  const Modal = ({
+    open,
+    title,
+    children,
+    onOk,
+    onCancel,
+    zIndex,
+  }: React.ComponentProps<typeof actual.Modal>) => {
     if (!open) return null;
     return React.createElement(
       "div",

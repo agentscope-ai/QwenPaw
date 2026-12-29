@@ -1,4 +1,11 @@
 import {
+  broadcastPlan,
+  pairKey,
+  remainingPlan,
+  unconfirmedDeliveries,
+} from "./broadcastPlan";
+import { SelectionReview } from "../../Agent/Skills/components/SelectionReview";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -36,14 +43,37 @@ import {
   parseFrontmatter,
   useConflictRenameModal,
 } from "../../Agent/Skills/components";
-import { useSkillFilter } from "../../Agent/Skills/useSkillFilter";
+import {
+  useBatchGate,
+  useCollection,
+  groups,
+  skillGroup,
+} from "../../Agent/Skills/skillCollection";
 import { useUploadLimitStore } from "../../../stores/uploadLimitStore";
 import {
+  PoolDownloadStartRejected,
   startPoolDownloadJob,
   type PoolDownloadHandle,
 } from "../../../utils/skillPoolDownloadJob";
 
 export type PoolMode = "broadcast" | "create" | "edit";
+
+type DownloadOutcome = Pick<PoolDownloadJob, "state" | "error" | "result">;
+
+// A failed job may still have changed some targets. Keep only those pairs
+// reserved. If a rollback report cannot be mapped, protect the submitted group.
+function unrestoredTargets(job: DownloadOutcome, ids: readonly string[]) {
+  const failures = job.result?.restore_failures;
+  if (job.state === "completed" || failures == null) return [];
+  if (!Array.isArray(failures)) return ids;
+  const affected = new Set<string>();
+  for (const failure of failures) {
+    const id = failure?.workspace_id;
+    if (typeof id !== "string" || !ids.includes(id)) return ids;
+    affected.add(id);
+  }
+  return ids.filter((id) => affected.has(id));
+}
 
 type BuiltinSkillLanguage = "en" | "zh";
 interface BuiltinImportSelection {
@@ -51,6 +81,11 @@ interface BuiltinImportSelection {
   language: BuiltinSkillLanguage;
 }
 
+export interface BroadcastReview {
+  title: string;
+  conflicts: BroadcastConflict[];
+  resolve: (skipped: Set<string> | null) => void;
+}
 type BroadcastConflict =
   | {
       skill_name: string;
@@ -159,6 +194,7 @@ export function useSkillPool() {
   const [builtinNoticeAck, setBuiltinNoticeAck] = useState<string>(() =>
     readBuiltinNoticeAcknowledgement(),
   );
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<PoolMode | null>(null);
   const [activeSkill, setActiveSkill] = useState<PoolSkillDetail | null>(null);
@@ -189,8 +225,23 @@ export function useSkillPool() {
   const [selectedPoolSkills, setSelectedPoolSkills] = useState<Set<string>>(
     new Set(),
   );
+  const batch = useBatchGate();
+  const [review, setReview] = useState<BroadcastReview | null>(null);
+  const [retry, setRetry] = useState<ReturnType<typeof remainingPlan> | null>(
+    null,
+  );
+  const resetDelivery = () => setRetry(null);
+  const catalogRevision = useRef(0);
+  const acceptCatalog = useCallback((items: PoolSkillSpec[]) => {
+    catalogRevision.current++;
+    setSkills(items);
+    const available = new Set(items.map((item) => item.name));
+    setSelectedPoolSkills(
+      (prev) => new Set([...prev].filter((n) => available.has(n))),
+    );
+  }, []);
   const [batchModeEnabled, setBatchModeEnabled] = useState(false);
-  const [viewMode, setViewMode] = useState<"card" | "list">("card");
+
   const [filterOpen, setFilterOpen] = useState(false);
   const {
     searchQuery,
@@ -199,14 +250,24 @@ export function useSkillPool() {
     setSearchTags,
     allTags,
     filteredSkills,
-  } = useSkillFilter(skills);
+    viewMode,
+    setViewMode,
+    collection,
+  } = useCollection(skills, true);
 
   const builtinLanguage: BuiltinSkillLanguage = i18n.language?.startsWith("zh")
     ? "zh"
     : "en";
 
   const sortedSkills = useMemo(
-    () => filteredSkills.slice().sort((a, b) => a.name.localeCompare(b.name)),
+    () =>
+      filteredSkills
+        .slice()
+        .sort(
+          (a, b) =>
+            groups.indexOf(skillGroup(a)) - groups.indexOf(skillGroup(b)) ||
+            a.name.localeCompare(b.name),
+        ),
     [filteredSkills],
   );
   const hasUnseenBuiltinNotice = useMemo(
@@ -225,23 +286,50 @@ export function useSkillPool() {
   ].some((skill) => skill.status === "outdated");
 
   const confirmOverwrite = useCallback(
-    (title: string, okText: string, content: ReactNode) =>
+    (
+      title: string,
+      okText: string,
+      content: ReactNode,
+      danger = true,
+      opener?: HTMLButtonElement,
+    ) =>
       new Promise<boolean>((resolve) => {
+        let cancelled = false;
         Modal.confirm({
           title,
           content,
           okText,
-          okButtonProps: { danger: true },
+          afterClose: () => {
+            if (!opener) return;
+            // Escape can deliver onCancel after afterClose. Wait for the batch gate to release.
+            requestAnimationFrame(() => {
+              if (
+                cancelled &&
+                opener.isConnected &&
+                document.activeElement === document.body &&
+                !opener.closest("[inert]")
+              ) {
+                opener.focus({ preventScroll: true });
+              }
+            });
+          },
+          okButtonProps: { danger },
           autoFocusButton: "cancel",
           cancelText: t("common.cancel"),
           onOk: () => resolve(true),
-          onCancel: () => resolve(false),
+          onCancel: () => {
+            cancelled = true;
+            resolve(false);
+          },
         });
       }),
     [t],
   );
 
   const togglePoolSelect = (name: string) => {
+    if (selectedPoolSkills.size === 1 && selectedPoolSkills.has(name))
+      resetDelivery();
+    setBatchModeEnabled(false);
     setSelectedPoolSkills((prev) => {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
@@ -251,12 +339,13 @@ export function useSkillPool() {
   };
 
   const clearPoolSelection = () => {
+    resetDelivery();
     setSelectedPoolSkills(new Set());
     setBatchModeEnabled(false);
   };
 
   const toggleBatchMode = () => {
-    if (batchModeEnabled) {
+    if (batchModeEnabled || selectedPoolSkills.size) {
       clearPoolSelection();
     } else {
       setBatchModeEnabled(true);
@@ -264,7 +353,9 @@ export function useSkillPool() {
   };
 
   const selectAllPool = () =>
-    setSelectedPoolSkills(new Set(filteredSkills.map((s) => s.name)));
+    setSelectedPoolSkills(
+      (prev) => new Set([...prev, ...filteredSkills.map((s) => s.name)]),
+    );
 
   // Form state for create/edit drawer
   const [form] = Form.useForm();
@@ -297,19 +388,18 @@ export function useSkillPool() {
           api.listSkillWorkspaces(),
           api.getPoolBuiltinNotice(),
         ]);
-        setSkills(poolSkills);
+        setLoadFailed(false);
+        acceptCatalog(poolSkills);
         setWorkspaces(workspaceSummaries);
         setBuiltinNotice(notice);
         dataLoadedRef.current = true;
-      } catch (error) {
-        message.error(
-          error instanceof Error ? error.message : "Failed to load skill pool",
-        );
+      } catch {
+        setLoadFailed(true);
       } finally {
         setLoading(false);
       }
     },
-    [message],
+    [acceptCatalog],
   );
 
   const handleRefresh = useCallback(async () => {
@@ -323,7 +413,8 @@ export function useSkillPool() {
         api.listSkillWorkspaces(),
         api.getPoolBuiltinNotice(),
       ]);
-      setSkills(poolSkills);
+      setLoadFailed(false);
+      acceptCatalog(poolSkills);
       setWorkspaces(workspaceSummaries);
       setBuiltinNotice(notice);
       dataLoadedRef.current = true;
@@ -334,10 +425,14 @@ export function useSkillPool() {
     } finally {
       setLoading(false);
     }
-  }, [message]);
+  }, [message, acceptCatalog]);
 
   useEffect(() => {
+    const revision = catalogRevision;
     void loadData();
+    return () => {
+      revision.current++;
+    };
   }, [loadData]);
 
   const closeModal = () => {
@@ -370,13 +465,20 @@ export function useSkillPool() {
   };
 
   const openBroadcast = (skill?: PoolSkillSpec) => {
+    resetDelivery();
     setMode("broadcast");
     setBroadcastInitialNames(skill ? [skill.name] : []);
   };
 
   const openBatchBroadcast = () => {
-    if (selectedPoolSkills.size === 0) return;
-    setBroadcastInitialNames(Array.from(selectedPoolSkills));
+    if (loading || loadFailed) return;
+    const names = skills
+      .filter((s) => selectedPoolSkills.has(s.name))
+      .map((s) => s.name);
+    if (!names.length) return;
+    const remaining = retry?.names.filter((n) => names.includes(n));
+    if (!remaining?.length) resetDelivery();
+    setBroadcastInitialNames(remaining?.length ? remaining : names);
     setMode("broadcast");
   };
 
@@ -510,13 +612,18 @@ export function useSkillPool() {
 
   const runPoolDownload = async (
     payload: SkillPoolDownloadRequest,
-  ): Promise<PoolDownloadJob> => {
+  ): Promise<DownloadOutcome> => {
     const handle = startPoolDownloadJob(payload, {
       onState: setDownloadState,
     });
     downloadHandleRef.current = handle;
     try {
       return await handle.done;
+    } catch (error) {
+      if (!(error instanceof PoolDownloadStartRejected)) throw error;
+      // The whole group was rejected. Release only its pairs through the
+      // normal failed-delivery path. An unknown receipt stays locked.
+      return { state: "failed", error: null, result: null };
     } finally {
       downloadHandleRef.current = null;
       setDownloadState(null);
@@ -541,12 +648,15 @@ export function useSkillPool() {
   // that failed or was cancelled, or a cancel that landed between groups
   // when there was no handle left to stop.
   const handleDownloadStopped = async (
-    job: Pick<PoolDownloadJob, "state" | "error" | "result">,
+    job: DownloadOutcome,
+    unconfirmed?: string,
   ) => {
     closeModal();
     invalidateSkillCache({ pool: true, workspaces: true });
     await loadData(true);
-    if (job.state === "cancelled") {
+    if (unconfirmed) {
+      message.warning(`${t("skillPool.unconfirmedDelivery")} ${unconfirmed}`);
+    } else if (job.state === "cancelled") {
       message.warning(t("skills.importCancelled"));
       return;
     }
@@ -556,21 +666,43 @@ export function useSkillPool() {
       showScanErrorModal(job.result as unknown as SecurityScanErrorResponse, t);
       return;
     }
-    message.error(job.error || t("skillPool.broadcastFailed"));
+    if (!unconfirmed)
+      message.error(job.error || t("skillPool.broadcastFailed"));
   };
 
   const handleBroadcast = async (
     broadcastSkillNames: string[],
     targetWorkspaceIds: string[],
   ) => {
+    const revision = catalogRevision.current;
+    if (loading || loadFailed) return;
+    const excluded = new Set(retry?.excluded);
+    for (const key of unconfirmedDeliveries) excluded.add(key);
+    const plan = broadcastPlan(
+      broadcastSkillNames,
+      targetWorkspaceIds,
+      excluded,
+    );
+    if (!plan.length) return;
+    let pending: typeof plan = [];
+    const rememberRemaining = () => {
+      const next = remainingPlan(pending, excluded, targetWorkspaceIds);
+      setRetry(next);
+      // The modal can replace the page selection. Retain unrelated page
+      // selections, but reopen only the reviewed outstanding pairs.
+      setSelectedPoolSkills((prev) => new Set([...prev, ...next.names]));
+    };
     downloadBatchCancelledRef.current = false;
     try {
       const conflicts: BroadcastConflict[] = [];
-      for (const skillName of broadcastSkillNames) {
+      for (const skillName of new Set(plan.map((pair) => pair.name))) {
+        const ids = plan
+          .filter((pair) => pair.name === skillName)
+          .map((pair) => pair.id);
         try {
           await api.downloadSkillPoolSkill({
             skill_name: skillName,
-            targets: targetWorkspaceIds.map((workspace_id) => ({
+            targets: ids.map((workspace_id) => ({
               workspace_id,
             })),
             preview_only: true,
@@ -584,6 +716,14 @@ export function useSkillPool() {
           if (!returnedConflicts.length) {
             throw error;
           }
+          if (
+            returnedConflicts.some(
+              (c) =>
+                !ids.includes(c.workspace_id || "") ||
+                (c.skill_name && c.skill_name !== skillName),
+            )
+          )
+            throw error;
           conflicts.push(
             ...returnedConflicts.map((conflict): BroadcastConflict => {
               const base = {
@@ -636,67 +776,37 @@ export function useSkillPool() {
           : allLanguageSwitch
           ? t("skills.languageSwitchTitle")
           : t("skillPool.overwriteConfirm");
-        const subtitle = allBuiltinUpgrades
-          ? t("skillPool.builtinOverwriteTargetsContent")
-          : allLanguageSwitch
-          ? t("skills.languageSwitchContent")
-          : t("skillPool.overwriteTargetsContent");
-        const confirmed = await confirmOverwrite(
-          title,
-          t(
-            allBuiltinUpgrades
-              ? "confirmation.updateSkills"
-              : allLanguageSwitch
-              ? "confirmation.changeSkillLanguage"
-              : "confirmation.overwriteSkills",
-          ),
-          <div style={{ display: "grid", gap: 8 }}>
-            <div>{subtitle}</div>
-            {conflicts.map((conflict) => (
-              <div
-                key={`${conflict.skill_name}-${conflict.workspace_id || ""}`}
-              >
-                <strong>{conflict.skill_name}</strong>
-                {"  "}
-                <span>{conflict.workspace_name}</span>
-                {conflict.reason === "builtin_upgrade" ? (
-                  <>
-                    {"  "}
-                    {t("skillPool.currentVersion")}:{" "}
-                    {conflict.current_version_text || "-"}
-                    {"  ->  "}
-                    {t("skillPool.sourceVersion")}:{" "}
-                    {conflict.source_version_text || "-"}
-                  </>
-                ) : null}
-                {conflict.reason === "language_switch" ? (
-                  <>
-                    {"  "}
-                    {conflict.current_language === "zh"
-                      ? t("skillPool.langZh")
-                      : t("skillPool.langEn")}
-                    {"  →  "}
-                    {conflict.source_language === "zh"
-                      ? t("skillPool.langZh")
-                      : t("skillPool.langEn")}
-                  </>
-                ) : null}
-              </div>
-            ))}
-          </div>,
-        );
-        if (!confirmed) return;
+        const skipped = await new Promise<Set<string> | null>((resolve) => {
+          setReview({ title, conflicts, resolve });
+        });
+        setReview(null);
+        if (!skipped) return;
+        for (const key of skipped) excluded.add(key);
       }
-      for (const skillName of broadcastSkillNames) {
+      if (catalogRevision.current !== revision) return;
+      pending = broadcastPlan(
+        broadcastSkillNames,
+        targetWorkspaceIds,
+        excluded,
+      );
+      if (!pending.length) return;
+      for (const skillName of new Set(pending.map((pair) => pair.name))) {
+        const ids = pending
+          .filter((pair) => pair.name === skillName)
+          .map((pair) => pair.id);
         const overwriteTargetIds = new Set(
           conflicts
-            .filter((conflict) => conflict.skill_name === skillName)
+            .filter(
+              (conflict) =>
+                conflict.skill_name === skillName &&
+                ids.includes(conflict.workspace_id),
+            )
             .map((conflict) => conflict.workspace_id)
             .filter((workspaceId): workspaceId is string =>
               Boolean(workspaceId),
             ),
         );
-        const cleanTargetIds = targetWorkspaceIds.filter(
+        const cleanTargetIds = ids.filter(
           (workspaceId) => !overwriteTargetIds.has(workspaceId),
         );
 
@@ -718,6 +828,7 @@ export function useSkillPool() {
           // There is no handle between groups, so only this flag can stop
           // the next one from starting.
           if (downloadBatchCancelledRef.current) {
+            rememberRemaining();
             await handleDownloadStopped({
               state: "cancelled",
               error: null,
@@ -725,6 +836,10 @@ export function useSkillPool() {
             });
             return;
           }
+          const keys = group.workspaceIds.map((id) => pairKey(skillName, id));
+          if (keys.some((key) => unconfirmedDeliveries.has(key)))
+            throw new Error(t("skillPool.unconfirmedDelivery"));
+          keys.forEach((key) => unconfirmedDeliveries.add(key));
           const job = await runPoolDownload({
             skill_name: skillName,
             targets: group.workspaceIds.map((workspace_id) => ({
@@ -732,15 +847,37 @@ export function useSkillPool() {
             })),
             ...(group.overwrite ? { overwrite: true } : {}),
           });
+          const unrestored = unrestoredTargets(job, group.workspaceIds);
+          const held = new Set(unrestored.map((id) => pairKey(skillName, id)));
+          for (const key of keys) {
+            if (!held.has(key)) unconfirmedDeliveries.delete(key);
+          }
           if (job.state !== "completed") {
             // Skills installed before the stop stay installed: only work
             // that had not started yet is skipped, so a cancelled batch
             // never undoes completed work.
-            await handleDownloadStopped(job);
+            pending = pending.filter((pair) => !held.has(pair.key));
+            rememberRemaining();
+            await handleDownloadStopped(
+              job,
+              unrestored.length
+                ? `${skillName} → ${unrestored.join(", ")}`
+                : undefined,
+            );
             return;
+          }
+          keys.forEach((key) => excluded.add(key));
+          if (ids.every((id) => excluded.has(pairKey(skillName, id)))) {
+            setSelectedPoolSkills((prev) => {
+              const next = new Set(prev);
+              next.delete(skillName);
+              return next;
+            });
           }
         }
       }
+      resetDelivery();
+      pending = [];
       message.success(t("skillPool.broadcastSuccess"));
       closeModal();
       invalidateSkillCache({ pool: true, workspaces: true });
@@ -754,6 +891,13 @@ export function useSkillPool() {
         );
       }
     } catch (error) {
+      if (pending.length) {
+        rememberRemaining();
+        closeModal();
+        message.warning(t("skillPool.unconfirmedDelivery"));
+        invalidateSkillCache({ pool: true, workspaces: true });
+        await loadData(true);
+      }
       if (!handleScanError(error, t)) {
         message.error(
           error instanceof Error
@@ -845,6 +989,48 @@ export function useSkillPool() {
     }
   };
 
+  const updateBuiltin = async (
+    skill: PoolSkillSpec,
+    opener?: HTMLButtonElement,
+  ) => {
+    if (
+      loading ||
+      loadFailed ||
+      !isSkillBuiltin(skill.source) ||
+      skill.sync_status !== "outdated" ||
+      automationPendingSkills.has(skill.name)
+    )
+      return;
+    // Older servers ignore only_if_newer. Keep their existing import flow.
+    if (!skill.latest_version_text) return openImportBuiltin();
+    const revision = catalogRevision.current;
+    const confirmed = await confirmOverwrite(
+      t("skillPool.updateNow") + " · " + skill.name,
+      t("skillPool.updateNow"),
+      <>
+        <p>
+          {skill.version_text || "—"} → {skill.latest_version_text}
+        </p>
+        <p>{t("skillPool.updateImpact")}</p>
+      </>,
+      false,
+      opener,
+    );
+    if (!confirmed || revision !== catalogRevision.current) return;
+    try {
+      const updated = await api.updatePoolBuiltin(skill.name, "", true);
+      if (Object.keys(updated).length)
+        message.success(t("skillPool.updateSuccess"));
+      else message.warning(t("skillPool.updateSkipped"));
+    } catch (error) {
+      message.error(
+        error instanceof Error ? error.message : t("skillPool.updateFailed"),
+      );
+    } finally {
+      invalidateSkillCache({ pool: true, workspaces: true });
+      await loadData(true);
+    }
+  };
   const handleBuiltinLanguageSwitch = useCallback(
     async (skill: PoolSkillDetail, language: string) => {
       const normalized = language === "zh" ? "zh" : "en";
@@ -1282,22 +1468,32 @@ export function useSkillPool() {
     }
   };
 
-  const handleBatchDeletePool = async () => {
-    const names = Array.from(selectedPoolSkills);
+  const handleBatchDeletePool = async (restoreFocus?: () => void) => {
+    const revision = catalogRevision.current;
+    if (loading || loadFailed) return;
+    const available = new Set(skills.map((s) => s.name));
+    const names = Array.from(selectedPoolSkills).filter((n) =>
+      available.has(n),
+    );
     if (names.length === 0) return;
     const hasExternal = skills.some(
       (s) => selectedPoolSkills.has(s.name) && s.external,
     );
+    const hidden = names.filter(
+      (n) => !filteredSkills.some((s) => s.name === n),
+    );
     const confirmed = await new Promise<boolean>((resolve) => {
       Modal.confirm({
+        afterClose: restoreFocus,
         title: t("skillPool.batchDeleteTitle", { count: names.length }),
         content: (
           <>
-            <ul style={{ margin: "8px 0", paddingLeft: 20 }}>
-              {names.map((n) => (
-                <li key={n}>{n}</li>
-              ))}
-            </ul>
+            <SelectionReview
+              names={names}
+              hidden={hidden}
+              owner={t("nav.skillPool")}
+            />
+            <p>{t("skillPool.deleteConfirm")}</p>{" "}
             {hasExternal && (
               <div style={{ color: "var(--app-error)" }}>
                 {t("skillPool.deleteExternalBatchWarning")}
@@ -1305,7 +1501,8 @@ export function useSkillPool() {
             )}
           </>
         ),
-        okText: t("confirmation.deleteSelectedSkills"),
+        okText:
+          t("confirmation.deleteSelectedSkills") + " (" + names.length + ")",
         okType: "danger",
         autoFocusButton: "cancel",
         cancelText: t("common.cancel"),
@@ -1313,10 +1510,16 @@ export function useSkillPool() {
         onCancel: () => resolve(false),
       });
     });
-    if (!confirmed) return;
+    if (
+      !confirmed ||
+      revision !== catalogRevision.current ||
+      loadFailed ||
+      loading
+    )
+      return;
     try {
       const { results } = await api.batchDeletePoolSkills(names);
-      const failed = Object.entries(results).filter(([, r]) => !r.success);
+      const failed = names.filter((n) => !results[n]?.success);
       if (failed.length > 0) {
         message.warning(
           t("skillPool.batchDeletePartial", {
@@ -1329,10 +1532,18 @@ export function useSkillPool() {
           t("skillPool.batchDeleteSuccess", { count: names.length }),
         );
       }
-      clearPoolSelection();
+      setSelectedPoolSkills(
+        (prev) =>
+          new Set(
+            [...prev].filter((n) => !names.includes(n) || !results[n]?.success),
+          ),
+      );
+      setBatchModeEnabled(false);
       invalidateSkillCache({ pool: true });
       await loadData(true);
     } catch (error) {
+      invalidateSkillCache({ pool: true });
+      await loadData(true);
       message.error(
         error instanceof Error
           ? error.message
@@ -1353,6 +1564,9 @@ export function useSkillPool() {
     saving,
     automationPendingSkills,
     broadcastInitialNames,
+    review,
+    excludedPairs: retry?.excluded,
+    retryIds: retry?.ids,
     configText,
     zipInputRef,
     importBuiltinModalOpen,
@@ -1366,8 +1580,18 @@ export function useSkillPool() {
     importModalOpen,
     importing,
     downloadState,
+    loadFailed,
+    retryLoad: () => loadData(true),
     selectedPoolSkills,
-    batchModeEnabled,
+    deselectHidden: () => {
+      const visible = new Set(filteredSkills.map((s) => s.name));
+      setSelectedPoolSkills(
+        (prev) => new Set([...prev].filter((n) => visible.has(n))),
+      );
+      setBatchModeEnabled(false);
+    },
+    batchModeEnabled: batchModeEnabled || selectedPoolSkills.size > 0,
+    collection,
     viewMode,
     filterOpen,
     searchQuery,
@@ -1402,16 +1626,18 @@ export function useSkillPool() {
     closeDrawer,
     handleDrawerContentChange,
     validateFrontmatter,
-    handleBroadcast,
+    handleBroadcast: batch.guard(handleBroadcast),
     cancelDownload,
     handleImportBuiltins,
+    updateBuiltin: batch.guard(updateBuiltin),
     handleBuiltinLanguageSwitch,
     handleAutomationQuickAction,
     handleSavePoolSkill,
     handleDelete,
     handleZipImport,
     handleConfirmImport,
-    handleBatchDeletePool,
+    batchBusy: batch.busy,
+    handleBatchDeletePool: batch.guard(handleBatchDeletePool),
     togglePoolSelect,
     toggleBatchMode,
     selectAllPool,

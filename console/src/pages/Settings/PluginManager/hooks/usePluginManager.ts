@@ -1,12 +1,33 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useOperations,
+  reserveCatalog,
+  releaseCatalog,
+  MCP_ID,
+  allowsPluginSource,
+  upgrading,
+  reserveUpdates,
+  releaseUpdates,
+  canUninstall,
+  invalidate,
+  revisions,
+} from "../pluginOperations";
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Modal } from "antd";
 import { useRequest } from "ahooks";
+import { getApiUrl } from "@/api/config";
+import { buildAuthHeaders } from "@/api/authHeaders";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { pluginErrorMessage } from "@/utils/pluginError";
 import {
   fetchPluginCatalog,
-  fetchPlugins,
   installPlugin,
   type PluginInfo,
   type PluginUpdateInfo,
@@ -39,7 +60,7 @@ function addMarketUpdate(
   plugin: PluginInfo,
   entry: MarketPluginEntry,
 ) {
-  if (!marketPluginMatches(plugin, entry)) return;
+  if (plugin.id === MCP_ID || !marketPluginMatches(plugin, entry)) return;
   if (compareVersions(entry.version, plugin.version) <= 0) return;
   const currentUpdate = updates.get(plugin.id);
   if (
@@ -64,6 +85,25 @@ async function reloadInstalledPluginRuntime(plugin: PluginInfo): Promise<void> {
   await reloadFrontendPlugin(plugin.id);
 }
 
+async function activateUpdate(
+  plugin: PluginInfo,
+  result: Awaited<ReturnType<typeof installPlugin>>,
+  t: (key: string) => string,
+) {
+  if (plugin.id === MCP_ID) {
+    if (result.id !== MCP_ID || (!result.loaded && result.enabled !== false))
+      throw new Error(t("mcp.plugin.failed"));
+    if (result.enabled === false) return;
+    try {
+      await reloadInstalledPluginRuntime(plugin);
+    } catch {
+      throw new Error(t("mcp.plugin.frontendRefreshFailed"));
+    }
+    return;
+  }
+  await reloadInstalledPluginRuntime(plugin);
+}
+
 async function ensureInstalledPluginRuntime(plugin: PluginInfo): Promise<void> {
   if (!plugin.frontend_entry) return;
   await ensureEnabledPlugin(
@@ -72,31 +112,82 @@ async function ensureInstalledPluginRuntime(plugin: PluginInfo): Promise<void> {
   );
 }
 
+// The general plugin discovery API deliberately tolerates non-2xx as [].
+// Only an authoritative catalog can justify writes from this management page.
+async function readInstalled(): Promise<PluginInfo[]> {
+  const response = await fetch(getApiUrl("/plugins"), {
+    headers: buildAuthHeaders(),
+  });
+  if (!response.ok) throw new Error("Installed plugins unavailable");
+  const data: unknown = await response.json();
+  if (
+    !Array.isArray(data) ||
+    data.some((item) => !item || typeof item.id !== "string" || !item.id.trim())
+  )
+    throw new Error("Invalid installed plugin list");
+  return data;
+}
+
+// Refresh the currently mounted consumers, even if the initiating tab closed.
+const readers = new Set<() => void>();
+function refreshReaders() {
+  for (const refresh of readers) refresh();
+}
 export function usePluginManager() {
   const { t } = useTranslation();
   const { message } = useAppMessage();
   const [enablingId, setEnablingId] = useState<string | null>(null);
-  const [uninstallingId, setUninstallingId] = useState<string | null>(null);
+  const {
+    uninstallingId,
+    updatingId,
+    updatingAll,
+    reserved,
+    catalog,
+    upgrades,
+  } = useOperations();
   const [updates, setUpdates] = useState<Map<string, PluginUpdateInfo>>(
     new Map(),
   );
+  const [checkedPlugins, setCheckedPlugins] = useState<PluginInfo[]>();
   const [updatesLoading, setUpdatesLoading] = useState(false);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
-  const [updatingAll, setUpdatingAll] = useState(false);
+  const [updateWarning, setUpdateWarning] = useState("");
   const updateRequestRef = useRef<AbortController | null>(null);
   const marketEntriesRef = useRef<MarketPluginEntry[] | null>(null);
 
   const {
     data: plugins,
+    error: loadError,
     loading,
     refresh,
-  } = useRequest(fetchPlugins, {
+  } = useRequest(readInstalled, {
     onError: () => message.error(t("pluginManager.loadFailed")),
   });
 
+  // Dialog callbacks can outlive the catalog on which the user confirmed.
+  const validCatalog = useRef<PluginInfo[]>();
+  useLayoutEffect(() => {
+    validCatalog.current = loading || loadError ? undefined : plugins;
+    return () => {
+      validCatalog.current = undefined;
+    };
+  }, [loading, loadError, plugins]);
+  const isCurrent = useCallback(
+    () => !!plugins && validCatalog.current === plugins,
+    [plugins],
+  );
+
+  useEffect(() => {
+    readers.add(refresh);
+    return () => {
+      readers.delete(refresh);
+    };
+  }, [refresh]);
+
   const loadUpdates = useCallback(async (installed: PluginInfo[]) => {
     updateRequestRef.current?.abort();
+    setUpdateWarning("");
     if (installed.length === 0) {
+      setUpdatesLoading(false);
       setUpdates(new Map());
       return;
     }
@@ -108,10 +199,13 @@ export function usePluginManager() {
       const nextUpdates = new Map<string, PluginUpdateInfo>();
       const catalog = await fetchPluginCatalog().catch(() => null);
       if (controller.signal.aborted) return;
+      if (!catalog) setUpdateWarning("pluginManager.catalogLoadFailed");
 
       for (const entry of catalog?.plugins ?? []) {
         const plugin = installed.find((item) => item.id === entry.plugin_id);
         if (!plugin || !entry.upgrade_available) continue;
+        // MCP is distributed only via the validated optional payload.
+        if (!allowsPluginSource(plugin.id, entry.install_url)) continue;
         const currentUpdate = nextUpdates.get(plugin.id);
         if (
           currentUpdate &&
@@ -158,10 +252,12 @@ export function usePluginManager() {
             if (seenEntryIds.size === previousSize) break;
             page += 1;
           }
-          marketEntriesRef.current = marketEntries;
+          if (!controller.signal.aborted)
+            marketEntriesRef.current = marketEntries;
         } catch (err) {
           if (controller.signal.aborted) return;
           console.warn("Failed to check community plugin updates", err);
+          if (catalog) setUpdateWarning("pluginManager.marketLoadFailed");
         }
       }
 
@@ -174,6 +270,7 @@ export function usePluginManager() {
       setUpdates(nextUpdates);
     } finally {
       if (updateRequestRef.current === controller) {
+        setCheckedPlugins(installed);
         updateRequestRef.current = null;
         setUpdatesLoading(false);
       }
@@ -193,31 +290,38 @@ export function usePluginManager() {
   const updateOne = useCallback(
     async (plugin: PluginInfo) => {
       const update = updates.get(plugin.id);
-      if (!update || updatingId !== null || updatingAll) return;
-      setUpdatingId(plugin.id);
+      if (
+        !isCurrent() ||
+        !update ||
+        !allowsPluginSource(plugin.id, update.source) ||
+        !reserveUpdates([plugin.id], false)
+      )
+        return;
       try {
         const result = await runPluginInstall(
           () => installPlugin(update.source, { force: true }),
           t,
         );
         if (result === null) return;
-        await reloadInstalledPluginRuntime(plugin);
+        await activateUpdate(plugin, result, t);
         message.success(t("pluginManager.updateSuccess"));
       } catch (err) {
         message.error(
           pluginErrorMessage(err, t("pluginManager.updateFailed"), t),
         );
       } finally {
-        await refresh();
-        setUpdatingId(null);
+        try {
+          refreshReaders();
+        } finally {
+          releaseUpdates();
+        }
       }
     },
-    [message, refresh, t, updates, updatingAll, updatingId],
+    [isCurrent, message, t, updates],
   );
 
   const updateAll = useCallback(async () => {
-    if (updatingAll || updatingId !== null || updates.size === 0) return;
-    setUpdatingAll(true);
+    if (!isCurrent() || !reserveUpdates([...updates.keys()], true)) return;
     const completedIds = new Set<string>();
     const failedPluginNames: string[] = [];
     let cancelled = false;
@@ -225,7 +329,14 @@ export function usePluginManager() {
       for (const plugin of plugins ?? []) {
         const update = updates.get(plugin.id);
         if (!update) continue;
-        setUpdatingId(plugin.id);
+        if (
+          !allowsPluginSource(plugin.id, update.source) ||
+          upgrading(plugin.id)
+        ) {
+          failedPluginNames.push(plugin.name);
+          continue;
+        }
+        useOperations.setState({ updatingId: plugin.id });
         try {
           const result = await runPluginInstall(
             () => installPlugin(update.source, { force: true }),
@@ -235,7 +346,7 @@ export function usePluginManager() {
             cancelled = true;
             break;
           }
-          await reloadInstalledPluginRuntime(plugin);
+          await activateUpdate(plugin, result, t);
           completedIds.add(plugin.id);
           setUpdates((current) => {
             const next = new Map(current);
@@ -271,17 +382,17 @@ export function usePluginManager() {
         });
       }
       try {
-        await refresh();
+        refreshReaders();
       } finally {
-        setUpdatingId(null);
-        setUpdatingAll(false);
+        releaseUpdates();
       }
     }
-  }, [message, plugins, refresh, t, updatingAll, updatingId, updates]);
+  }, [isCurrent, message, plugins, t, updates]);
 
   const changeActivation = useCallback(
     async (plugin: PluginInfo, action: "enable" | "repair" | "disable") => {
-      if (enablingId !== null) return;
+      if (!isCurrent() || enablingId !== null || !reserveCatalog(plugin.id))
+        return;
       setEnablingId(plugin.id);
       const failureKey = `pluginManager.${action}Failed`;
       try {
@@ -335,24 +446,46 @@ export function usePluginManager() {
       } finally {
         try {
           await refreshHarnessCatalog().catch(() => {});
-          await refresh();
+          refreshReaders();
         } finally {
+          releaseCatalog(plugin.id);
           setEnablingId(null);
         }
       }
     },
-    [enablingId, message, refresh, t],
+    [isCurrent, enablingId, message, t],
   );
   const enableOne = (plugin: PluginInfo) => changeActivation(plugin, "enable");
   const repairOne = (plugin: PluginInfo) => changeActivation(plugin, "repair");
-  const disableOne = (plugin: PluginInfo) =>
-    changeActivation(plugin, "disable");
+  const disableOne = (plugin: PluginInfo) => {
+    if (plugin.id !== MCP_ID) return changeActivation(plugin, "disable");
+    if (!isCurrent() || !canUninstall(plugin.id)) return;
+    const revision = revisions.get(plugin.id);
+    Modal.confirm({
+      title: t("mcp.plugin.disable"),
+      content: t("mcp.plugin.disableImpact"),
+      okText: t("mcp.plugin.disable"),
+      cancelText: t("common.cancel"),
+      autoFocusButton: "cancel",
+      onOk: () => {
+        if (revisions.get(plugin.id) === revision)
+          return changeActivation(plugin, "disable");
+      },
+    });
+  };
 
   const handleUninstall = useCallback(
     (plugin: PluginInfo) => {
+      if (!isCurrent() || !canUninstall(plugin.id)) return;
+      const revision = revisions.get(plugin.id);
+      const duplicate = plugins?.some(
+        (item) => item.id !== plugin.id && item.name === plugin.name,
+      );
       Modal.confirm({
         title: t("pluginManager.confirmTitle"),
-        content: t("pluginManager.uninstallConfirm", { name: plugin.name }),
+        content: t("pluginManager.uninstallConfirm", {
+          name: duplicate ? `${plugin.name} (${plugin.id})` : plugin.name,
+        }),
         okType: "danger",
         okText: t(
           plugin.plugin_type === "app"
@@ -362,44 +495,53 @@ export function usePluginManager() {
         autoFocusButton: "cancel",
         cancelText: t("common.cancel"),
         onOk: async () => {
-          setUninstallingId(plugin.id);
+          if (
+            !isCurrent() ||
+            !canUninstall(plugin.id) ||
+            revisions.get(plugin.id) !== revision
+          )
+            return;
+          invalidate(plugin.id);
+          useOperations.setState({ uninstallingId: plugin.id });
           try {
             await uninstallPlugin(plugin.id);
             if (plugin.plugin_type === "app") {
-              // `removePluginAppState` runs the loader teardown itself, so a
-              // pending entry for this app is invalidated there too.
               removePluginAppState(plugin.id);
             } else {
               unloadPluginRuntime(plugin.id);
             }
             message.success(t("pluginManager.uninstallSuccess"));
-            await refresh();
+            refreshReaders();
           } catch (err) {
             message.error(
               pluginErrorMessage(err, t("pluginManager.uninstallFailed"), t),
             );
           } finally {
-            setUninstallingId(null);
+            useOperations.setState({ uninstallingId: null });
           }
         },
       });
     },
-    [message, t, refresh],
+    [isCurrent, message, plugins, t],
   );
 
   return {
     plugins,
+    loadError: Boolean(loadError),
+    updateWarning,
     loading,
     refresh,
     refreshUpdates,
     uninstallingId,
+    reserved: new Set([...reserved, ...catalog, ...upgrades.values()]),
     handleUninstall,
     enablingId,
     enableOne,
     repairOne,
     disableOne,
     updates,
-    updatesLoading,
+    updatesLoading:
+      updatesLoading || Boolean(plugins?.length && checkedPlugins !== plugins),
     updatingId,
     updatingAll,
     updateOne,

@@ -1,3 +1,4 @@
+import { letterInk } from "@/utils/controlAccent";
 import React, { useState } from "react";
 import { PawPrint } from "lucide-react";
 import styles from "./ProviderIconComponent.module.less";
@@ -85,7 +86,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        color: "var(--app-text-inverse)",
+        color: letterInk(backgroundColor),
         fontSize,
         fontWeight: 600,
         fontFamily: "Inter, sans-serif",

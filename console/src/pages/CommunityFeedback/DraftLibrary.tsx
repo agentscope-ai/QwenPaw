@@ -95,7 +95,7 @@ export function DraftLibrary({
         <Button type="text" icon={<ArrowLeft size={16} />} onClick={onBack}>
           {t("communityPage.back")}
         </Button>
-        <h1>{t("communityDrafts.title")}</h1>
+        <h2>{t("communityDrafts.title")}</h2>
       </header>
       <p className={styles.hint}>{t("communityDrafts.help")}</p>
       {error && (

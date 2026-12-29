@@ -1,500 +1,349 @@
-@import (reference) "../../../styles/pageHeader.less";
+@import (reference) "../../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".heartbeatPage");
+
+@import (reference) "../../../styles/controlStates.less";
 
 .heartbeatPage {
-  :global {
-    .qwenpaw-spark-card-wrapper {
-      padding: 0 !important;
-    }
+  .console-switches();
+  --settings-page-max-width: 1040px;
+  --settings-header-inset: 0px;
+  --edge: var(--app-space-6);
+  @media (max-width: 768px) {
+    --edge: var(--app-space-4);
+  }
+  width: min(calc(100% - 2 * var(--edge)), var(--settings-page-max-width));
+  margin-inline: auto;
+  container: heartbeat / inline-size;
 
-    .qwenpaw-table-wrapper
-      .qwenpaw-table-container
-      .qwenpaw-table-thead
-      > tr
-      > th {
-      background: var(--app-surface-sunken) !important;
-    }
+  [data-page-header] {
+    padding-inline: 0;
+  }
 
-    .qwenpaw-card {
-      padding: 16px !important;
-      padding-bottom: 0 !important;
-    }
+  h2 {
+    margin: 0;
+    font-size: var(--app-font-subtitle);
+    font-weight: 600;
+    color: var(--app-text);
   }
 }
 
-.heartbeatContent {
-  padding: 0 20px;
-  margin-top: 16px;
+.schedule {
+  display: grid;
+  grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr);
+  gap: var(--app-space-4);
+  padding-block: var(--app-space-4);
 }
 
-.pageHeader {
-  .page-header-frame();
+.pulseCard,
+.instructions,
+.delivery {
+  min-width: 0;
+  padding: var(--app-space-5);
+  border: 1px solid var(--app-border);
+  border-radius: @workspace-card-radius;
+  background: var(--app-surface);
 }
 
-.title {
-  font-size: 20px;
-  font-weight: 600;
+.pulseHeader,
+.hoursHeader {
+  button[role="switch"] {
+    .settings-switch-target();
+  }
+}
+
+.pulseHeader,
+.hoursHeader,
+.settingRow,
+.timeoutRow,
+.instructions header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-3);
+  flex-wrap: wrap;
+}
+
+.intervalGroup {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pulseCard[data-disabled="true"] {
+  .intervalGroup {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--app-space-2);
+    border-top: 1px solid var(--app-border-subtle);
+    margin-top: var(--app-space-4);
+    padding-top: var(--app-space-4);
+  }
+  .intervalLabel,
+  .interval {
+    margin: 0;
+  }
+  .interval {
+    margin-inline-start: auto;
+  }
+}
+
+.summary {
+  font-size: var(--app-font-body);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--app-text);
 }
 
-.description {
-  color: var(--app-text-tertiary);
-  font-size: 14px;
+.intervalHint {
   margin: 0;
-  display: none;
+  flex-basis: 100%;
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-secondary);
+  line-height: 1.6;
 }
 
-.card {
-  max-width: 100%;
+.intervalLabel {
+  margin-top: var(--app-space-3);
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-secondary);
 }
 
-.everyField {
-  :global(.ant-form-item-control-input-content) {
-    display: block;
-  }
+.interval {
+  margin-block: var(--app-space-3);
 }
 
-.everyRow {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-
-.everyNumber {
-  width: 120px;
-}
-
-.everyUnit {
-  min-width: 70px;
-}
-
-.timeoutNumber {
-  width: 120px;
-}
-
-.formActions {
-  display: flex;
-  gap: 8px;
-  border-top: 1px solid var(--app-border);
-  padding-top: 16px;
-}
-
-.activeHoursRow {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-}
-
-.activeHoursRow :global(.ant-form-item) {
-  flex: 1;
-  margin-bottom: 0;
-}
-
-/* Page-specific settings refinement. */
-
-.heartbeatContent {
-  max-width: 760px;
-  margin: 16px auto 32px;
-  width: 100%;
-  padding: 0 16px;
-}
-.card {
-  border-radius: 24px;
-}
-.card :global(.qwenpaw-form-item),
-.card :global(.ant-form-item) {
-  margin-bottom: 24px;
-}
-.everyRow {
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.everyNumber,
-.timeoutNumber {
-  width: 144px;
-}
-.formActions {
-  justify-content: flex-end;
-  margin-bottom: 0;
-}
-.activeHoursRow {
-  padding: 16px;
-  border-radius: 16px;
-  background: var(--app-fill-faint);
-}
-@media (max-width: 480px) {
-  .heartbeatContent {
-    padding: 0;
-  }
-  .activeHoursRow {
-    flex-direction: column;
-  }
-  .activeHoursRow > * {
-    width: 100%;
-  }
-}
-
-.heartbeatContent {
-  margin-inline: 0;
-}
-.schedule {
-  display: grid;
-  grid-template-columns: minmax(280px, 0.85fr) minmax(360px, 1.3fr);
-  gap: 16px;
-  margin: 8px 16px;
-  max-width: 1120px;
-  align-items: stretch;
-}
-.pulseCard {
-  position: relative;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 28px;
-  padding: 24px;
-  background: var(--app-surface);
-  overflow: hidden;
-}
-.pulseHeader {
-  margin-bottom: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-  }
-}
-.intervalPreview {
-  padding: 32px 0 24px;
-  > span {
-    color: var(--app-text-tertiary);
-    font-size: 12px;
-  }
-  > div {
-    display: flex;
-    align-items: baseline;
-    gap: 12px;
-  }
-  :global(number-flow-react) {
-    font-size: 72px;
-    font-weight: 600;
-    letter-spacing: -0.06em;
-  }
-}
 .presets {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(3.4rem, 1fr));
+  padding: var(--app-space-1);
+  border-radius: var(--app-radius);
+  background: var(--app-fill-subtle);
+
   button {
-    flex: 1;
-    padding: 10px 4px;
-    border: 1px solid var(--app-border-subtle);
-    border-radius: 14px;
+    min-height: var(--app-hit-target);
+    padding: var(--app-space-1) 0;
+    font-size: var(--app-font-secondary);
+    word-break: keep-all;
+    border: 0;
+    border-radius: calc(var(--app-radius) - var(--app-space-1));
     color: var(--app-text-secondary);
-    background: var(--app-fill-subtle);
+    background: transparent;
     cursor: pointer;
+    overflow-wrap: anywhere;
+
+    &:hover {
+      background: var(--app-fill);
+    }
+
     &[aria-pressed="true"] {
       color: var(--app-accent-text);
-      border-color: var(--app-accent);
-      background: var(--app-accent-soft);
+      font-weight: 600;
+      background: var(--app-surface-raised);
+      box-shadow: var(--app-shadow-sm);
     }
-  }
-}
-.delivery {
-  grid-column: 1 / -1;
-  padding: 24px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 28px;
-  background: var(--app-surface);
-  h2 {
-    font-size: 14px;
-    font-weight: 600;
-    margin: 0 0 16px;
-  }
-}
-.targetChoices {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  button {
-    padding: 16px;
-    min-height: 96px;
-  }
-}
-.hoursHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0;
-  margin: 0;
-  h2 {
-    margin: 0;
-  }
-}
-.scheduleActions {
-  grid-column: 1 / -1;
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 16px;
-  border-top: 1px solid var(--app-border-subtle);
-}
-@media (max-width: 1000px) {
-  .schedule {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 600px) {
-  .schedule {
-    margin: 0;
-  }
-  .targetChoices {
-    grid-template-columns: 1fr;
-    button {
-      min-height: 0;
-    }
-  }
-}
-
-.sliderControl {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex: 1;
-  min-width: 0;
-  :global(.ant-slider),
-  :global(.qwenpaw-slider) {
-    flex: 1;
-    min-width: 70px;
-  }
-  :global(.qwenpaw-input-number) {
-    width: 76px;
   }
 }
 
 .instructions {
-  margin: 0;
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  max-width: 1120px;
-  box-sizing: border-box;
-  padding: 24px;
-  border: 1px solid var(--app-border);
-  border-radius: 28px;
-  background: var(--app-surface);
+  gap: var(--app-space-3);
+
   header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 16px;
+    justify-content: flex-start;
+    gap: var(--app-space-1);
   }
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-  }
-  button {
-    display: inline-flex;
-    border: 0;
-    background: none;
-    color: var(--app-text-tertiary);
-    cursor: pointer;
-  }
+
   textarea {
-    flex: 1;
-    min-height: 240px;
+    flex: none;
+    height: 10em;
+    min-height: 10em;
+    &::placeholder {
+      color: var(--app-readable-muted);
+      opacity: 1;
+    }
     resize: none;
-    font-family: ui-monospace, monospace;
-    font-size: 13px;
+    font: inherit;
     line-height: 1.7;
+    padding: var(--app-space-3);
+    border-radius: var(--app-radius);
   }
 }
 
-@media (max-width: 600px) {
-  .instructions {
-    margin-inline: 0;
-    padding: 18px;
-  }
+.fileName,
+.saved {
+  margin-inline-start: auto;
+  font-size: var(--app-font-secondary);
+  color: var(--app-text-secondary);
 }
 
-.loading {
-  padding: 64px 24px;
-  text-align: center;
-}
-.loadError {
-  padding: 32px 16px;
-
-  :global(.ant-alert),
-  :global(.qwenpaw-alert) {
-    max-width: 640px;
-    margin-inline: auto;
-  }
-}
-.heartbeatPage .pulseCard {
-  --reflection-highlight: var(--app-accent-faint);
-  --reflection-silver: transparent;
-  --reflection-edge: var(--app-accent-border);
-  --reflection-shadow: transparent;
-}
-.schedule {
-  max-width: none;
-  grid-template-columns: minmax(280px, 0.85fr) minmax(320px, 1.3fr);
-  gap: 24px;
-}
-.pulseCard,
-.instructions,
 .delivery {
-  border-radius: 20px;
-}
-.instructions header {
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.fileName {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--app-text-tertiary);
-}
-.instructions textarea {
-  font-family: inherit;
-  font-size: 14px;
-  padding: 16px;
-  border-radius: 12px;
-}
-.delivery h2 {
-  font-size: 16px;
-}
-.presets {
-  flex-wrap: wrap;
-}
-.presets button {
-  min-height: 44px;
-}
-.targetChoices button {
-  min-height: 80px;
-}
-@media (max-width: 1000px) {
-  .schedule {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (max-width: 600px) {
-  .pulseCard,
-  .instructions,
-  .delivery {
-    padding: 20px;
-  }
-  .schedule {
-    gap: 16px;
-  }
-  .fileName {
-    width: 100%;
-    margin-top: 4px;
-  }
-}
+  grid-column: 1 / -1;
 
-.pulseCard[data-disabled="true"] {
-  --reflection-highlight: transparent;
-  --reflection-edge: transparent;
-  background: var(--app-surface-subtle);
-}
-.presets button:disabled {
-  color: var(--app-text-tertiary);
-  border-color: var(--app-border-subtle);
-  background: var(--app-fill-faint);
-  cursor: not-allowed;
-}
-
-/* Related controls share one surface and one title inset. */
-.delivery > h2 {
-  margin-bottom: 12px;
-}
-.settingRow {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
   h2 {
-    margin: 0;
+    font-size: var(--app-font-body);
   }
 }
+
+.settingRow {
+  :global(.qwenpaw-segmented),
+  :global(.ant-segmented) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  :global(.qwenpaw-segmented-item-label),
+  :global(.ant-segmented-item-label) {
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+    padding-block: var(--app-space-2);
+  }
+}
+
 .divider {
   height: 1px;
   background: var(--app-border-subtle);
-  margin-block: 20px;
+  margin-block: var(--app-space-4);
 }
-.timeoutRow {
-  display: grid;
-  grid-template-columns: minmax(160px, 1fr) minmax(220px, 1fr);
+
+.hours {
+  display: flex;
   align-items: center;
-  gap: 24px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--app-space-3);
 }
-.timeoutRow h2 {
-  margin: 0;
+
+.hoursHeader {
+  flex: 1;
+  justify-content: flex-start;
 }
-.timeoutRow :global(.ant-form-item),
-.timeoutRow :global(.qwenpaw-form-item) {
-  margin: 0;
-  min-width: 0;
+
+.nextDay {
+  color: var(--app-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
-.delivery .activeHoursRow {
-  margin-top: 16px;
-  padding: 0;
-  background: transparent;
+
+.activeHoursRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-end;
+  gap: var(--app-space-3);
+  flex: 0 1 22rem;
+
+  > * {
+    margin: 0;
+    min-width: 0;
+    flex: 1 1 7rem;
+  }
 }
-@media (max-width: 600px) {
+
+@media (hover: hover) and (pointer: fine) {
   .timeoutRow {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-  .settingRow :global(.ant-segmented),
-  .settingRow :global(.qwenpaw-segmented) {
-    max-width: 100%;
+    --number-stepper-idle-buttons: hidden;
   }
 }
 
-@media (max-width: 390px) {
+@media (any-pointer: coarse) {
+  .timeoutRow {
+    --number-stepper-idle-buttons: visible;
+  }
+}
+
+// The endpoint captions sit below the track, outside its alignment axis.
+@container heartbeat (width >= 40rem) {
+  .timeoutRow {
+    align-items: flex-start;
+    h2 {
+      display: flex;
+      align-items: center;
+      min-height: var(--app-control-lg);
+    }
+  }
+}
+
+// Override layout.css's dark-only input and slider colors on this page.
+:global(html.dark-mode) .instructions textarea::placeholder,
+:global(html.dark-mode) .timeoutRow :global(.qwenpaw-slider-mark-text) {
+  color: var(--app-readable-muted) !important;
+}
+
+.timeoutRow :global(.qwenpaw-slider-mark-text) {
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeoutRow > :last-child {
+  flex: 0 1 26rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.loading,
+.loadError {
+  padding: var(--app-space-6);
+  text-align: center;
+}
+
+/* Both the wheel and the editor need usable space inside the host. */
+@container heartbeat (width < 40rem) {
+  .schedule {
+    grid-template-columns: minmax(0, 1fr);
+    reading-flow: grid-rows;
+  }
+
+  // Keep the independent editor ahead of the variable-height interval wheel.
+  .instructions {
+    grid-row: 1;
+  }
+
+  .pulseCard,
+  .instructions,
+  .delivery {
+    padding: var(--app-space-4);
+  }
+
+  .hoursHeader {
+    justify-content: space-between;
+  }
+
+  .activeHoursRow,
+  .timeoutRow > :last-child {
+    flex-basis: 100%;
+  }
+}
+
+@container heartbeat (width < 34rem) {
   .settingRow {
-    align-items: stretch;
-  }
+    :global(.qwenpaw-segmented),
+    :global(.ant-segmented) {
+      width: 100%;
+    }
 
-  .settingRow h2 {
-    width: 100%;
-  }
+    :global(.qwenpaw-segmented-group),
+    :global(.ant-segmented-group) {
+      flex-direction: column;
+      align-items: stretch;
+    }
 
-  .settingRow :global(.ant-segmented),
-  .settingRow :global(.qwenpaw-segmented),
-  .settingRow :global(.ant-segmented-group),
-  .settingRow :global(.qwenpaw-segmented-group) {
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
+    :global(.qwenpaw-segmented-item-label),
+    :global(.ant-segmented-item-label) {
+      display: grid;
+      place-items: center;
+      min-height: var(--app-hit-touch);
+    }
   }
+}
 
-  .settingRow :global(.ant-segmented-group),
-  .settingRow :global(.qwenpaw-segmented-group) {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .settingRow :global(.ant-segmented-item),
-  .settingRow :global(.qwenpaw-segmented-item) {
-    width: 100%;
-    min-width: 0;
-    min-height: 44px;
-  }
-
-  .settingRow :global(.ant-segmented-item-label),
-  .settingRow :global(.qwenpaw-segmented-item-label) {
-    min-height: 44px;
-    height: auto;
-    padding: 10px 12px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow-wrap: anywhere;
-    white-space: normal;
-    line-height: 1.35;
-  }
+.policyNote {
+  font-size: var(--app-font-secondary);
+  color: var(--app-readable-muted);
+  line-height: 1.6;
+  margin: 0 0 var(--app-space-3);
 }

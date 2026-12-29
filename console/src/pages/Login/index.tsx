@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import actionPaint from "@/styles/primaryAction.module.less";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Button, Checkbox, Form, Input, Modal } from "antd";
+import { Button, Checkbox, Form, Input } from "antd";
+import { SharedModal } from "../../components/interaction/SharedModal";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import {
   Github,
@@ -23,6 +25,13 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { isDark } = useTheme();
+  const [form] = Form.useForm();
+  const termsRef = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState<"checking" | "ready" | "failed">(
+    "checking",
+  );
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
   const [hasUsers, setHasUsers] = useState(true);
@@ -57,13 +66,16 @@ export default function LoginPage() {
   );
 
   useEffect(() => {
+    let active = true;
     authApi
       .getStatus()
       .then((res) => {
+        if (!active) return;
         if (!res.enabled) {
           finishNavigation(redirect);
           return;
         }
+        setStatus("ready");
         setHasUsers(res.has_users);
         setRegistrationEnabled(Boolean(res.registration_enabled));
         setIsHub(res.mode === "hub");
@@ -72,14 +84,20 @@ export default function LoginPage() {
           setIsRegister(true);
         }
       })
-      .catch(() => {});
-  }, [finishNavigation, redirect]);
+      .catch(() => {
+        if (active) setStatus("failed");
+      });
+    return () => {
+      active = false;
+    };
+  }, [finishNavigation, redirect, retry]);
 
   const submitCredentials = async (values: {
     username: string;
     password: string;
     invite_code?: string;
   }) => {
+    setError("");
     setLoading(true);
     try {
       if (isRegister) {
@@ -104,17 +122,11 @@ export default function LoginPage() {
         }
       }
     } catch (err) {
-      let errorMsg = t("login.failed");
-
-      // Check if it's an Error object and use the backend message directly
-      if (err instanceof Error) {
-        // Use the backend message directly without complex parsing
-        errorMsg = err.message;
-      } else if (isRegister) {
-        errorMsg = t("login.registerFailed");
-      }
-
-      message.error(errorMsg);
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : t(isRegister ? "login.registerFailed" : "login.failed"),
+      );
     } finally {
       setLoading(false);
     }
@@ -125,6 +137,7 @@ export default function LoginPage() {
     password: string;
     invite_code?: string;
   }) => {
+    if (loading || status !== "ready") return;
     if (isHub && !disclaimerAccepted) {
       setPendingCredentials(values);
       openTerms();
@@ -167,147 +180,163 @@ export default function LoginPage() {
   };
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        overflowY: "auto",
-        // Keep the centered card clear of the status bar in full-screen
-        // mobile containers (viewport-fit=cover). No-op elsewhere (#8796).
-        padding:
-          "calc(24px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px))",
-        background: isDark
-          ? "linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%)"
-          : "linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%)",
-      }}
-    >
-      <div
-        style={{
-          width: 400,
-          maxWidth: "100%",
-          padding: 32,
-          borderRadius: 12,
-          background: "var(--app-surface)",
-          boxShadow: "var(--app-shadow-md)",
-        }}
-      >
-        <div style={{ textAlign: "center", marginBottom: 32 }}>
+    <main className={styles.page}>
+      <div className={styles.card}>
+        <header className={styles.header}>
           <img
             src={getConsoleAssetUrl(
               isDark ? "logo-dark.svg" : "logo-light.svg",
             )}
             alt="QwenPaw"
-            style={{ height: 48, marginBottom: 12 }}
+            className={styles.logo}
           />
-          <h2 className={styles.loginTitle}>
-            {t(isRegister ? "login.registerTitle" : "login.title")}
-          </h2>
+          <h1 className={styles.loginTitle}>
+            {t(isRegister ? "login.registerTitle" : "login.submit")}
+          </h1>
           {!hasUsers && (
             <p className={styles.loginHint}>{t("login.firstUserHint")}</p>
           )}
-        </div>
+        </header>
 
-        <Form
-          layout="vertical"
-          onFinish={onFinish}
-          autoComplete="off"
-          size="large"
-        >
-          <Form.Item
-            name="username"
-            rules={[{ required: true, message: t("login.usernameRequired") }]}
-          >
-            <Input
-              prefix={
-                <UserRound
-                  size={16}
-                  style={{
-                    color: "var(--app-text-tertiary)",
-                  }}
-                />
-              }
-              placeholder={t("login.usernamePlaceholder")}
+        {status === "failed" ? (
+          <div role="alert" className={styles.retry}>
+            {t("communityPage.loadError")}
+            <Button
               autoFocus
-            />
-          </Form.Item>
-
-          <Form.Item
-            name="password"
-            rules={[{ required: true, message: t("login.passwordRequired") }]}
+              onClick={() => {
+                setStatus("checking");
+                setRetry((value) => value + 1);
+              }}
+            >
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : (
+          <Form
+            form={form}
+            onValuesChange={() => setError("")}
+            onFinishFailed={({ errorFields }) => {
+              if (errorFields.length) form.focusField(errorFields[0].name);
+            }}
+            layout="vertical"
+            onFinish={onFinish}
+            autoComplete="off"
+            size="large"
           >
-            <Input.Password
-              prefix={
-                <LockKeyhole
-                  size={16}
-                  style={{
-                    color: "var(--app-text-tertiary)",
-                  }}
-                />
-              }
-              placeholder={t("login.passwordPlaceholder")}
-            />
-          </Form.Item>
-
-          {isRegister && hasUsers && invitationEnabled && (
-            <Form.Item name="invite_code" rules={[{ required: true }]}>
+            <Form.Item
+              name="username"
+              rules={[{ required: true, message: t("login.usernameRequired") }]}
+            >
               <Input
-                autoComplete="off"
-                maxLength={128}
-                placeholder={t("login.invitationCode")}
+                prefix={
+                  <UserRound
+                    size={16}
+                    style={{
+                      color: "var(--app-text-secondary)",
+                    }}
+                  />
+                }
+                autoComplete="username"
+                placeholder={t("login.usernamePlaceholder")}
+                aria-label={t("login.usernamePlaceholder")}
+                autoFocus
               />
             </Form.Item>
-          )}
-          {isHub && (
-            <div className={styles.hubDisclaimer}>
-              <div className={styles.disclaimerHeading}>
-                <ShieldAlert size={16} aria-hidden="true" />
-                <span>{t("login.hubDisclaimerTitle")}</span>
-              </div>
-              <ul className={styles.disclaimerPoints}>
-                {[1, 2, 3].map((point) => (
-                  <li key={point}>{t(`login.hubDisclaimerPoint${point}`)}</li>
-                ))}
-              </ul>
-              <Checkbox
-                checked={disclaimerAccepted}
-                aria-label={t("login.hubDisclaimerAccept")}
-                onChange={(event) => {
-                  if (event.target.checked) {
-                    openTerms();
-                    return;
-                  }
-                  setDisclaimerAccepted(false);
-                }}
-              />
-              <span className={styles.consentText}>
-                {t("login.hubDisclaimerAcceptPrefix")}
-                <button type="button" onClick={openTerms}>
-                  {t("login.hubTerms")}
-                </button>
-              </span>
-            </div>
-          )}
 
-          <Form.Item style={{ marginBottom: 0, marginTop: 8 }}>
-            <Button
-              type="primary"
-              htmlType="submit"
-              loading={loading}
-              block
-              style={{ height: 44, borderRadius: 8, fontWeight: 500 }}
+            <Form.Item
+              name="password"
+              rules={[{ required: true, message: t("login.passwordRequired") }]}
             >
-              {t(isRegister ? "login.register" : "login.submit")}
-            </Button>
-          </Form.Item>
-        </Form>
+              <Input.Password
+                prefix={
+                  <LockKeyhole
+                    size={16}
+                    style={{
+                      color: "var(--app-text-secondary)",
+                    }}
+                  />
+                }
+                autoComplete={isRegister ? "new-password" : "current-password"}
+                aria-label={t("login.passwordPlaceholder")}
+                placeholder={t("login.passwordPlaceholder")}
+              />
+            </Form.Item>
+
+            {isRegister && hasUsers && invitationEnabled && (
+              <Form.Item
+                name="invite_code"
+                messageVariables={{ label: t("login.invitationCode") }}
+                rules={[{ required: true }]}
+              >
+                <Input
+                  autoComplete="off"
+                  aria-label={t("login.invitationCode")}
+                  maxLength={128}
+                  placeholder={t("login.invitationCode")}
+                />
+              </Form.Item>
+            )}
+            {isHub && (
+              <div className={styles.hubDisclaimer}>
+                <div className={styles.disclaimerHeading}>
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <span>{t("login.hubDisclaimerTitle")}</span>
+                </div>
+                <ul className={styles.disclaimerPoints}>
+                  {[1, 2, 3].map((point) => (
+                    <li key={point}>{t(`login.hubDisclaimerPoint${point}`)}</li>
+                  ))}
+                </ul>
+                <Checkbox
+                  checked={disclaimerAccepted}
+                  aria-label={t("login.hubDisclaimerAccept")}
+                  onChange={(event) => {
+                    if (event.target.checked) {
+                      openTerms();
+                      return;
+                    }
+                    setDisclaimerAccepted(false);
+                  }}
+                />
+                <span className={styles.consentText}>
+                  {t("login.hubDisclaimerAcceptPrefix")}
+                  <button type="button" onClick={openTerms}>
+                    {t("login.hubTerms")}
+                  </button>
+                </span>
+              </div>
+            )}
+
+            {error && (
+              <div role="alert" className={styles.error}>
+                {error}
+              </div>
+            )}
+            <Form.Item style={{ marginBottom: 0, marginTop: 8 }}>
+              <Button
+                type="primary"
+                htmlType="submit"
+                aria-label={t(isRegister ? "login.register" : "login.submit")}
+                loading={loading || status === "checking"}
+                block
+                className={`${styles.submit} ${actionPaint.primary}`}
+              >
+                {t(isRegister ? "login.register" : "login.submit")}
+              </Button>
+            </Form.Item>
+          </Form>
+        )}
         {hasUsers && registrationEnabled && (
           <Button
             type="link"
             block
-            onClick={() => setIsRegister((current) => !current)}
-            style={{ marginTop: 14 }}
+            disabled={loading}
+            onClick={() => {
+              setError("");
+              setIsRegister((current) => !current);
+              form.focusField("username");
+            }}
+            className={styles.switchMode}
           >
             {isRegister ? t("login.returnToSignIn") : t("login.createAccount")}
           </Button>
@@ -344,7 +373,7 @@ export default function LoginPage() {
         )}
       </div>
       {isHub && (
-        <Modal
+        <SharedModal
           className={styles.termsModal}
           open={termsOpen}
           title={t("login.hubTermsTitle")}
@@ -354,11 +383,17 @@ export default function LoginPage() {
               {t("login.hubTermsAgree")}
             </Button>
           }
-          centered
+          afterOpenChange={(open) => {
+            if (open) termsRef.current?.focus();
+          }}
           width={620}
           destroyOnHidden
         >
           <div
+            ref={termsRef}
+            tabIndex={0}
+            role="region"
+            aria-label={t("login.hubTermsTitle")}
             className={styles.termsScroll}
             onScroll={(event) => {
               const target = event.currentTarget;
@@ -381,8 +416,8 @@ export default function LoginPage() {
           {!termsRead && (
             <p className={styles.scrollHint}>{t("login.hubTermsScrollHint")}</p>
           )}
-        </Modal>
+        </SharedModal>
       )}
-    </div>
+    </main>
   );
 }

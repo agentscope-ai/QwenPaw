@@ -53,8 +53,10 @@ export function EditPostModal({
   return (
     <Modal
       open
+      centered
       title={t("communityPage.editPost")}
       width={800}
+      styles={{ body: { maxHeight: "55dvh", overflowY: "auto" } }}
       maskClosable={false}
       onCancel={busy ? undefined : onClose}
       footer={
@@ -131,7 +133,7 @@ export function EditPostModal({
         ) : (
           <Input.TextArea
             id="edit-post-body"
-            rows={16}
+            autoSize={{ minRows: 5, maxRows: 12 }}
             value={content}
             maxLength={65536}
             disabled={busy}

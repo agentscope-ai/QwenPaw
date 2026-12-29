@@ -272,6 +272,35 @@ describe("MCPAccessModal", () => {
     setupDefaultMocks();
   });
 
+  it.each(["getMCPPolicy", "listMCPTools", "listMCPAccessPrincipals"] as const)(
+    "attributes only client-scoped read failures to the row (%s)",
+    async (endpoint) => {
+      const error = { status: 404 };
+      apiMocks[endpoint].mockRejectedValueOnce(error);
+      const report = vi.fn();
+      const props = {
+        open: true,
+        client: makeClient() as never,
+        onClose: vi.fn(),
+        onSave: vi.fn(),
+      };
+      const { rerender } = render(
+        <MCPAccessModal
+          {...props}
+          captureAccessError={(key) => (error) => report(error, key)}
+        />,
+      );
+      await waitFor(() =>
+        expect(report).toHaveBeenCalledWith(
+          error,
+          endpoint === "listMCPAccessPrincipals" ? undefined : "fs-client",
+        ),
+      );
+      rerender(<MCPAccessModal {...props} captureAccessError={vi.fn()} />);
+      expect(apiMocks.getMCPPolicy).toHaveBeenCalledOnce();
+    },
+  );
+
   it("loads the policy and tools and renders both panels", async () => {
     renderModal();
     await waitFor(() =>

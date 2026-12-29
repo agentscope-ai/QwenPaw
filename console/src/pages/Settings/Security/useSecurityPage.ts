@@ -139,7 +139,7 @@ export function useSecurityPage() {
         ) {
           throw new Error(t("security.saveFailed"));
         }
-        setEnabled(body.enabled);
+        if (!automatic) setEnabled(body.enabled);
         markSandboxSaved();
         if (!automatic) message.success(t("security.saveSuccess"));
         return true;
@@ -250,7 +250,7 @@ export function useSecurityPage() {
         }
         nextCustomRules = [...customRules, rule];
       }
-      if (!(await persistToolGuard(nextCustomRules))) {
+      if (!(await flushSave()) || !(await persistToolGuard(nextCustomRules))) {
         return;
       }
       if (editingRule) {
@@ -265,6 +265,7 @@ export function useSecurityPage() {
   }, [
     editForm,
     editingRule,
+    flushSave,
     persistToolGuard,
     updateCustomRule,
     builtinRules,
@@ -277,11 +278,11 @@ export function useSecurityPage() {
   const handleDeleteCustomRule = useCallback(
     async (ruleId: string) => {
       const nextCustomRules = customRules.filter((rule) => rule.id !== ruleId);
-      if (await persistToolGuard(nextCustomRules)) {
+      if ((await flushSave()) && (await persistToolGuard(nextCustomRules))) {
         deleteCustomRule(ruleId);
       }
     },
-    [customRules, deleteCustomRule, persistToolGuard],
+    [customRules, deleteCustomRule, flushSave, persistToolGuard],
   );
 
   const toolOptions = BUILTIN_TOOLS.map((name) => ({

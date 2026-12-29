@@ -1,13 +1,8 @@
-import { Form, Select, Switch } from "@agentscope-ai/design";
-import { NumberStepper as InputNumber } from "@/components/interaction/NumberStepper";
-import {
-  Bot,
-  HelpCircle,
-  LifeBuoy,
-  ListChecks,
-  LoaderCircle,
-  Sparkles,
-} from "lucide-react";
+import { RuntimeSettingRow } from "./RuntimeSettingRow";
+import { SettingsField } from "@/components/interaction/SettingsField";
+import { Select, Switch } from "@agentscope-ai/design";
+import { NumberStepper } from "@/components/interaction/NumberStepper";
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -26,7 +21,6 @@ import {
 import { useSyncAdvisorMode } from "../../../../stores/useSyncAdvisorMode";
 import styles from "../index.module.less";
 import loopStyles from "./AgentLoopCard.module.less";
-import tabStyles from "./AdvisorModeTab.module.less";
 import { BuiltInIntro, LockedGateCard } from "./LoopModeShared";
 
 /**
@@ -62,16 +56,23 @@ function CommittedNumber({
     onCommit(draft);
   };
   return (
-    <InputNumber
+    <NumberStepper
       min={min}
       max={max}
-      style={{ width: "100%" }}
       aria-label={label}
       data-testid={testId}
-      disabled={disabled}
+      // Preserve focus while a step is saving, without accepting another edit.
+      readOnly={disabled}
+      aria-disabled={disabled}
+      tabIndex={disabled ? -1 : undefined}
       value={draft}
       onChange={(next) => setDraft(typeof next === "number" ? next : null)}
-      onBlur={commit}
+      onAdjust={(next) => {
+        if (next !== value) onCommit(next);
+      }}
+      onBlur={() => {
+        if (!disabled) commit();
+      }}
       onPressEnter={commit}
     />
   );
@@ -146,43 +147,36 @@ export function AdvisorModeTab() {
   const intervention = state.intervention;
 
   return (
-    <div className={loopStyles.modeEditor}>
+    <div className={styles.templateRows}>
       <BuiltInIntro
         description={t("agentConfig.loopMode.advisorDescription")}
       />
-      <LockedGateCard
-        icon={<Sparkles size={15} />}
-        title={t("agentConfig.loopMode.advisor")}
-        description={t("agentConfig.loopMode.advisorEnableDescription")}
-        extra={toggle("enabled", t("agentConfig.loopMode.advisor"))}
+      <RuntimeSettingRow
+        title={<span>{t("agentConfig.loopMode.advisor")}</span>}
       >
-        <p className={loopStyles.readOnlyCopy}>
-          {t("agentConfig.loopMode.advisorEnableHelp")}
-        </p>
-      </LockedGateCard>
+        {toggle("enabled", t("agentConfig.loopMode.advisor"))}
+      </RuntimeSettingRow>
       {!loading && state.enabled ? (
-        <>
-          <div
-            className={`${loopStyles.pipelineHeader} ${tabStyles.pipelineHeader}`}
-          >
-            {t("agentConfig.loopMode.advisorPipeline", "Advisor pipeline")}
-          </div>
+        <div
+          className={styles.templateRows}
+          role="group"
+          aria-label={t(
+            "agentConfig.loopMode.advisorPipeline",
+            "Advisor pipeline",
+          )}
+        >
           <LockedGateCard
-            icon={<Bot size={15} />}
             title={t("agentConfig.loopMode.advisorModelsTitle")}
+            searchLabels={[t("agentConfig.loopMode.advisorThinking")]}
             description={modelSummary}
           >
             <p className={loopStyles.readOnlyCopy}>
               {t("agentConfig.loopMode.advisorModelsHelp")}
             </p>
-            <div
-              className={`${loopStyles.fieldGrid} ${tabStyles.thresholdGrid}`}
-            >
-              <Form.Item
-                label={t("agentConfig.loopMode.advisorThinking")}
-                tooltip={t("agentConfig.loopMode.advisorThinkingTooltip")}
-              >
+            <>
+              <SettingsField label={t("agentConfig.loopMode.advisorThinking")}>
                 <Select
+                  style={{ minWidth: 144 }}
                   aria-label={t("agentConfig.loopMode.advisorThinking")}
                   data-testid="advisor-thinking"
                   disabled={busy}
@@ -195,26 +189,16 @@ export function AdvisorModeTab() {
                     void update({ advisor_thinking: value })
                   }
                 />
-              </Form.Item>
-            </div>
+              </SettingsField>
+            </>
           </LockedGateCard>
-          <LockedGateCard
-            icon={<ListChecks size={15} />}
-            title={t("agentConfig.loopMode.advisorPlanTitle")}
-            description={t("agentConfig.loopMode.advisorPlanDescription")}
-            extra={toggle(
-              "plan_enabled",
-              t("agentConfig.loopMode.advisorPlanTitle"),
-            )}
+          <RuntimeSettingRow
+            title={<span>{t("agentConfig.loopMode.advisorPlanTitle")}</span>}
           >
-            <p className={loopStyles.readOnlyCopy}>
-              {t("agentConfig.loopMode.advisorPlanHelp")}
-            </p>
-          </LockedGateCard>
+            {toggle("plan_enabled", t("agentConfig.loopMode.advisorPlanTitle"))}
+          </RuntimeSettingRow>
           <LockedGateCard
-            icon={<LifeBuoy size={15} />}
             title={t("agentConfig.loopMode.advisorFollowupTitle")}
-            description={t("agentConfig.loopMode.advisorFollowupDescription")}
             extra={toggle(
               "followup_enabled",
               t("agentConfig.loopMode.advisorFollowupTitle"),
@@ -223,16 +207,11 @@ export function AdvisorModeTab() {
             <p className={loopStyles.readOnlyCopy}>
               {t("agentConfig.loopMode.advisorFollowupHelp")}
             </p>
-            <div
-              className={`${loopStyles.fieldGrid} ${tabStyles.thresholdGrid}`}
-            >
+            <>
               {INTERVENTION_FIELDS.map(({ key, min, max }) => (
-                <Form.Item
+                <SettingsField
                   key={key}
                   label={t(`agentConfig.loopMode.advisorIntervention.${key}`)}
-                  tooltip={t(
-                    `agentConfig.loopMode.advisorIntervention.${key}Tooltip`,
-                  )}
                 >
                   <CommittedNumber
                     value={intervention[key]}
@@ -245,26 +224,21 @@ export function AdvisorModeTab() {
                       void update({ intervention: { [key]: value } })
                     }
                   />
-                </Form.Item>
+                </SettingsField>
               ))}
-            </div>
+            </>
           </LockedGateCard>
           <LockedGateCard
-            icon={<HelpCircle size={15} />}
             title={t("agentConfig.loopMode.advisorOnDemandTitle")}
-            description={t("agentConfig.loopMode.advisorOnDemandDescription")}
             extra={toggle(
               "on_demand_enabled",
               t("agentConfig.loopMode.advisorOnDemandTitle"),
             )}
           >
             <p className={loopStyles.readOnlyCopy}>
-              {t("agentConfig.loopMode.advisorOnDemandHelp")}
+              {t("agentConfig.loopMode.advisorMaxConsultsTooltip")}
             </p>
-            <Form.Item
-              label={t("agentConfig.loopMode.advisorMaxConsults")}
-              tooltip={t("agentConfig.loopMode.advisorMaxConsultsTooltip")}
-            >
+            <SettingsField label={t("agentConfig.loopMode.advisorMaxConsults")}>
               <div style={{ maxWidth: 220 }}>
                 <CommittedNumber
                   value={state.max_consults}
@@ -276,9 +250,9 @@ export function AdvisorModeTab() {
                   onCommit={(value) => void update({ max_consults: value })}
                 />
               </div>
-            </Form.Item>
+            </SettingsField>
           </LockedGateCard>
-        </>
+        </div>
       ) : null}
     </div>
   );

@@ -1,0 +1,445 @@
+.directory {
+  container-type: inline-size;
+  min-width: 0;
+  --rail: var(--collection-inset);
+  color: var(--app-text);
+  > [data-page-header] {
+    padding: var(--app-space-2) var(--rail);
+    min-height: 76px;
+    background: transparent;
+  }
+  > [data-page-header] button {
+    min-height: 40px;
+    border-radius: 10px;
+    font-weight: 550;
+  }
+  h2,
+  h3 {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.5;
+    margin: 0 0 12px;
+    color: inherit;
+  }
+  h3 {
+    font-size: 14px;
+    margin-bottom: 10px;
+  }
+  h3 span,
+  small,
+  .tabs span {
+    font-size: 12px;
+    color: var(--app-readable-muted);
+    font-weight: 400;
+  }
+  small {
+    display: block;
+    margin-top: 3px;
+    line-height: 1.45;
+  }
+  button:focus-visible {
+    outline: 2px solid var(--app-accent-text);
+    outline-offset: 2px;
+  }
+}
+.content {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  padding: var(--app-page-start) var(--rail) 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+.content > * {
+  flex: none;
+  min-width: 0;
+}
+.defaults,
+.rows,
+.grid {
+  display: grid;
+  gap: 12px;
+}
+.defaults,
+.rows {
+  border-radius: 15px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
+.defaults {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  background: linear-gradient(
+      110deg,
+      var(--app-accent-faint),
+      transparent 46%,
+      var(--app-fill-faint)
+    ),
+    var(--app-surface);
+  padding: 16px 0;
+}
+.slot,
+.identity,
+.actions,
+.row,
+.toolbar,
+.tabs,
+.option,
+.directory .tile,
+.directory .version,
+.actions button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.slot {
+  padding: 2px 20px;
+  font-size: 14px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.slot + .slot {
+  border-inline-start: 1px solid var(--app-border);
+}
+.slot > span:last-child button {
+  margin-inline-start: auto;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  border-radius: 9px;
+  padding: 6px 10px;
+  min-height: 36px;
+  width: 100%;
+  max-width: 100%;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--app-text);
+}
+.slot > span:last-child button span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.symbol {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--app-accent-soft);
+  color: var(--app-accent-text);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.slot + .slot .symbol {
+  background: var(--app-fill-subtle);
+  color: var(--app-text);
+}
+.toolbar,
+.option {
+  justify-content: space-between;
+}
+.toolbar {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.tabs {
+  padding: 4px;
+  gap: 2px;
+  background: var(--app-fill-subtle);
+  border-radius: 11px;
+}
+.tabs button,
+.actions button,
+.version,
+.tile {
+  font: inherit;
+  color: inherit;
+  border: none;
+  cursor: pointer;
+  background: transparent;
+}
+.tabs button {
+  font-size: 14px;
+  min-height: 32px;
+  border-radius: 8px;
+  padding: 5px 12px;
+  color: var(--app-readable-muted);
+}
+.tabs span {
+  padding: 2px 6px;
+  border-radius: 9px;
+  background: var(--app-fill-subtle);
+}
+.tabs button[aria-selected="true"] {
+  color: var(--app-text);
+  background: var(--app-surface-raised);
+  box-shadow: 0 1px 3px var(--app-fill);
+  font-weight: 550;
+}
+.tabs button[aria-selected="true"] span {
+  color: var(--app-control-ink);
+  background: var(--app-accent-soft);
+}
+.directory .search {
+  width: min(320px, 100%);
+  min-height: 40px;
+  border-radius: 10px;
+  background: var(--app-surface);
+}
+.section {
+  margin-top: 22px;
+}
+.rows {
+  gap: 0;
+}
+.row {
+  padding: 14px 18px;
+  gap: 16px;
+  min-height: 73px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.row + .row {
+  border-top: 1px solid var(--app-border-subtle);
+}
+.identity {
+  flex: 1;
+  min-width: 130px;
+}
+.syncIssue {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-1);
+  button {
+    background: none;
+    border: 0;
+    padding-inline: var(--app-space-1);
+    min-width: var(--app-hit-target);
+    min-height: var(--app-hit-target);
+    border-radius: var(--app-radius);
+    color: var(--app-control-ink);
+    font: inherit;
+    font-weight: 550;
+    cursor: pointer;
+    &:hover {
+      text-decoration: underline;
+    }
+    &[aria-disabled="true"] {
+      cursor: progress;
+    }
+  }
+}
+.identity > div:last-child {
+  min-width: 0;
+}
+.identity b {
+  font-size: 15px;
+  font-weight: 570;
+}
+.actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.actions button,
+.directory .version {
+  padding: 6px 12px;
+  font-size: 13px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  gap: 7px;
+  min-height: 35px;
+  white-space: normal;
+}
+.directory .version {
+  justify-content: space-between;
+  background: var(--app-fill-subtle);
+  width: 162px;
+  border-color: transparent;
+  text-align: start;
+}
+.option {
+  font-size: 13px;
+  max-width: min(360px, 75vw);
+  overflow-wrap: anywhere;
+}
+.option small {
+  color: var(--app-readable-muted);
+  white-space: nowrap;
+}
+
+.actions button:last-child:nth-child(3) {
+  border-color: transparent;
+  padding-inline: 8px;
+}
+.grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.directory .tile {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 13px;
+  text-align: start;
+  padding: 12px 16px;
+  min-height: 66px;
+  font-size: 14px;
+  font-weight: 530;
+  overflow-wrap: anywhere;
+}
+.tile > svg:last-child,
+.tile .action {
+  margin-inline-start: auto;
+}
+.tile > svg,
+.tile .action {
+  color: var(--app-readable-muted);
+  flex: none;
+}
+.directory .tile:hover {
+  border-color: var(--app-accent-border);
+  background: var(--app-surface-subtle);
+}
+.actions button:hover,
+.directory .version:hover,
+.slot > span:last-child button:hover {
+  border-color: var(--app-border-hover);
+  background: var(--app-surface-subtle);
+}
+@container (max-width:850px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .defaults {
+    grid-template-columns: 1fr;
+    padding: 0 16px;
+  }
+  .slot {
+    padding: 14px 0;
+  }
+  .slot + .slot {
+    border-inline-start: none;
+    border-top: 1px solid var(--app-border);
+  }
+}
+@container (max-width:680px) {
+  .content {
+    padding: var(--app-page-start) var(--rail) var(--app-space-10);
+    gap: 22px;
+  }
+  .directory > [data-page-header] {
+    padding: var(--app-space-2) var(--rail);
+    min-height: 68px;
+  }
+  .directory .search,
+  .tabs {
+    width: 100%;
+  }
+  .tabs button {
+    flex: 1;
+    padding-inline: 4px;
+  }
+  .row {
+    padding: 14px;
+    gap: 12px;
+  }
+  .actions {
+    width: 100%;
+  }
+  .actions button {
+    flex: 1;
+    padding-inline: 6px;
+  }
+  .actions button:nth-child(3) {
+    flex: none;
+  }
+  .directory .version {
+    width: 42%;
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+  .identity {
+    min-width: 90px;
+    gap: 8px;
+  }
+}
+@container (max-width:490px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .slot {
+    gap: 8px;
+  }
+  .symbol {
+    display: none;
+  }
+  .slot > span:last-child button {
+    padding-inline: 6px;
+  }
+  .directory .tile {
+    min-height: 58px;
+  }
+}
+
+.slot > span:last-child {
+  margin-inline-start: auto;
+  max-width: 54%;
+  min-width: 0;
+}
+
+.directory.embedded {
+  --collection-gutter: 0px;
+  overflow: visible;
+  height: auto;
+  .content {
+    overflow: visible;
+    flex: none;
+    padding-inline: var(--collection-inset);
+  }
+  > [data-page-header] {
+    padding: var(--app-space-2) var(--collection-inset);
+    border-bottom: 0;
+  }
+}
+.directory .row .version {
+  word-break: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+@container (max-width:490px) {
+  .directory .row .version {
+    width: 46%;
+    padding-inline: 6px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  .identity b {
+    font-size: 14px;
+  }
+}
+
+.choices {
+  display: grid;
+  gap: 3px;
+  max-width: min(76vw, 340px);
+  max-height: min(55vh, 360px);
+  overflow: auto;
+}
+.choices button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  color: var(--app-text);
+  border: 0;
+  background: none;
+  text-align: start;
+  padding: 10px 14px;
+  cursor: pointer;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.choices button:hover,
+.choices button:focus-visible {
+  background: var(--app-fill-subtle);
+}

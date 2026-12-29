@@ -9,6 +9,7 @@ import { Import as ImportOutlined } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 interface Props {
+  pending?: boolean;
   onPick: (file: File) => void;
 }
 
@@ -16,7 +17,7 @@ interface Props {
  * Wraps the hidden file input + trigger button so the parent
  * doesn't need to manage a ref or wire up onChange directly.
  */
-export default function ImportButton({ onPick }: Props) {
+export default function ImportButton({ onPick, pending }: Props) {
   const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -36,7 +37,8 @@ export default function ImportButton({ onPick }: Props) {
         }}
       />
       <Button
-        icon={<ImportOutlined size="1em" />}
+        loading={pending}
+        icon={<ImportOutlined size={16} />}
         onClick={() => fileInputRef.current?.click()}
       >
         {t("backup.import")}

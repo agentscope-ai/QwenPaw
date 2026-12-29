@@ -52,8 +52,9 @@ export const cronJobApi = {
       method: "POST",
     }),
 
-  triggerCronJob: (jobId: string) =>
+  triggerCronJob: (jobId: string, agentId?: string) =>
     request<void>(`/cron/jobs/${encodeURIComponent(jobId)}/run`, {
+      ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
       method: "POST",
     }),
 

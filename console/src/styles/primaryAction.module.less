@@ -1,0 +1,23 @@
+/* Opt in only for enabled, solid page actions. Disabled and danger paint
+   belong to the button library. Keep custom hues bright enough for dark ink. */
+button.primary:global(.qwenpaw-btn-primary):not(:disabled):not(
+    :global(.qwenpaw-btn-dangerous)
+  ) {
+  color: var(--app-action-foreground) !important;
+  background: var(--app-action-fill, var(--app-accent));
+  text-shadow: none;
+  &:hover {
+    background: color-mix(
+      in srgb,
+      var(--app-action-fill, var(--app-accent)) 86%,
+      white
+    );
+  }
+  &:active {
+    background: color-mix(
+      in srgb,
+      var(--app-action-fill, var(--app-accent)) 92%,
+      black
+    );
+  }
+}

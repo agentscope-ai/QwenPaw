@@ -1,10 +1,23 @@
-import { ConfigAutoSaveContext } from "./configAutoSaveContext";
+import {
+  RuntimeZoneContext,
+  ConfigAutoSaveContext,
+} from "./configAutoSaveContext";
 import { RuntimeWorkbench } from "./components/RuntimeWorkbench";
-import { useAutoSave } from "@/hooks/useAutoSave";
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { RuntimeSearch } from "./components/RuntimeSearch";
+import { useSettingsSearchTarget } from "@/pages/SettingsCenter/useSettingsSearchTarget";
+import type { SettingsSearchTarget } from "@/plugins/settingsSearch";
+import { useSettingsSearchRequest } from "@/pages/SettingsCenter/SettingsSearchRequest";
+import {
+  useLayoutEffect,
+  useState,
+  useRef,
+  useMemo,
+  useEffect,
+  useCallback,
+} from "react";
 import { Button, Form } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { useMatch, useSearchParams } from "react-router-dom";
 import { useAgentConfig } from "./useAgentConfig.tsx";
 import {
   ReactAgentCard,
@@ -30,8 +43,30 @@ import { useMemoryBackends } from "@/plugins/memoryBackends";
 import { handleRerankerFieldsChange } from "./rerankerVisibility";
 
 function AgentConfigPage() {
+  // Keep the old form alive for its final agent-bound flush. A new agent
+  // must never inherit preserved fields or an in-flight validation.
+  const agent = useAgentStore((state) => state.selectedAgent);
+  return <AgentEditor key={agent || "default"} />;
+}
+
+function AgentEditor() {
+  const content = useRef<HTMLDivElement>(null);
+  const embedded = useMatch("/settings/agent-config");
+  const request = useSettingsSearchRequest("agent-config");
+  const origin = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (request) origin.current = document.activeElement;
+  }, [request]);
+  const [target, setTarget] = useState<SettingsSearchTarget | null>(null);
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
+  // Wait for the router to select the tab before locating its field.
+  // Otherwise the locator can click the old navigation a second time.
+  const activeTarget =
+    target?.query?.tab && target.query.tab !== searchParams.get("tab")
+      ? null
+      : target;
+  useSettingsSearchTarget(content, activeTarget, "agent-config");
   const setSection = (key: string | null) => {
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
@@ -62,19 +97,24 @@ function AgentConfigPage() {
     savingLang,
     timezone,
     savingTimezone,
+    timezoneState,
+    flushTimezone,
     approvalLevel,
     setApprovalLevel,
     configLoadRevision,
     fetchConfig,
-    handleSave,
+    scheduleSave,
+    navigate: flush,
+    flushSave,
+    formState,
     handleLanguageChange,
     handleTimezoneChange,
   } = useAgentConfig(syncReindexRequirement);
 
-  const { schedule: scheduleSave, flush: flushSave } = useAutoSave(() =>
-    handleSave(true),
-  );
-
+  const strategy = Form.useWatch(["light_context_config", "strategy"], {
+    form,
+    preserve: true,
+  });
   const llmRetryEnabled =
     Form.useWatch("llm_retry_enabled", { form, preserve: true }) ?? true;
   const contextBackend =
@@ -84,7 +124,9 @@ function AgentConfigPage() {
     Form.useWatch("memory_manager_backend", { form, preserve: true }) ||
     "remelight";
   const memoryBackends = useMemoryBackends();
-  const { selectedAgent } = useAgentStore();
+  const { selectedAgent, agents } = useAgentStore();
+  const agent = agents.find((item) => item.id === selectedAgent);
+  const windowRequest = useRef(0);
   const { runtimeStatus, diagnosticsStatus, checkMemoryStatus } =
     useReMeRuntimeStatus(memoryBackend === "remelight");
   const remoteReindexing =
@@ -99,18 +141,21 @@ function AgentConfigPage() {
 
   const [maxInputLength, setMaxInputLength] = useState(131072);
   const refreshEffectiveContextWindow = useCallback(() => {
+    const revision = ++windowRequest.current;
     return api
       .getActiveModels({
         scope: "effective",
         agent_id: selectedAgent || undefined,
       })
       .then((info) => {
+        if (revision !== windowRequest.current) return;
         if (info.effective_max_input_length != null) {
           setMaxInputLength(info.effective_max_input_length);
           return;
         }
         if (info.active_llm) {
           return api.listProviders().then((providers) => {
+            if (revision !== windowRequest.current) return;
             const provider = providers.find(
               (p) => p.id === info.active_llm?.provider_id,
             );
@@ -177,7 +222,7 @@ function AgentConfigPage() {
         ),
         children: (
           <div className={styles.tabContent}>
-            <AgentLoopCard />
+            <AgentLoopCard localSearch={activeTarget} />
           </div>
         ),
       },
@@ -296,6 +341,7 @@ function AgentConfigPage() {
 
     return baseTabs;
   }, [
+    activeTarget,
     t,
     language,
     savingLang,
@@ -317,7 +363,7 @@ function AgentConfigPage() {
 
   if (loading) {
     return (
-      <div className={styles.configPage}>
+      <div className={styles.configPage} data-settings-frame="">
         <div className={styles.centerState}>
           <span className={styles.stateText}>{t("common.loading")}</span>
         </div>
@@ -327,9 +373,11 @@ function AgentConfigPage() {
 
   if (error) {
     return (
-      <div className={styles.configPage}>
+      <div className={styles.configPage} data-settings-frame="">
         <div className={styles.centerState}>
-          <span className={styles.stateTextError}>{error}</span>
+          <span role="alert" className={styles.stateTextError}>
+            {error}
+          </span>
           <Button size="small" onClick={fetchConfig} style={{ marginTop: 12 }}>
             {t("environments.retry")}
           </Button>
@@ -339,10 +387,43 @@ function AgentConfigPage() {
   }
 
   return (
-    <div className={styles.configPage}>
-      <PageHeader current={t("agentConfig.title")} />
-
-      <div className={styles.content}>
+    <div className={styles.configPage} data-settings-frame="">
+      <PageHeader
+        className={styles.header}
+        current={t("agentConfig.title")}
+        afterBreadcrumb={
+          !embedded && (
+            <span className={styles.scope}>
+              {t("runtimeDesign.agentScope", {
+                name: agent?.name || selectedAgent || "default",
+              })}
+            </span>
+          )
+        }
+        extra={
+          !embedded && (
+            <RuntimeSearch
+              availability={{ strategy, memoryBackend }}
+              onChoose={async (next) => {
+                const source = document.activeElement;
+                if (
+                  !(await flush()) ||
+                  !content.current ||
+                  document.activeElement !== source
+                )
+                  return;
+                origin.current = source;
+                if (next.query?.tab) setSection(next.query.tab);
+                setTarget(next);
+              }}
+            />
+          )
+        }
+      />
+      <div className={styles.content} ref={content}>
+        {activeTarget?.hint && (
+          <div className={styles.feedback}>{activeTarget.hint}</div>
+        )}
         <MemoryMaintenanceContext.Provider
           value={{
             needsReindex,
@@ -363,26 +444,53 @@ function AgentConfigPage() {
             configLoadRevision,
           }}
         >
-          <ConfigAutoSaveContext.Provider value={scheduleSave}>
-            <Form
-              form={form}
-              layout="vertical"
-              className={styles.form}
-              onValuesChange={scheduleSave}
-              onFieldsChange={handleRerankerFieldsChange(
-                form,
-                setRerankerExpanded,
-              )}
-            >
-              <RuntimeWorkbench
-                items={dynamicTabs}
-                initialKey={searchParams.get("tab")}
-                onSectionChange={setSection}
-                onNavigate={flushSave}
-              />
-            </Form>
-          </ConfigAutoSaveContext.Provider>
+          <RuntimeZoneContext.Provider value={timezone}>
+            <ConfigAutoSaveContext.Provider value={scheduleSave}>
+              <Form
+                form={form}
+                layout="vertical"
+                className={styles.form}
+                onValuesChange={scheduleSave}
+                onFieldsChange={handleRerankerFieldsChange(
+                  form,
+                  setRerankerExpanded,
+                )}
+              >
+                <RuntimeWorkbench
+                  items={dynamicTabs}
+                  searchOrigin={origin}
+                  initialKey={searchParams.get("tab")}
+                  onSectionChange={(key) => {
+                    setTarget(null);
+                    setSection(key);
+                    content.current?.scrollTo?.(0, 0);
+                  }}
+                  onNavigate={flush}
+                />
+              </Form>
+            </ConfigAutoSaveContext.Provider>
+          </RuntimeZoneContext.Provider>
         </MemoryMaintenanceContext.Provider>
+      </div>
+      <div role="status" className={styles.feedback}>
+        {(
+          [
+            [formState, "agentConfig.title", flushSave],
+            [timezoneState, "agentConfig.timezone", flushTimezone],
+          ] as const
+        ).map(
+          ([state, label, retry]) =>
+            state !== "idle" && (
+              <div key={label} data-state={state}>
+                {t(label)} · {t(`runtimeDesign.save.${state}`)}
+                {state === "failed" && (
+                  <Button size="small" onClick={() => void retry()}>
+                    {t("common.retry")}
+                  </Button>
+                )}
+              </div>
+            ),
+        )}
       </div>
     </div>
   );

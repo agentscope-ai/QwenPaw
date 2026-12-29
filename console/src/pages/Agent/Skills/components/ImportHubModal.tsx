@@ -14,6 +14,7 @@ import styles from "./ImportHubModal.module.less";
 interface ImportHubModalProps {
   open: boolean;
   importing: boolean;
+  cancelling?: boolean;
   onCancel: () => void;
   onConfirm: (url: string, targetName?: string) => Promise<void>;
   cancelImport?: () => void;
@@ -66,6 +67,7 @@ function validateUrl(url: string): ValidationResult {
 export function ImportHubModal({
   open,
   importing,
+  cancelling,
   onCancel,
   onConfirm,
   cancelImport,
@@ -108,10 +110,13 @@ export function ImportHubModal({
         <div className={styles.modalFooter}>
           <Button
             className={styles.cancelButton}
+            disabled={cancelling}
             onClick={importing && cancelImport ? cancelImport : handleClose}
           >
             {t(
-              importing && cancelImport
+              cancelling
+                ? "market.cancelling"
+                : importing && cancelImport
                 ? "skills.cancelImport"
                 : "common.cancel",
             )}
@@ -145,6 +150,7 @@ export function ImportHubModal({
           {importUrl && (
             <button
               className={styles.iconButton}
+              disabled={importing}
               onClick={() => setImportUrl("")}
               title={t("common.clear")}
               type="button"

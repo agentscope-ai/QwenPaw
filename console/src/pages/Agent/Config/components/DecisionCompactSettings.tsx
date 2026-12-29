@@ -25,7 +25,9 @@ type NumericField = {
   step?: number;
 };
 
-export function DecisionCompactSettings() {
+export function DecisionCompactSettings({
+  externalSwitch = false,
+}: { externalSwitch?: boolean } = {}) {
   const { t } = useTranslation();
   const enabled = Boolean(
     Form.useWatch([
@@ -39,13 +41,13 @@ export function DecisionCompactSettings() {
       key={field.name}
       name={["light_context_config", "decision_compact_config", field.name]}
       initialValue={field.value}
-      label={t(`agentConfig.decisionCompact_${field.name}`)}
-      tooltip={t(`agentConfig.decisionCompact_${field.name}Help`)}
+      label={<span>{t(`agentConfig.decisionCompact_${field.name}`)}</span>}
       rules={[
         { required: enabled, type: "number", min: field.min, max: field.max },
       ]}
     >
       <NumberStepper
+        aria-description={t(`agentConfig.decisionCompact_${field.name}Help`)}
         disabled={!enabled}
         min={field.min}
         max={field.max}
@@ -57,7 +59,6 @@ export function DecisionCompactSettings() {
             ? 1
             : 0
         }
-        style={{ width: "100%" }}
       />
     </SettingsField>
   );
@@ -66,14 +67,16 @@ export function DecisionCompactSettings() {
       <Typography.Paragraph type="secondary">
         {t("agentConfig.decisionCompactDescription")}
       </Typography.Paragraph>
-      <SettingsField
-        name={["light_context_config", "decision_compact_config", "enabled"]}
-        initialValue={false}
-        label={t("agentConfig.decisionCompactEnabled")}
-        valuePropName="checked"
-      >
-        <Switch />
-      </SettingsField>
+      {!externalSwitch && (
+        <SettingsField
+          name={["light_context_config", "decision_compact_config", "enabled"]}
+          initialValue={false}
+          label={t("agentConfig.decisionCompactEnabled")}
+          valuePropName="checked"
+        >
+          <Switch />
+        </SettingsField>
+      )}
       {fields.map(renderField)}
       <Collapse
         ghost

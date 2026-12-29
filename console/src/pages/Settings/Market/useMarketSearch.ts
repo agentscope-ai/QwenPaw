@@ -235,9 +235,22 @@ export function useMarketSearch(): MarketSearchState {
   }, [selectedProviderKeys, providersLoaded]);
 
   const applyResponse = useCallback(
-    (resp: MarketSearchResponse, append: boolean) => {
+    (
+      resp: MarketSearchResponse,
+      append: boolean,
+      pages: Record<string, number>,
+    ) => {
+      // A partial request only supersedes errors and cursors for its own sources.
+      const retained = append
+        ? errors.filter((e) => pages[e.provider] === undefined)
+        : [];
+      const failures = [...retained, ...resp.errors];
+      const failed = new Set(failures.map((e) => e.provider));
       const cursors = cursorsRef.current;
       for (const [key, info] of Object.entries(resp.by_provider)) {
+        // Some sources supply an empty page alongside an error. Its cursor
+        // still points to the failed page, even when has_more is false.
+        if (pages[key] === undefined || failed.has(key)) continue;
         const current = cursors[key];
         if (typeof current === "number") {
           cursors[key] = info.has_more ? current + 1 : null;
@@ -247,16 +260,21 @@ export function useMarketSearch(): MarketSearchState {
       setTotalCount(
         Object.values(totalsRef.current).reduce((sum, n) => sum + n, 0),
       );
-      setResults((prev) =>
-        append ? [...prev, ...resp.results] : resp.results,
+      const results = resp.results.filter(
+        (item) =>
+          !failed.has(item.source) &&
+          (!append || !item.source || pages[item.source] !== undefined),
       );
-      setErrors(resp.errors);
-      setHasMore(Object.values(cursors).some((v) => v !== null));
-      // A failing provider never advances its cursor, so hasMore stays
-      // true forever — block auto-load to avoid an endless retry loop.
-      if (resp.errors.length > 0) setAutoLoadBlocked(true);
+      setResults((prev) => (append ? [...prev, ...results] : results));
+      setErrors(failures);
+      setHasMore(
+        Object.entries(cursors).some(
+          ([key, cursor]) => cursor !== null && !failed.has(key),
+        ),
+      );
+      setAutoLoadBlocked(failures.length > 0);
     },
-    [setAutoLoadBlocked],
+    [errors, setAutoLoadBlocked],
   );
 
   const runFetch = useCallback(
@@ -295,10 +313,25 @@ export function useMarketSearch(): MarketSearchState {
         })
         .then((resp) => {
           if (seq !== requestSeqRef.current) return;
-          applyResponse(resp, append);
+          applyResponse(resp, append, pages);
         })
         .catch((err: unknown) => {
           if (seq !== requestSeqRef.current) return;
+          if (append && errors.length) {
+            applyResponse(
+              {
+                results: [],
+                by_provider: {},
+                errors: Object.keys(pages).map((provider) => ({
+                  provider,
+                  message: errorMessage(err),
+                })),
+              },
+              true,
+              pages,
+            );
+            return;
+          }
           setGlobalError(errorMessage(err));
           setAutoLoadBlocked(true);
           if (!append) {
@@ -313,23 +346,18 @@ export function useMarketSearch(): MarketSearchState {
           }
         });
     },
-    [applyResponse, setAutoLoadBlocked, providersLoaded],
+    [applyResponse, errors, setAutoLoadBlocked, providersLoaded],
   );
 
   const fetchNextPages = useCallback(() => {
     const pages: Record<string, number> = {};
     for (const [key, cursor] of Object.entries(cursorsRef.current)) {
-      if (typeof cursor === "number") pages[key] = cursor;
+      if (typeof cursor === "number" && !errors.some((e) => e.provider === key))
+        pages[key] = cursor;
     }
     if (Object.keys(pages).length === 0) return;
     runFetch(debouncedQuery, pages, true, lang, category);
-  }, [debouncedQuery, lang, category, runFetch]);
-
-  // Manual click also re-arms auto-loading after an error.
-  const loadMore = useCallback(() => {
-    setAutoLoadBlocked(false);
-    fetchNextPages();
-  }, [fetchNextPages, setAutoLoadBlocked]);
+  }, [debouncedQuery, lang, category, runFetch, errors]);
 
   const autoLoadMore = useCallback(() => {
     if (loadingRef.current || providersLoading || autoLoadBlockedRef.current)
@@ -338,12 +366,35 @@ export function useMarketSearch(): MarketSearchState {
   }, [fetchNextPages, providersLoading]);
 
   const retry = useCallback(() => {
-    if (providers.length === 0) {
-      refresh();
-    } else {
-      loadMore();
+    if (providers.length === 0) return refresh();
+    if (loadingRef.current || providersLoading) return;
+    if (!errors.length) return fetchNextPages();
+    const pages: Record<string, number> = {};
+    for (const { provider } of errors) {
+      const cursor = cursorsRef.current[provider];
+      if (typeof cursor === "number") pages[provider] = cursor;
     }
-  }, [providers.length, refresh, loadMore]);
+    if (!Object.keys(pages).length) return refresh();
+    runFetch(debouncedQuery, pages, true, lang, category);
+  }, [
+    providers.length,
+    refresh,
+    fetchNextPages,
+    providersLoading,
+    errors,
+    runFetch,
+    debouncedQuery,
+    lang,
+    category,
+  ]);
+
+  const loadMore = useCallback(() => {
+    if (loadingRef.current || providersLoading) return;
+    // A manual request can advance healthy sources even during a prolonged
+    // outage. Older callers also use loadMore to retry an exhausted listing.
+    if (!hasMore && errors.length) return retry();
+    fetchNextPages();
+  }, [providersLoading, hasMore, errors.length, retry, fetchNextPages]);
 
   // Search and category browse are mutually exclusive (same semantics
   // as the plugin market): typing a query clears the active category.

@@ -672,6 +672,22 @@
 }
 .content {
   padding: 28px clamp(20px, 3vw, 48px) 40px;
+  // A full page header already owns the gap above its title.
+  &:has(> [data-page-shell="collection"]:first-child),
+  &[data-core-settings="true"]:has(
+      > [data-settings-frame]:first-child,
+      > [data-page-shell="compat"] [data-settings-frame]
+    ) {
+    padding-top: 0;
+  }
+  // Core routes and the embedded model directory share the console rail.
+  // Extension-owned surfaces keep their independent host spacing.
+  @media (min-width: 769px) {
+    &[data-core-settings="true"],
+    &:has(> [data-page-shell="collection"]) {
+      padding-inline: var(--app-space-6);
+    }
+  }
 }
 .content[data-core-settings="true"] {
   :global(.ant-btn-icon),
@@ -756,10 +772,19 @@
 }
 
 .content[data-core-settings="true"] :global([data-page-header]) {
-  background: transparent;
-  backdrop-filter: none;
-  border-bottom: 0;
-  padding: 8px 16px 20px;
+  padding-inline: var(--settings-header-inset, 16px);
+}
+
+.content[data-core-settings="true"] [data-settings-frame] > [data-page-header] {
+  padding-block: var(--app-space-2);
+}
+
+.content[data-core-settings="true"] :global([data-page-shell="collection"]) {
+  --collection-gutter: 0px;
+
+  > :global([data-page-header]) {
+    padding: var(--app-space-2) var(--collection-inset);
+  }
 }
 
 /* Page-specific settings refinement. */
@@ -816,10 +841,11 @@
   }
 }
 
+// Core pages may cap their own frame. The host still owns the gutters.
 .content[data-core-settings="true"] > * {
-  margin-inline: 0;
-  max-width: none;
   width: 100%;
+  max-width: var(--settings-page-max-width, none);
+  margin-inline: auto;
 }
 
 .searchResult {

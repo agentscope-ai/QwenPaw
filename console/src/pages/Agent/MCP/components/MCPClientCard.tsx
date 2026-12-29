@@ -1,60 +1,72 @@
-import { MCPConnectionEditor } from "./MCPConnectionEditor";
-import { readConnection, connectionError } from "./connectionValue";
-import { useAutoSave } from "@/hooks/useAutoSave";
+import { isOAuthExpired } from "../oauthStatus";
+import { RefreshCw, Globe, Terminal, Settings2 } from "lucide-react";
+import styles from "../index.module.less";
+import { transportLabel } from "../transportLabel";
 import { ServiceCard } from "@/components/interaction/ServiceCard";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
-import { Button, Tooltip } from "@agentscope-ai/design";
+import { Dropdown } from "antd";
+import { Button } from "@agentscope-ai/design";
 import type { MCPAccessPolicy, MCPClientInfo } from "../../../../api/types";
 import { useTranslation } from "react-i18next";
 import React, { useId, useState } from "react";
-import { RefreshCw, Trash2, Wrench as ToolOutlined } from "lucide-react";
+import { Ellipsis, Trash2, Wrench as ToolOutlined } from "lucide-react";
 import { ShieldCheck, ShieldAlert, ShieldX, KeyRound } from "lucide-react";
 import { MCPAccessModal } from "./MCPAccessModal";
 import { MCPOAuthSection } from "./MCPOAuthSection";
-
-interface MCPClientUpdate {
-  name?: string;
-  description?: string;
-  command?: string;
-  enabled?: boolean;
-  transport?: "stdio" | "streamable_http" | "sse";
-  url?: string;
-  headers?: Record<string, string>;
-  args?: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-  http_timeout?: number;
-}
 
 interface MCPClientCardProps {
   client: MCPClientInfo;
   onToggle: (client: MCPClientInfo) => Promise<void> | void;
   onDelete: (client: MCPClientInfo, e: React.MouseEvent) => void;
-  onUpdate: (key: string, updates: MCPClientUpdate) => Promise<boolean>;
+  onConfigure: (key: string) => void;
+  canStillEdit?: () => boolean;
+  captureAccessError?: (key?: string) => (error: unknown) => void;
   onUpdatePolicy: (key: string, policy: MCPAccessPolicy) => Promise<boolean>;
-  onRefresh?: () => Promise<void>;
   onRefreshConnection?: (client: MCPClientInfo) => Promise<void>;
   onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
+  onRefresh?: () => Promise<void>;
+  list?: boolean;
   readOnly?: boolean;
+  unconfirmed?: boolean;
 }
 
 export const MCPClientCard = React.memo(function MCPClientCard({
   client,
   onToggle,
   onDelete,
-  onUpdate,
+  onConfigure,
   onUpdatePolicy,
-  onRefresh,
+  canStillEdit,
+  captureAccessError,
   onRefreshConnection,
   onReconnect,
+  onRefresh,
+  list = false,
   readOnly = false,
+  unconfirmed = false,
 }: MCPClientCardProps) {
   const { t } = useTranslation();
-  const surfaceId = useId();
-  const [jsonModalOpen, setJsonModalOpen] = useState(false);
+  const locked = readOnly || unconfirmed;
+  const actionsId = useId();
+  const reconnectFocus = React.useRef<HTMLElement | null>(null);
+  React.useLayoutEffect(() => {
+    const previous = reconnectFocus.current;
+    if (previous && !previous.isConnected) {
+      reconnectFocus.current = null;
+      if (document.activeElement === document.body)
+        document.getElementById(actionsId)?.focus({ preventScroll: true });
+    }
+  });
+
+  // Only a valid editing session can keep a failed draft for retry.
+  // A void result ends autosave without claiming that a write succeeded.
+  const save = async (write: () => Promise<boolean>) => {
+    if (canStillEdit && !canStillEdit()) return;
+    const ok = await write();
+    if (ok || !canStillEdit || canStillEdit()) return ok;
+  };
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [accessModalOpen, setAccessModalOpen] = useState(false);
-  const [editedJson, setEditedJson] = useState("");
   const [oauthModalOpen, setOauthModalOpen] = useState(false);
   const [oauthClientId, setOauthClientId] = useState("");
   const [oauthScope, setOauthScope] = useState(
@@ -69,11 +81,8 @@ export const MCPClientCard = React.memo(function MCPClientCard({
   const clientType = t(isRemote ? "mcp.remote" : "mcp.local");
 
   const oauthStatus = client.oauth_status;
-  const now = Date.now() / 1000;
-  const isOauthAuthorized =
-    !!oauthStatus?.authorized && oauthStatus.expires_at > now;
-  const isOauthExpired =
-    !!oauthStatus?.authorized && oauthStatus.expires_at <= now;
+  const isOauthExpired = isOAuthExpired(oauthStatus);
+  const isOauthAuthorized = !!oauthStatus?.authorized && !isOauthExpired;
 
   const confirmDelete = () => {
     setDeleteModalOpen(false);
@@ -81,112 +90,147 @@ export const MCPClientCard = React.memo(function MCPClientCard({
   };
 
   const handleCardClick = () => {
-    const config = { ...client };
-    delete config.connection_status;
-    delete config.connection_error;
-    const jsonStr = JSON.stringify(config, null, 2);
-    setEditedJson(jsonStr);
-    setJsonModalOpen(true);
+    if (!locked) onConfigure(client.key);
   };
-
-  const { schedule: scheduleJson, requestClose } = useAutoSave(async () => {
-    if (readOnly) return false;
-    const parsed = readConnection(editedJson);
-    if (!parsed || connectionError(parsed)) return false;
-    const updates = { ...parsed };
-    delete updates.key;
-    return onUpdate(client.key, updates);
-  });
 
   return (
     <>
       <ServiceCard
-        disabled={readOnly}
-        surfaceId={surfaceId}
+        disabled={locked}
         name={client.name}
         description={client.description}
         enabled={client.enabled}
         onConfigure={handleCardClick}
         onToggle={() => onToggle(client)}
+        compact={{
+          list,
+          icon: isRemote ? <Globe size={19} /> : <Terminal size={19} />,
+          notice:
+            !locked && isRemote && isOauthExpired ? (
+              <button
+                type="button"
+                className={styles.expired}
+                onClick={() => setOauthModalOpen(true)}
+                aria-label={
+                  client.name +
+                  " · " +
+                  t("mcp.oauth.expired") +
+                  " · " +
+                  t("mcp.oauth.manage")
+                }
+              >
+                <ShieldAlert size={14} />
+                {t("mcp.oauth.expired")}
+              </button>
+            ) : null,
+        }}
         metadata={
           <>
-            <span>{clientType}</span>
-            <span>{client.transport}</span>
-            {client.connection_status && !readOnly && (
+            {[clientType, transportLabel(client.transport)]
+              .filter(Boolean)
+              .join(" · ")}
+            {unconfirmed && (
+              <span role="status"> · {t("tools.unverified")}</span>
+            )}
+            {!locked && client.connection_status && (
               <span role="status">
-                {t(`mcp.connection.${client.connection_status}`)}
+                {" "}
+                · {t(`mcp.connection.${client.connection_status}`)}
                 {client.connection_error && (
                   <> · {t(`mcp.connection.${client.connection_error}`)}</>
                 )}
               </span>
             )}
-            {readOnly && <span>{t("mcp.readOnly")}</span>}
           </>
         }
         actions={
           <>
-            {!readOnly &&
-              onReconnect &&
+            {!locked &&
               client.enabled &&
+              onReconnect &&
               (client.connection_status === "failed" ||
                 client.connection_status === "inactive") && (
-                <Tooltip title={t("mcp.connection.retry")}>
-                  <Button
-                    type="text"
-                    aria-label={t("mcp.connection.retry")}
-                    icon={<RefreshCw size={16} />}
-                    onClick={() => void onReconnect(client.key)}
-                  />
-                </Tooltip>
-              )}
-            <Tooltip title={t("mcp.tools")}>
-              <Button
-                disabled={readOnly}
-                type="text"
-                aria-label={t("mcp.tools")}
-                icon={<ToolOutlined size={16} />}
-                onClick={() => {
-                  setAccessModalOpen(true);
-                  if (client.connection_status !== "inactive") {
-                    void onRefreshConnection?.(client);
-                  }
-                }}
-              />
-            </Tooltip>
-            {isRemote && (
-              <Tooltip title={t("mcp.oauth.manage")}>
                 <Button
-                  disabled={readOnly}
                   type="text"
-                  aria-label={t("mcp.oauth.manage")}
-                  onClick={() => setOauthModalOpen(true)}
-                  icon={
-                    isOauthAuthorized ? (
-                      <ShieldCheck size={16} />
-                    ) : isOauthExpired ? (
-                      <ShieldAlert size={16} />
-                    ) : (
-                      <KeyRound size={16} />
-                    )
-                  }
+                  title={t("mcp.connection.retry")}
+                  aria-label={t("mcp.connection.retry")}
+                  icon={<RefreshCw size={16} />}
+                  onFocus={(event) => {
+                    reconnectFocus.current = event.currentTarget;
+                  }}
+                  onBlur={() => {
+                    reconnectFocus.current = null;
+                  }}
+                  onClick={() => void onReconnect(client.key)}
                 />
-              </Tooltip>
-            )}
-            <Tooltip title={t("common.delete")}>
+              )}
+            <Dropdown
+              trigger={["click"]}
+              placement="bottomRight"
+              autoFocus
+              disabled={locked}
+              menu={{
+                onClick: ({ domEvent }) => {
+                  domEvent.preventDefault();
+                  domEvent.stopPropagation();
+                },
+                items: [
+                  {
+                    key: "configure",
+                    label: t("common.configure"),
+                    icon: <Settings2 size={16} />,
+                    onClick: handleCardClick,
+                  },
+                  {
+                    key: "tools",
+                    label: t("mcp.tools"),
+                    icon: <ToolOutlined size={16} />,
+                    onClick: () => {
+                      setAccessModalOpen(true);
+                      if (client.connection_status !== "inactive")
+                        void onRefreshConnection?.(client);
+                    },
+                  },
+                  ...(isRemote
+                    ? [
+                        {
+                          key: "oauth",
+                          label: t("mcp.oauth.manage"),
+                          icon: isOauthAuthorized ? (
+                            <ShieldCheck size={16} />
+                          ) : isOauthExpired ? (
+                            <ShieldAlert size={16} />
+                          ) : (
+                            <KeyRound size={16} />
+                          ),
+                          onClick: () => setOauthModalOpen(true),
+                        },
+                      ]
+                    : []),
+                  { type: "divider" },
+                  {
+                    key: "delete",
+                    danger: true,
+                    label: t("common.delete"),
+                    icon: <Trash2 size={16} />,
+                    onClick: () => setDeleteModalOpen(true),
+                  },
+                ],
+              }}
+            >
               <Button
-                disabled={readOnly}
+                disabled={locked}
                 type="text"
-                danger
-                aria-label={t("common.delete")}
-                icon={<Trash2 size={16} />}
-                onClick={() => setDeleteModalOpen(true)}
+                id={actionsId}
+                aria-label={client.name + " · " + t("common.actions")}
+                icon={<Ellipsis size={17} />}
               />
-            </Tooltip>
+            </Dropdown>
           </>
         }
       />
 
-      {!readOnly && (
+      {!locked && (
         <>
           <Modal
             title={`${t("confirmation.deleteClient")} · ${client.name}`}
@@ -200,48 +244,24 @@ export const MCPClientCard = React.memo(function MCPClientCard({
             <p>{t("mcp.deleteConfirm")}</p>
           </Modal>
 
-          <Modal
-            surfaceId={surfaceId}
-            styles={{
-              body: {
-                maxHeight: "min(68dvh, 640px)",
-                overflowY: "auto",
-                padding: "2px",
-              },
-            }}
-            title={`${client.name} · ${t("common.configure")}`}
-            open={jsonModalOpen}
-            onCancel={() => void requestClose(() => setJsonModalOpen(false))}
-            footer={
-              <div style={{ textAlign: "right" }}>
-                <Button
-                  onClick={() => {
-                    void requestClose(() => setJsonModalOpen(false));
-                  }}
-                  style={{ marginRight: 8 }}
-                >
-                  {t("common.close")}
-                </Button>
-              </div>
-            }
-            width={700}
-          >
-            <MCPConnectionEditor
-              value={editedJson}
-              onChange={(next) => {
-                setEditedJson(next);
-                scheduleJson();
-              }}
-            />
-          </Modal>
-
           <MCPAccessModal
-            client={client}
+            captureAccessError={captureAccessError}
             onRefreshConnection={onRefreshConnection}
             onReconnect={onReconnect}
+            client={client}
             open={accessModalOpen}
             onClose={() => setAccessModalOpen(false)}
-            onSave={(policy) => onUpdatePolicy(client.key, policy)}
+            afterClose={() => {
+              if (document.activeElement === document.body)
+                document
+                  .getElementById(actionsId)
+                  ?.focus({ preventScroll: true });
+            }}
+            // Revocation unmounts this editor. Its close guard no longer
+            // has a pending draft, and must not re-offer the expired job.
+            onSave={async (policy) =>
+              (await save(() => onUpdatePolicy(client.key, policy))) ?? true
+            }
           />
 
           {/* Dedicated OAuth modal — opened only via the Authorize button */}
@@ -291,6 +311,7 @@ export const MCPClientCard = React.memo(function MCPClientCard({
               onScopeChange={setOauthScope}
               onAuthEndpointChange={setOauthAuthEndpoint}
               onTokenEndpointChange={setOauthTokenEndpoint}
+              captureAccessError={captureAccessError}
               onAuthChanged={() => {
                 onRefresh?.();
               }}

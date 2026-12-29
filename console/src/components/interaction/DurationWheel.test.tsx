@@ -45,6 +45,21 @@ function settle(element: HTMLElement, row: number) {
 }
 
 describe("DurationWheel", () => {
+  it("aligns and commits compact rows without changing the minute unit", () => {
+    const onChange = vi.fn();
+    const view = render(
+      <DurationWheel compact value={375} onChange={onChange} />,
+    );
+    const [hour, minute] = view.getAllByRole("spinbutton");
+    expect(hour.scrollTop).toBe(30 * 36);
+    expect(minute.scrollTop).toBe(75 * 36);
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.wheel(minute, { deltaY: 36 });
+    minute.scrollTop += 36;
+    act(() => minute.dispatchEvent(new Event("scrollend")));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(376);
+  });
+
   it("initializes after its modal portal is attached without emitting an edit", () => {
     const onChange = vi.fn();
     const container = document.createElement("div");

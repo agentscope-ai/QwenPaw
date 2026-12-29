@@ -1,5 +1,5 @@
 import { ConfigAutoSaveContext } from "../configAutoSaveContext";
-import { useEffect } from "react";
+import { type ComponentProps, type ComponentRef, useEffect } from "react";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -10,9 +10,20 @@ import { renderWithProviders } from "@/test/common_setup";
 import { AgentLoopCard } from "./AgentLoopCard";
 import { buildCustomLoopMode } from "./agentLoopHelpers";
 
-vi.mock("@agentscope-ai/design", async () =>
-  vi.importActual<typeof import("antd")>("antd"),
-);
+vi.mock("@agentscope-ai/design", async () => {
+  const antd = await vi.importActual<typeof import("antd")>("antd");
+  const { forwardRef } = await import("react");
+  const { TextArea } = antd.Input;
+  // jsdom cannot measure row height. Keep the real fields and skip repeated
+  // auto-size measurements when templates mount or duplicate several gates.
+  const FixedTextArea = forwardRef<
+    ComponentRef<typeof TextArea>,
+    ComponentProps<typeof TextArea>
+  >(function FixedTextArea(props, ref) {
+    return <TextArea {...props} ref={ref} autoSize={false} />;
+  });
+  return { ...antd, Input: { ...antd.Input, TextArea: FixedTextArea } };
+});
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -47,6 +58,17 @@ function LoopForm({
       </ConfigAutoSaveContext.Provider>
     </Form>
   );
+}
+
+// Limit the accessible-name lookup to the active template's actions.
+// Inactive tab panels can still contain whole forms, including all gate controls.
+function clickTemplateAction(name: "Duplicate" | "Delete") {
+  const panel = within(screen.getByRole("tabpanel"));
+  const button = panel.getByText(name).closest("button");
+  expect(button).toHaveRole("button");
+  expect(button).toBeVisible();
+  expect(button).toHaveAccessibleName(name);
+  fireEvent.click(button!);
 }
 
 describe("AgentLoopCard custom mode rendering", () => {
@@ -84,16 +106,31 @@ describe("AgentLoopCard custom mode rendering", () => {
       }
       const editor = within(screen.getByRole("tabpanel"));
       fireEvent.click(editor.getByText("Repetition protection"));
-      const input = await editor.findByLabelText("After");
+      const ratio = editor.getByRole("slider");
+      expect(ratio).toHaveAttribute("aria-valuemax", "100");
+      const percent = editor.getByRole("spinbutton", {
+        name: /doomLoopSimilarity|similarityThreshold/,
+      });
+      fireEvent.change(percent, { target: { value: "85" } });
+      fireEvent.blur(percent);
+      expect(form?.getFieldValue([...base, "similarity_threshold"])).toBe(0.85);
+      expect(ratio).toHaveAttribute("aria-valuenow", "85");
+      const inputs = await editor.findAllByLabelText("After");
+      expect(inputs.length).toBe(
+        form?.getFieldValue([...base, "stages"]).length,
+      );
+      const input = inputs[0];
       const stepper = within(
         input.closest("[class*='stepper']")! as HTMLElement,
       );
       expect(input).toHaveValue("3");
-      fireEvent.click(stepper.getByRole("button", { name: "common.increase" }));
-      fireEvent.click(stepper.getByRole("button", { name: "common.increase" }));
+      const increase = stepper.getByRole("button", { name: "common.increase" });
+      const decrease = stepper.getByRole("button", { name: "common.decrease" });
+      fireEvent.click(increase);
+      fireEvent.click(increase);
       expect(input).toHaveValue("5");
       expect(form?.getFieldValue([...base, "stages", 0, "after"])).toBe(5);
-      fireEvent.click(stepper.getByRole("button", { name: "common.decrease" }));
+      fireEvent.click(decrease);
       expect(input).toHaveValue("4");
       fireEvent.change(input, { target: { value: "12" } });
       fireEvent.blur(input);
@@ -110,7 +147,8 @@ describe("AgentLoopCard custom mode rendering", () => {
     );
 
     fireEvent.click(screen.getByLabelText("Create custom loop mode"));
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "OK" }));
 
     expect(
       await screen.findByRole("tab", { name: "New Loop Mode" }),
@@ -130,10 +168,10 @@ describe("AgentLoopCard custom mode rendering", () => {
       true,
     );
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
+    clickTemplateAction("Duplicate");
     expect(onEdit).toHaveBeenCalledOnce();
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    clickTemplateAction("Delete");
     expect(onEdit).toHaveBeenCalledOnce();
   }, 15_000);
 
@@ -145,9 +183,10 @@ describe("AgentLoopCard custom mode rendering", () => {
     );
 
     fireEvent.click(screen.getByLabelText("Create custom loop mode"));
-    fireEvent.mouseDown(screen.getByRole("combobox"));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.mouseDown(dialog.getByRole("combobox"));
     fireEvent.click(await screen.findByText("Blank pipeline"));
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    fireEvent.click(dialog.getByRole("button", { name: "OK" }));
 
     const editor = within(await screen.findByRole("tabpanel"));
     expect(form?.getFieldValue(["loop", "custom_modes", 0, "enabled"])).toBe(
@@ -164,25 +203,50 @@ describe("AgentLoopCard custom mode rendering", () => {
       true,
     );
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
+    clickTemplateAction("Duplicate");
     expect(onEdit).toHaveBeenCalledOnce();
     onEdit.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    clickTemplateAction("Delete");
     expect(onEdit).toHaveBeenCalledOnce();
   }, 15_000);
 
-  it("renders Mission defaults as three separate gates", async () => {
+  it("explains goal completion without a disclosure or a write", () => {
+    const onEdit = vi.fn();
+    renderWithProviders(<LoopForm onEdit={onEdit} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Goal" }));
+    const goal = within(screen.getByRole("tabpanel"));
+    expect(goal.getByText(/checks goal completion/)).toBeVisible();
+    expect(
+      goal.queryByRole("button", { name: /Goal completion check/ }),
+    ).toBeNull();
+    expect(goal.getByRole("spinbutton")).toBeVisible();
+    expect(goal.getByRole("combobox")).toBeVisible();
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+  it("keeps mission progress inline and verification settings expandable", async () => {
     renderWithProviders(<LoopForm />);
 
     fireEvent.click(screen.getByRole("tab", { name: "Mission" }));
 
     const mission = within(screen.getByRole("tabpanel"));
+    for (const [name, min, max] of [
+      [/Default maximum execution rounds/, 1, 100],
+      [/Maximum retries per Story/, 0, 10],
+    ] as const) {
+      const input = mission.getByRole("spinbutton", { name });
+      expect(input).toHaveAttribute("aria-description");
+      expect(input).toHaveAttribute("aria-valuemin", String(min));
+      expect(input).toHaveAttribute("aria-valuemax", String(max));
+    }
     expect(
-      mission.getByRole("button", { name: /Mission iteration limit/ }),
-    ).toBeInTheDocument();
+      mission.queryByRole("button", {
+        name: /Mission iteration limit|Worker attempts/,
+      }),
+    ).toBeNull();
+    expect(mission.getByText(/until all stories pass/)).toBeVisible();
     expect(
-      mission.getByRole("button", { name: /Worker attempts/ }),
-    ).toBeInTheDocument();
+      mission.queryByRole("button", { name: /Mission progress check/ }),
+    ).toBeNull();
     const verificationGate = mission.getByRole("button", {
       name: /Mission verification policy/,
     });

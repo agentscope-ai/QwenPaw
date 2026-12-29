@@ -1,5 +1,6 @@
+import { NumberStepper } from "@/components/interaction/NumberStepper";
 import InlineHelp from "../../../../../components/InlineHelp";
-import { Button, InputNumber } from "@agentscope-ai/design";
+import { Button } from "@agentscope-ai/design";
 import { RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ModelInfo } from "../../../../../api/types";
@@ -59,7 +60,7 @@ export function ContextLengthField({
           />
         )}
       </div>
-      <InputNumber
+      <NumberStepper
         aria-label={t("models.maxInputLengthLabel")}
         style={{ width: "100%" }}
         min={1000}
@@ -130,7 +131,7 @@ export function OutputTokenLimitField({
           />
         )}
       </div>
-      <InputNumber
+      <NumberStepper
         aria-label={t("models.maxTokensLabel")}
         style={{ width: "100%" }}
         min={1}

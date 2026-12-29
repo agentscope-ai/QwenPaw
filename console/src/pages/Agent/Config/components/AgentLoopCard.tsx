@@ -1,3 +1,6 @@
+import { RatioControl } from "./RuntimeVisuals";
+import { IconButton } from "@/components/interaction/IconButton";
+import { LimitInput } from "./LimitInput";
 import { useConfigAutoSave } from "../configAutoSaveContext";
 import {
   GATE_DEFINITIONS,
@@ -9,11 +12,13 @@ import {
   hasDuplicateLoopModeName,
   reorderCustomGates,
 } from "./agentLoopHelpers";
-import { NumberStepper as InputNumber } from "@/components/interaction/NumberStepper";
+import { NumberStepper } from "@/components/interaction/NumberStepper";
 import { SettingsField } from "@/components/interaction/SettingsField";
-import { useState } from "react";
+import { Collapse } from "antd";
+import { useEffect, useState } from "react";
+import { useSettingsSearchRequest } from "@/pages/SettingsCenter/SettingsSearchRequest";
+import type { SettingsSearchTarget } from "@/plugins/settingsSearch";
 import {
-  Card,
   Checkbox,
   Form,
   Select,
@@ -29,17 +34,9 @@ import {
   Plus,
   Trash2,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
-  Repeat,
-  Shield,
-  CheckCircle,
-  Target,
-  Rocket,
-  Gauge,
-  Wallet,
   GripVertical,
-  Wrench,
-  ListChecks,
   Copy,
   Sparkles,
   Terminal,
@@ -74,15 +71,11 @@ function IterationSection() {
   const enabled = Form.useWatch(["loop", "iteration", "enabled"], form);
 
   return (
-    <div className={loopStyles.gateForm}>
+    <>
       <SettingsField
         name={["loop", "iteration", "enabled"]}
         label={t("agentConfig.iterationEnabled", "Enable Iteration Limit")}
         valuePropName="checked"
-        tooltip={t(
-          "agentConfig.iterationEnabledTooltip",
-          "Stop the agent after a fixed number of loop turns",
-        )}
       >
         <Switch />
       </SettingsField>
@@ -90,15 +83,11 @@ function IterationSection() {
         <SettingsField
           name={["loop", "iteration", "max_iterations"]}
           label={t("agentConfig.iterationMaxIterations", "Maximum Iterations")}
-          tooltip={t(
-            "agentConfig.iterationMaxIterationsTooltip",
-            "Maximum number of loop turns before stopping",
-          )}
         >
-          <InputNumber min={1} max={500} style={{ width: 200 }} />
+          <NumberStepper min={1} max={500} suffix={t("runtimeDesign.times")} />
         </SettingsField>
       )}
-    </div>
+    </>
   );
 }
 
@@ -119,7 +108,7 @@ function DoomLoopSection() {
   ];
 
   return (
-    <div className={loopStyles.gateForm}>
+    <>
       <SettingsField
         name={["loop", "doom_loop", "enabled"]}
         label={t(
@@ -127,135 +116,165 @@ function DoomLoopSection() {
           "Enable repetition protection",
         )}
         valuePropName="checked"
-        tooltip={t(
-          "agentConfig.doomLoopEnabledTooltip",
-          "Automatically intervene when the agent gets stuck repeating the same actions",
-        )}
       >
         <Switch />
       </SettingsField>
 
       {enabled && (
         <>
-          <div className={loopStyles.fieldGrid}>
-            <SettingsField
-              name={["loop", "doom_loop", "window_size"]}
-              label={t("agentConfig.doomLoopWindowSize", "Detection Range")}
-              tooltip={t(
-                "agentConfig.doomLoopWindowSizeTooltip",
-                "How many recent actions to check for repetition",
-              )}
-            >
-              <InputNumber min={2} max={20} style={{ width: "100%" }} />
-            </SettingsField>
-            <SettingsField
-              name={["loop", "doom_loop", "similarity_threshold"]}
-              label={t("agentConfig.doomLoopSimilarity", "Match Sensitivity")}
-              tooltip={t(
-                "agentConfig.doomLoopSimilarityTooltip",
-                "How similar actions must be to count as repetition (lower = stricter)",
-              )}
-            >
-              <InputNumber
-                min={0}
-                max={1}
-                step={0.05}
-                style={{ width: "100%" }}
-              />
-            </SettingsField>
-          </div>
-          <div className={loopStyles.subsectionTitle}>
-            {t("agentConfig.doomLoopStages", "Intervention Rules")}
-          </div>
-          <Form.List name={["loop", "doom_loop", "stages"]}>
-            {(fields, { add, remove }) => (
-              <div className={loopStyles.ruleList}>
-                {fields.map(({ key, name, ...rest }) => (
-                  <div key={key} className={loopStyles.ruleRow}>
-                    <SettingsField
-                      {...rest}
-                      name={[name, "after"]}
-                      label={
-                        name === 0
-                          ? t("agentConfig.doomLoopAfter", "After")
-                          : undefined
-                      }
-                      rules={[{ required: true }]}
-                    >
-                      <InputNumber
-                        min={1}
-                        placeholder="N"
-                        style={{ width: "100%" }}
-                      />
-                    </SettingsField>
-
-                    <SettingsField
-                      {...rest}
-                      name={[name, "action"]}
-                      label={
-                        name === 0
-                          ? t("agentConfig.doomLoopAction", "Action")
-                          : undefined
-                      }
-                      rules={[{ required: true }]}
-                    >
-                      <Select options={actionOptions} />
-                    </SettingsField>
-
-                    <SettingsField
-                      {...rest}
-                      name={[name, "prompt"]}
-                      label={
-                        name === 0
-                          ? t("agentConfig.doomLoopPrompt", "Message")
-                          : undefined
-                      }
-                    >
-                      <Input.TextArea
-                        rows={1}
-                        autoSize={{ minRows: 1, maxRows: 3 }}
-                        placeholder={t(
-                          "agentConfig.doomLoopPromptPlaceholder",
-                          "Reminder message or pause reason...",
+          <Collapse
+            ghost
+            expandIconPosition="start"
+            items={[
+              {
+                key: "rules",
+                label: (
+                  <span className={styles.strategyLabel}>
+                    <span>
+                      {t("runtimeDesign.stages", "Repetition protection")}
+                    </span>
+                    <small>
+                      {t("runtimeDesign.stageCount", "Stages · {{count}}", {
+                        count: stages.length,
+                      })}
+                    </small>
+                  </span>
+                ),
+                forceRender: true,
+                children: (
+                  <>
+                    <div className={styles.templateRows}>
+                      <SettingsField
+                        name={["loop", "doom_loop", "window_size"]}
+                        label={t(
+                          "agentConfig.doomLoopWindowSize",
+                          "Detection Range",
                         )}
-                      />
-                    </SettingsField>
+                      >
+                        <NumberStepper
+                          min={2}
+                          max={20}
+                          suffix={t("runtimeDesign.times")}
+                        />
+                      </SettingsField>
+                      <SettingsField
+                        name={["loop", "doom_loop", "similarity_threshold"]}
+                        label={t(
+                          "agentConfig.doomLoopSimilarity",
+                          "Match Sensitivity",
+                        )}
+                        tooltip={t(
+                          "agentConfig.doomLoopSimilarityTooltip",
+                          "How similar actions must be to count as repetition (lower = stricter)",
+                        )}
+                      >
+                        <RatioControl
+                          label={t("agentConfig.doomLoopSimilarity")}
+                          min={0}
+                          max={100}
+                          step={5}
+                        />
+                      </SettingsField>
+                    </div>
+                    <Form.List name={["loop", "doom_loop", "stages"]}>
+                      {(fields, { add, remove }) => (
+                        <div className={loopStyles.ruleList}>
+                          {fields.map(({ key, name, ...rest }) => (
+                            <div key={key} className={loopStyles.ruleRow}>
+                              <div className={loopStyles.stageHeading}>
+                                <strong>
+                                  {t("runtimeDesign.stage", "Stage {{count}}", {
+                                    count: name + 1,
+                                  })}
+                                </strong>
+                                <Button
+                                  type="text"
+                                  aria-label={
+                                    t("agentConfig.loopMode.removeRule") +
+                                    " " +
+                                    (name + 1)
+                                  }
+                                  onClick={() => remove(name)}
+                                >
+                                  {t("runtimeDesign.removeStage")}
+                                </Button>
+                              </div>
+                              <SettingsField
+                                {...rest}
+                                name={[name, "after"]}
+                                label={
+                                  <span>
+                                    {t("agentConfig.doomLoopAfter", "After")}
+                                  </span>
+                                }
+                                rules={[{ required: true }]}
+                              >
+                                <NumberStepper
+                                  min={1}
+                                  suffix={t("runtimeDesign.times")}
+                                />
+                              </SettingsField>
 
-                    <Button
-                      className={loopStyles.removeRule}
-                      type="text"
-                      danger
-                      icon={<Trash2 size={14} />}
-                      aria-label={t(
-                        "agentConfig.loopMode.removeRule",
-                        "Remove rule",
+                              <SettingsField
+                                {...rest}
+                                name={[name, "action"]}
+                                label={
+                                  <span>
+                                    {t("agentConfig.doomLoopAction", "Action")}
+                                  </span>
+                                }
+                                rules={[{ required: true }]}
+                              >
+                                <Select options={actionOptions} />
+                              </SettingsField>
+
+                              <SettingsField
+                                {...rest}
+                                name={[name, "prompt"]}
+                                label={
+                                  <span>
+                                    {t("agentConfig.doomLoopPrompt", "Message")}
+                                  </span>
+                                }
+                              >
+                                <Input.TextArea
+                                  autoSize={{ minRows: 2, maxRows: 6 }}
+                                  placeholder={t(
+                                    "agentConfig.doomLoopPromptPlaceholder",
+                                    "Reminder message or pause reason...",
+                                  )}
+                                />
+                              </SettingsField>
+                            </div>
+                          ))}
+                          <Button
+                            type="dashed"
+                            onClick={() =>
+                              add({
+                                after:
+                                  stages.length === 0
+                                    ? 3
+                                    : (stages[stages.length - 1]?.after ?? 0) +
+                                      1,
+                                action: "modify_prompt",
+                                prompt: "",
+                              })
+                            }
+                            icon={<Plus size={14} />}
+                          >
+                            {t("agentConfig.doomLoopAddStage", "Add Rule")}
+                          </Button>
+                        </div>
                       )}
-                      onClick={() => remove(name)}
-                    />
-                  </div>
-                ))}
-                <Button
-                  type="dashed"
-                  onClick={() =>
-                    add({
-                      after:
-                        stages.length === 0
-                          ? 3
-                          : (stages[stages.length - 1]?.after ?? 0) + 1,
-                      action: "modify_prompt",
-                      prompt: "",
-                    })
-                  }
-                  icon={<Plus size={14} />}
-                >
-                  {t("agentConfig.doomLoopAddStage", "Add Rule")}
-                </Button>
-              </div>
-            )}
-          </Form.List>
+                    </Form.List>
+                  </>
+                ),
+              },
+            ]}
+          />
         </>
       )}
-    </div>
+    </>
   );
 }
 
@@ -265,8 +284,12 @@ function RubricDecisionField({ name }: { name: (string | number)[] }) {
   return (
     <SettingsField
       name={name}
-      label={label}
-      tooltip={t("agentConfig.rubricUseDecisionModelHelp")}
+      label={
+        <span className={styles.editorTitle}>
+          <span>{label}</span>
+          <small>{t("agentConfig.rubricUseDecisionModelHelp")}</small>
+        </span>
+      }
       valuePropName="checked"
     >
       <Checkbox aria-label={label} />
@@ -280,20 +303,7 @@ function RubricSection() {
   const enabled = Form.useWatch(["loop", "rubric", "enabled"], form);
 
   return (
-    <div className={loopStyles.gateForm}>
-      <p
-        style={{
-          fontSize: "var(--app-font-caption)",
-          color: "var(--app-text-secondary)",
-          marginBottom: 12,
-          lineHeight: 1.6,
-        }}
-      >
-        {t(
-          "agentConfig.rubricDesc",
-          "When the agent produces a text response without tool calls, apply natural-language completion criteria and ask it to continue when work remains.",
-        )}
-      </p>
+    <>
       <SettingsField
         name={["loop", "rubric", "enabled"]}
         label={t(
@@ -301,15 +311,12 @@ function RubricSection() {
           "Enable qualitative completion check",
         )}
         valuePropName="checked"
-        tooltip={t(
-          "agentConfig.rubricEnabledTooltip",
-          "Triggered only when the agent produces a text response without tool calls.",
-        )}
       >
         <Switch />
       </SettingsField>
       {enabled && (
         <>
+          <p className={loopStyles.introLine}>{t("agentConfig.rubricDesc")}</p>
           <RubricDecisionField
             name={["loop", "rubric", "use_decision_model"]}
           />
@@ -318,10 +325,6 @@ function RubricSection() {
             label={t(
               "agentConfig.rubricPrompt",
               "Natural-language completion criteria",
-            )}
-            tooltip={t(
-              "agentConfig.rubricPromptTooltip",
-              "The prompt injected when the agent outputs text without tool calls",
             )}
           >
             <Input.TextArea
@@ -339,68 +342,25 @@ function RubricSection() {
               "agentConfig.rubricMaxInterventions",
               "Maximum evaluation rounds",
             )}
-            tooltip={t(
-              "agentConfig.rubricMaxInterventionsTooltip",
-              "Maximum completion checks for text responses without tool calls during one turn.",
-            )}
           >
-            <InputNumber min={1} max={10} style={{ width: 200 }} />
+            <NumberStepper min={1} max={10} />
           </SettingsField>
         </>
       )}
-    </div>
+    </>
   );
 }
 
 function DefaultModeTab() {
   const { t } = useTranslation();
   return (
-    <div className={loopStyles.modeEditor}>
+    <div className={styles.templateRows}>
       <BuiltInIntro
-        description={t(
-          "agentConfig.loopMode.defaultDescription",
-          "The standard guarded ReAct loop used outside an explicit mode.",
-        )}
+        description={t("agentConfig.loopMode.defaultDescription")}
       />
-      <div className={loopStyles.pipelineHeader}>
-        {t("agentConfig.loopMode.gatePipeline", "Gate pipeline")}
-      </div>
-      <LockedGateCard
-        icon={<Shield size={15} />}
-        title={t(
-          "agentConfig.loopMode.repetitionTitle",
-          "Repetition protection",
-        )}
-        description={t(
-          "agentConfig.loopMode.repetitionDescription",
-          "Detect repeated tool calls and intervene.",
-        )}
-      >
-        <DoomLoopSection />
-      </LockedGateCard>
-      <LockedGateCard
-        icon={<Repeat size={15} />}
-        title={t("agentConfig.loopMode.iterationTitle", "Iteration limit")}
-        description={t(
-          "agentConfig.loopMode.iterationDescription",
-          "Bound the number of ReAct iterations.",
-        )}
-      >
-        <IterationSection />
-      </LockedGateCard>
-      <LockedGateCard
-        icon={<CheckCircle size={15} />}
-        title={t(
-          "agentConfig.loopMode.retryTitle",
-          "Qualitative completion check",
-        )}
-        description={t(
-          "agentConfig.loopMode.retryDescription",
-          "Triggered when the agent produces a text response without tool calls.",
-        )}
-      >
-        <RubricSection />
-      </LockedGateCard>
+      <DoomLoopSection />
+      <IterationSection />
+      <RubricSection />
     </div>
   );
 }
@@ -408,64 +368,56 @@ function DefaultModeTab() {
 function GoalModeTab() {
   const { t } = useTranslation();
   return (
-    <div className={loopStyles.modeEditor}>
+    <div className={styles.templateRows}>
       <BuiltInIntro
         description={t(
           "agentConfig.loopMode.goalDescription",
-          "A bounded persistent loop for concrete, verifiable goals.",
+          "The agent checks goal completion before stopping, subject to the iteration and token limits.",
         )}
       />
-      <div className={loopStyles.pipelineHeader}>
-        {t("agentConfig.loopMode.gatePipeline", "Gate pipeline")}
-      </div>
-      <LockedGateCard
-        icon={<Target size={15} />}
-        title={t("agentConfig.loopMode.goalTurnTitle", "Goal turn limit")}
-        description={t(
-          "agentConfig.loopMode.goalTurnDescription",
-          "Limit turns within one active goal.",
-        )}
+      <SettingsField
+        name={["loop", "goal", "max_iterations"]}
+        label={
+          <span className={loopStyles.inlineLabel}>
+            <span className={styles.dependentNames}>
+              {t("agentConfig.loopMode.goalTurnTitle")}
+            </span>
+            <span>
+              {t("agentConfig.loopMode.maxGoalTurns", "Maximum goal turns")}
+            </span>
+          </span>
+        }
       >
-        <SettingsField
-          name={["loop", "goal", "max_iterations"]}
-          label={t("agentConfig.loopMode.maxGoalTurns", "Maximum goal turns")}
-        >
-          <InputNumber min={1} max={500} style={{ width: 220 }} />
-        </SettingsField>
-      </LockedGateCard>
-      <LockedGateCard
-        icon={<Wallet size={15} />}
-        title={t("agentConfig.loopMode.goalBudgetTitle", "Goal token budget")}
-        description={t(
-          "agentConfig.loopMode.goalBudgetDescription",
-          "Stop when the goal reaches its budget. -1 or 0 means unlimited.",
-        )}
-      >
-        <SettingsField
-          name={["loop", "goal", "max_tokens"]}
-          label={t("agentConfig.loopMode.maxGoalTokens", "Maximum goal tokens")}
-        >
-          <InputNumber min={-1} style={{ width: 220 }} />
-        </SettingsField>
-      </LockedGateCard>
-      <LockedGateCard
-        icon={<CheckCircle size={15} />}
-        title={t(
-          "agentConfig.loopMode.goalCompletionTitle",
-          "Goal completion check",
-        )}
-        description={t(
-          "agentConfig.loopMode.goalCompletionDescription",
-          "Read the explicit goal status before stopping.",
-        )}
-      >
-        <p className={loopStyles.readOnlyCopy}>
-          {t(
-            "agentConfig.loopMode.goalCompletionReadOnly",
-            "Completion is controlled by the built-in goal status protocol.",
+        <NumberStepper
+          min={1}
+          max={500}
+          aria-label={t(
+            "agentConfig.loopMode.maxGoalTurns",
+            "Maximum goal turns",
           )}
-        </p>
-      </LockedGateCard>
+          aria-description={t("agentConfig.loopMode.goalTurnDescription")}
+          suffix={t("runtimeDesign.times")}
+        />
+      </SettingsField>
+      <SettingsField
+        name={["loop", "goal", "max_tokens"]}
+        label={
+          <span className={loopStyles.inlineLabel}>
+            <span className={styles.dependentNames}>
+              {t("agentConfig.loopMode.goalBudgetTitle")}
+            </span>
+            <span>
+              {t("agentConfig.loopMode.maxGoalTokens", "Maximum goal tokens")}
+            </span>
+          </span>
+        }
+      >
+        <LimitInput
+          kind="tokens"
+          aria-description={t("agentConfig.loopMode.goalBudgetDescription")}
+          label={t("agentConfig.loopMode.maxGoalTokens")}
+        />
+      </SettingsField>
     </div>
   );
 }
@@ -473,132 +425,138 @@ function GoalModeTab() {
 function MissionModeTab() {
   const { t } = useTranslation();
   return (
-    <div className={loopStyles.modeEditor}>
+    <div className={styles.templateRows}>
       <BuiltInIntro
         description={t(
           "agentConfig.loopMode.missionDescription",
-          "A persistent pipeline for longer-running, multi-step missions.",
+          "The agent continues until all stories pass or it reaches the iteration limit.",
         )}
       />
-      <div className={loopStyles.pipelineHeader}>
-        {t("agentConfig.loopMode.gatePipeline", "Gate pipeline")}
-      </div>
-      <LockedGateCard
-        icon={<Rocket size={15} />}
-        title={t(
-          "agentConfig.loopMode.missionProgressTitle",
-          "Mission progress check",
-        )}
-        description={t(
-          "agentConfig.loopMode.missionProgressDescription",
-          "Continue until mission stories pass or the limit is reached.",
-        )}
+      <SettingsField
+        name={["loop", "mission", "max_iterations"]}
+        label={
+          <span className={loopStyles.inlineLabel}>
+            <span className={styles.dependentNames}>
+              {t("agentConfig.loopMode.missionIterationTitle")}
+            </span>
+            <span>
+              {t(
+                "agentConfig.loopMode.defaultMaxMissionIterations",
+                "Default maximum execution rounds",
+              )}
+            </span>
+          </span>
+        }
       >
-        <p className={loopStyles.readOnlyCopy}>
-          {t(
-            "agentConfig.loopMode.missionProgressReadOnly",
-            "Completion is controlled by the built-in Mission story status.",
-          )}
-        </p>
-      </LockedGateCard>
-      <LockedGateCard
-        icon={<Gauge size={15} />}
-        title={t(
-          "agentConfig.loopMode.missionIterationTitle",
-          "Mission iteration limit",
-        )}
-        description={t(
-          "agentConfig.loopMode.missionIterationDescription",
-          "Set the default execution limit for new Missions.",
-        )}
-      >
-        <SettingsField
-          name={["loop", "mission", "max_iterations"]}
-          label={t(
+        <NumberStepper
+          min={1}
+          max={100}
+          aria-label={t(
             "agentConfig.loopMode.defaultMaxMissionIterations",
             "Default maximum execution rounds",
           )}
-          tooltip={t(
+          aria-description={t(
             "agentConfig.loopMode.defaultMaxMissionIterationsTooltip",
-            "Used when /mission does not specify --max-iterations.",
           )}
-        >
-          <InputNumber min={1} max={100} style={{ width: 220 }} />
-        </SettingsField>
-      </LockedGateCard>
-      <LockedGateCard
-        icon={<Wrench size={15} />}
-        title={t("agentConfig.loopMode.workerAttemptsTitle", "Worker attempts")}
-        description={t(
-          "agentConfig.loopMode.workerAttemptsDescription",
-          "Limit Worker retries after a Story fails verification.",
-        )}
+          suffix={t("runtimeDesign.times")}
+        />
+      </SettingsField>
+      <SettingsField
+        name={["loop", "mission", "max_retries_per_story"]}
+        label={
+          <span className={loopStyles.inlineLabel}>
+            <span className={styles.dependentNames}>
+              {t("agentConfig.loopMode.workerAttemptsTitle")}
+            </span>
+            <span>
+              {t(
+                "agentConfig.loopMode.maxRetriesPerStory",
+                "Maximum retries per Story",
+              )}
+            </span>
+          </span>
+        }
       >
-        <SettingsField
-          name={["loop", "mission", "max_retries_per_story"]}
-          label={t(
+        <NumberStepper
+          min={0}
+          max={10}
+          aria-label={t(
             "agentConfig.loopMode.maxRetriesPerStory",
             "Maximum retries per Story",
           )}
-          tooltip={t(
-            "agentConfig.loopMode.maxRetriesPerStoryTooltip",
-            "Worker retries after a failed or partial Verifier result.",
-          )}
-        >
-          <InputNumber min={0} max={10} style={{ width: 220 }} />
-        </SettingsField>
-      </LockedGateCard>
+          aria-description={t("agentConfig.loopMode.maxRetriesPerStoryTooltip")}
+          suffix={t("runtimeDesign.times")}
+        />
+      </SettingsField>
       <LockedGateCard
-        icon={<ListChecks size={15} />}
+        searchLabels={[
+          t("agentConfig.loopMode.defaultVerificationInstructions"),
+          t("agentConfig.loopMode.defaultVerifyCommand"),
+        ]}
         title={t(
           "agentConfig.loopMode.missionVerificationTitle",
           "Mission verification policy",
         )}
-        description={t(
-          "agentConfig.loopMode.missionVerificationDescription",
-          "Define the default verification guidance and test command.",
-        )}
       >
-        <SettingsField
-          name={["loop", "mission", "default_verification_instructions"]}
-          label={t(
-            "agentConfig.loopMode.defaultVerificationInstructions",
-            "Verification guidance (optional)",
-          )}
-          extra={t(
-            "agentConfig.loopMode.defaultVerificationInstructionsHelp",
-            "Natural-language guidance applied to every Mission verifier.",
-          )}
-        >
-          <Input.TextArea
-            autoSize={{ minRows: 3, maxRows: 6 }}
-            maxLength={4000}
-            placeholder={t(
-              "agentConfig.loopMode.defaultVerificationInstructionsPlaceholder",
-              "For example: Check Windows path handling and inspect the rendered UI.",
-            )}
-          />
-        </SettingsField>
-        <SettingsField
-          name={["loop", "mission", "default_verify_command"]}
-          label={t(
-            "agentConfig.loopMode.defaultVerifyCommand",
-            "Default test command (optional)",
-          )}
-          extra={t(
-            "agentConfig.loopMode.defaultVerifyCommandHelp",
-            "The verifier attempts this through normal tools and permissions. /mission --verify overrides it.",
-          )}
-        >
-          <Input
-            allowClear
-            prefix={<Terminal size={14} />}
-            placeholder={t(
-              "agentConfig.loopMode.defaultVerifyCommandPlaceholder",
-              "For example: pytest -q",
-            )}
-          />
-        </SettingsField>
+        <div className={styles.verificationFields}>
+          {" "}
+          <SettingsField
+            name={["loop", "mission", "default_verification_instructions"]}
+            label={
+              <span className={styles.editorTitle}>
+                <span>
+                  {t(
+                    "agentConfig.loopMode.defaultVerificationInstructions",
+                    "Verification guidance (optional)",
+                  )}
+                </span>
+                <small>
+                  {t(
+                    "agentConfig.loopMode.defaultVerificationInstructionsHelp",
+                    "Natural-language guidance applied to every Mission verifier.",
+                  )}
+                </small>
+              </span>
+            }
+          >
+            <Input.TextArea
+              autoSize={{ minRows: 3, maxRows: 6 }}
+              maxLength={4000}
+              placeholder={t(
+                "agentConfig.loopMode.defaultVerificationInstructionsPlaceholder",
+                "For example: Check Windows path handling and inspect the rendered UI.",
+              )}
+            />
+          </SettingsField>
+          <SettingsField
+            name={["loop", "mission", "default_verify_command"]}
+            label={
+              <span className={styles.editorTitle}>
+                <span>
+                  {t(
+                    "agentConfig.loopMode.defaultVerifyCommand",
+                    "Default test command (optional)",
+                  )}
+                </span>
+                <small>
+                  {t(
+                    "agentConfig.loopMode.defaultVerifyCommandHelp",
+                    "The verifier attempts this through normal tools and permissions. /mission --verify overrides it.",
+                  )}
+                </small>
+              </span>
+            }
+          >
+            <Input
+              allowClear
+              prefix={<Terminal size={14} />}
+              placeholder={t(
+                "agentConfig.loopMode.defaultVerifyCommandPlaceholder",
+                "For example: pytest -q",
+              )}
+            />
+          </SettingsField>
+        </div>{" "}
       </LockedGateCard>
     </div>
   );
@@ -652,7 +610,7 @@ function PerToolLimits({
             }}
             onPressEnter={(event) => event.currentTarget.blur()}
           />
-          <InputNumber
+          <NumberStepper
             min={1}
             max={10000}
             value={limit}
@@ -716,19 +674,19 @@ function GateParamsEditor({
         name={[...base, "max_iterations"]}
         label={t("agentConfig.loopMode.maxIterations", "Maximum iterations")}
       >
-        <InputNumber min={1} max={500} style={{ width: "100%" }} />
+        <NumberStepper min={1} max={500} />
       </SettingsField>
     );
   }
   if (type === "doom_loop") {
     return (
       <>
-        <div className={loopStyles.fieldGrid}>
+        <div className={styles.templateRows}>
           <SettingsField
             name={[...base, "window_size"]}
             label={t("agentConfig.loopMode.historyWindow", "History window")}
           >
-            <InputNumber min={2} max={20} style={{ width: "100%" }} />
+            <NumberStepper min={2} max={20} suffix={t("runtimeDesign.times")} />
           </SettingsField>
           <SettingsField
             name={[...base, "similarity_threshold"]}
@@ -737,41 +695,50 @@ function GateParamsEditor({
               "Similarity threshold",
             )}
           >
-            <InputNumber
+            <RatioControl
+              label={t("agentConfig.loopMode.similarityThreshold")}
               min={0}
-              max={1}
-              step={0.05}
-              style={{ width: "100%" }}
+              max={100}
+              step={5}
             />
           </SettingsField>
-        </div>
-        <div className={loopStyles.subsectionTitle}>
-          {t("agentConfig.doomLoopStages", "Intervention Rules")}
         </div>
         <Form.List name={[...base, "stages"]}>
           {(fields, { add, remove }) => (
             <div className={loopStyles.ruleList}>
               {fields.map(({ key, name, ...rest }) => (
                 <div key={key} className={loopStyles.ruleRow}>
+                  <div className={loopStyles.stageHeading}>
+                    <strong>
+                      {t("runtimeDesign.stage", "Stage {{count}}", {
+                        count: name + 1,
+                      })}
+                    </strong>
+                    <Button
+                      type="text"
+                      aria-label={
+                        t("agentConfig.loopMode.removeRule") + " " + (name + 1)
+                      }
+                      onClick={() => remove(name)}
+                    >
+                      {t("runtimeDesign.removeStage")}
+                    </Button>
+                  </div>
                   <SettingsField
                     {...rest}
                     name={[name, "after"]}
                     label={
-                      name === 0
-                        ? t("agentConfig.doomLoopAfter", "After")
-                        : undefined
+                      <span>{t("agentConfig.doomLoopAfter", "After")}</span>
                     }
                     rules={[{ required: true }]}
                   >
-                    <InputNumber min={1} style={{ width: "100%" }} />
+                    <NumberStepper min={1} />
                   </SettingsField>
                   <SettingsField
                     {...rest}
                     name={[name, "action"]}
                     label={
-                      name === 0
-                        ? t("agentConfig.doomLoopAction", "Action")
-                        : undefined
+                      <span>{t("agentConfig.doomLoopAction", "Action")}</span>
                     }
                     rules={[{ required: true }]}
                   >
@@ -798,24 +765,11 @@ function GateParamsEditor({
                     {...rest}
                     name={[name, "prompt"]}
                     label={
-                      name === 0
-                        ? t("agentConfig.doomLoopPrompt", "Message")
-                        : undefined
+                      <span>{t("agentConfig.doomLoopPrompt", "Message")}</span>
                     }
                   >
-                    <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} />
+                    <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
                   </SettingsField>
-                  <Button
-                    className={loopStyles.removeRule}
-                    type="text"
-                    danger
-                    icon={<Trash2 size={14} />}
-                    aria-label={t(
-                      "agentConfig.loopMode.removeRule",
-                      "Remove rule",
-                    )}
-                    onClick={() => remove(name)}
-                  />
                 </div>
               ))}
               <Button
@@ -843,19 +797,15 @@ function GateParamsEditor({
   if (type === "token_budget") {
     return (
       <>
-        <div className={loopStyles.fieldGrid}>
+        <div className={styles.templateRows}>
           <SettingsField
             name={[...base, "max_total_tokens"]}
             label={t(
               "agentConfig.loopMode.totalTokens",
               "Maximum total tokens",
             )}
-            tooltip={t(
-              "agentConfig.loopMode.totalTokensHelp",
-              "Maximum combined input and output tokens used by this turn.",
-            )}
           >
-            <InputNumber min={1} style={{ width: "100%" }} />
+            <NumberStepper min={1} />
           </SettingsField>
           <SettingsField
             name={[...base, "max_prompt_tokens"]}
@@ -863,12 +813,8 @@ function GateParamsEditor({
               "agentConfig.loopMode.promptTokens",
               "Maximum input tokens",
             )}
-            tooltip={t(
-              "agentConfig.loopMode.promptTokensHelp",
-              "Includes system instructions, conversation context, tool schemas, and tool results.",
-            )}
           >
-            <InputNumber min={1} style={{ width: "100%" }} />
+            <NumberStepper min={1} />
           </SettingsField>
         </div>
         <SettingsField
@@ -877,12 +823,8 @@ function GateParamsEditor({
             "agentConfig.loopMode.completionTokens",
             "Maximum output tokens",
           )}
-          tooltip={t(
-            "agentConfig.loopMode.completionTokensHelp",
-            "Maximum tokens generated by the model during this turn.",
-          )}
         >
-          <InputNumber min={1} style={{ width: "100%" }} />
+          <NumberStepper min={1} />
         </SettingsField>
       </>
     );
@@ -892,12 +834,8 @@ function GateParamsEditor({
       <SettingsField
         name={[...base, "max_seconds"]}
         label={t("agentConfig.loopMode.maxSeconds", "Maximum seconds")}
-        tooltip={t(
-          "agentConfig.loopMode.maxSecondsHelp",
-          "Elapsed time is checked after the current model response or tool call completes. Running work is not interrupted.",
-        )}
       >
-        <InputNumber min={1} max={86400} style={{ width: "100%" }} />
+        <NumberStepper min={1} max={86400} />
       </SettingsField>
     );
   }
@@ -908,7 +846,7 @@ function GateParamsEditor({
           name={[...base, "max_calls"]}
           label={t("agentConfig.loopMode.allToolCalls", "All tool calls")}
         >
-          <InputNumber min={1} max={10000} style={{ width: "100%" }} />
+          <NumberStepper min={1} max={10000} />
         </SettingsField>
         <SettingsField
           name={[...base, "per_tool"]}
@@ -943,7 +881,7 @@ function GateParamsEditor({
             "Maximum evaluation rounds",
           )}
         >
-          <InputNumber min={1} max={10} style={{ width: "100%" }} />
+          <NumberStepper min={1} max={10} />
         </SettingsField>
       </>
     );
@@ -963,19 +901,18 @@ function GateParamsEditor({
       >
         <Input.TextArea autoSize={{ minRows: 3, maxRows: 7 }} />
       </SettingsField>
-      <div className={loopStyles.fieldGrid}>
+      <div className={styles.templateRows}>
         <SettingsField
           name={[...base, "completion_signal"]}
           label={t(
             "agentConfig.loopMode.completionSignal",
             "Completion signal",
           )}
-          tooltip={t(
-            "agentConfig.loopMode.completionSignalHelp",
-            "QwenPaw injects this signal into the check prompt and instructs the agent to output only it. Matching is exact after trimming whitespace and ignoring case.",
-          )}
         >
-          <Input maxLength={64} />
+          <Input
+            maxLength={64}
+            aria-description={t("agentConfig.loopMode.completionSignalHelp")}
+          />
         </SettingsField>
         <SettingsField
           name={[...base, "max_evaluations"]}
@@ -984,7 +921,7 @@ function GateParamsEditor({
             "Maximum evaluation rounds",
           )}
         >
-          <InputNumber min={1} max={10} style={{ width: "100%" }} />
+          <NumberStepper min={1} max={10} />
         </SettingsField>
       </div>
       <p className={loopStyles.editorHint}>
@@ -1000,12 +937,14 @@ function GateParamsEditor({
 function SortableGateCard({
   modeIndex,
   gateIndex,
+  last,
   gate,
   onRemove,
   onMove,
 }: {
   modeIndex: number;
   gateIndex: number;
+  last: boolean;
   gate: GateInstanceConfig;
   onRemove: () => void;
   onMove: (offset: number) => void;
@@ -1034,46 +973,55 @@ function SortableGateCard({
         >
           <GripVertical size={15} />
         </button>
-        <span className={loopStyles.gateIcon}>{definition.icon}</span>
+
         <button
           type="button"
           className={loopStyles.gateCopy}
+          aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
         >
           <strong>{title}</strong>
           <small>{t(definition.descriptionKey, definition.description)}</small>
         </button>
         <div className={loopStyles.gateActions}>
-          <Button type="text" size="small" onClick={() => onMove(-1)}>
-            <ChevronDown className={loopStyles.moveUp} size={14} />
-          </Button>
-          <Button type="text" size="small" onClick={() => onMove(1)}>
-            <ChevronDown size={14} />
-          </Button>
-          <Button
+          <IconButton
             type="text"
-            size="small"
-            icon={<Trash2 size={14} />}
-            aria-label={t("agentConfig.loopMode.removeGate", "Remove gate")}
+            label={t("chat.groups.moveUp", "Move up")}
+            icon={ChevronUp}
+            disabled={gateIndex === 0}
+            onClick={() => onMove(-1)}
+          />
+          <IconButton
+            type="text"
+            label={t("chat.groups.moveDown", "Move down")}
+            icon={ChevronDown}
+            disabled={last}
+            onClick={() => onMove(1)}
+          />
+          <IconButton
+            type="text"
+            label={t("agentConfig.loopMode.removeGate", "Remove gate")}
+            icon={Trash2}
             onClick={onRemove}
           />
-          <Button
+          <IconButton
             type="text"
-            size="small"
-            icon={
-              expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />
-            }
-            onClick={() => setExpanded((value) => !value)}
+            label={title}
+            aria-expanded={expanded}
+            icon={expanded ? ChevronDown : ChevronRight}
+            onClick={() => setExpanded((v) => !v)}
           />
         </div>
       </div>
       {expanded && (
         <div className={loopStyles.gateDetails}>
-          <GateParamsEditor
-            modeIndex={modeIndex}
-            gateIndex={gateIndex}
-            type={gate.type}
-          />
+          <div className={styles.templateRows}>
+            <GateParamsEditor
+              modeIndex={modeIndex}
+              gateIndex={gateIndex}
+              type={gate.type}
+            />
+          </div>
         </div>
       )}
     </div>
@@ -1151,7 +1099,7 @@ function CustomModeEditor({
   };
 
   return (
-    <div className={loopStyles.modeEditor}>
+    <div className={styles.templateRows}>
       <div className={loopStyles.customHeader}>
         <div>
           <Tag className={loopStyles.customTag}>
@@ -1179,43 +1127,41 @@ function CustomModeEditor({
           </Button>
         </div>
       </div>
-      <div className={loopStyles.fieldGrid}>
-        <SettingsField
-          name={["loop", "custom_modes", modeIndex, "name"]}
-          label={t("agentConfig.loopMode.displayName", "Display name")}
-          rules={[
-            { required: true, whitespace: true },
-            {
-              validator: (_, value: string) => {
-                const modes = form.getFieldValue([
-                  "loop",
-                  "custom_modes",
-                ]) as CustomLoopModeConfig[];
-                if (hasDuplicateLoopModeName(modes || [], value, modeIndex)) {
-                  return Promise.reject(
-                    new Error(
-                      t(
-                        "agentConfig.loopMode.duplicateModeName",
-                        "A loop mode with this name already exists.",
-                      ),
+      <SettingsField
+        name={["loop", "custom_modes", modeIndex, "name"]}
+        label={t("agentConfig.loopMode.displayName", "Display name")}
+        rules={[
+          { required: true, whitespace: true },
+          {
+            validator: (_, value: string) => {
+              const modes = form.getFieldValue([
+                "loop",
+                "custom_modes",
+              ]) as CustomLoopModeConfig[];
+              if (hasDuplicateLoopModeName(modes || [], value, modeIndex)) {
+                return Promise.reject(
+                  new Error(
+                    t(
+                      "agentConfig.loopMode.duplicateModeName",
+                      "A loop mode with this name already exists.",
                     ),
-                  );
-                }
-                return Promise.resolve();
-              },
+                  ),
+                );
+              }
+              return Promise.resolve();
             },
-          ]}
-        >
-          <Input maxLength={80} />
-        </SettingsField>
-        <SettingsField
-          name={["loop", "custom_modes", modeIndex, "slash_command"]}
-          label={t("agentConfig.loopMode.slashCommand", "Slash command")}
-          rules={[{ required: true }, { pattern: /^[a-z0-9][a-z0-9_-]*$/ }]}
-        >
-          <Input prefix="/" maxLength={64} />
-        </SettingsField>
-      </div>
+          },
+        ]}
+      >
+        <Input maxLength={80} />
+      </SettingsField>
+      <SettingsField
+        name={["loop", "custom_modes", modeIndex, "slash_command"]}
+        label={t("agentConfig.loopMode.slashCommand", "Slash command")}
+        rules={[{ required: true }, { pattern: /^[a-z0-9][a-z0-9_-]*$/ }]}
+      >
+        <Input prefix="/" maxLength={64} />
+      </SettingsField>
       <SettingsField
         name={["loop", "custom_modes", modeIndex, "description"]}
         label={t("agentConfig.loopMode.description", "Description")}
@@ -1274,6 +1220,7 @@ function CustomModeEditor({
                   key={gate.id}
                   modeIndex={modeIndex}
                   gateIndex={index}
+                  last={index === gates.length - 1}
                   gate={gate}
                   onRemove={() => removeGate(index)}
                   onMove={(offset) => moveGate(index, offset)}
@@ -1287,7 +1234,39 @@ function CustomModeEditor({
   );
 }
 
-export function AgentLoopCard() {
+const templateTargets = {
+  default: [
+    "iterationEnabled",
+    "iterationMaxIterations",
+    "loopMode.repetitionTitle",
+    "loopMode.iterationTitle",
+  ],
+  goal: [
+    "loopMode.goalTurnTitle",
+    "loopMode.maxGoalTurns",
+    "loopMode.goalBudgetTitle",
+    "loopMode.maxGoalTokens",
+  ],
+  mission: [
+    "loopMode.missionIterationTitle",
+    "loopMode.defaultMaxMissionIterations",
+    "loopMode.workerAttemptsTitle",
+    "loopMode.maxRetriesPerStory",
+    "loopMode.missionVerificationTitle",
+    "loopMode.defaultVerificationInstructions",
+    "loopMode.defaultVerifyCommand",
+  ],
+  advisor: [
+    "loopMode.advisor",
+    "loopMode.advisorThinking",
+    "loopMode.advisorPlanTitle",
+    "loopMode.advisorFollowupTitle",
+    "loopMode.advisorOnDemandTitle",
+  ],
+};
+export function AgentLoopCard({
+  localSearch,
+}: { localSearch?: SettingsSearchTarget | null } = {}) {
   const { t } = useTranslation();
   const form = Form.useFormInstance();
   const scheduleSave = useConfigAutoSave();
@@ -1297,6 +1276,15 @@ export function AgentLoopCard() {
       preserve: true,
     }) as CustomLoopModeConfig[]) || [];
   const [activeKey, setActiveKey] = useState("default");
+  const hostSearch = useSettingsSearchRequest("agent-config");
+  const search = localSearch ?? hostSearch;
+  useEffect(() => {
+    if (!search) return;
+    const template = Object.entries(templateTargets).find(([, keys]) =>
+      keys.some((key) => t("agentConfig." + key) === search.label),
+    );
+    if (template) setActiveKey(template[0]);
+  }, [search, t]);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState(() =>
     t("agentConfig.loopMode.newModeName", "New Loop Mode"),
@@ -1403,156 +1391,148 @@ export function AgentLoopCard() {
         />
       ),
     })),
-    {
-      key: "add-mode",
-      disabled: customModes.length >= 20,
-      label: (
-        <span
-          className={loopStyles.addModeTab}
-          aria-label={t(
-            "agentConfig.loopMode.createModeAria",
-            "Create custom loop mode",
-          )}
-        >
-          <Plus size={15} />
-        </span>
-      ),
-      children: null,
-    },
   ];
-
-  const handleTabChange = (key: string) => {
-    if (key === "add-mode") {
-      setCreating(true);
-      return;
-    }
-    setActiveKey(key);
-  };
-
   return (
-    <Card
-      className={`${styles.formCard} ${loopStyles.loopCard}`}
-      title={t("agentConfig.agentLoopTitle", "Agent Loop Settings")}
-    >
-      <div className={loopStyles.templateIntro}>
-        <strong>
-          {t("agentConfig.loopMode.templateSectionTitle", "Loop templates")}
-        </strong>
-        <span>
-          {t(
-            "agentConfig.loopMode.templateSectionDescription",
-            "Choose a built-in template or add your own.",
-          )}
-        </span>
-      </div>
-      <Tabs
-        activeKey={activeKey}
-        onChange={handleTabChange}
-        items={tabItems}
-        size="small"
-      />
-      <Modal
-        width={520}
-        title={t(
-          "agentConfig.loopMode.createModeTitle",
-          "Create custom loop mode",
-        )}
-        open={creating}
-        onCancel={() => setCreating(false)}
-        onOk={createMode}
-        okButtonProps={{
-          disabled: !newName.trim() || !newCommand.trim() || duplicateNewName,
-        }}
-      >
-        <div className={loopStyles.createForm}>
-          <label>{t("agentConfig.loopMode.displayName", "Display name")}</label>
-          <Input
-            maxLength={80}
-            value={newName}
-            status={duplicateNewName ? "error" : undefined}
-            onChange={(event) => setNewName(event.target.value)}
-          />
-          {duplicateNewName && (
-            <small className={loopStyles.fieldError}>
-              {t(
-                "agentConfig.loopMode.duplicateModeName",
-                "A loop mode with this name already exists.",
-              )}
-            </small>
-          )}
-          <label>
-            {t("agentConfig.loopMode.slashCommand", "Slash command")}
-          </label>
-          <Input
-            maxLength={64}
-            prefix="/"
-            value={newCommand}
-            onChange={(event) =>
-              setNewCommand(
-                event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""),
-              )
+    <div className={styles.workspace}>
+      <section>
+        <h2>{t("runtimeDesign.templates")}</h2>
+        <div className={`${styles.workspaceGroup} ${loopStyles.loopCard}`}>
+          <Tabs
+            activeKey={activeKey}
+            onChange={setActiveKey}
+            tabBarExtraContent={
+              <button
+                type="button"
+                disabled={customModes.length >= 20}
+                aria-label={t(
+                  "agentConfig.loopMode.createModeAria",
+                  "Create custom loop mode",
+                )}
+                className={loopStyles.addModeTab}
+                onClick={() => setCreating(true)}
+              >
+                <Plus size={15} />
+                {t("runtimeDesign.create")}
+              </button>
             }
+            items={tabItems}
+            size="small"
           />
-          <label>
-            {t("agentConfig.loopMode.startingTemplate", "Starting template")}
-          </label>
-          <Select
-            value={template}
-            onChange={setTemplate}
-            options={[
-              {
-                value: "safe",
-                label: t("agentConfig.loopMode.safeTemplate", "Safe run"),
-              },
-              {
-                value: "research",
-                label: t(
-                  "agentConfig.loopMode.researchTemplate",
-                  "Budgeted research",
-                ),
-              },
-              {
-                value: "quality",
-                label: t(
-                  "agentConfig.loopMode.qualityTemplate",
-                  "Quality first",
-                ),
-              },
-              {
-                value: "blank",
-                label: t(
-                  "agentConfig.loopMode.blankTemplate",
-                  "Blank pipeline",
-                ),
-              },
-            ]}
-          />
-          <div className={loopStyles.templatePreview} aria-live="polite">
-            <span>
-              {t("agentConfig.loopMode.startingPipeline", "Starting pipeline")}
-            </span>
-            <div>
-              {TEMPLATES[template].length ? (
-                TEMPLATES[template].map((type) => {
-                  const definition = gateDefinition(type);
-                  return (
-                    <small key={type}>
-                      {t(definition.titleKey, definition.title)}
-                    </small>
-                  );
-                })
-              ) : (
-                <small>
+          <Modal
+            width={520}
+            title={t(
+              "agentConfig.loopMode.createModeTitle",
+              "Create custom loop mode",
+            )}
+            open={creating}
+            onCancel={() => setCreating(false)}
+            onOk={createMode}
+            okButtonProps={{
+              disabled:
+                !newName.trim() || !newCommand.trim() || duplicateNewName,
+            }}
+          >
+            <div className={loopStyles.createForm}>
+              <label>
+                {t("agentConfig.loopMode.displayName", "Display name")}
+              </label>
+              <Input
+                maxLength={80}
+                value={newName}
+                status={duplicateNewName ? "error" : undefined}
+                onChange={(event) => setNewName(event.target.value)}
+              />
+              {duplicateNewName && (
+                <small className={loopStyles.fieldError}>
                   {t(
-                    "agentConfig.loopMode.blankPipelineHint",
-                    "Start empty and add gates later",
+                    "agentConfig.loopMode.duplicateModeName",
+                    "A loop mode with this name already exists.",
                   )}
                 </small>
               )}
+              <label>
+                {t("agentConfig.loopMode.slashCommand", "Slash command")}
+              </label>
+              <Input
+                maxLength={64}
+                prefix="/"
+                value={newCommand}
+                onChange={(event) =>
+                  setNewCommand(
+                    event.target.value
+                      .toLowerCase()
+                      .replace(/[^a-z0-9_-]/g, ""),
+                  )
+                }
+              />
+              <label>
+                {t(
+                  "agentConfig.loopMode.startingTemplate",
+                  "Starting template",
+                )}
+              </label>
+              <Select
+                value={template}
+                onChange={setTemplate}
+                options={[
+                  {
+                    value: "safe",
+                    label: t("agentConfig.loopMode.safeTemplate", "Safe run"),
+                  },
+                  {
+                    value: "research",
+                    label: t(
+                      "agentConfig.loopMode.researchTemplate",
+                      "Budgeted research",
+                    ),
+                  },
+                  {
+                    value: "quality",
+                    label: t(
+                      "agentConfig.loopMode.qualityTemplate",
+                      "Quality first",
+                    ),
+                  },
+                  {
+                    value: "blank",
+                    label: t(
+                      "agentConfig.loopMode.blankTemplate",
+                      "Blank pipeline",
+                    ),
+                  },
+                ]}
+              />
+              <div className={loopStyles.templatePreview} aria-live="polite">
+                <span>
+                  {t(
+                    "agentConfig.loopMode.startingPipeline",
+                    "Starting pipeline",
+                  )}
+                </span>
+                <div>
+                  {TEMPLATES[template].length ? (
+                    TEMPLATES[template].map((type) => {
+                      const definition = gateDefinition(type);
+                      return (
+                        <small key={type}>
+                          {t(definition.titleKey, definition.title)}
+                        </small>
+                      );
+                    })
+                  ) : (
+                    <small>
+                      {t(
+                        "agentConfig.loopMode.blankPipelineHint",
+                        "Start empty and add gates later",
+                      )}
+                    </small>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
+          </Modal>
         </div>
-      </Modal>
-    </Card>
+      </section>
+    </div>
   );
 }

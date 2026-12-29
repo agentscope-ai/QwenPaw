@@ -220,8 +220,7 @@ describe("BackupTrustDialog - mode wording", () => {
     );
     expect(alertDescription()).toBe(
       'backup.trustForeignDesc:{"defaultValue":"This backup was not signed by ' +
-        "this instance. Only continue if you trust the source; local security " +
-        'and MCP settings will be preserved by default when restored."}',
+        'this instance. Only continue if you trust the source."}',
     );
   });
 

@@ -192,6 +192,61 @@ beforeEach(() => {
   mocks.useChannels.mockReturnValue(channelsState());
 });
 
+describe.each([true, false])("Channel focus (enabled=%s)", (enabled) => {
+  it.each([true, false])("restores focus only when lost (lost=%s)", (lost) => {
+    mocks.useChannels.mockReturnValue(
+      channelsState({
+        channels: { dingtalk: { enabled } },
+        orderedKeys: ["dingtalk"],
+      }),
+    );
+    renderWithProviders(<ChannelsPage />);
+    const card = screen.getByRole("button", {
+      name: enabled ? "channel-dingtalk" : "available-dingtalk",
+    });
+    const other = screen.getByRole("button", {
+      name: "channels.pendingApprovals",
+    });
+    card.focus();
+    fireEvent.click(card);
+    card.blur();
+    if (!lost) other.focus();
+    act(() => mocks.channelDrawerProps!.onClose());
+    expect(lost ? card : other).toHaveFocus();
+  });
+});
+
+describe("ChannelsPage source filter", () => {
+  it("filters both groups by origin, including official plugin channels", () => {
+    mocks.useChannels.mockReturnValue(
+      channelsState({
+        channels: {
+          console: { enabled: true },
+          builtin2: { enabled: false },
+          dingtalk: { enabled: true },
+          wechat: { enabled: false },
+        },
+        orderedKeys: ["console", "builtin2", "dingtalk", "wechat"],
+        isBuiltin: (key: string) => ["console", "builtin2"].includes(key),
+      }),
+    );
+    renderWithProviders(<ChannelsPage />);
+    fireEvent.click(screen.getByText("channels.custom"));
+    expect(screen.getByText("channel-dingtalk")).toBeVisible();
+    expect(screen.getByText("available-wechat")).toBeVisible();
+    expect(screen.queryByText("channel-console")).toBeNull();
+    expect(screen.queryByText("available-builtin2")).toBeNull();
+    fireEvent.click(screen.getByText("channels.builtin"));
+    expect(screen.getByText("channel-console")).toBeVisible();
+    expect(screen.getByText("available-builtin2")).toBeVisible();
+    expect(screen.queryByText("channel-dingtalk")).toBeNull();
+    expect(screen.queryByText("available-wechat")).toBeNull();
+    fireEvent.click(screen.getByText("channels.filterAll"));
+    expect(screen.getAllByText(/^available-/)).toHaveLength(2);
+    expect(screen.getAllByText(/^channel-/)).toHaveLength(2);
+  });
+});
+
 describe("ChannelsPage load recovery", () => {
   it("blocks channel actions on failure and retries into a legitimate empty state", () => {
     mocks.useChannels.mockReturnValue(

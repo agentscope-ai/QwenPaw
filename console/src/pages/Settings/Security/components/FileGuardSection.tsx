@@ -10,7 +10,7 @@ import {
   Alert,
 } from "@agentscope-ai/design";
 import { useAppMessage } from "../../../../hooks/useAppMessage";
-import { Space, Spin } from "antd";
+import { Spin } from "antd";
 import {
   CirclePlus as PlusCircleOutlined,
   Trash2 as DeleteOutlined,
@@ -54,7 +54,8 @@ export function FileGuardSection({
     useState(false);
   const [paths, setPaths] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const saving = false;
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [adding, setAdding] = useState(false);
   const reduced = useReducedMotion();
@@ -66,6 +67,7 @@ export function FileGuardSection({
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
+      setFailed(false);
       const data = await api.getFileGuard();
       setEnabled(data?.enabled ?? true);
       setAllowPreviewOutsideWorkspace(
@@ -73,7 +75,7 @@ export function FileGuardSection({
       );
       setPaths(data?.paths ?? []);
     } catch {
-      message.error(t("security.fileGuard.loadFailed"));
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -85,6 +87,7 @@ export function FileGuardSection({
 
   const handleToggle = useCallback(
     async (checked: boolean) => {
+      setSaving(true);
       setEnabled(checked);
       try {
         await api.updateFileGuard({ enabled: checked });
@@ -92,6 +95,8 @@ export function FileGuardSection({
       } catch {
         setEnabled(!checked);
         message.error(t("security.fileGuard.saveFailed"));
+      } finally {
+        setSaving(false);
       }
     },
     [t, message],
@@ -99,6 +104,7 @@ export function FileGuardSection({
 
   const handlePreviewToggle = useCallback(
     async (checked: boolean) => {
+      setSaving(true);
       setAllowPreviewOutsideWorkspace(checked);
       try {
         await api.updateFileGuard({
@@ -108,6 +114,8 @@ export function FileGuardSection({
       } catch {
         setAllowPreviewOutsideWorkspace(!checked);
         message.error(t("security.fileGuard.saveFailed"));
+      } finally {
+        setSaving(false);
       }
     },
     [t, message],
@@ -147,6 +155,14 @@ export function FileGuardSection({
     });
   }, [flush, handleReset, saving, onSave]);
 
+  if (failed)
+    return (
+      <div className={styles.centerState} role="alert">
+        {t("security.fileGuard.loadFailed")}
+        <Button onClick={fetchData}>{t("common.retry")}</Button>
+      </div>
+    );
+
   return (
     <>
       <Card className={styles.formCard}>
@@ -158,7 +174,7 @@ export function FileGuardSection({
             aria-label={t("security.fileGuard.enableLabel")}
             checked={enabled}
             onChange={handleToggle}
-            disabled={loading}
+            disabled={loading || saving}
           />
         </div>
 
@@ -173,7 +189,7 @@ export function FileGuardSection({
           </div>
           <Switch
             aria-label={t("security.fileGuard.allowPreviewOutsideWorkspace")}
-            disabled={loading}
+            disabled={loading || saving}
             checked={allowPreviewOutsideWorkspace}
             onChange={handlePreviewToggle}
           />
@@ -215,7 +231,7 @@ export function FileGuardSection({
               }
               className={local.addArea}
             >
-              <Space.Compact className={local.addInput}>
+              <div className={local.addInput}>
                 <Input
                   autoFocus
                   aria-label={t("security.fileGuard.path")}
@@ -233,7 +249,7 @@ export function FileGuardSection({
                 >
                   {t("security.fileGuard.add")}
                 </Button>
-              </Space.Compact>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
@@ -268,7 +284,7 @@ export function FileGuardSection({
                   >
                     <Button
                       type="text"
-                      danger
+                      className={local.removeAction}
                       icon={<DeleteOutlined size={16} />}
                       aria-label={`${t(
                         "confirmation.removeFileProtection",
@@ -317,6 +333,7 @@ export function FileGuardSection({
                 {t("security.denyPathsProtectionTooltip")}
               </span>
               <Switch
+                aria-label={t("security.denyPathsProtection")}
                 checked={denyPathsActive}
                 loading={denyPathsLoading}
                 onChange={(val) => toggleDenyPaths(val)}
@@ -338,7 +355,14 @@ export function FileGuardSection({
                       }}
                     >
                       {denyPathsProtectedPaths.map((p) => (
-                        <Tag key={p} style={{ marginBottom: 4 }}>
+                        <Tag
+                          key={p}
+                          style={{
+                            marginBottom: 4,
+                            whiteSpace: "normal",
+                            overflowWrap: "anywhere",
+                          }}
+                        >
                           {p}
                         </Tag>
                       ))}

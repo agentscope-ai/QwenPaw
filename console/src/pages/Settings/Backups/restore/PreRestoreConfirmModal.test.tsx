@@ -38,9 +38,8 @@
  *      target there is no button to click at all (see 1), and re-opening with
  *      a different backup routes the new one - the handlers never close over a
  *      stale target;
- *   6. the dialog is `centered` and 520px wide, and the body is a single
- *      paragraph. Both are user-visible layout choices of this step (it is the
- *      "are you sure" gate, deliberately narrow);
+ *   6. the dialog is `centered` and 520px wide, and identifies the source,
+ *      snapshot scope and irreversible action;
  *   7. every visible string is an i18n key - the modal hard-codes no English.
  *
  * Harness notes (measured facts, not guesses):
@@ -196,22 +195,21 @@ describe("PreRestoreConfirmModal visibility", () => {
 });
 
 describe("PreRestoreConfirmModal copy", () => {
-  it("shows the title, the irreversibility paragraph and no other text", () => {
+  it("shows the restore source and snapshot exclusions before the warning", () => {
     const { baseElement } = setup(makeMeta());
 
     expect(baseElement.querySelector(".ant-modal-title")?.textContent).toBe(
       "backup.preRestoreBackupTitle",
     );
     const paragraphs = baseElement.querySelectorAll(".ant-modal-body p");
-    expect(paragraphs).toHaveLength(1);
-    expect(paragraphs[0].textContent).toBe("confirmation.backupChoiceHint");
-    // The paragraph is the whole body: the metadata of the backup being
-    // restored is deliberately NOT repeated here (that is RestoreBackupModal's
-    // job), so the gate stays a yes/no question.
-    expect(baseElement.querySelector(".ant-modal-body")?.textContent).toBe(
-      "confirmation.backupChoiceHint",
-    );
-    expect(paragraphs[0].getAttribute("style")).toBe("line-height: 1.6;");
+    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs[0].textContent).toBe("backup.snapshotScope");
+    expect(paragraphs[1].textContent).toBe("confirmation.backupChoiceHint");
+    const body = baseElement.querySelector(".ant-modal-body");
+    expect(body).toHaveTextContent("backup.restoreSource");
+    expect(body).toHaveTextContent(makeMeta().name);
+    expect(body).toHaveTextContent(makeMeta().id);
+    expect(paragraphs[1].getAttribute("style")).toBe("line-height: 1.6;");
   });
 
   it("asks for every visible string through i18n keys", () => {

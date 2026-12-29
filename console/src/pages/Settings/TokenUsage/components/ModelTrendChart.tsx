@@ -5,10 +5,11 @@ import { SnapTrend } from "@/components/interaction/SnapTrend";
 import styles from "../index.module.less";
 
 interface ModelTrendChartProps {
+  direct?: boolean;
   chartConfig: LineConfig | null;
 }
 
-export function ModelTrendChart({ chartConfig }: ModelTrendChartProps) {
+export function ModelTrendChart({ chartConfig, direct }: ModelTrendChartProps) {
   const { t } = useTranslation();
 
   if (!chartConfig) return null;
@@ -20,7 +21,12 @@ export function ModelTrendChart({ chartConfig }: ModelTrendChartProps) {
         <span className={styles.chartTitle}>{t("tokenUsage.modelTrend")}</span>
       }
     >
-      <SnapTrend config={chartConfig} label={t("tokenUsage.date")} />
+      <SnapTrend
+        readoutLabel={t("tokenUsage.dailyUsage")}
+        config={chartConfig}
+        direct={direct}
+        label={t(direct ? "tokenUsage.modelTrend" : "tokenUsage.date")}
+      />
     </Card>
   );
 }

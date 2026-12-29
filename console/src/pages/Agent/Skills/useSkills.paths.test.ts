@@ -593,30 +593,23 @@ describe("useSkills importFromHub polling paths", () => {
     expect(ret).toEqual({ success: false });
   });
 
-  // Known regression, pinned with .fails — see the comment on the sibling
-  // "tolerates a start request" case below for the full write-up. The desired
-  // contract is kept here verbatim so this case turns red (and the marker gets
-  // removed) as soon as the empty-task-id guard is restored.
-  it.fails(
-    "importFromHub: an empty task id exits the poll loop with success:false",
-    async () => {
-      apiMocks.startHubSkillInstall.mockResolvedValue(hubTask("pending", null));
-      apiMocks.startHubSkillInstall.mockResolvedValueOnce({
-        ...hubTask("pending", null),
-        task_id: "",
-      });
+  it("importFromHub: an empty task id exits the poll loop with success:false", async () => {
+    apiMocks.startHubSkillInstall.mockResolvedValue(hubTask("pending", null));
+    apiMocks.startHubSkillInstall.mockResolvedValueOnce({
+      ...hubTask("pending", null),
+      task_id: "",
+    });
 
-      const { result } = await renderIdle();
-      let ret: { success: boolean } | undefined;
-      await act(async () => {
-        ret = await result.current.importFromHub("https://example.com/x");
-      });
+    const { result } = await renderIdle();
+    let ret: { success: boolean } | undefined;
+    await act(async () => {
+      ret = await result.current.importFromHub("https://example.com/x");
+    });
 
-      expect(apiMocks.getHubSkillInstallStatus).not.toHaveBeenCalled();
-      expect(result.current.importing).toBe(false);
-      expect(ret).toEqual({ success: false });
-    },
-  );
+    expect(apiMocks.getHubSkillInstallStatus).not.toHaveBeenCalled();
+    expect(result.current.importing).toBe(false);
+    expect(ret).toEqual({ success: false });
+  });
 
   it("importFromHub: a non-terminal status keeps polling until completion", async () => {
     let polls = 0;
@@ -842,7 +835,9 @@ describe("useSkills cancelImport paths", () => {
       "agent-1",
     );
 
-    releaseStatus(hubTask("cancelled", null));
+    const cancelled = { ...hubTask("cancelled", null), task_id: "task-c" };
+    apiMocks.getHubSkillInstallStatus.mockResolvedValue(cancelled);
+    releaseStatus(cancelled);
     let ret: { success: boolean } | undefined;
     await act(async () => {
       ret = await pending;
@@ -853,57 +848,420 @@ describe("useSkills cancelImport paths", () => {
     expect(ret).toEqual({ success: false });
   });
 
-  // Known regression introduced by #8332, pinned with .fails.
-  //
-  // Before #8332 the poll loop was guarded by truthiness — `while
-  // (importTaskIdRef.current)` — so a start response carrying an empty
-  // task_id left the loop immediately and importFromHub returned
-  // {success:false} without ever calling the status endpoint. The refactor
-  // moved the ref to a `{taskId, mutation}` object and changed the guard to
-  // an equality test (`while (ref.current?.taskId === task.task_id && ...)`),
-  // which an empty task_id satisfies ("" === ""), so the loop is now entered
-  // and the status endpoint is polled with an empty id.
-  //
-  // The end result is still {success:false}, but it now costs one bogus API
-  // call and surfaces a confusing import error instead of exiting cleanly.
-  //
-  // Deliberately NOT rewritten to match the new behaviour: the assertions
-  // below are the desired contract, and this case turning red is the signal
-  // to drop the .fails marker once the guard is restored. Note that .fails
-  // covers the whole case, so the earlier cancelImport-is-a-no-op assertion
-  // is masked while this marker is in place.
-  it.fails(
-    "cancelImport: tolerates a start request that has not resolved yet",
-    async () => {
-      let releaseStart: (value: unknown) => void = () => {};
-      apiMocks.startHubSkillInstall.mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            releaseStart = resolve;
-          }),
-      );
+  it("cancelImport: tolerates a start request that has not resolved yet", async () => {
+    let releaseStart: (value: unknown) => void = () => {};
+    apiMocks.startHubSkillInstall.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseStart = resolve;
+        }),
+    );
 
+    const { result } = await renderIdle();
+    let pending: Promise<{ success: boolean }> | undefined;
+    await act(async () => {
+      pending = result.current.importFromHub("https://example.com/x");
+      await flushMicrotasks();
+    });
+    expect(result.current.importing).toBe(true);
+
+    act(() => {
+      result.current.cancelImport();
+    });
+    expect(apiMocks.cancelHubSkillInstall).not.toHaveBeenCalled();
+
+    releaseStart({ ...hubTask("pending", null), task_id: "" });
+    let ret: { success: boolean } | undefined;
+    await act(async () => {
+      ret = await pending;
+    });
+
+    expect(apiMocks.getHubSkillInstallStatus).not.toHaveBeenCalled();
+    expect(ret).toEqual({ success: false });
+  });
+  it.each(["   ", null, undefined, 42])(
+    "does not poll or cancel an invalid receipt %s",
+    async (task_id) => {
+      apiMocks.startHubSkillInstall.mockResolvedValue({ task_id });
       const { result } = await renderIdle();
-      let pending: Promise<{ success: boolean }> | undefined;
       await act(async () => {
-        pending = result.current.importFromHub("https://example.com/x");
-        await flushMicrotasks();
+        expect(
+          await result.current.importFromHub("https://example.com/demo"),
+        ).toEqual({ success: false });
       });
-      expect(result.current.importing).toBe(true);
-
-      act(() => {
-        result.current.cancelImport();
-      });
-      expect(apiMocks.cancelHubSkillInstall).not.toHaveBeenCalled();
-
-      releaseStart({ ...hubTask("pending", null), task_id: "" });
-      let ret: { success: boolean } | undefined;
-      await act(async () => {
-        ret = await pending;
-      });
-
       expect(apiMocks.getHubSkillInstallStatus).not.toHaveBeenCalled();
-      expect(ret).toEqual({ success: false });
+      expect(apiMocks.cancelHubSkillInstall).not.toHaveBeenCalled();
+      expect(messageMock.warning).toHaveBeenCalledWith("market.missingReceipt");
+      expect(result.current.importing).toBe(false);
     },
   );
+  it("retains scan details if an early cancellation loses to a scan failure", async () => {
+    const detail = {
+      type: "security_scan_failed",
+      detail: "blocked",
+      skill_name: "demo",
+      max_severity: "high",
+      findings: [],
+    };
+    const { pending, release } = await startAndCancel();
+    apiMocks.getHubSkillInstallStatus.mockResolvedValue(
+      hubTask("failed", detail, "blocked"),
+    );
+    await act(async () => {
+      release();
+      expect(await pending).toEqual({ success: false });
+    });
+    expect(apiMocks.startHubSkillInstall).toHaveBeenCalledTimes(1);
+    expect(showScanErrorModalMock).toHaveBeenCalledWith(
+      detail,
+      expect.anything(),
+    );
+    expect(messageMock.error).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen a rename conflict after cancellation", async () => {
+    const { pending, release } = await startAndCancel();
+    apiMocks.getHubSkillInstallStatus.mockResolvedValue(
+      hubTask(
+        "failed",
+        { conflicts: [{ suggested_name: "renamed" }] },
+        "conflict",
+      ),
+    );
+    await act(async () => {
+      release();
+      expect(await pending).toEqual({ success: false });
+    });
+    expect(apiMocks.startHubSkillInstall).toHaveBeenCalledTimes(1);
+    expect(messageMock.error).toHaveBeenCalledWith("conflict");
+  });
+
+  it.each(["completed", "cancelled", "failed", "no reply", "wrong task"])(
+    "reconciles a delayed timeout response: %s",
+    async (outcome) => {
+      const { result } = await renderIdle();
+      const detail = {
+        type: "security_scan_failed",
+        detail: "blocked",
+        skill_name: "demo",
+        max_severity: "high",
+        findings: [],
+      };
+      vi.useFakeTimers();
+      try {
+        apiMocks.startHubSkillInstall.mockImplementation(async () => {
+          vi.setSystemTime(Date.now() + 92000);
+          return hubTask("pending", null);
+        });
+        let acknowledged = false;
+        apiMocks.cancelHubSkillInstall.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              if (outcome === "no reply") return;
+              setTimeout(() => {
+                acknowledged = true;
+                resolve(
+                  outcome === "wrong task"
+                    ? { task_id: "other", status: "cancelled" }
+                    : { task_id: "task-1", status: outcome },
+                );
+              }, 1250);
+            }),
+        );
+        apiMocks.getHubSkillInstallStatus.mockImplementation(async () => {
+          if (acknowledged && outcome === "cancelled")
+            return hubTask("cancelled", null);
+          if (acknowledged && outcome === "completed")
+            return hubTask("completed", { installed: true, name: "demo" });
+          if (acknowledged && outcome === "failed")
+            return hubTask("failed", detail, "blocked");
+          return hubTask("importing", null);
+        });
+        await act(async () => {
+          const pending = result.current.importFromHub("https://example.com/x");
+          await vi.advanceTimersByTimeAsync(1001);
+          expect(messageMock.warning).not.toHaveBeenCalledWith(
+            "skills.importUnconfirmed",
+          );
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(await pending).toEqual(
+            outcome === "completed"
+              ? { success: true, name: "demo" }
+              : { success: false },
+          );
+        });
+        expect(apiMocks.startHubSkillInstall).toHaveBeenCalledTimes(1);
+        expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(1);
+        if (outcome === "failed")
+          expect(showScanErrorModalMock).toHaveBeenCalledWith(
+            detail,
+            expect.anything(),
+          );
+        if (outcome === "cancelled")
+          expect(messageMock.warning).toHaveBeenCalledWith(
+            "skills.importTimeout",
+          );
+        if (outcome === "no reply" || outcome === "wrong task")
+          expect(messageMock.warning).toHaveBeenCalledWith(
+            "skills.importUnconfirmed",
+          );
+        expect(result.current.importing).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["manual", "timeout"])(
+    "keeps late scan details after a provisional cancelled state: %s",
+    async (reason) => {
+      const detail = {
+        type: "security_scan_failed",
+        detail: "blocked",
+        skill_name: "demo",
+        max_severity: "high",
+        findings: [],
+      };
+      const { result } = await renderIdle();
+      vi.useFakeTimers();
+      try {
+        let release!: () => void;
+        apiMocks.startHubSkillInstall.mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              release = () => resolve(hubTask("pending", null));
+            }),
+        );
+        apiMocks.cancelHubSkillInstall.mockResolvedValue({
+          task_id: "task-1",
+          status: "cancelled",
+        });
+        apiMocks.getHubSkillInstallStatus.mockImplementation(async () => {
+          if (!apiMocks.cancelHubSkillInstall.mock.calls.length)
+            return hubTask("importing", null);
+          return hubTask("cancelled", null);
+        });
+        await act(async () => {
+          const pending = result.current.importFromHub("https://example.com/x");
+          if (reason === "manual") result.current.cancelImport();
+          else vi.setSystemTime(Date.now() + 92000);
+          release();
+          await vi.advanceTimersByTimeAsync(1200);
+          expect(messageMock.warning).not.toHaveBeenCalled();
+          apiMocks.getHubSkillInstallStatus.mockResolvedValue(
+            hubTask("failed", detail, "blocked"),
+          );
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(await pending).toEqual({ success: false });
+        });
+        expect(showScanErrorModalMock).toHaveBeenCalledWith(
+          detail,
+          expect.anything(),
+        );
+        expect(apiMocks.startHubSkillInstall).toHaveBeenCalledTimes(1);
+        expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(1);
+        expect(messageMock.warning).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it.each(["retry", "timeout", "during final lookup"])(
+    "only a fresh running status allows manual retry after rejection: %s",
+    async (action) => {
+      const { result } = await renderIdle();
+      vi.useFakeTimers();
+      try {
+        apiMocks.startHubSkillInstall.mockResolvedValue(
+          hubTask("pending", null),
+        );
+        let first!: (value: unknown) => void;
+        apiMocks.getHubSkillInstallStatus
+          .mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                first = resolve;
+              }),
+          )
+          .mockResolvedValue(hubTask("importing", null));
+        apiMocks.cancelHubSkillInstall
+          .mockRejectedValueOnce(new Error("offline"))
+          .mockResolvedValue({ task_id: "task-1", status: "cancelled" });
+        let pending!: Promise<{ success: boolean }>;
+        await act(async () => {
+          pending = result.current.importFromHub("https://example.com/x");
+          await flushMicrotasks();
+          result.current.cancelImport();
+          await flushMicrotasks();
+          first(hubTask("importing", null));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(result.current.cancellingImport).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1100);
+        });
+        expect(result.current.cancellingImport).toBe(false);
+        expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(1);
+        if (action === "during final lookup") {
+          let finish!: (value: unknown) => void;
+          apiMocks.getHubSkillInstallStatus
+            .mockResolvedValueOnce(hubTask("importing", null))
+            .mockImplementationOnce(
+              () =>
+                new Promise((resolve) => {
+                  finish = resolve;
+                }),
+            );
+          vi.setSystemTime(Date.now() + 92000);
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1100);
+          });
+          expect(finish).toBeTypeOf("function");
+          act(() => result.current.cancelImport());
+          expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(1);
+          expect(result.current.cancellingImport).toBe(true);
+          await act(async () => {
+            finish(hubTask("importing", null));
+            expect(await pending).toEqual({ success: false });
+          });
+          expect(messageMock.warning).toHaveBeenCalledWith(
+            "skills.importUnconfirmed",
+          );
+          expect(result.current.cancellingImport).toBe(false);
+          return;
+        }
+        await act(async () => {
+          if (action === "retry") {
+            result.current.cancelImport();
+            result.current.cancelImport();
+            apiMocks.getHubSkillInstallStatus.mockResolvedValue(
+              hubTask("cancelled", null),
+            );
+          } else vi.setSystemTime(Date.now() + 92000);
+          await vi.advanceTimersByTimeAsync(5500);
+          expect(await pending).toEqual({ success: false });
+        });
+        expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(
+          action === "retry" ? 2 : 1,
+        );
+        expect(apiMocks.cancelHubSkillInstall).toHaveBeenLastCalledWith(
+          "task-1",
+          "agent-1",
+        );
+        expect(messageMock.warning).toHaveBeenCalledWith(
+          action === "retry"
+            ? "skills.importCancelled"
+            : "skills.importUnconfirmed",
+        );
+        expect(apiMocks.startHubSkillInstall).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  async function startAndCancel() {
+    let release!: (task: unknown) => void;
+    apiMocks.startHubSkillInstall.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const view = await renderIdle();
+    let pending!: Promise<{ success: boolean }>;
+    await act(async () => {
+      pending = view.result.current.importFromHub("https://example.com/demo");
+      await flushMicrotasks();
+    });
+    act(() => {
+      view.result.current.cancelImport();
+      view.result.current.cancelImport();
+    });
+    expect(apiMocks.cancelHubSkillInstall).not.toHaveBeenCalled();
+    return {
+      ...view,
+      pending,
+      release: () => release(hubTask("pending", null)),
+    };
+  }
+  it.each(["cancelled", "completed"])(
+    "honors a queued cancel exactly once and reports the real terminal state %s",
+    async (status) => {
+      const { result, release, pending } = await startAndCancel();
+      expect(result.current.cancellingImport).toBe(true);
+      apiMocks.getHubSkillInstallStatus.mockResolvedValue(
+        hubTask(
+          status,
+          status === "completed" ? { installed: true, name: "demo" } : null,
+        ),
+      );
+      await act(async () => {
+        release();
+        expect((await pending).success).toBe(status === "completed");
+      });
+      expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(1);
+      expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledWith(
+        "task-1",
+        "agent-1",
+      );
+      expect(
+        apiMocks.cancelHubSkillInstall.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        apiMocks.getHubSkillInstallStatus.mock.invocationCallOrder[0],
+      );
+      expect(result.current.cancellingImport).toBe(false);
+      expect(messageMock.success).toHaveBeenCalledTimes(
+        status === "completed" ? 1 : 0,
+      );
+    },
+  );
+  it("does not claim cancellation or invite retries while still running at timeout", async () => {
+    const { result, release, pending } = await startAndCancel();
+    apiMocks.getHubSkillInstallStatus.mockResolvedValue(
+      hubTask("running", null),
+    );
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120000);
+    try {
+      await act(async () => {
+        release();
+        expect(await pending).toEqual({ success: false });
+      });
+      expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(1);
+      expect(messageMock.warning).toHaveBeenCalledWith(
+        "skills.importUnconfirmed",
+      );
+      expect(messageMock.warning).not.toHaveBeenCalledWith(
+        "skills.importCancelled",
+      );
+      expect(result.current.importing).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it("does not send a queued cancel into another agent", async () => {
+    const { rerender, release, pending } = await startAndCancel();
+    agentState.selectedAgent = "agent-2";
+    rerender();
+    await act(async () => {
+      release();
+      expect(await pending).toEqual({ success: false });
+    });
+    expect(apiMocks.cancelHubSkillInstall).not.toHaveBeenCalled();
+    expect(apiMocks.getHubSkillInstallStatus).not.toHaveBeenCalled();
+  });
+  it("keeps polling after a rejected cancel without resubmitting", async () => {
+    const { release, pending } = await startAndCancel();
+    apiMocks.cancelHubSkillInstall.mockRejectedValue(new Error("offline"));
+    apiMocks.getHubSkillInstallStatus.mockImplementation(async () => {
+      await flushMicrotasks();
+      return hubTask("completed", { installed: true, name: "demo" });
+    });
+    await act(async () => {
+      release();
+      expect((await pending).success).toBe(true);
+    });
+    expect(apiMocks.cancelHubSkillInstall).toHaveBeenCalledTimes(1);
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      "skills.cancelUnconfirmed",
+    );
+  });
 });

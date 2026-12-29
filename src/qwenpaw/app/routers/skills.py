@@ -292,6 +292,7 @@ class PoolSkillSpec(BaseModel):
     external: bool = False
     external_path: str = ""
     sync_status: str = ""
+    latest_version_text: str = ""
     tags: list[str] = Field(default_factory=list)
     last_updated: str = ""
     auto_sync: bool = False
@@ -371,6 +372,7 @@ class ImportBuiltinRequest(BaseModel):
 
 class UpdateBuiltinRequest(BaseModel):
     language: str = ""
+    only_if_newer: bool = False
 
 
 class CreateSkillRequest(BaseModel):
@@ -510,6 +512,8 @@ class PoolDownloadJob(BaseModel):
     that came with that outcome (scan findings for a rejected install, or the
     downloaded workspaces for a completed one), so the console can show the
     same detail the blocking endpoint returns in its response body.
+    Failed and cancelled jobs also report incomplete rollback steps in
+    ``result.restore_failures``. Verify those workspaces before retrying.
     """
 
     job_id: str
@@ -1187,6 +1191,9 @@ def _build_pool_skill_specs() -> list[PoolSkillSpec]:
                     external=is_external,
                     external_path=str(skill_dir) if is_external else "",
                     sync_status=str(info.get("sync_status", "") or ""),
+                    latest_version_text=str(
+                        info.get("latest_version_text", "") or "",
+                    ),
                     tags=entry.get("tags") or [],
                     last_updated=str(metadata.get("updated_at", "") or ""),
                     auto_sync=automation.auto_sync,
@@ -1849,6 +1856,7 @@ def _download_pool_skill(
     *,
     targets: list[_ResolvedDownloadTarget] | None = None,
     cancel_checker: Callable[[], bool] | None = None,
+    restore_failures: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Blocking body of ``POST /pool/download``; see the route docstring.
 
@@ -1877,13 +1885,19 @@ def _download_pool_skill(
     with with_cancel_checker(cancel_checker), ExitStack() as stack:
         for key in _pool_download_lock_keys(targets):
             stack.enter_context(_pool_download_lock(key))
-        result = _download_pool_skill_locked(body, targets)
+        result = _download_pool_skill_locked(
+            body,
+            targets,
+            restore_failures=restore_failures,
+        )
     return result
 
 
 def _download_pool_skill_locked(
     body: DownloadFromPoolRequest,
     targets: list[_ResolvedDownloadTarget],
+    *,
+    restore_failures: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Install a pool skill; caller holds the per-workspace lock(s)."""
     hub_service = _preflight_download(body, targets)
@@ -1912,6 +1926,13 @@ def _download_pool_skill_locked(
         # in reverse, and a workspace that could not be put back is reported
         # next to the original error instead of replacing it.
         failures = _restore_workspace_skills(entered)
+        if restore_failures is not None:
+            # Keep the original exception and report only actionable fields
+            # to the job, without copying paths or filesystem errors.
+            restore_failures.extend(
+                {"workspace_id": item["workspace_id"], "step": item["step"]}
+                for item in failures
+            )
         _report_restore_failures(cause, failures)
         raise
     finally:
@@ -1946,12 +1967,16 @@ async def _run_pool_download_job(
     per-workspace locks. The locks therefore live exactly as long as the job
     does, and a job and a direct download stay mutually exclusive.
     """
+    # A cancellation or I/O error can leave the same partial write as an
+    # HTTP failure. Collect the rollback outcome separately from its cause.
+    failures: list[dict[str, str]] = []
     try:
         result = await asyncio.to_thread(
             _download_pool_skill,
             body,
             targets=targets,
             cancel_checker=cancel_event.is_set,
+            restore_failures=failures,
         )
     except SkillImportCancelled:
         # Only a cancellation that reached a file boundary lands here. One
@@ -1960,6 +1985,7 @@ async def _run_pool_download_job(
         await _pool_download_job_set_state(
             job_id,
             PoolDownloadState.CANCELLED,
+            result={"restore_failures": failures} if failures else None,
         )
     except asyncio.CancelledError:
         await _pool_download_job_set_state(
@@ -1975,20 +2001,21 @@ async def _run_pool_download_job(
             result=exc.detail if isinstance(exc.detail, dict) else None,
         )
     except SkillScanError as exc:
+        result = _scan_error_payload(exc)
+        if failures:
+            result["restore_failures"] = failures
         await _pool_download_job_set_state(
             job_id,
             PoolDownloadState.FAILED,
             error=str(exc),
-            result=_scan_error_payload(exc),
+            result=result,
         )
     except Exception as exc:
-        # A validation error and an unexpected failure mean the same thing
-        # to a job: nothing was installed, and there is no structured payload
-        # to keep. Only the HTTP and scan cases above carry one.
         await _pool_download_job_set_state(
             job_id,
             PoolDownloadState.FAILED,
             error=str(exc),
+            result={"restore_failures": failures} if failures else None,
         )
     else:
         # Written after any cancel request that got this far, so a cancel
@@ -2121,11 +2148,9 @@ async def cancel_pool_download(job_id: str) -> PoolDownloadJob:
     else.
 
     Cancellation is best-effort. It is observed at file boundaries, and the
-    workspace is not touched until the last of those boundaries passes, so a
-    cancellation that lands in time leaves the previous skill and its
-    settings exactly as they were. The worker restores the workspace changes
-    it made and only then reports ``cancelled``. One that lands too late
-    loses and the download completes.
+    worker finishes its rollback attempt before reporting ``cancelled``.
+    Check ``result.restore_failures`` for any workspace it could not restore.
+    A cancellation that lands too late loses and the download completes.
     """
     async with _pool_download_jobs_lock:
         job = _pool_download_jobs.get(job_id)
@@ -2181,15 +2206,27 @@ async def update_pool_builtin(
             detail=f"Invalid language '{language}', "
             f"must be one of {BUILTIN_SKILL_LANGUAGES}",
         )
+    only_if_newer = body is not None and body.only_if_newer
     try:
-        result = await asyncio.to_thread(
-            update_single_builtin,
-            skill_name,
-            language=language or None,
-        )
+        if only_if_newer:
+            result = await asyncio.to_thread(
+                update_single_builtin,
+                skill_name,
+                language=None,
+                only_if_newer=True,
+            )
+        else:
+            result = await asyncio.to_thread(
+                update_single_builtin,
+                skill_name,
+                language=language or None,
+            )
     except (ValueError, AppBaseException) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await _follow_auto_sync()
+    if not only_if_newer:
+        await _follow_auto_sync()
+    elif result:
+        await _follow_auto_sync(skill_name)
     return result
 
 

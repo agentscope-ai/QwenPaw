@@ -1,0 +1,28 @@
+{
+  "io": {
+    "job_id": "io",
+    "state": "failed",
+    "error": "manifest write failed",
+    "result": {
+      "restore_failures": [
+        {
+          "workspace_id": "x",
+          "step": "files"
+        }
+      ]
+    }
+  },
+  "cancel": {
+    "job_id": "cancel",
+    "state": "cancelled",
+    "error": null,
+    "result": {
+      "restore_failures": [
+        {
+          "workspace_id": "x",
+          "step": "files"
+        }
+      ]
+    }
+  }
+}

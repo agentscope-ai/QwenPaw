@@ -13,9 +13,9 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { addRouterBasename } from "../../../utils/navigationMode";
 import LanguageSwitcher from "../../../components/LanguageSwitcher";
 import type { Section } from "../pageUtils";
-import { addRouterBasename } from "../../../utils/navigationMode";
 import styles from "./HubShell.module.less";
 
 type Props = {
@@ -26,7 +26,7 @@ type Props = {
   username?: string;
   role?: string;
   runtimeCount?: number;
-  healthy: boolean;
+  healthy?: boolean;
   isDark: boolean;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -73,12 +73,6 @@ export default function HubShell(props: Props) {
           <small>{t("hub.brand.controlPlane")}</small>
         </div>
       </div>
-      <div className={styles.workspace}>
-        <span className={styles.workspaceMark}>Q</span>
-        <span>
-          QwenPaw<small>{t("hub.overview.localIsolation")}</small>
-        </span>
-      </div>
       <nav
         className={styles.navigation}
         aria-label={t("hub.navigation.workspace")}
@@ -104,10 +98,12 @@ export default function HubShell(props: Props) {
         ))}
       </nav>
       <div className={styles.sidebarFooter}>
-        <div className={styles.connection}>
-          <i data-healthy={props.healthy} />
-          <span>{healthLabel}</span>
-        </div>
+        {mobile && props.healthy !== undefined && (
+          <div className={styles.connection}>
+            <i data-healthy={props.healthy} />
+            <span>{healthLabel}</span>
+          </div>
+        )}
         <button
           className={styles.back}
           type="button"
@@ -125,7 +121,9 @@ export default function HubShell(props: Props) {
             {(props.username || "Q").slice(0, 2).toUpperCase()}
           </span>
           <div>
-            <strong>{props.username || t("common.loading")}</strong>
+            <strong>
+              {props.username || (props.loading ? t("common.loading") : "—")}
+            </strong>
             <small>{props.role ? t(`hub.roles.${props.role}`) : ""}</small>
           </div>
         </div>
@@ -189,10 +187,12 @@ export default function HubShell(props: Props) {
             </strong>
           </div>
           <div className={styles.topbarActions}>
-            <span className={styles.health}>
-              <i data-healthy={props.healthy} />
-              {healthLabel}
-            </span>
+            {props.healthy !== undefined && (
+              <span className={styles.health}>
+                <i data-healthy={props.healthy} />
+                {healthLabel}
+              </span>
+            )}
             {props.section !== "models" && (
               <Button
                 icon={<RefreshCw size={17} />}

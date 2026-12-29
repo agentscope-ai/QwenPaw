@@ -1,5 +1,6 @@
+import { DateRangeControl } from "@/components/interaction/DateRangeControl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, DatePicker, Select, Tabs, Progress, Tooltip } from "antd";
+import { Button, Select, Tabs, Progress, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs, { type Dayjs } from "dayjs";
 import { RefreshCw, CircleHelp } from "lucide-react";
@@ -16,7 +17,7 @@ import {
   LoadingState,
   EmptyState,
 } from "../../Settings/TokenUsage/components";
-import { lineChartChrome } from "../../Settings/TokenUsage/hooks/lineChartChrome";
+import { reportLineChart } from "../../Settings/TokenUsage/hooks/lineChartChrome";
 import { formatTokens } from "./budgetUtils";
 import { groupUsage, type UsageGroup } from "./usageAnalytics";
 import styles from "./ModelUsage.module.less";
@@ -48,8 +49,15 @@ export default function ModelUsage() {
         `admin/usage/details?start_date=${start}&end_date=${end}`,
       );
       if (id === sequence.current) setReport(value);
-    } catch {
-      if (id === sequence.current) setError(true);
+    } catch (cause) {
+      if (id !== sequence.current) return;
+      const status = (cause as { status?: number } | null)?.status;
+      if (status === 401 || status === 403) {
+        setReport(undefined);
+        setMember(undefined);
+        setModel(undefined);
+      }
+      setError(true);
     } finally {
       if (id === sequence.current) setLoading(false);
     }
@@ -91,7 +99,7 @@ export default function ModelUsage() {
       (_, i) => dayjs(start).add(i, "day").format("YYYY-MM-DD"),
     );
     return {
-      ...lineChartChrome({
+      ...reportLineChart({
         isDark,
         tickCount: Math.min(10, days.length),
         startDate: dayjs(start),
@@ -206,9 +214,9 @@ export default function ModelUsage() {
   return (
     <div className={styles.usage}>
       <div className={styles.toolbar}>
-        <DatePicker.RangePicker
+        <DateRangeControl
+          maxDays={365}
           value={range}
-          allowClear={false}
           onChange={(dates) => {
             if (dates?.[0] && dates[1]) {
               setRange([dates[0], dates[1]]);
@@ -216,10 +224,6 @@ export default function ModelUsage() {
               setModel(undefined);
             }
           }}
-          disabledDate={(date, info) =>
-            date.isAfter(dayjs(), "day") ||
-            !!(info.from && Math.abs(date.diff(info.from, "day")) >= 365)
-          }
         />
         <Select
           allowClear

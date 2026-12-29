@@ -7,7 +7,7 @@ export default function OffloadPolicyPage() {
   const { t } = useTranslation();
 
   return (
-    <div className={styles.page}>
+    <div className={styles.page} data-settings-frame="">
       <PageHeader current={t("nav.offloadPolicy", "Tool Offload")} />
       <OffloadPolicyCard />
     </div>

@@ -1,3 +1,4 @@
+import { ModelPickerPopover } from "./ModelPickerPopover";
 import { ModelChoice } from "./ModelChoice";
 import { modelSlotLabel } from "./modelSelectorModels";
 import { ThinkingControl } from "@/features/thinking/ThinkingControl";
@@ -113,6 +114,7 @@ export function AgentModelSettings({
   const [decisionModel, setDecisionModel] = useState<ModelSlotConfig | null>(
     null,
   );
+  const [thinkingOpen, setThinkingOpen] = useState(false);
   const [thinking, setThinking] = useState<ThinkingPreference>({
     level: "inherit",
   });
@@ -407,23 +409,59 @@ export function AgentModelSettings({
                     className={`${styles.settingLine} ${styles.thinkingSettingLine}`}
                   >
                     <span>{t("thinkingControl.title")}</span>
-                    <ThinkingControl
-                      tone="quiet"
-                      control={
-                        activeOption?.thinkingControl ?? {
-                          kind: "unknown",
-                          efforts: [],
-                          supports_off: false,
+                    {!activeOption?.thinkingControl ||
+                    activeOption.thinkingControl.kind === "unknown" ||
+                    activeOption.thinkingControl.kind === "unsupported" ? (
+                      <span className={styles.thinkingNote}>
+                        {t(
+                          activeOption?.thinkingControl?.kind === "unsupported"
+                            ? "thinkingControl.unsupported"
+                            : "thinkingControl.unknown",
+                        )}
+                      </span>
+                    ) : (
+                      <ModelPickerPopover
+                        picker={false}
+                        open={thinkingOpen}
+                        onOpenChange={setThinkingOpen}
+                        content={
+                          <ThinkingControl
+                            tone="quiet"
+                            control={activeOption.thinkingControl}
+                            value={thinking}
+                            onChange={(next) => {
+                              setThinking(next);
+                              notifyDraft({ thinking: next });
+                              schedulePersistence();
+                            }}
+                            disabled={saving}
+                          />
                         }
-                      }
-                      value={thinking}
-                      onChange={(next) => {
-                        setThinking(next);
-                        notifyDraft({ thinking: next });
-                        schedulePersistence();
-                      }}
-                      disabled={saving}
-                    />
+                      >
+                        <button
+                          type="button"
+                          className={styles.modelChoiceButton}
+                          disabled={saving}
+                          aria-expanded={thinkingOpen}
+                          aria-label={t("thinkingControl.title")}
+                        >
+                          <span>
+                            {thinking.level === "budget" &&
+                            thinking.budget_tokens != null
+                              ? thinking.budget_tokens.toLocaleString() +
+                                " tokens"
+                              : t(
+                                  `thinkingControl.${
+                                    thinking.level === "inherit"
+                                      ? "default"
+                                      : thinking.level
+                                  }`,
+                                )}
+                          </span>
+                          <ChevronDown size={15} />
+                        </button>
+                      </ModelPickerPopover>
+                    )}
                   </div>
                 ) : (
                   <ThinkingControl
@@ -444,7 +482,10 @@ export function AgentModelSettings({
                     disabled={saving}
                   />
                 ))}
-              <div className={styles.settingLine}>
+              <div
+                data-setting-block={surface === "settings" ? "" : undefined}
+                className={styles.settingLine}
+              >
                 <span data-settings-target="modelSelector.subagentModel">
                   {t("modelSelector.subagentModel")}
                 </span>
@@ -477,7 +518,10 @@ export function AgentModelSettings({
                 </button>
               </div>
               {decisionProviders && (
-                <div className={styles.settingLine}>
+                <div
+                  data-setting-block={surface === "settings" ? "" : undefined}
+                  className={styles.settingLine}
+                >
                   <span data-settings-target="models.defaultDecisionModel">
                     {t("models.defaultDecisionModel")}
                   </span>
@@ -504,13 +548,16 @@ export function AgentModelSettings({
                   />
                 </div>
               )}
-              <div className={styles.settingLine}>
+              <div
+                data-setting-block={surface === "settings" ? "" : undefined}
+                className={styles.settingLine}
+              >
                 <span data-settings-target="modelSelector.enableFallback">
                   {t("modelSelector.enableFallback")}
                 </span>
                 <Switch
                   aria-label={t("modelSelector.enableFallback")}
-                  size="small"
+                  size={surface === "settings" ? "default" : "small"}
                   checked={fallbackEnabled}
                   disabled={saving}
                   onChange={(next) => {
@@ -547,7 +594,12 @@ export function AgentModelSettings({
                           value={slotByKey.get(key)}
                           label={
                             optionByKey.get(key)?.label ??
-                            (key || t("modelSelector.chooseFallback"))
+                            (key ||
+                              t(
+                                surface === "settings"
+                                  ? "modelSelector.selectModel"
+                                  : "modelSelector.chooseFallback",
+                              ))
                           }
                           disabled={saving}
                           onChange={(slot) => {

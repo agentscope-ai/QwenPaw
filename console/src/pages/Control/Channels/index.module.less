@@ -1,37 +1,32 @@
-@import (reference) "../../../styles/pageHeader.less";
-
 @import (reference) "../../../styles/scaledTypography.less";
 
-.channelsPage {
-  .scaled-control-typography();
-  height: 100%;
-  font-size: var(--app-font-body);
+.channelHeader[data-page-header] {
   display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  flex-wrap: wrap;
+  > :last-child {
+    width: auto;
+    margin-inline-start: auto;
+  }
 }
-
-.channelsContainer {
-  flex: 1;
-  overflow: auto;
-  padding-bottom: 24px;
-}
-
-.pageHeader {
-  .page-header-frame();
-}
-
-.title {
-  font-size: var(--app-font-title);
-  font-weight: 600;
-  color: var(--app-text);
-}
-
-.description {
-  color: var(--app-text-tertiary);
-  font-size: var(--app-font-body);
-  margin: 0;
-  display: none;
+.headerActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--app-space-2);
+  max-width: 100%;
+  button {
+    min-height: var(--app-control-md);
+    height: auto;
+    max-width: 100%;
+    gap: var(--app-space-2);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: var(--app-font-secondary);
+    svg {
+      display: block;
+      flex: none;
+    }
+  }
 }
 
 .filterTabs {
@@ -72,15 +67,6 @@
   box-shadow: var(--app-shadow-sm);
 }
 
-.loading {
-  text-align: center;
-  padding: 60px;
-}
-
-.loadingText {
-  color: var(--app-text-tertiary);
-}
-
 .loadError {
   display: flex;
   align-items: center;
@@ -102,417 +88,227 @@
   }
 }
 
-.channelsGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(346px, 1fr));
-  gap: 16px;
-  padding: 16px 16px 32px;
+.panelSection + .panelSection {
+  margin-top: 24px;
 }
-
-/* ---- Panel Section Styles ---- */
-
-.panelSection {
-  background: color-mix(in srgb, var(--app-surface) 50%, transparent);
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  padding: 16px;
-  margin: 16px 16px 0;
-}
-
-.panelSectionDashed {
-  background: transparent;
-  border: 1px dashed var(--app-border-strong);
-  border-radius: 12px;
-  padding: 16px;
-  margin: 16px;
-}
-
 .panelTitle {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
-  font-size: var(--app-font-secondary);
-  font-weight: 500;
+  margin: 0 0 10px;
+  font-weight: 600;
+}
+.panelCount,
+.prefix {
+  font-size: var(--app-font-caption);
   color: var(--app-text-secondary);
-  margin-bottom: 16px;
+  font-weight: 400;
 }
-
-.panelDotGreen {
-  width: 8px;
-  height: 8px;
+.enabledDot {
+  align-self: center;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--app-success);
+  background: color-mix(
+    in srgb,
+    var(--app-success-text) 60%,
+    var(--app-info-text)
+  );
 }
-
-.panelDotGray {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--app-fill-strong);
+.cardSlot {
+  display: flex;
+  min-width: 0;
 }
-
-.panelCount {
-  color: var(--app-success-text);
-  font-weight: 500;
-}
-
-.emptyConfigured {
-  text-align: center;
-  padding: 48px 24px;
-  color: var(--app-text-tertiary);
-
-  p {
-    margin: 0 0 16px;
-    font-size: var(--app-font-body);
-  }
-}
-
-/* ---- Available Grid Styles ---- */
-
-.availableGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 8px;
-}
-
+.channelCard,
 .availableItem {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
+  text-align: start;
+  gap: 12px;
   cursor: pointer;
-  transition:
-    background-color 0.2s ease,
-    color 0.2s ease,
-    border-color 0.2s ease,
-    box-shadow 0.2s ease,
-    opacity 0.2s ease,
-    transform 0.2s ease;
-  background: var(--app-fill-faint);
   border: 1px solid var(--app-border);
-
-  &:hover {
-    background: var(--app-accent-faint);
+  border-radius: 12px;
+  padding: var(--app-space-3) var(--app-space-4);
+  color: var(--app-text);
+  font: inherit;
+  background: var(--app-surface);
+  &:hover,
+  &:focus-visible {
     border-color: var(--app-accent-border);
-
-    .availableItemAction {
+    background: var(--app-fill-subtle);
+    .configureAction {
       color: var(--app-text);
     }
   }
-
   &:focus-visible {
-    outline: 2px solid var(--app-selected-border);
-    outline-offset: 1px;
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: -3px;
   }
 }
-
+.channelCard {
+  min-height: calc(80px * var(--app-font-scale));
+  padding-block: var(--app-space-3);
+  &:hover,
+  &:focus-visible {
+    background: var(--app-fill-faint);
+  }
+}
+.iconPad {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--app-fill-faint);
+  border: 1px solid var(--app-border-subtle);
+}
+.identity {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-1) var(--app-space-2);
+  overflow-wrap: anywhere;
+}
+.cardTitle {
+  font-size: calc(15px * var(--app-font-scale));
+  font-weight: 600;
+}
+.statusText {
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+  font-weight: 400;
+  border-radius: 6px;
+  background: var(--app-fill-subtle);
+  padding: 2px 7px;
+}
+.prefix {
+  flex-basis: 100%;
+}
+.configureAction,
+.availableItemAction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--app-space-1);
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-secondary);
+}
+.channelGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.availableItem {
+  min-height: 60px;
+}
+.availableItemAction {
+  flex: none;
+  color: var(--app-text);
+  font-weight: 500;
+}
+.availableItem:hover,
+.availableItem:focus-visible {
+  .availableItemAction {
+    color: var(--app-accent-text);
+  }
+}
 .availableItemName {
   flex: 1;
-  font-size: var(--app-font-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 500;
-  color: var(--app-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-
-.availableItemAction {
-  font-size: var(--app-font-caption);
-  color: var(--app-text-tertiary);
-  flex-shrink: 0;
+.emptyConfigured {
+  text-align: center;
+  color: var(--app-text-secondary);
+  padding: 16px;
+  background: var(--app-fill-faint);
+  border-radius: 12px;
 }
-
-@media (max-width: 768px) {
-  .channelsPage :global(.ant-btn),
-  .channelsPage :global(.qwenpaw-btn),
+.filterTab:focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+}
+@container service-page (width < 900px) {
+  .channelGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container service-page (width < 620px) {
+  [data-settings-frame] > .channelHeader[data-page-header] {
+    gap: var(--app-space-2);
+  }
+  .headerActions {
+    gap: var(--app-space-1);
+  }
+  .channelHeader .headerActions button {
+    flex: 1 1 auto;
+    min-height: var(--app-hit-touch);
+    gap: var(--app-space-1);
+  }
+  .channelGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .channelCard {
+    min-height: calc(72px * var(--app-font-scale));
+    padding: 10px var(--app-space-3);
+  }
+  .availableItem {
+    padding-inline: 12px;
+    gap: 8px;
+  }
   .filterTab {
     min-height: var(--app-hit-touch);
+    padding-inline: 10px;
   }
-
-  .channelsPage :global(.ant-btn-icon-only),
-  .channelsPage :global(.qwenpaw-btn-icon-only) {
-    min-width: var(--app-hit-touch);
-  }
-
-  .channelsPage .pageHeader {
-    padding: 12px 16px;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-  }
-
-  /* Cancel PageHeader's absolute centering so tabs/buttons stack normally.
-     PageHeader's inner center/extra classes are hashed, so we target by
-     substring to avoid the stale :global(.center) mismatch. */
-  .channelsPage .pageHeader > [class*="center"] {
-    position: static;
-    transform: none;
-    align-self: flex-start;
-  }
-
-  .channelsPage .pageHeader > [class*="extra"] {
-    align-self: flex-start;
-  }
-
   .filterTabs {
-    align-self: flex-start;
-    max-width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .filterTab {
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .channelsGrid {
-    grid-template-columns: 1fr;
-    padding: 12px;
-  }
-
-  .panelSection,
-  .panelSectionDashed {
-    margin: 12px;
-    padding: 12px;
-  }
-
-  .panelTitle {
-    font-size: var(--app-font-caption);
-    margin-bottom: 12px;
-  }
-
-  .availableGrid {
-    grid-template-columns: 1fr;
-  }
-
-  .availableItem {
-    padding: 8px 12px;
-  }
-
-  .emptyConfigured {
-    padding: 32px 16px;
+    flex-wrap: wrap;
   }
 }
-
-/* ---- Channel Card Styles ---- */
-
-.channelCard {
-  min-height: max(150px, calc(150px * var(--app-font-scale)));
-  display: flex;
-  flex-direction: column;
-  padding: 16px;
-  gap: 12px;
-  border-radius: var(--border-radius, 8px);
-  background: var(--app-surface-raised);
-  border: 1px solid var(--app-border);
-  box-sizing: border-box;
-  cursor: pointer;
-  transition:
-    background-color 0.2s ease-in-out,
-    color 0.2s ease-in-out,
-    border-color 0.2s ease-in-out,
-    box-shadow 0.2s ease-in-out,
-    opacity 0.2s ease-in-out,
-    transform 0.2s ease-in-out;
-
-  :global {
-    .qwenpaw-card-body {
-      padding: 0 !important;
-    }
-
-    .qwenpaw-spark-card-wrapper {
-      padding: 0 !important;
-    }
-  }
-
-  &.hover {
-    border-color: var(--app-border-hover);
-    box-shadow: var(--app-shadow-sm);
-  }
-}
-
-/* Top section: Icon and Status */
-.cardTopSection {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-}
-
-.channelIcon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  color: var(--app-accent);
-  font-size: 24px;
-  flex-shrink: 0;
-
-  img {
-    border-radius: 10px;
-    object-fit: cover;
-  }
-}
-
-.statusIndicator {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--app-font-caption);
-  flex-shrink: 0;
-}
-
-.statusText {
-  font-family: inherit;
-  font-size: var(--app-font-caption);
-  font-weight: normal;
-  line-height: 1.6;
-  letter-spacing: normal;
-
-  &.enabled {
-    color: var(--app-success-text);
-  }
-
-  &.disabled {
-    color: var(--app-text-tertiary);
-  }
-}
-
-.statusDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-
-  &.enabled {
-    background-color: var(--app-success);
-  }
-
-  &.disabled {
-    background-color: var(--app-text-quaternary);
-  }
-}
-
-/* Middle section: Name and Tag */
-.cardMiddleSection {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cardTitle {
-  color: var(--app-text);
-  font-size: var(--app-font-body);
-  font-weight: 500;
-  line-height: 1.5;
-  letter-spacing: normal;
-  margin: 12px 0;
-}
-
-.builtinTag {
-  color: var(--app-text-tertiary);
-  background: var(--app-fill);
-  border-radius: 2px;
-  padding: 0px 4px;
-  font-size: var(--app-font-caption);
-  font-weight: 500;
-  line-height: 1.6;
-  letter-spacing: normal;
-  margin-left: 12px;
-}
-
-.customTag {
-  color: var(--app-text-tertiary);
-  background: var(--app-fill);
-  border-radius: 2px;
-  padding: 0px 4px;
-  font-size: var(--app-font-caption);
-  font-weight: normal;
-  line-height: 1.35;
-  white-space: nowrap;
-  flex-shrink: 0;
-  margin-left: 12px;
-}
-
-/* Bottom section: Bot Prefix */
-.cardBottomSection {
-  margin-top: auto;
-  padding-bottom: 8px;
-}
-
-.cardDescription {
-  font-size: var(--app-font-caption);
-  color: var(--app-text-tertiary);
-  line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cardFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: auto;
-}
-
-.actionButton {
-  padding: 0;
-  height: auto;
-  font-size: var(--app-font-caption);
-}
-
-.cardHint {
-  font-size: var(--app-font-caption);
-  color: var(--app-text-quaternary);
-}
-
 /* ---- Channel Drawer Styles ---- */
 
+.accessToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-3);
+  margin-bottom: var(--app-space-4);
+  .channelSelect {
+    flex: 1 1 12rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .selectionCount {
+    white-space: nowrap;
+    font-size: var(--app-font-secondary);
+  }
+}
+
+// A translated sheet is the containing block for its nested confirmation.
+// Center the dialog within the visible snap, including after Escape.
+:global([data-vaul-drawer]):has(.drawerTitle) :global(.qwenpaw-modal-wrap) {
+  bottom: var(--snap-point-height, 0px);
+}
+
 .drawerTitle {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.dingtalkDocBtn {
+.drawerTitle button.dingtalkDocBtn {
+  color: var(--app-accent-text);
+  display: inline-flex;
+  width: auto;
+  height: auto;
+  border-radius: var(--app-radius);
   font-size: var(--app-font-caption);
   padding: 0 8px;
-}
-
-.formActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.formTopActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.drawerHeaderActions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-/* ─── Dark mode ─────────────────────────────────────────────────────────────── */
-:global(.dark-mode) {
-  .channelCard.normal {
-    box-shadow: var(--app-shadow-sm);
-  }
-
-  .drawerHeaderActions {
-    .cancelBtn {
-      color: var(--app-text-secondary);
-    }
-  }
 }
 
 .schemaDescription {
@@ -521,228 +317,93 @@
   font-size: var(--app-font-secondary);
 }
 
-/* Page-specific settings refinement. */
-
-.channelsContainer {
-  padding: 8px 16px 24px;
-}
-.panelSection,
-.panelSectionDashed {
-  margin: 0 0 24px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-.panelTitle {
-  padding: 0 4px;
-  margin-bottom: 16px;
-}
-.channelsGrid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  gap: 16px;
-  padding: 0;
-}
-.channelCard {
-  border-radius: 22px;
-  overflow: hidden;
-}
-.availableGrid {
-  gap: 12px;
-}
-.filterTab:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
-}
-@media (max-width: 600px) {
-  .channelsContainer {
-    padding: 8px 0 24px;
+.channelForm {
+  :global(.ant-form-item),
+  :global(.qwenpaw-form-item) {
+    margin-bottom: var(--app-space-4);
+    &:has(button[role="switch"]) {
+      padding: var(--app-space-2) 0;
+      margin-bottom: var(--app-space-2);
+      border: 0;
+    }
   }
-  .channelsGrid {
-    grid-template-columns: 1fr;
+  .activation:has(button[role="switch"]) {
+    padding-block: 0 var(--app-space-4);
+    margin-bottom: var(--app-space-4);
+    border-bottom: 1px solid var(--app-border-subtle);
   }
-}
-.channelDisclosure {
-  margin-top: 16px;
-  border-top: 1px solid var(--app-border-subtle) !important;
-  :global(.ant-collapse-header) {
-    padding: 18px 0 !important;
-    font-weight: 600;
+  .setupNote,
+  :global(.ant-form-item-extra),
+  :global(.qwenpaw-form-item-extra) {
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-secondary);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
   }
-  :global(.ant-collapse-content-box) {
-    padding: 0 0 16px !important;
+  .setupNote {
+    margin: 0 0 var(--app-space-4);
+  }
+  .mergeGroup {
+    border-top: 1px solid var(--app-border-subtle);
+    padding-block: var(--app-space-3) var(--app-space-4);
+    .setupNote {
+      margin: 0;
+    }
+    :global(.ant-form-item):has(button[role="switch"]),
+    :global(.qwenpaw-form-item):has(button[role="switch"]) {
+      padding-block: 0;
+      margin-bottom: var(--app-space-1);
+    }
+    .mergeDelay {
+      margin: var(--app-space-3) 0 0;
+    }
+  }
+  .noTextDebounceItem {
+    overflow-wrap: anywhere;
+  }
+  .channelDisclosure {
+    background: transparent;
+    border-radius: 0;
+    border-top: 1px solid var(--app-border-subtle);
+    :global(.ant-collapse-header),
+    :global(.qwenpaw-collapse-header) {
+      align-items: center;
+      padding: var(--app-space-4) 0;
+      font-weight: 500;
+    }
+    :global(.ant-collapse-content-box),
+    :global(.qwenpaw-collapse-content-box) {
+      padding: 0;
+    }
   }
 }
 .presentationGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 24px;
-  @media (max-width: 600px) {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.channelEnabled {
-  :global(.qwenpaw-form-item-row) {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-  }
-  :global(.qwenpaw-form-item-label) {
-    flex: 1 1 auto;
-    width: auto;
-    padding: 0;
-  }
-  :global(.qwenpaw-form-item-control) {
-    flex: 0 0 auto;
-  }
-}
-
-.channelForm {
-  :global(.qwenpaw-form-item):has(button[role="switch"])
-    > :global(.qwenpaw-form-item-row) {
-    display: flex;
-    flex-flow: row nowrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-  }
-  :global(.qwenpaw-form-item):has(button[role="switch"])
-    :global(.qwenpaw-form-item-label) {
-    flex: 1 1 auto;
-    width: auto;
-    padding: 0;
-    text-align: left;
-  }
-  :global(.qwenpaw-form-item):has(button[role="switch"])
-    :global(.qwenpaw-form-item-control) {
-    flex: 0 0 auto;
-    width: auto;
-  }
-  .presentationGrid {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
-  .channelDisclosure {
-    border: 0;
-    margin-top: 8px;
-  }
-
-  .noTextDebounceItem:has(button[role="switch"]) {
-    > :global(.qwenpaw-form-item-row) {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      width: 100%;
-      min-width: 0;
-      gap: 16px;
-    }
-    :global(.qwenpaw-form-item-label) {
-      min-width: 0;
-    }
-    :global(.qwenpaw-form-item-control) {
-      width: auto !important;
-      min-width: 0;
-    }
-  }
-}
-
-.channelsPage .channelSurface {
-  width: 100%;
-  border-radius: 20px;
-  --reflection-highlight: var(--app-accent-faint);
-  --reflection-silver: transparent;
-  --reflection-edge: var(--app-accent-border);
-  --reflection-shadow: var(--app-accent-faint);
-}
-.channelCard {
-  padding: 24px;
-  min-height: 196px;
-  &:hover {
-    border-color: var(--app-accent-border);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--app-focus-ring);
-    outline-offset: 2px;
-  }
-}
-.cardTitle {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 16px 0 12px;
-  overflow-wrap: anywhere;
-}
-.cardMiddleSection {
-  min-width: 0;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.builtinTag,
-.customTag {
-  margin-left: 0;
-  border-radius: 6px;
-  padding: 2px 8px;
-}
-.cardBottomSection {
+.saveLine {
+  flex-basis: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 12px 0 0;
+  gap: var(--app-space-1) var(--app-space-3);
+  font-size: var(--app-font-caption);
+  line-height: 1.5;
+  font-weight: 400;
+  color: var(--app-readable-muted);
+  .failedSave {
+    color: var(--app-error-text);
+  }
+}
+.manualTitle {
+  font-size: var(--app-font-body);
+  margin: var(--app-space-5) 0 var(--app-space-3);
+  padding-top: var(--app-space-4);
   border-top: 1px solid var(--app-border-subtle);
 }
-.cardDescription {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-}
-.configureAction {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  color: var(--app-accent-text);
-}
-.availableGrid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
-}
-.availableItem {
-  min-height: 68px;
-  padding: 16px;
-  border-radius: 16px;
-  text-align: start;
-  font-family: inherit;
-}
-.availableItemName {
-  font-size: 14px;
-}
-.panelTitle {
-  font-size: 14px;
-  font-weight: 600;
-}
-.panelCount {
-  margin-left: auto;
-  font-size: 12px;
+.configured {
   font-weight: 400;
-}
-.filterTab {
-  min-height: 40px;
-}
-
-@media (max-width: 768px) {
-  .filterTab {
-    min-height: var(--app-hit-touch);
-  }
-}
-.channelsPage .pageHeader {
-  flex-wrap: wrap;
-  gap: 16px;
-  border: 0;
-  padding: 0 16px 24px;
-}
-.channelsPage .pageHeader > [class*="center"] {
-  position: static;
-  transform: none;
-}
-@media (max-width: 600px) {
-  .channelsPage .pageHeader {
-    padding-inline: 0;
-  }
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-caption);
 }

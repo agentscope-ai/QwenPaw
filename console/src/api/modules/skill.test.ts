@@ -10,12 +10,29 @@ vi.mock("../authHeaders", () => ({
 
 import { request } from "../request";
 import { buildAuthHeaders } from "../authHeaders";
-import { skillApi, invalidateSkillCache } from "./skill";
+import { skillApi, invalidateSkillCache, readWorkspaceSkills } from "./skill";
 
 // ---------------------------------------------------------------------------
 // listSkills — caching + header pass-through
 // ---------------------------------------------------------------------------
 describe("skillApi.listSkills", () => {
+  it("checks the requested workspace without consuming or changing the list cache", async () => {
+    const signal = new AbortController().signal;
+    vi.mocked(request)
+      .mockResolvedValueOnce([{ name: "cached" }])
+      .mockResolvedValueOnce([{ name: "current" }]);
+    await skillApi.listSkills("test-agent");
+    expect(await readWorkspaceSkills("test-agent", signal)).toEqual([
+      { name: "current" },
+    ]);
+    const opts = vi.mocked(request).mock.lastCall?.[1];
+    expect(opts?.signal).toBe(signal);
+    expect(new Headers(opts?.headers).get("X-Agent-Id")).toBe("test-agent");
+    expect(await skillApi.listSkills("test-agent")).toEqual([
+      { name: "cached" },
+    ]);
+  });
+
   beforeEach(() => {
     invalidateSkillCache();
     vi.mocked(request).mockResolvedValue([]);

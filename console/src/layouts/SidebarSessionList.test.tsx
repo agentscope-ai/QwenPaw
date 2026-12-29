@@ -634,6 +634,19 @@ describe("SidebarSessionList", () => {
     window.removeEventListener("qwenpaw:sidebar-select-session", listener);
   });
 
+  it("keeps the archive reachable with empty or folded history", () => {
+    const onOpenArchive = vi.fn();
+    mockData([]);
+    renderWithProviders(<SidebarSessionList onOpenArchive={onOpenArchive} />);
+    const archive = screen.getByRole("button", { name: "Archived sessions" });
+    fireEvent.click(archive);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Conversation History" }),
+    );
+    fireEvent.click(archive);
+    expect(onOpenArchive).toHaveBeenCalledTimes(2);
+  });
+
   it("creates a new chat via the injected callback", async () => {
     const onNewChat = vi.fn();
     mockData([]);

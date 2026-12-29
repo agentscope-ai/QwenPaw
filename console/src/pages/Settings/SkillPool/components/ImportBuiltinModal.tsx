@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Modal, Tooltip } from "@agentscope-ai/design";
 import { Check as CheckOutlined } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -36,6 +36,11 @@ export function ImportBuiltinModal({
   onConfirm,
 }: ImportBuiltinModalProps) {
   const { t } = useTranslation();
+  const hint = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open) hint.current?.focus({ preventScroll: true });
+  }, [open]);
+
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [language, setLanguage] = useState<LanguageChoice>("default");
   const availableNames = useMemo(
@@ -134,7 +139,7 @@ export function ImportBuiltinModal({
             </div>
           </div>
         ) : null}
-        <div className={skillStyles.pickerLabel}>
+        <div ref={hint} tabIndex={-1} className={skillStyles.pickerLabel}>
           {t("skillPool.importBuiltinHint")}
         </div>
         <div className={styles.importToolbar}>

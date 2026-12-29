@@ -1,4 +1,4 @@
-export { createColumns } from "./columns";
+export { createColumns } from "./createColumns";
 export { JobDrawer } from "./JobDrawer";
 export { TemplatePickerModal } from "./TemplatePickerModal";
 export { useCronJobs } from "../useCronJobs";

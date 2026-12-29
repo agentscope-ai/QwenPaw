@@ -35,10 +35,16 @@ export function useImportFlow({ onSuccess }: UseImportFlowOptions) {
     null,
   );
   const [trustLoading, setTrustLoading] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [fileName, setFileName] = useState("");
+  const [overwriteFailed, setOverwriteFailed] = useState(false);
   const pendingTokenRef = useRef<string | null>(null);
 
   /** Uploads the zip file. On HTTP 409, surfaces conflict resolution. */
   const handleImport = async (file: File) => {
+    if (pending || trustPrompt || conflictMeta) return;
+    setPending(true);
+    setFileName(file.name);
     try {
       await api.importBackup(file);
       message.success(t("backup.importSuccess"));
@@ -56,26 +62,35 @@ export function useImportFlow({ onSuccess }: UseImportFlowOptions) {
           message.error(t("backup.importFailed"));
         }
       }
+    } finally {
+      setPending(false);
     }
   };
 
   /** Re-submits the import using the pending token, confirming the overwrite. */
   const handleConflictChoice = async () => {
     const token = pendingTokenRef.current;
-    setConflictMeta(null);
-    pendingTokenRef.current = null;
     if (!token) return;
+    // The server consumes the token even when replacement fails.
+    pendingTokenRef.current = null;
+    setPending(true);
     try {
       await api.resolveImportConflict(token);
+      setConflictMeta(null);
       message.success(t("backup.importSuccess"));
       onSuccess();
     } catch {
+      setOverwriteFailed(true);
       message.error(t("backup.importFailed"));
+    } finally {
+      setPending(false);
     }
   };
 
   /** Discards the pending conflict token and closes the conflict modal. */
   const clearConflict = () => {
+    if (pending) return;
+    setOverwriteFailed(false);
     setConflictMeta(null);
     pendingTokenRef.current = null;
   };
@@ -109,6 +124,9 @@ export function useImportFlow({ onSuccess }: UseImportFlowOptions) {
 
   return {
     conflictMeta,
+    pending,
+    fileName,
+    overwriteFailed,
     trustFileName: trustPrompt?.file.name ?? null,
     trustMode: trustPrompt?.mode ?? null,
     trustLoading,

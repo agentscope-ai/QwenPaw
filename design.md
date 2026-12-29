@@ -80,6 +80,29 @@ All literal colors and color-mix recipes in this document describe the built-in 
 - Keep decorative reflections and glows within the active accent family, orange by default. Avoid rainbow borders and unrelated gradients in everyday work surfaces.
 - Dark mode uses its own material hierarchy and lighter accent. Do not invert a light theme mechanically.
 
+### Control state colors
+
+**B1 scope.** Test the rendered role, including selected text on a tinted surface and its keyboard focus ring. For compact and expanded variants of the same control, use the shared readable control ink and measure it against each actual background. A brand swatch or a passing switch does not establish text contrast.
+
+Disabled controls retain their value cue and a distinct unavailable state. Keep explanatory text readable. Pair warnings with meaningful text, give links a non-color cue and use shared semantic ink and focus tokens on the actual surface.
+
+Use the control role and its rendered state to choose colors. Keep the brand accent as the user's input. Derive an opaque control fill and readable ink in the shared theme layer. When preview ends or the theme resets, restore the active defaults. Keep the switch thumb, track and focus indicator distinguishable against their actual neighbors (3∶1 minimum). Normal text needs 4.5∶1. Measure composited surfaces after transitions settle.
+
+| Role | Contract | Preserve |
+| --- | --- | --- |
+| Switch | Use the shared `console-switches` adapter on the owning Console surface. Map checked, unchecked and thumb to `--app-switch-on`, `--app-switch-off` and `--app-switch-thumb`. Off uses a neutral track in both themes. | Thumb position, disabled and loading behavior, keyboard focus and touch target. Avoid global selectors reaching plugins. |
+| View choice | Share `console-view-choice` with a raised selected surface and `--app-control-ink` for its icon. | One pressed choice, current filters and preference. A compact target-only button keeps its destination label. |
+| Collection selection | Use a check mark with contrasting foreground on the selected fill. | An unchecked skill glyph can carry its own category color. Do not classify all `aria-checked` buttons as switches. |
+| Navigation and fields | Selected navigation keeps its indicator when focus moves. A borderless field stays borderless at rest in light and dark modes. | Hover, keyboard focus, open and error affordances remain distinct. Framed inputs keep their boundaries. |
+
+Page styles own spacing and sizing. Put state paint in the shared adapters and palette. Verify the same objects in both themes, repeat with a bright accent and return to the built-in theme. Check both view choices, keyboard focus and adjacent controls before removing a local contrast safeguard.
+
+### Collapsed navigation
+
+- Resolve the current item against the registered route and visible entries after permissions, capabilities and pin preferences. Prefer one direct target with `aria-current="page"`. If a supported settings page has no direct button, identify its existing Settings trigger with `aria-current="location"` and an accessible description of the current page. Preserve the trigger's name, menu, keyboard behavior and focus return. Never imply ownership for unknown or unavailable routes.
+- Keep exactly one current indicator in the active navigation surface for these destinations. Use `--app-nav-selected-bg`, `--app-nav-selected-text` and the selected hover token. Keep the active target visible after route, pin and viewport changes. Scroll only the rail by the minimum distance. Preserve manual scrolling, focus, page position and saved pin order. Settings Center owns its own navigation.
+- Check direct, nested, pinned and unpinned paths at narrow widths, including the last target above the fixed footer. Compare rendered colors with theme roles after transitions settle. A matching class alone does not establish visibility.
+
 ## Typography and iconography
 
 Use the platform system font stack: `-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`, with appropriate system fallbacks for other scripts. This gives QwenPaw familiar, readable text on macOS, Windows, and Linux.
@@ -96,11 +119,27 @@ These are QwenPaw starting values, not fixed dimensions or Apple specifications.
 
 Use sentence case and concise action labels. Keep essential state and errors visible. Secondary explanations may appear on demand, accessible through focus and touch as well as hover.
 
+### Identifiers in compact collections
+
+Give configuration keys the first line. Align the value, source and trailing actions below, keeping source alignment stable across different action counts. Let long values reflow and keep secrets masked. Only an overflowing key needs a touch and keyboard expansion affordance. Reveal the exact copyable text in place and let Escape collapse it without moving focus. Keep help, reveal and edit independent.
+
+Prefer natural breaks after separators such as underscores, hyphens and slashes for skill names. Allow up to two balanced lines in compact market cards. Preserve the full accessible name and the original detail target. Never change the underlying identifier or insert invisible characters into copied values. Verify larger text, localized labels and the remaining action width in the actual host.
+
 ### Minimal visible copy
 
-Keep the interface concise and easy to scan. Show the information needed to recognize a control, understand its current state, and take the next action. Avoid explanatory paragraphs beneath every heading, repeated descriptions, redundant labels, and persistent instructions for familiar interactions.
+Keep copy easy to scan. Identify the control, its state and the next action. Use nouns for section headings and column labels. Label action buttons with a verb and the object when needed to distinguish the target. For example, use “Rules” for the section and “Add rule” for its action. Keep mode names and switch labels stable as their state changes.
 
-- Put secondary explanations, terminology, examples, and configuration guidance behind a small question-mark help icon from `lucide-react`, placed beside the relevant label. Do not repeat the same explanation elsewhere in the visible layout.
+Show each explanation once, where it informs the decision. Omit persistent instructions for familiar interactions and descriptions that repeat the heading or control. Choose the least intrusive help that still lets the user decide safely.
+
+| User need | Treatment |
+| --- | --- |
+| The label, unit or current state already answers the question | Omit the explanation and help icon. |
+| A particular value changes cost or behavior | Show a short note with the label only while relevant. |
+| A choice can overwrite data, reload an agent or expose content | Show the consequence before the action. |
+| A technical term or threshold direction affects the decision | Use one accessible help trigger beside the label. Use the existing `lucide-react` question mark for icon help. |
+| A longer procedure is needed | Put instructions in the relevant editor or link to the guide. |
+| The current input is invalid | Show the correction next to the editor. |
+
 - Use a short tooltip for brief, noninteractive help. Show it on hover and keyboard focus, not hover alone. Give its trigger an accessible name that identifies the subject.
 - Use a click/tap-accessible popover for longer explanations or content with links and actions. A question-mark control must work on touch devices; interactive content must not live inside a hover-only tooltip.
 - Keep help open long enough to read, support predictable dismissal, and preserve keyboard focus. Reuse existing accessible tooltip and popover primitives instead of building custom hover behavior.
@@ -110,6 +149,8 @@ Keep the interface concise and easy to scan. Show the information needed to reco
 Review visible copy by asking: does this text identify something, show meaningful state, or enable the next action? If it only explains how or why, move it into contextual help unless it is essential at that moment.
 
 **Use `lucide-react` for interface icons.** Do not use emoji as controls or introduce another icon library. Start with 16px icons in compact controls, 20px for standard controls, and 24px for larger actions; use a consistent stroke weight, typically 1.75–2. Match optical alignment to the text rather than relying only on bounding boxes. Icon-only controls need accessible names and hover/focus help.
+
+A nested collection keeps the host page title as the only accessible H1. Give the visible subview its own descriptive H2 without changing its visual weight. The [draft check](.github/console/checks.md#on-demand-regression) exercises both entries.
 
 ## Spacing, geometry, and composition
 
@@ -126,7 +167,7 @@ These values guide new or intentionally redesigned surfaces. A localized bug fix
 
 ### Corners
 
-Use a small hierarchy of radii: approximately 8–12px for compact controls, 16px for small surfaces, and 24px for larger cards or panels. Use a full capsule only when its shape supports the control's identity.
+Use a small hierarchy of radii: approximately 8–12px for compact controls, 16px for small surfaces, and 24px for larger cards or panels. On a compact collection or report panel, use the [shared canvas treatment](.github/console/components.md#compact-canvas) where applicable. Respect smaller theme corners. Keep capsules for controls whose shape conveys identity.
 
 Nested contours should feel concentric. Start an inner radius near the outer radius minus its inset, then adjust optically. Avoid a tiny inner corner floating inside an excessively rounded shell.
 
@@ -159,11 +200,33 @@ Use switches for standalone binary settings, segmented controls for a few short 
 
 Pending feedback must reflect real work; completion feedback must reflect a confirmed result. Failures should explain the next useful action and preserve recoverable input. Prefer inline status to disruptive announcements for routine changes.
 
+### Control choice and feedback
+
+Keep field guidance with its label and units with the editable value. Conditional notes must preserve the editor’s horizontal alignment. Use disclosure only when it reveals meaningful actions or settings. Keep essential consequences visible when a section is collapsed. Verify the displayed value, edit operation, form state, serialized request and persisted readback against the same contract.
+
+Choose by user intent and commit timing. Compare the nearest working example on another page. Reuse the interaction when scope and recovery match. Preserve differences that reflect a real task.
+
+| Intent | Default choice | Check before shipping |
+| --- | --- | --- |
+| Enable one capability | A switch with a stable accessible name. A list action can also live in an overflow menu when infrequent. | Show pending work for immediate writes. In a saved form identify deferred changes near the group. Cancel leaves the stored value intact. Confirm consequential changes at the commit boundary, once. |
+| Select items or combine filters | Checkboxes in the relevant selection context | Changing membership alone must never execute the selected action. Preserve hidden selections where the collection contract requires it. |
+| Choose one value or invoke an action | Direct choices for a short set, a labelled picker for values, a menu for commands | Keep routine actions at their source. Open a dialog for a bounded edit or a consequential decision. Restore focus to the caller or a useful successor. |
+| Adjust a small count | Editable value with decrease and increase controls. In compact settings rows reveal secondary buttons on focus within the field, keeping the value and unit stable | Accessible button names include the field. Respect bounds and expose the increment when it is surprising. Avoid duplicate spinner controls. |
+| Enter a precise quantity | Direct entry with a unit and suitable mobile keyboard | Preserve precision, intermediate drafts and keyboard steps. Distinguish the allowed increment from a larger convenience step. |
+| Explore a known range | Linked slider and precise entry for the same value | Update both from one draft. A suggested slider range does not limit exact entry. Preserve valid values beyond that range on load, blur, save and reload. Enforce confirmed field limits across controls. If bounds conflict, keep exact entry available and explain the constraint. |
+| Use presets, automatic or unlimited values | One editable picker or an explicit reset within the field | Map named states to the actual data contract. Empty, zero, off and automatic may differ. Arrow keys navigate options in an open picker. |
+
+For routine edits inside a dialog, use an inline field or a subview in the same panel before considering a second dialog. Preserve the parent draft and return focus on exit. Keep necessary confirmations for discarding changes, deletion, conflicts, permission changes and irreversible actions.
+
+Display the fact that changes the next decision. A nearby switch already conveys its own on/off state. Retain accessible state, exceptions, unmet prerequisites and relevant usage warnings. Configuration, enablement, the last connection check and available item count are independent. A successful check cannot promise ongoing availability. Switching variants must preserve the identity of the target of each operation.
+
+Keep page headers focused on the primary task. Before removing a refresh action, document initial read, post-write reconciliation, external changes, partial failure and recovery after an uncertain write. Keep manual synchronization where users need it, at the narrowest useful scope. Retry a failed read locally, preserve usable data and label stale results. Background updates must preserve unsaved drafts, focus and current filters.
+
 ### Page state contract
 
 Design each data-backed surface as a state system, not only as an ideal screenshot. Identify which of the following states apply before implementation and keep the primary action, layout, and recovery path coherent between them.
 
-State coverage is a behavioral requirement, not a demand for a separate card, panel, illustration, or layout for every state. Prefer the smallest existing inline pattern that communicates the condition and next action. Escalate visual weight only when the state blocks a primary task, carries material risk, or requires sustained attention.
+Cover each applicable state without adding a separate surface for each one. Prefer the smallest existing inline pattern that communicates the condition and next action. Keep routine status quiet. Reserve prominent badges and stronger emphasis for exceptions that block a primary task, carry material risk or require sustained attention. Keep selection and keyboard focus distinct and easy to see in every state.
 
 | State     | Required behavior                                                                                                            |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -180,7 +243,22 @@ State coverage is a behavioral requirement, not a demand for a separate card, pa
 
 Not every surface needs a unique visual for every row in this table. It must, however, define all applicable states and avoid treating missing data, loading, permission failure, and request failure as the same condition.
 
+### Route loading and recovery
+
+For a resolved settings page, expose exactly one level-one heading named for the destination. Resolve aliases from the navigation registry. The compatibility shell owns this heading even when an embedded page supplies its visible label.
+
+A navigation target has three independent readiness checks: URL, destination frame and usable content. A tooltip or an active sidebar item does not establish success. For a known slow collection route, keep one localized page title and an announced loading state at the final content edges while the module loads. Do not enable actions before capabilities resolve. Keep route failures visible and retryable without marking a fallback as healthy. API failures keep the frame, a localized explanation and a recovery action. Put raw diagnostics behind disclosure. Keep useful content available during independent retries. A stable heading and local progress can suffice. Avoid duplicating the finished layout to simulate a pending response.
+
+### Time and reporting
+
+For alternate breakdowns of one metric, start with the primary view and keep comparison available where supported. A presentation change preserves detail context and reuses loaded data. Retry a failed source independently.
+
+- Interpret an offset-bearing timestamp as an instant. Interpret a local schedule time in the schedule's zone. Convert to the labeled display zone before formatting a date, including the last occurrence. Compare calendar and detail views by instant when their zones differ.
+- A range summary starts with that range's aggregate. Label a selected sample and provide a return to the aggregate. Keep the calendar axis continuous and distinguish an absent bucket from an observed zero unless the source contract defines them as equivalent. Preserve filters when changing only the presentation. Keep unlike units identifiable when comparing series.
+
 ### Asynchronous interaction stability
+
+Report saved only after all required writes for the current owner and edit succeed. A routine poll without a newer outcome cannot dismiss an actionable failure or its retry. Clear obsolete feedback when the subject changes.
 
 - The latest user intent wins. An older request or animation must not overwrite a newer selection, navigation, or edit.
 - Prevent accidental duplicate submission while preserving intentional repeated actions. A disabled control alone is insufficient when another input path can trigger the same operation.
@@ -189,6 +267,200 @@ Not every surface needs a unique visual for every row in this table. It must, ho
 - Separate draft, pending, confirmed, stale, and failed state when the distinction affects what the user can trust or do next.
 - Keep geometry stable while status changes. Loading labels, validation text, and retry controls should not unexpectedly move the control the user is operating.
 - Announce consequential asynchronous changes at a useful cadence. Do not expose decorative frames, streaming fragments, or every progress tick to assistive technology.
+
+## Console change decisions
+
+Use the [contribution guide](.github/console/README.md) and [review worksheet](.github/console/contributing.md) for pages, embedded views and visible plugin surfaces. Start with the actor, active scope, decision and result. Prioritize composing and sending in chat, discovery and safe actions in collections, and precise edits in forms. Preserve each affected capability, its context and return path unless a change is approved.
+
+Distinguish drafts, validation and persistence. Preserve safe input on failure. Reconcile uncertain writes before repeating them. Never expose credentials in feedback or evidence. See [action consequences](#action-consequences) and [quality gates](#implementation-quality-gates).
+
+<a id="console-design-system-v10"></a>
+
+<a id="console-design-system-v11"></a>
+
+<a id="console-design-system-v13"></a>
+
+<a id="console-design-system-v14"></a>
+
+## Console Design System v1.5
+
+### Decisions to verify
+
+Find [actual callers](.github/console/components.md#verified-controls) and a case that would disprove the proposed change. Apply [card states](#card-state-combinations) only to real click targets. Verify [identity and actions](#management-list-decisions), [control choice](#control-decisions) and [usable width](#page-layout-and-shared-controls).
+
+Translate system labels, accessible names, actions and recovery messages. Preserve user and upstream text. Distinguish a daily sample from a range total and a missing value from zero. Restore drafts only for the same target and compatible saved version. Polling must not overwrite newer feedback.
+
+### Card state combinations
+
+- Use a real link or button for the primary action and sibling controls for independent actions. Pointer and `--app-accent-border` indicate an actionable surface. Keep informational bodies neutral. Menus, switches, copy and text selection never activate a parent.
+- Keep keyboard focus, selection and error recovery independently visible through hover and transitions. A colored edge alone cannot explain failure. Disable only incompatible actions and retain readable names and reasons.
+- Check pointer, touch and keyboard, including geometry after transitions, custom accent and return to defaults.
+
+### Choose by task
+
+Trace affected actions, menus, views, editors and failure paths. Record retained, changed and deferred behavior. A local fix needs the affected paths and shared consumers. A page review covers [each level reached](#inspect-the-complete-task).
+
+[Choose a pattern](#choose-a-pattern) per section. Preserve selection scope and authority in collections, credential ownership for services, defaults and save timing for settings. Keep independent fields usable when a capability is off. Verify payloads and delivery together, and preserve permissions, side effects and recovery in task history.
+
+### Compare collection surfaces
+
+Compare matched normal and exceptional objects in equivalent hosts before and after. Check [layout](#page-layout-and-shared-controls), [cards and rows](#collection-cards-and-rows), long names, control order, failed actions and return focus. Keep grid before list when both exist. Preserve section navigation in the extension header, reading order in feeds and editing space in workspaces. Do not invent view switches or rows for generic icons.
+
+Only multiple real groups need visible group headings. Keep a page heading and accessible results name. Put a single collection’s count beside its scope. Show a separate match count only to resolve ambiguity. Do not repeat the active tab as a heading.
+
+### Control decisions
+
+Prefer an inline control or anchored popover for low-risk, reversible filters that take effect immediately. Close a single-choice menu after selection. Keep a multi-select open for further changes, show the selection, and dismiss with Escape or an outside click without undoing applied filters. Do not add Apply or Cancel to immediate filters. Reserve modal dialogs for focused tasks such as installation, review of changes and destructive confirmation.
+
+Use [control choice and feedback](#control-choice-and-feedback) for switches, selection, exact values and nested edits. Tabs switch workspaces, segmented controls compare a few peers, and selects handle longer lists. For weekdays use named toggles with selected state, local order and valid empty-set behavior. Separate clock time and timezone from durations that can exceed a day.
+
+Keep long content primary with delivery controls alongside, stacking in reading order when needed. Keep the target and next action visible without switching tabs.
+
+### Management list decisions
+
+In execution details, derive status from structured results. Label message and task identifiers separately and keep permitted values available for inspection and copying. A missing trace must leave the original message readable.
+
+Keep identity, distinguishing context, the primary value or time, and a frequent action visible. Match time labels and values to the sort key. Disambiguate duplicate names even after filtering. Show restrictions, failures and pending work when relevant. Secondary times, full identifiers, paths and copy actions may live in details unless needed for editing, diagnosis or comparison. Keep explicit access where a title does not visibly open details or already navigates elsewhere.
+
+Anchor short read-only details in the content pane, flip at the last row and use a compact sheet when needed. Preserve copying and focus return. Inline rename needs explicit submit and cancel, composition handling, empty and blur rules and draft recovery for the right owner. Use dialogs for bounded decisions and drawers for sustained contextual editing. Even one high-risk field can need confirmation.
+
+Choose scope first. Use a [menu and impact review](#batch-action-menus-and-confirmation) for global commands. For explicit subsets show a count and direct actions when they fit. Distribution still requires destinations, conflict handling and review.
+
+**Direct selection pattern.** On pointer desktops keep page select-all discoverable. Reserve space so hover or keyboard focus reveals the checkbox without moving text. Provide visible access when hover is unavailable. In browse mode the name opens detail. During selection the name and row toggle once, nested controls do not double-toggle, and conflicting writes are unavailable. Keep direct commands and exit reachable while scrolling. On phones offer a visible selection entry and an optional long press. Scrolling, pointer cancellation or releasing after a long press must not cause a second action. Pin the bar inside its host and clear the last row and safe area.
+
+Use stable IDs. State whether select-all affects the current page, loaded items or all matches. Preserve deliberate choices through paging and filtering, including zero matches. Show hidden counts and make the full target set reviewable. A single target is visible without expansion. Clear selection on explicit exit, last deselection or owner/scope change. Escape dismisses the top layer first. Cancelling review preserves selection and returns focus. On partial completion reconcile by ID. Retry only failed targets from that operation, even after a new selection. Block stale writes until refreshed. Check [interaction cases](.github/console/visual-review.md#direct-selection) on desktop and touch.
+
+### Action consequences
+
+| Operation | Required behavior |
+| --- | --- |
+| Execute | Name task and destination. Never run on row click, review or cancellation. Guard repeats. Missing history cannot prove non-execution. Require explicit review and explain duplicate risk before replaying an uncertain command. |
+| Toggle | Isolate pending work by object. Keep confirmed values separate from unknowns. Count unresolved items only in totals and keep them discoverable. Preserve filters on refresh. Never display raw responses. |
+| Delete | Name target and impact. Favor cancellation. Preserve order on failure. On success focus a neighbor or empty-state action. |
+| Migrate or overwrite | Lead with blockers and remedies. Keep technical detail available behind a readable summary. |
+
+<a id="console-design-system-v12"></a>
+
+### Acceptance across surfaces
+
+Verify [control variants](.github/console/components.md#control-variants) in context, including actual size, defaults, units, help, disabled state and keyboard use. Exercise the [deepest affected state](#inspect-the-complete-task) with long or invalid values, failed requests, dismissal and return focus on desktop and compact hosts. Compare the first viewport and expanded state. Test host breakpoints at −1, exact and +1, plus content transitions. Keep routine actions reachable without horizontal panning. Scrolling analytical tables must preserve context and signal additional columns.
+
+### Scope of a design change
+
+Fix isolated inconsistencies in place. Redesign a section when repeated navigation, an unreachable action or an unclear dependency blocks the task. Revisit the whole page only when its primary task or grouping changes. [Agree on behavior changes](#adapt-an-existing-flow) before implementation.
+
+### Reuse and local checks
+
+- Start from the [component contracts](.github/console/components.md#editor-and-control-defaults). Pages may compose shared surfaces. Keep page-private CSS modules within their page. Keep interaction primitives, PageShell, PageHeader and InlineHelp independent of pages. A repeated layout can move to a shared owner after checking two consumers and a counterexample.
+- Use semantic foreground, surface, border and elevation tokens. Prefer `--app-radius` for controls, `--app-radius-card` for cards and `--app-radius-panel` for panels. Choose the nearest existing `--app-space-*` for rhythm. Preserve the shared wrapper’s theme response. A swatch, logo or optical correction can vary with a documented reason. Review raw values.
+- Reveal invalid fields before moving focus. Retain inactive values unless explicitly cleared by contract. See [copy and help](#minimal-visible-copy).
+- Run [applicable checks](.github/console/checks.md). Verify [rendering](#rendered-experience-matrix) and [editor states](#inspect-the-complete-task) separately. Report gaps beyond [probe coverage](.github/console/checks.md#task-layouts).
+
+### Pattern selection
+
+A page may combine a directory, chooser and editor. Respect [component ownership](.github/console/components.md#pattern-ownership) and approved task-specific decisions. Resolve conflicting consequences before changing them.
+
+### Choose a pattern
+
+| Task | Preserve |
+| --- | --- |
+| Compare records | Align names, identifiers, optional variants and actions in rows. Collapse by task. |
+| Discover options | Show identity and entry in a grid. Omit management commands before configuration. |
+| Manage a collection | Offer two views only for complementary tasks. See [cards and rows](#collection-cards-and-rows). |
+| Evaluate capabilities | Show full ID on its own line, limits and warnings. Center trailing actions or move below. Keep paid confirmation. |
+| Connect a service | Separate configured, enabled, connected and provider-managed states. |
+| Edit settings | Group labelled values with units. Keep the focused field visible after expansion. |
+| Edit one object | Preserve identity, validation, dirty exit and focus. Distinguish test, save and effective state. |
+| Read reports or logs | Share date controls or reading panes where appropriate. Keep exact values, independent retry and the report interval. |
+
+### Adapt an existing flow
+
+- **Same task and contract.** Within approved scope, cite the current caller and the behavior to preserve. Use a representative object and an exception for one consolidated review. A new full-page proposal adds no evidence here.
+- **Local difference.** Show the affected interaction in context, including compact layout, cancellation and failure. Settle only the changed decision. Reuse the rest.
+- **New flow.** Agree on an inspectable design covering entry, action, result and recovery. Changes to scope, permission, persistence, defaults or public contracts require their own decision regardless of visual similarity.
+- **Verify transfer.** Compare the accepted design, original and candidate under equivalent conditions. Explain differences and missing evidence. Check shared changes against two callers and one counterexample. Document the reason for a new component and how to undo it.
+
+## Console collection management
+
+### Layout and ownership
+
+Identify workspace, agent and collection. Keep permissions, requests, target identity and recovery in the feature. Verify direct, embedded and adjacent callers. Keep counts with their scope and the total stable while searching. Distinguish enabled, loaded and healthy through text, icons or position as well as color.
+
+Match settings shell and row behavior through 768 CSS px. Use available width for grids. [Matrix widths](#rendered-experience-matrix) are test points, not required media queries.
+
+### Page layout and shared controls
+
+Measure visible controls after navigation, gutters and gaps. Align the title group, first toolbar and body to one frame. Compare adjacent pages at equal width, zoom and sidebar state. Add columns only when counts, long translations and actions fit. Check a partial final row without stretching it.
+
+| Owner | Shared behavior | Keep local |
+| --- | --- | --- |
+| PageShell | Establish one accessible page title, the content frame and scroll boundary. Account for the host gutter once. | Direct and embedded routes may have different available widths. Preserve the host navigation, return position and existing scroll owner. |
+| PageHeader | Place the page identity first, short scope beside it, then page actions at the trailing edge. Move secondary navigation or context to another row before overlap. | Retain a necessary workspace selector or extension navigation. Omit empty slots. Keep a section action with its section. |
+| Collection toolbar | Put scope or status filters first. For resource collections, follow search with the optional action slot and then the view switch. Keep active filter chips with their controls. When space runs out, move the search and actions together below the filters. | Preserve immediate versus submitted queries, permissions, batch scope and view preferences. A provider section or a form need not have collection controls. |
+| Card grid | Use equal column widths and consistent gaps across comparable collections. Keep the normal item, exception and next action scannable. | Choose grouping by browsing task. Do not create empty metadata or footer rows just to match another page. |
+| List | Align identity, secondary copy and trailing controls across comparable rows. Keep low-frequency commands last. | Allow distinct service status or version selection columns when the task depends on them. Preserve a reachable full description and recovery action. |
+
+| Layout decision | Contract at default zoom |
+| --- | --- |
+| Frame | Use `CollectionPageShell` for managed collections and `data-settings-frame` for standalone settings. Apply the host gutter once (24px desktop, 16px compact). Center capped frames. Count inner padding inside `--settings-page-max-width`. |
+| Width | Cap ACP and Channels at 1200px, General at 1040px. Center compact flows and reading panels. Allow analytics, discovery and logs wider space. Preserve uncapped and self-framed siblings, extension layout and scroll ownership. |
+| Heading | Transparent, without decorative rule or blur. Retain functional separators. Reserve 76px with a 22px title at weight 600, or 68px with 18px compact. Keep the first baseline when wrapping. Detached toolbars use 16px start spacing (12px compact). Attached tabs own their spacing. |
+| Fields | Align switches and complete numeric controls including units within 1 CSS px of the same trailing edge. Measure ranges and segmented choices as a unit. Use caption text at 1.45 line height. Let long labels, errors and controls wrap without shrinking targets. |
+| Actions | Distinguish primary actions from dense 36px desktop toolbar controls. Measure interactive boxes separately from painted content. Keep identity through loading, empty, failure and retry. Gate writes on known prerequisites. Restore lost focus without interrupting a newer interaction. |
+
+At 390, 1440, 1920 × 1080 and 2560 × 1440 compare [both entries](.github/console/visual-review.md#cross-page-checks) at 100% zoom. Discount collapsed rails. At equal usable widths, corresponding title, toolbar and content edges and single-line title offsets agree within 1 CSS px. Record host and collection bounds, first group, last action and token mismatches. Include sparse and dense data, expanded controls, lower sections, overlays and an uncapped and self-framed sibling for host changes. See [layout integration](.github/console/components.md#layout-integration).
+
+**Updates.** Show the action once for a known newer version. Offer the target version on focus or hover. Keep the install picker in context. Review all targets including hidden items, installed and proposed versions, available release information and consequences. Surface incompatibility and recovery before details. Never fabricate release notes or hide risk behind hover.
+
+### Collection cards and rows
+
+Design both presentations against the same tasks and objects. Check the [visual review cases](.github/console/visual-review.md) when changing a collection. Treat the following as defaults for management pages. Document exceptions when a task, a host or accessibility requires different behavior.
+
+| Decision | Default | Reason to depart |
+| --- | --- | --- |
+| Information | Lead with identity, the primary comparison value and the next action. Use a description when it helps recognition. Keep secondary IDs, authors, timestamps and routine versions in reachable details. | Surface distinguishing IDs for ambiguous names, an actionable update, incompatibility, conflict or a risk before acting. |
+| Actions | Align the common action and any toggle at the trailing edge. Keep overflow last unless a frequent per-item switch forms a stable end column. In that case put the menu or mode immediately before the switch. Prefer a named item menu for infrequent removal. Confirm the specific target before a destructive write. | Keep repair or an urgent recovery visible. A direct link can replace a menu with no secondary commands. |
+| Cards | Keep icon, title, description and action positions stable in a mixed grid. Use a quiet normal state. | Retain the cause and a way to recover when a failed item requires attention. |
+| Rows | Use a stable identity column, flexible supporting copy and a predictable action area. Keep comparable normal rows on the same rhythm. Let secondary copy give way before controls. | Wrap essential names, warnings and enlarged text. Full secondary text must remain reachable without hover. |
+| Activation | When inspection is the primary task, open read-only details from the name or unoccupied surface. Give the name a keyboard trigger. Exclude controls and text selection from parent activation. | Explicit selection mode selects. Navigation and editing require a clear contract. A switch never changes focus to an unrelated dialog. |
+| Changing view | Keep item identity, filters, selection and pending changes. Carry the presentation between sibling sources of one collection. Restore it after a compact fallback. | Query drafts, version choices, permissions and pagination belong to their source. Keep independent view choices if the tasks or available views differ. |
+
+#### Switch placement and collection scope
+
+- Align frequent item switches with the same content edge in cards and rows. For compact services and tools use 16px end padding and a 12px gap, reduced to 12px and 8px on narrow surfaces. Preserve a separate 44 × 44px switch target. Do not overlap adjacent hit areas. Follow visual order with the keyboard. Keep recovery actions reachable when names wrap.
+- A workspace switch stays with its label in the header, separate from refresh and creation. Read-only records expose status and permitted details only. Never imply that a managed filter also limits another provider.
+- Hide all-zero filters only for a successfully loaded empty collection. Explain unavailable creation prerequisites. Keep the query and reset action on zero matches and offer retry on failure. When an item leaves a filter, recover lost focus locally without interrupting a newer interaction.
+
+Evaluate the list independently from the grid. Compare adjacent rows with and without an update. Confirm the overflow target stays aligned, the warning is actionable, and closing a menu or dialog restores its trigger or a sensible successor. Check the widths on both sides of a layout transition, localized names, keyboard operation and zoom. Preserve operability over exact pixel matching.
+
+### Batch action menus and confirmation
+
+Use an anchored menu for global commands or a selection bar for [subsets](#management-list-decisions). Show scope and count per action. Dismiss the menu before one consequence review.
+
+- Keep owner, action, affected count, nonzero hidden count and impact visible. Show one target directly. For several, offer a collapsed, keyboard and touch accessible list grouped by filter match.
+- Label commit with verb and count. Use danger treatment for disable or delete. Focus Cancel first. Escape dismisses the active layer without writing. Restore focus to the trigger or a useful successor.
+
+### Tools: full collection actions
+
+**Enable all** and **Disable all** affect every authorized tool needing that change for the active agent, even at zero matches. Disable empty actions. Compute hidden targets against all matches including off-screen rows. Invalidate [review](#batch-action-menus-and-confirmation) on owner, permission or target changes.
+
+Block duplicate submissions. Reconcile by tool and agent. After partial or uncertain results, retry only original targets still short of the goal after a successful read. Block another toggle if the read fails.
+
+### Skills: selection across filters
+
+Within one agent and workspace, track stable IDs across filters, pages and searches. Show total selected and hidden counts. Apply the same feedback to Skill Pool without sharing authority.
+
+- **Select all matching items** adds eligible matches. **Invert matching items** flips only eligible matches. Preserve hidden selections. Name the scope and disable both at zero eligible matches. Keep legacy union and replacement semantics distinct.
+- **Deselect hidden** only removes hidden selections. Clearing filters retains selection. Clear it on explicit exit, clear selection or owner change.
+- Before deletion or distribution revalidate all targets, mark hidden ones and identify destinations. Invalidate stale reviews and stop on revoked access. Separate eligible rejections from completed, [unconfirmed](#report-graphics-and-uncertain-results) and unattempted items. Only eligible rejections can be retried.
+
+For a workspace download, validate the receipt against the requested workspace and skill. An empty or mismatched success response leaves the result unknown. Check the original workspace without replaying the command. A same-name entry alone cannot prove which write created it. Explain what remains unverified.
+
+### MCP: management boundaries
+
+Label search, filters and counts as applying to self-managed clients. Show authorized provider-managed entries in a separate read-only section even when the managed section is empty, filtered out or unavailable. Check provider access independently. If provider access is denied, hide those entries immediately, including cached results. Offer setup only for a genuinely empty collection with creation permission. When existing clients are filtered out, offer a keyboard-accessible reset that clears both search and status. Distinguish missing dependencies, denied access and failed requests using the [page state contract](#page-state-contract).
+
+Verify these behaviors through the [implementation quality gates](#implementation-quality-gates). Exercise zero matches, off-screen matches, interrupted writes, changes of owner and focus recovery where applicable. Record evidence for actual product behavior separately from prototype demonstrations.
 
 ## Interaction craft
 
@@ -451,7 +723,7 @@ Feature documents may define tighter budgets for a critical flow. Do not invent 
 Accessibility is part of the material and interaction design, not a separate visual mode.
 
 - Provide semantic controls, a logical focus order, visible focus, and keyboard equivalents for gestures.
-- Use a minimum contrast target of 4.5:1 for normal text and 3:1 for large text and essential control boundaries. Test the actual composited colors, especially orange, translucent surfaces, and secondary text.
+- Use a minimum contrast target of 4.5:1 for normal text and 3:1 for large text, essential control boundaries and visible keyboard focus indicators against adjacent colors. Test the actual composited colors, especially orange, translucent surfaces, and secondary text.
 - Honor reduced motion throughout the component hierarchy. Provide solid materials for reduced transparency and stronger boundaries for increased contrast.
 - Preserve legibility with zoom, enlarged text, long content, and narrow viewports.
 - Keep decorative motion out of assistive-technology announcements. Communicate meaningful state changes at a useful cadence.
@@ -466,7 +738,7 @@ Use this checklist for each design or implementation review. It is a reusable qu
 - [ ] Colors come from semantic tokens, with tested foreground contrast and clear status meaning.
 - [ ] Type, icons, baselines, spacing, and corners form a coherent hierarchy.
 - [ ] Visible copy is concise; secondary explanations use contextual help accessible by hover, focus, and touch, while essential labels, states, and errors remain visible.
-- [ ] Surfaces group related content without unnecessary nesting or empty space.
+- [ ] Make a final pass to remove redundant labels, decoration and containers. Keep related content together without excess nesting or empty space. Preserve units, scope, risks and recovery actions.
 - [ ] Routine loading, empty, and recoverable error states use the least visual weight that keeps the next action clear.
 - [ ] The page has one dominant task and does not rely on generic or decorative template patterns.
 - [ ] Light and dark themes preserve readable material separation.
@@ -495,14 +767,57 @@ This document defines the intended QwenPaw language. It does not assert that eve
 
 ## Implementation quality gates
 
+### Inspect the complete task
+
+For a page review, record the deepest state actually exercised for each branch. Use these five levels to identify gaps, without treating a parent screenshot as proof of its children.
+
+| Level | Inspect | Evidence |
+| --- | --- | --- |
+| L1 Host | Direct and embedded routes, title ownership, gutters and maximum width | Same viewport, sidebar, zoom and content edges |
+| L2 Content | Identity, status, filters, groups and entry points | Normal, empty and failed loads with the same object scope |
+| L3 Editor | Dialog, sheet, secondary confirmation and exit | Opener, initial focus, scrolling to the last action, dismissal and restored focus |
+| L4 Control | Field, label, unit, help, switch, picker and exact input | Compare with a working consumer. Record reuse, change or deliberate difference, constraints and commit timing |
+| L5 Dependencies | Expanded sections, conditional fields, invalid drafts, permission changes and stale responses | Trigger, visible feedback, affected object, request and recovery. Separate intercepted requests from persistence and runtime effects |
+
+Exercise siblings together when they can coexist. Check the return transition after hiding a field. Keep essential risks visible and make supplemental help operable without activating its associated control. A table may scroll internally when columns compete for space. Fixed columns must leave room to inspect the record before acting. Distinguish a failed read from a confirmed empty result.
+
 This section turns the preceding design principles into repeatable implementation checks. Use the target workspace's repository instructions together with this shared document. These gates constrain the quality of the requested change; they never authorize adjacent restyling, cleanup, or feature work. They apply to new pages, material UI changes, and bug fixes whose behavior or presentation changes. They do not require every check for a copy-only or invisible refactor; record why an omitted check cannot affect the result.
+
+### Settings in their host
+
+- Check the same primary task in each supported host. Measure the usable area after navigation and sticky elements. Keep the heading aligned with the content at wide widths. Where the approved design shows a first-screen action, preserve its entire hit area on narrow screens.
+- Show a recoverable failure once, next to the affected control. Keep the last item and its feedback visible together. Preserve the submitted value when safe, clear secrets, and restore focus only if the user has not moved on. A failed read after an acknowledged write calls for another read.
+- Distinguish the active identity from the owner of a stored credential or draft. Use identifiers the service provides. Name the affected object and what remains, recheck the target on confirmation, and stop if it changed. Avoid exposing identifiers in the ordinary collapsed state unless needed to distinguish the target.
+
+### Collection search and recovery
+
+- Distinguish immediate filtering (including host-debounced reads) from an explicitly submitted draft. Use a leading search glyph for local filters and an explicit submit button for remote catalogs. A URL-backed, Enter-only feed may keep its keyboard submit behavior. The host owns routing, scope, debounce, pagination, cancellation and request ordering.
+- Keep the search glyph at 16px with a 2px stroke. In extension toolbars verify 36px desktop and 44px coarse-pointer control height in both empty and filled states. At default scale reserve at least 80 CSS pixels of editable input after affixes and clear/submit actions at 320px. Reflow neighboring actions before clipping. Retain the existing 40/44px collection toolbar variant.
+- Show a slash key hint only where the host owns that shortcut. Do not capture it from an editor, composition, menu or dialog. Make clear an accessible, keyboard-reachable action. Clear the query once, preserve unrelated filters and restore input focus. IME confirmation and cancellation must not submit or clear. Avoid remounting a search input on its own URL update.
+- On market return, restore safe filters and position only for the matching history entry, owner and destination. Yield to manual scrolling or keyboard navigation while results arrive. Never restore pending submissions or credentials from history.
+- Show initial-load failure once at its retry action. Clear stale errors on recovery. Keep manual refresh and write feedback distinct. For uncertain writes follow [result handling](#report-graphics-and-uncertain-results).
+- Use readable control ink for selected text. Check secondary labels and enabled solid action text separately against their actual backgrounds at rest, hover and press. Keep disabled and destructive controls distinct. A bright brand fill in dark mode can still need dark lettering.
+
+### Report graphics and uncertain results
+
+- Preserve the report’s scale, domain and legend in shared wrappers. Use a tested data palette. Measure final canvas opacity against the plot surface (4.5:1 for text, 3:1 for necessary marks, excluding decorative grids). Provide exact values without hover or hue. Restoring a series must preserve its identity, values, geometry and active date. Raster equality alone cannot establish correctness.
+- Distinguish empty, single-point, missing and zero data. Show a mark or value for a single observation. Fill gaps only when the data contract defines zero.
+- Reserve uncertain starts on their original target. With a valid ID, query that task. Without one, explain how to verify it and suppress empty lookups and blind retries. Never clear unresolved work as finished. Allow a new start after explicit rejection, confirmed terminal failure or cancellation. Apply [repeat safeguards](#stability-review) to intentional repeats.
+- Only the latest request in scope may update a report. On confirmed loss of access clear protected rows, choices, selections and metadata together. On temporary failure preserve safe filters for retry.
+
+### Recoverable filters and concurrent fields
+
+- A correctable filter error must keep the filter editable and suppress stale row actions. Match the API's counting unit, including non-BMP characters. Preserve the user's input on rejection. Authentication and permission failures must still block access.
+- A successful field write supersedes snapshots begun before that write completed. Preserve independent fields from a valid refresh. Scope completions to the active object and test both completion orders.
+- A shared control owns its accessible interaction and state paint. Hosts retain view persistence, report defaults, range limits and dependent filters. When compact mode hides the focused choice, restore focus to the remaining choice only if the user has not moved elsewhere.
+- In a bounded wizard, align the header and first task to the same reading edge in both hosts. Verify small step numbers, tags, current page numbers and text actions against their rendered backgrounds, including dark and custom themes. A semantic token alone does not guarantee readable text.
 
 ### Verification principles
 
+- Keep existing user environments read-only during Console verification. Use intercepted requests or a disposable, isolated test environment for writes, data seeding and fault injection. Verify the target data directory first and redact private data from evidence.
 - Verify the rendered product, not only JSX and styles. Static review cannot prove layout, focus order, computed contrast, animation, or responsive behavior.
 - Test the states and inputs that users can actually reach. Do not report a theoretical issue as observed behavior without a real path or representative fixture.
-- Match effort to risk and scope. A compact control or bug fix needs focused checks and the smallest visible change; it must not restyle adjacent surfaces. A new navigation, editor, modal, or data workspace needs the full applicable matrix.
-- Apply a gate only to the changed behavior and its proven impact surface. Passing a checklist is not a reason to implement every ideal it mentions.
+- Apply checks to the changed behavior and affected consumers. Use focused checks for local fixes and the applicable matrix for new navigation, editors, dialogs and workspaces. The checklist does not authorize adjacent changes.
 - Keep evidence reproducible. Record the route, viewport, theme, input method, data state, and command or browser action that produced a result.
 - Distinguish static reasoning from executed verification. Never describe an unrun check as passed.
 - Treat external design and performance guidance as hypotheses. QwenPaw's requirements, repository behavior, and measured results remain authoritative.
@@ -548,9 +863,9 @@ Use the product's declared support matrix when it exists. Otherwise, use these r
 
 | Dimension              | Minimum checks                                                                              |
 | ---------------------- | ------------------------------------------------------------------------------------------- |
-| Viewport               | 375px mobile, 768px tablet, and 1280px desktop widths                                       |
+| Viewport               | 375px mobile, 768px tablet, 1280px desktop, 1920 × 1080 and 2560 × 1440 wide desktop |
 | Zoom and text          | 200% browser zoom or equivalent enlarged text                                               |
-| Theme                  | Built-in light, built-in dark, and one custom accent when theme-sensitive                   |
+| Theme                  | Built-in light and dark. For theme-sensitive changes, add a custom accent that tests contrast. |
 | Content                | Short and long labels, Chinese and English, empty values, and representative dense data     |
 | Input                  | Pointer, keyboard-only, and touch behavior when the surface supports touch                  |
 | Motion                 | Default motion and reduced motion                                                           |
@@ -562,9 +877,10 @@ At each applicable point, verify:
 - Reading and focus order still match the visual order.
 - Touch targets changed by the task remain usable without compressing labels or broadly resizing unrelated controls.
 - Dialogs, popovers, sheets, and menus remain inside the usable viewport.
-- Focus enters temporary UI appropriately and returns to a meaningful control on dismissal.
+- Move focus into temporary UI as appropriate. On dismissal, preserve any valid destination the user has chosen. Otherwise return to the original trigger if it still represents the same object in the current context, or to a meaningful surviving control. Reordering, filtering and switching workspaces must not send focus to an unrelated object.
 - Selected, disabled, pending, success, warning, and error states remain distinguishable without color alone.
 - Long content wraps, truncates with an accessible full value, or uses deliberate scrolling; it never disappears accidentally.
+- Near each affected layout breakpoint, combine long translated actions, status messages and short object names in the same row. Allow the row to reflow while keeping names identifiable, essential actions reachable and touch targets separate.
 - Theme changes update static and animated accent treatments without leaving hardcoded remnants.
 
 ### Visual quality review
@@ -590,8 +906,9 @@ Static source review:
 Rendered verification:
 
 - Traverse the complete flow with the keyboard and confirm visible focus.
-- Check focus containment and restoration for temporary layers.
-- Measure actual composited foreground and boundary contrast in each applicable theme.
+- When search opens a collapsed setting, wait for the intended control to become available. After expansion, verify focus and visibility inside every scrolling ancestor. Repeating the search must keep the view stable. Cancel the handoff if the user moves focus or the result expires. Focusing a button must never activate it.
+- Check focus containment in temporary layers. Verify the active element at dismissal, after the exit transition and on the next Tab or Shift+Tab. Include a rapid close during a view change when applicable.
+- Measure composited contrast against adjacent surfaces for text, control boundaries, both switch states and actual keyboard focus. Check letter fallbacks with images unavailable. Verify normal, dark and high-luminance custom themes.
 - Confirm useful loading, completion, and error announcements without noisy repeated updates.
 - Verify zoom, enlarged text, reduced motion, and touch alternatives for pointer gestures.
 
@@ -600,7 +917,12 @@ Automated accessibility output is supporting evidence, not proof that the experi
 ### Stability review
 
 - Repeat primary actions rapidly and confirm that one intended action produces one result.
-- Interrupt animations and requests with a second action; the newest intent must remain authoritative.
+- Interrupt animations and requests with a second action. The newest intent must remain authoritative.
+- Test invalidation before dispatch separately from late completion after a context change. Recheck the target and eligibility before sending. A late success, error or follow-up read must not overwrite a newer draft, replace another object's state, dismiss unrelated UI or steal focus.
+- Bind writes to the original owner and object. Recheck eligibility and unresolved attempts at dispatch, including confirmations already open elsewhere. Use [result handling](#report-graphics-and-uncertain-results) when acceptance is uncertain.
+- For repeatable external effects, protect in-flight and unresolved attempts across owner changes and navigation. Test reload and a second tab. Keep only necessary reconciliation metadata, including attempt time. Distinguish request from completion time. A list reload, empty history or unrelated run proves nothing about acceptance. Allow history refresh. Require explicit acknowledgement for an intentional repeat. A browser guard must never queue a duplicate. Document its lifetime and any separate server guarantee.
+- For automatic saves test successive edits, blur, target switches and failures. Preserve recoverable input and distinguish pending, persisted and effective values.
+- Before restoring a failed draft or retrying a write, check the target and the saved snapshot on which the draft was based. An observed deletion invalidates the old draft even if the ID and directory return. On conflict, explain why the write stopped and offer a fresh read. Verify that reloading clears stale failure feedback without another write.
 - Dismiss or navigate away during pending work and check for stale updates, orphaned overlays, leaked listeners, and console errors.
 - Simulate request rejection after optimistic UI and verify rollback, retained input, and recovery.
 - Change theme, locale, viewport, and data while overlays or long-running states are active.

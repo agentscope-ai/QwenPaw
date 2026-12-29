@@ -8,7 +8,7 @@ export function PluginStatusTag({
   plugin,
   style,
 }: {
-  plugin: Pick<PluginInfo, "loaded" | "status">;
+  plugin: Pick<PluginInfo, "enabled" | "loaded" | "status">;
   style?: CSSProperties;
 }) {
   const { t } = useTranslation();
@@ -18,6 +18,8 @@ export function PluginStatusTag({
     ? "statusError"
     : plugin.loaded
     ? "statusLoaded"
+    : plugin.enabled
+    ? "enabledNotLoaded"
     : "statusUnloaded";
 
   return (

@@ -1,4 +1,18 @@
+@import (reference) "../../styles/workspaceCanvas.less";
+
+.workspace-canvas(~".page");
+
 .page {
+  --settings-page-max-width: 880px;
+  :global([data-core-settings="true"]) & {
+    --settings-header-inset: 0px;
+    --settings-page-max-width: calc(880px - 2 * var(--app-space-6));
+    .content {
+      padding-inline: 0;
+    }
+  }
+  width: min(var(--settings-page-max-width), 100%);
+  margin-inline: auto;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -6,176 +20,106 @@
 }
 
 .content {
-  width: min(960px, 100%);
+  :global(.qwenpaw-steps-item-wait .qwenpaw-steps-item-title) {
+    color: var(--app-text-secondary) !important;
+  }
+  box-sizing: border-box;
+  --settings-page-max-width: 880px;
+  :global([data-core-settings="true"]) & {
+    --settings-header-inset: 0px;
+    --settings-page-max-width: calc(880px - 2 * var(--app-space-6));
+    .content {
+      padding-inline: 0;
+    }
+  }
+  width: min(var(--settings-page-max-width), 100%);
   margin: 0 auto;
-  padding: 28px 32px 48px;
+  padding: var(--app-space-4) var(--app-space-6) var(--app-space-8);
   overflow-y: auto;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
+
+  > * {
+    flex: none;
+    min-width: 0;
+  }
+
+  :global(.ant-tag),
+  :global(.qwenpaw-tag) {
+    margin: 0;
+    max-width: 100%;
+    white-space: normal;
+  }
 }
 
-.intro,
-.resultHeader {
+.routeSources,
+.row,
+.assetRow,
+.actions,
+.resultHeader,
+.requirement {
   display: flex;
-  align-items: flex-start;
-  gap: 14px;
-
-  h2,
-  h3,
-  p {
-    margin: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--app-space-3);
+  > * {
+    min-width: 0;
   }
+}
 
-  p {
-    margin-top: 6px;
-    color: var(--color-text-secondary);
+.actions,
+.requirement {
+  gap: var(--app-space-2);
+}
+
+.route {
+  display: grid;
+  gap: var(--app-space-1);
+  overflow-wrap: anywhere;
+  padding: 12px 16px;
+  border-radius: var(--app-radius);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border-subtle);
+  font-size: 13px;
+}
+
+.routeFlow {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto auto;
+  justify-content: start;
+  align-items: center;
+  gap: var(--app-space-2);
+  > svg {
+    color: var(--app-text-secondary);
   }
+}
+
+.routeSource {
+  font-weight: 600;
+}
+
+.routeTarget,
+.sectionHeading p,
+.requirement p,
+.note {
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .section {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.sectionHeading {
-  h3,
-  p {
-    margin: 0;
-  }
-
-  p {
-    margin-top: 4px;
-    color: var(--color-text-secondary);
-  }
-}
-
-.sourceGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
 }
 
-.sourceCard :global(.ant-card-body),
-.sourceCard :global(.qwenpaw-card-body) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.row,
-.assetRow {
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  border-bottom: 1px solid var(--color-border-secondary);
-}
-
-.assetRow:last-child {
-  border-bottom: 0;
-}
-
-.groups {
-  margin-top: 12px;
-}
-
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
-.center {
-  min-height: 180px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 12px;
-  color: var(--color-text-secondary);
-}
-
-.logs {
-  max-height: 220px;
+.sectionHeading h3,
+.resultHeader h3,
+.requirement p {
   margin: 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 12px;
-}
-
-@media (max-width: 639px) {
-  .content {
-    padding: 20px 16px 32px;
-  }
-
-  .sourceGrid {
-    grid-template-columns: 1fr;
-  }
-}
-
-/* Page-specific settings refinement. */
-
-.content {
-  padding: 16px 16px 32px;
-  gap: 28px;
-}
-.intro {
-  padding: 20px;
-  border-radius: 20px;
-  background: var(--app-accent-faint);
-  border: 1px solid var(--app-accent-border);
-}
-.intro p,
-.sectionHeading p {
-  max-width: 65ch;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--app-text-secondary);
-}
-.sourceGrid {
-  gap: 16px;
-}
-.sourceCard {
-  border-radius: 20px;
-}
-.sourceCard :global(.ant-card-body),
-.sourceCard :global(.qwenpaw-card-body) {
-  gap: 16px;
-  padding: 20px;
-}
-.assetRow {
-  padding: 10px 0;
-  min-height: 52px;
-}
-.logs {
-  border-radius: 14px;
-  padding: 16px;
-  background: var(--app-fill-faint);
-  border: 1px solid var(--app-border-subtle);
-}
-@media (max-width: 600px) {
-  .actions {
-    flex-wrap: wrap;
-
-    :global(.ant-btn),
-    :global(.qwenpaw-btn) {
-      min-height: var(--app-hit-touch);
-    }
-  }
-  .row,
-  .assetRow {
-    flex-wrap: wrap;
-  }
-
-  .groups :global(.ant-collapse-header),
-  .groups :global(.qwenpaw-collapse-header) {
-    min-height: var(--app-hit-touch);
-    align-items: center !important;
-  }
+  font-size: 16px;
 }
 
 .sectionHeading h3 {
@@ -183,64 +127,206 @@
   align-items: center;
   gap: 8px;
 }
-.sourceCard {
-  box-shadow: none;
-}
-.sourceCard:has(input:checked) {
-  border-color: var(--app-accent-border);
-  background: var(--app-accent-faint);
-}
-.actions {
-  flex-wrap: wrap;
-  align-items: center;
+
+.sectionHeading p,
+.resultHeader p {
+  margin: 4px 0 0;
 }
 
-.route {
+.sourceGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  gap: 20px;
-  padding: 16px 0;
-  border-block: 1px solid var(--app-border-subtle);
-  > svg {
-    color: var(--app-text-tertiary);
-  }
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: var(--app-space-4);
 }
-.routeSources {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.routeSource {
-  padding: 6px 12px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 8px;
-  background: var(--app-surface);
-  color: var(--app-text);
-  font-size: 13px;
-}
-.routeTarget {
+
+.sourceCard {
   display: flex;
   flex-direction: column;
-  gap: 4px;
   min-width: 0;
-  overflow-wrap: anywhere;
-  strong {
-    font-size: 14px;
-    font-weight: 600;
-  }
-  span {
-    font-size: 12px;
-    color: var(--app-text-secondary);
+  background: var(--app-surface);
+  padding: 16px;
+  border: 1px solid var(--app-border-subtle);
+  border-radius: var(--app-radius-card);
+  &:has(input:checked) {
+    border-color: var(--app-state-selected-border);
+    background: var(--app-state-selected-bg);
   }
 }
-.routeEmpty {
-  font-size: 13px;
+
+.row,
+.assetRow,
+.requirement {
+  justify-content: space-between;
+  min-height: 42px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--app-border-subtle);
+  &:last-child {
+    border: 0;
+  }
+}
+
+.sourceCard .row {
+  strong {
+    color: var(--app-text);
+  }
+  padding: 0;
+  min-height: 36px;
+  border: 0;
+  > label {
+    flex: 1;
+    align-self: stretch;
+    align-items: center;
+    overflow-wrap: anywhere;
+  }
+  @media (pointer: coarse) {
+    min-height: var(--app-hit-touch);
+  }
+}
+.requirement {
+  margin-top: auto;
+  padding: var(--app-space-2) 0 0;
+  p {
+    flex: 1 1 110px;
+    font-size: 13px;
+  }
+}
+.note {
+  flex-basis: 100%;
+}
+.assetRow > :first-child {
+  flex: 1 1 110px;
+}
+.groups {
+  margin-top: 12px;
+}
+// Detection is announced by the source grid. Only a submitted scan owns
+// the button spinner. Keep the localized label in flow while it is busy.
+.continueAction {
+  position: relative;
+
+  > [class*="-btn-loading-icon"] {
+    position: absolute;
+    margin: 0;
+  }
+  &[aria-busy="true"] > span:last-child {
+    opacity: 0;
+  }
+  &[aria-busy="false"] > [class*="-btn-loading-icon"] {
+    visibility: hidden;
+  }
+}
+
+.actions {
+  justify-content: flex-end;
+}
+.center {
+  min-height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 12px;
   color: var(--app-text-secondary);
 }
+.confirmation {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 48px);
+}
+.confirmationBody {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.logs,
+.pluginList {
+  max-height: 28dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.logs {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
 @media (max-width: 600px) {
-  .route {
-    gap: 12px;
+  // Ant's vertical labels reserve a fixed width per step.
+  .content > [class*="-steps-label-vertical"] {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+
+    [class*="-steps-item-container"] {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    [class*="-steps-item-icon"] {
+      margin-inline: 0 !important;
+    }
+    [class*="-steps-item-content"] {
+      width: 100%;
+      white-space: normal;
+    }
+    [class*="-steps-item-tail"] {
+      margin-inline-start: 50% !important;
+    }
   }
+  .content {
+    :global(.qwenpaw-steps-item-wait .qwenpaw-steps-item-title) {
+      color: var(--app-text-secondary);
+    }
+    gap: 14px;
+    padding: var(--app-space-2) var(--app-space-4) var(--app-space-6);
+  }
+  .sourceCard,
+  .route {
+    padding: 10px 12px;
+  }
+  .actions button,
+  .requirement button,
+  .groups [role="button"] {
+    min-height: var(--app-hit-touch);
+  }
+  .actions button {
+    flex: 1 1 auto;
+  }
+  .content :global(.ant-card-body),
+  .content :global(.qwenpaw-card-body) {
+    padding: 12px;
+  }
+  .groups :global(.ant-collapse-content-box),
+  .groups :global(.qwenpaw-collapse-content-box) {
+    padding: 8px;
+  }
+}
+
+.page .content {
+  :global(.qwenpaw-steps-item-wait .qwenpaw-steps-item-title) {
+    color: var(--app-text-secondary);
+  }
+  :global(.qwenpaw-steps-item-process .qwenpaw-steps-item-icon),
+  :global(.ant-steps-item-process .ant-steps-item-icon) {
+    background: var(--app-surface);
+    border-color: var(--app-control-ink);
+
+    > span {
+      color: var(--app-control-ink);
+      font-weight: 600;
+    }
+  }
+  :global(.qwenpaw-tag-success),
+  :global(.ant-tag-success) {
+    color: var(--app-text);
+    background: var(--app-surface);
+    border-color: var(--app-success);
+  }
+}
+
+.sourceNote {
+  color: var(--app-readable-muted);
+  font-size: var(--app-font-secondary);
+  margin: 0 0 var(--app-space-3);
+  line-height: 1.6;
 }

@@ -1,3 +1,9 @@
+// Match NumberFlow and Intl for the same report totals in the active locale.
+export const compactCountFormat = {
+  notation: "compact",
+  maximumFractionDigits: 1,
+} as const;
+
 /**
  * Format large numbers in compact form: K (thousands), M (millions), B (billions).
  * e.g. 1500 → "1.5K", 1_200_000 → "1.2M", 999 → "999"

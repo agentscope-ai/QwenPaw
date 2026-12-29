@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { allowsMarketInstall, useCatalogBusy } from "../pluginOperations";
+import { SearchField } from "@/components/interaction/SearchField";
+import layout from "@/components/extensions/ExtensionLayout.module.less";
+import { Chips } from "@/components/extensions/ExtensionFilters";
+import { ExtensionControls } from "@/pages/Market/components/ExtensionToolbar";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
   Button,
-  Input,
   Modal,
   Select,
   Spin,
@@ -101,12 +105,14 @@ function pickLocalizedDescription(
 
 interface MarketPluginListProps {
   onInstalled: (result: InstallPluginResult) => void | Promise<void>;
+  installedReady?: boolean;
   installedPlugins?: PluginInfo[];
   initialSearch?: string;
 }
 
 export function MarketPluginList({
   onInstalled,
+  installedReady = true,
   installedPlugins = [],
   initialSearch = "",
 }: MarketPluginListProps) {
@@ -115,6 +121,7 @@ export function MarketPluginList({
   const [activeSearch, setActiveSearch] = useState(initialSearch);
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
   const isMobile = useIsMobile();
+  const busy = useCatalogBusy();
 
   const {
     loading,
@@ -141,11 +148,10 @@ export function MarketPluginList({
   } = useMarketPlugins({ onInstalled, initialSearch });
 
   const lang = i18n.language.split("-")[0].toLowerCase();
-  const getInstalledVersion = (entry: MarketPluginEntry) => {
-    return installedPlugins.find((plugin) => marketPluginMatches(plugin, entry))
-      ?.version;
-  };
-
+  const installed = (entry: MarketPluginEntry) =>
+    installedPlugins.find((plugin) => marketPluginMatches(plugin, entry));
+  const getInstalledVersion = (entry: MarketPluginEntry) =>
+    installed(entry)?.version;
   const onSearch = (val: string) => {
     setActiveSearch(val);
     handleSearch(val);
@@ -155,7 +161,18 @@ export function MarketPluginList({
     handleCategoryChange(code || undefined);
   };
 
+  // A compatibility confirmation can outlive the installed catalog.
+  const catalogGeneration = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      catalogGeneration.current++;
+    },
+    [installedReady, installedPlugins],
+  );
   const requestInstall = (entry: MarketPluginEntry) => {
+    if (!installedReady) return;
+    const generation = catalogGeneration.current;
+
     if (!isCompatible(entry)) {
       Modal.confirm({
         title: t("pluginManager.compatWarningTitle", "Compatibility Warning"),
@@ -167,11 +184,14 @@ export function MarketPluginList({
         }),
         okText: t("pluginManager.compatWarningConfirm", "Install anyway"),
         cancelText: t("common.cancel", "Cancel"),
-        onOk: () => void handleInstall(entry),
+        onOk: () => {
+          if (generation === catalogGeneration.current)
+            void handleInstall(entry, installed(entry)?.id);
+        },
       });
       return;
     }
-    void handleInstall(entry);
+    void handleInstall(entry, installed(entry)?.id);
   };
 
   const renderInstallButton = (entry: MarketPluginEntry) => (
@@ -187,15 +207,14 @@ export function MarketPluginList({
       }
     >
       <Button
-        type={
-          getInstalledVersion(entry) &&
-          compareVersions(entry.version, getInstalledVersion(entry)!) <= 0
-            ? "default"
-            : "primary"
-        }
+        type="default"
+        className={layout.catalogAction}
         icon={<Download size={14} />}
         loading={installingId === entry.id}
         disabled={
+          !installedReady ||
+          !allowsMarketInstall(entry.id, installed(entry)?.id) ||
+          busy(installed(entry)?.id ?? entry.id) ||
           (Boolean(getInstalledVersion(entry)) &&
             compareVersions(entry.version, getInstalledVersion(entry)!) <= 0) ||
           (installingId !== null && installingId !== entry.id)
@@ -220,98 +239,94 @@ export function MarketPluginList({
     ) : null;
   };
 
-  const renderCompatibilityTag = (entry: MarketPluginEntry) =>
+  const renderCompatibilityTag = (entry: MarketPluginEntry, compact = false) =>
     entry.qwenpaw_compat_labels?.length ? (
       <Tag
         color={isCompatible(entry) ? "green" : "orange"}
         style={{ margin: 0, fontSize: 11 }}
       >
-        {`QwenPaw ${entry.qwenpaw_compat_labels.join(", ")}`}
+        {compact ? (
+          <>
+            <span
+              className={marketStyles.fullVersion}
+            >{`QwenPaw ${entry.qwenpaw_compat_labels.join(", ")}`}</span>
+            <span className={marketStyles.shortVersion}>
+              {entry.qwenpaw_compat_labels[0]}
+              {entry.qwenpaw_compat_labels.length > 1
+                ? " +" + (entry.qwenpaw_compat_labels.length - 1)
+                : ""}
+            </span>
+          </>
+        ) : (
+          `QwenPaw ${entry.qwenpaw_compat_labels.join(", ")}`
+        )}
       </Tag>
     ) : null;
 
   return (
     <div className={styles.catalogSection}>
-      <div className={toolbarStyles.filterRow}>
-        <button
-          type="button"
-          className={`${toolbarStyles.filterTag} ${
-            !category && !highlightFilter ? toolbarStyles.filterTagActive : ""
-          }`}
-          onClick={() => onCategoryClick(null)}
+      <Chips
+        labels={[
+          t("pluginManager.marketAll"),
+          t("pluginManager.marketFeatured"),
+          t("pluginManager.marketTrending"),
+          ...PLUGIN_CATEGORIES.map((c) => (lang === "zh" ? c.zh : c.en)),
+        ]}
+        active={
+          category
+            ? PLUGIN_CATEGORIES.findIndex((c) => c.code === category) + 3
+            : highlightFilter === "featured"
+            ? 1
+            : highlightFilter === "trending"
+            ? 2
+            : 0
+        }
+        onChange={(i) =>
+          i === 0
+            ? onCategoryClick(null)
+            : i < 3
+            ? handleHighlightFilterChange(i === 1 ? "featured" : "trending")
+            : onCategoryClick(PLUGIN_CATEGORIES[i - 3].code)
+        }
+      />
+      <ExtensionControls panel="market">
+        <div
+          className={`${toolbarStyles.controlRow} ${toolbarStyles.controlRowMarket}`}
         >
-          {t("pluginManager.marketAll")}
-        </button>
-        {(
-          [
-            ["featured", t("pluginManager.marketFeatured")],
-            ["trending", t("pluginManager.marketTrending")],
-          ] as const
-        ).map(([value, label]) => (
-          <button
-            type="button"
-            key={value}
-            className={`${toolbarStyles.filterTag} ${
-              highlightFilter === value ? toolbarStyles.filterTagActive : ""
-            }`}
-            aria-pressed={highlightFilter === value}
-            onClick={() => handleHighlightFilterChange(value)}
-          >
-            {label}
-          </button>
-        ))}
-        {PLUGIN_CATEGORIES.map((cat) => (
-          <button
-            type="button"
-            key={cat.code}
-            className={`${toolbarStyles.filterTag} ${
-              category === cat.code ? toolbarStyles.filterTagActive : ""
-            }`}
-            onClick={() => onCategoryClick(cat.code)}
-          >
-            {lang === "zh" ? cat.zh : cat.en}
-          </button>
-        ))}
-      </div>
-      <div
-        className={`${toolbarStyles.controlRow} ${toolbarStyles.controlRowMarket}`}
-      >
-        <Input.Search
-          className={toolbarStyles.search}
-          placeholder={t("pluginManager.marketSearch")}
-          allowClear
-          value={searchInput}
-          onChange={(e) => {
-            setSearchInput(e.target.value);
-            if (!e.target.value) onSearch("");
-          }}
-          onSearch={onSearch}
-        />
-        <div className={toolbarStyles.controlActions}>
-          <Select<MarketPluginSortBy>
-            className={toolbarStyles.sort}
-            aria-label={t("pluginManager.marketSortLabel")}
-            value={sortBy}
-            onChange={handleSortChange}
-            options={MARKET_SORT_OPTIONS.map((option) => ({
-              value: option.value,
-              label: t(option.labelKey),
-            }))}
+          <SearchField
+            mode="submit"
+            className={toolbarStyles.search}
+            placeholder={t("pluginManager.marketSearch")}
+            value={searchInput}
+            onChange={setSearchInput}
+            onSubmit={onSearch}
           />
-          <Button
-            type="default"
-            className={toolbarStyles.iconButton}
-            icon={<RefreshCw size={14} />}
-            onClick={handleRefresh}
-            disabled={loading}
-            aria-label={t("pluginManager.catalogRefresh")}
-            title={t("pluginManager.catalogRefresh")}
-          />
-          {!isMobile && (
-            <PluginViewToggle value={viewMode} onChange={setViewMode} />
-          )}
+          <div className={toolbarStyles.controlActions}>
+            <Select<MarketPluginSortBy>
+              className={toolbarStyles.sort}
+              aria-label={t("pluginManager.marketSortLabel")}
+              value={sortBy}
+              onChange={handleSortChange}
+              options={MARKET_SORT_OPTIONS.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              }))}
+            />
+            <Button
+              type="default"
+              className={toolbarStyles.iconButton}
+              icon={<RefreshCw size={14} />}
+              onClick={handleRefresh}
+              disabled={loading}
+              aria-label={t("pluginManager.catalogRefresh")}
+              title={t("pluginManager.catalogRefresh")}
+            />
+            {!isMobile && (
+              <PluginViewToggle value={viewMode} onChange={setViewMode} />
+            )}
+          </div>
         </div>
-      </div>
+      </ExtensionControls>
       {activeSearch && !loading && !error && (
         <div className={toolbarStyles.searchHint}>
           {t("pluginManager.marketSearchResult", {
@@ -340,7 +355,7 @@ export function MarketPluginList({
           <Text type="secondary">{t("pluginManager.marketEmpty")}</Text>
         )}
         {isMobile || viewMode === "card" ? (
-          <div className={marketStyles.cardGrid}>
+          <div className={`${marketStyles.cardGrid} ${layout.matrix}`}>
             {plugins.map((entry) => {
               const description = pickLocalizedDescription(
                 entry,
@@ -348,63 +363,90 @@ export function MarketPluginList({
               );
               return (
                 <article
-                  className={marketStyles.pluginCard}
+                  className={`${marketStyles.pluginCard} ${layout.tile} ${layout.plug}`}
                   key={entry.id}
                   aria-label={entry.display_name}
                 >
-                  <div className={marketStyles.cardIcon}>
-                    <Package size={18} />
-                  </div>
-                  <div className={marketStyles.cardTitleRow}>
-                    <Text
-                      strong
-                      ellipsis={{ tooltip: entry.display_name }}
-                      className={marketStyles.cardTitle}
+                  <div className={`${marketStyles.cardTopRow} ${layout.head}`}>
+                    <div
+                      className={`${marketStyles.cardIcon} ${layout.iconBox}`}
                     >
-                      {entry.display_name}
-                    </Text>
-                    {renderCategoryTag(entry)}
-                    {renderCompatibilityTag(entry)}
+                      <Package size={18} />
+                    </div>
+                    <Tooltip
+                      trigger={["hover", "focus", "click"]}
+                      title={[
+                        entry.display_name,
+                        entry.locales?.[lang]?.category,
+                        entry.qwenpaw_compat_labels?.length
+                          ? "QwenPaw " + entry.qwenpaw_compat_labels.join(", ")
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    >
+                      <button
+                        type="button"
+                        className={marketStyles.cardTitleRow}
+                      >
+                        <strong className={marketStyles.cardTitle}>
+                          {entry.display_name}
+                        </strong>
+                        {renderCategoryTag(entry)}
+                        {renderCompatibilityTag(entry, true)}
+                      </button>
+                    </Tooltip>
                   </div>
-                  <div className={marketStyles.cardDescription}>
+                  <div
+                    className={`${marketStyles.cardDescription} ${layout.brief}`}
+                  >
                     {description || t("market.noDescription")}
                   </div>
-                  <div className={marketStyles.cardFooter}>
-                    <span className={marketStyles.cardMetadata}>
-                      v{entry.version}
-                      {(entry.developer || entry.owner) &&
-                        ` · ${entry.developer || entry.owner}`}
-                    </span>
-                    {entry.downloads != null && (
-                      <span className={marketStyles.cardDownloads}>
-                        <Download size={12} />
-                        {entry.downloads.toLocaleString(i18n.language)}
+                  <div className={layout.catalogBottom}>
+                    <div
+                      className={`${marketStyles.cardFooter} ${layout.info}`}
+                    >
+                      <span className={marketStyles.cardMetadata}>
+                        v{entry.version}
+                        {(entry.developer || entry.owner) &&
+                          ` · ${entry.developer || entry.owner}`}
                       </span>
-                    )}
-                  </div>
-                  <div className={marketStyles.cardActions}>
-                    {renderInstallButton(entry)}
-                    {entry.details_url && (
-                      <Button
-                        type="default"
-                        icon={<ExternalLink size={14} />}
-                        onClick={() =>
-                          void openExternalLink(entry.details_url!)
-                        }
-                      >
-                        {t("pluginManager.marketDetails")}
-                      </Button>
-                    )}
+                      {entry.downloads != null && (
+                        <span className={marketStyles.cardDownloads}>
+                          <Download size={12} />
+                          {entry.downloads.toLocaleString(i18n.language)}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className={`${marketStyles.cardActions} ${layout.foot}`}
+                    >
+                      {renderInstallButton(entry)}
+                      {entry.details_url && (
+                        <Button
+                          type="default"
+                          icon={<ExternalLink size={14} />}
+                          onClick={() =>
+                            void openExternalLink(entry.details_url!)
+                          }
+                        >
+                          {t("pluginManager.marketDetails")}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </article>
               );
             })}
           </div>
         ) : (
-          <div className={styles.catalogList}>
+          <div className={`${styles.catalogList} ${layout.catalogRows}`}>
             {plugins.map((entry) => (
-              <div className={styles.catalogRow} key={entry.id}>
-                <div className={styles.catalogIcon}>
+              <div
+                className={`${styles.catalogRow} ${layout.catalogLine}`}
+                key={entry.id}
+              >
+                <div className={`${styles.catalogIcon} ${layout.lineLogo}`}>
                   {entry.logo_url ? (
                     <img
                       src={entry.logo_url}
@@ -420,18 +462,22 @@ export function MarketPluginList({
                     <Package size={18} />
                   )}
                 </div>
-                <div className={styles.catalogInfo}>
-                  <div className={styles.catalogNameRow}>
+                <div className={`${styles.catalogInfo} ${layout.lineBody}`}>
+                  <div
+                    className={`${styles.catalogNameRow} ${layout.lineName}`}
+                  >
                     <Text strong>{entry.display_name}</Text>
                     {renderCategoryTag(entry)}
                     {renderCompatibilityTag(entry)}
                   </div>
                   {entry.locales && (
-                    <div className={styles.catalogDescription}>
+                    <div
+                      className={`${styles.catalogDescription} ${layout.lineDesc}`}
+                    >
                       {pickLocalizedDescription(entry, i18n.language)}
                     </div>
                   )}
-                  <div className={styles.catalogMeta}>
+                  <div className={`${styles.catalogMeta} ${layout.lineMeta}`}>
                     v{entry.version}
                     {entry.developer
                       ? ` · ${t("pluginManager.marketDeveloper")}: ${
@@ -445,7 +491,7 @@ export function MarketPluginList({
                       : ""}
                   </div>
                 </div>
-                <div className={styles.catalogActions}>
+                <div className={`${styles.catalogActions} ${layout.endSlot}`}>
                   {entry.details_url && (
                     <Button
                       type="default"

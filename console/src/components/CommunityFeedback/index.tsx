@@ -23,7 +23,7 @@ interface CommunityFeedbackProps {
   installedPluginId?: string;
   installedVersion?: string;
   /** Cards reserve their own top row; lists keep the action beside the name. */
-  variant?: "corner" | "inline";
+  variant?: "corner" | "inline" | "icon";
 }
 
 export function CommunityFeedback({
@@ -94,6 +94,9 @@ export function CommunityFeedback({
     <button
       type="button"
       className={styles.button}
+      title={
+        variant === "icon" ? t("communityFeedback.reportIssue") : undefined
+      }
       aria-label={t("communityFeedback.forResource", {
         defaultValue: "Feedback and discussion for {{name}}",
         name: resourceName,
@@ -105,7 +108,8 @@ export function CommunityFeedback({
       onKeyDown={(event) => event.stopPropagation()}
     >
       <MessageSquareText size={14} strokeWidth={1.75} aria-hidden="true" />
-      {t("communityFeedback.reportIssue", "Feedback & discussion")}
+      {variant !== "icon" &&
+        t("communityFeedback.reportIssue", "Feedback & discussion")}
     </button>
   );
   return (

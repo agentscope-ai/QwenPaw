@@ -16,7 +16,10 @@ export async function governanceRequest<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok)
-    throw new Error(await responseErrorMessage(response, "Hub request failed"));
+    throw Object.assign(
+      new Error(await responseErrorMessage(response, "Hub request failed")),
+      { status: response.status },
+    );
   return response.status === 204 ? (undefined as T) : response.json();
 }
 

@@ -1,0 +1,65 @@
+.skill-row(@description) {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-height: 84px;
+  padding: 8px 16px;
+  gap: 4px 8px;
+  align-items: center;
+  .listItemLeft,
+  .listItemInfo {
+    display: contents;
+  }
+  .listItemHeader {
+    grid-area: 1/2;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .listItemRight {
+    grid-area: 1/3;
+    margin: 0;
+    gap: 4px;
+  }
+  .@{description} {
+    grid-column: 1/-1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: color-mix(in srgb, var(--app-text-secondary) 75%, var(--app-text));
+    font-size: var(--app-font-secondary);
+    line-height: 1.5;
+  }
+  @container (max-width:520px) {
+    padding-inline: 10px;
+    column-gap: 6px;
+  }
+  @container (min-width:769px) {
+    min-height: 64px;
+    padding-block: 9px;
+    grid-template-columns: auto minmax(0, 29cqi) minmax(0, 1fr) auto;
+    column-gap: 12px;
+    .@{description} {
+      grid-area: 1/3;
+    }
+    .listItemRight {
+      grid-area: 1/4;
+    }
+  }
+}
+.skill-card() {
+  min-height: 110px;
+  height: 100%;
+}
+.skill-copy() {
+  margin: 8px 0 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: color-mix(in srgb, var(--app-text-secondary) 75%, var(--app-text));
+  font-size: var(--app-font-secondary);
+  line-height: 1.5;
+}

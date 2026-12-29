@@ -1,3 +1,7 @@
+import { SearchField } from "@/components/interaction/SearchField";
+import layout from "@/components/extensions/ExtensionLayout.module.less";
+import { Chips } from "@/components/extensions/ExtensionFilters";
+import { ExtensionControls } from "@/pages/Market/components/ExtensionToolbar";
 /**
  * AppMarket.tsx — App market view for the App Center.
  *
@@ -7,23 +11,13 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Alert,
-  Button,
-  Card,
-  Empty,
-  Input,
-  Modal,
-  Spin,
-  Typography,
-} from "antd";
+import { Alert, Button, Card, Empty, Modal, Spin, Typography } from "antd";
 import {
   AppWindow,
   BadgeCheck,
   Download,
   ExternalLink,
   RefreshCw,
-  Search,
   Sparkles,
 } from "lucide-react";
 import { useAppMessage } from "@/hooks/useAppMessage";
@@ -363,37 +357,46 @@ export function AppMarket({
 
   const isOfficial = channel === "official";
   const searchLabel = isOfficial
-    ? t("appCenter.searchOfficial", "Search official apps...")
-    : t("appCenter.searchMarket", "Search app market...");
+    ? t("appCenter.searchOfficial", "Search official apps")
+    : t("appCenter.searchMarket", "Search app market");
   const hasMore = plugins.length < total;
+  const filters: AppMarketFilter[] = ["all", "featured", "trending"];
   const searchControl = (
-    <Input
-      prefix={<Search size={14} />}
-      placeholder={searchLabel}
-      aria-label={searchLabel}
-      value={searchInput}
-      onChange={(event) => {
-        setSearchInput(event.target.value);
-        if (!event.target.value) setSearch("");
-      }}
-      onPressEnter={() => setSearch(searchInput)}
-      className={styles.searchInput}
-      allowClear
-    />
+    <div className={layout.remote}>
+      <SearchField
+        mode="submit"
+        placeholder={searchLabel}
+        value={searchInput}
+        onChange={setSearchInput}
+        onSubmit={setSearch}
+      />
+      <Button
+        aria-label={t("common.refresh")}
+        title={t("common.refresh")}
+        loading={loading && plugins.length > 0}
+        disabled={loading || loadingMore}
+        onClick={() => setRefreshKey((v) => v + 1)}
+        icon={<RefreshCw size={15} />}
+      />
+    </div>
   );
-
-  const installButton = (entry: MarketPluginEntry) => {
-    const state = getMarketAppState(
+  const marketState = (entry: MarketPluginEntry) =>
+    getMarketAppState(
       entry,
       installedAppVersions,
       isOfficial ? "official" : "app",
       installedApps,
     );
+  const installButton = (
+    entry: MarketPluginEntry,
+    state = marketState(entry),
+  ) => {
     const isInstalled = state === "installed";
     const canUpdate = state === "update";
     return (
       <Button
-        type={isInstalled ? "default" : "primary"}
+        type="default"
+        className={layout.catalogAction}
         icon={
           isInstalled ? (
             <BadgeCheck size={14} />
@@ -424,49 +427,21 @@ export function AppMarket({
 
   return (
     <div>
-      {isOfficial ? (
-        <div className={styles.toolbar}>{searchControl}</div>
-      ) : (
-        <div className={styles.marketFilterBar}>
-          {searchControl}
-          <div
-            className={styles.marketFilterOptions}
-            role="group"
-            aria-label={t("appCenter.marketFilters", "应用市场筛选")}
-          >
-            {(
-              [
-                ["all", t("appCenter.filterAll", "全部")],
-                ["featured", t("appCenter.featured", "精选")],
-                ["trending", t("appCenter.trending", "热门")],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={`${styles.marketFilter} ${
-                  filter === value ? styles.marketFilterActive : ""
-                }`}
-                aria-pressed={filter === value}
-                disabled={loading || loadingMore}
-                onClick={() => setFilter(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className={styles.marketFilterActions}>
-            <Button
-              type="default"
-              className={styles.refreshBtn}
-              icon={<RefreshCw size={14} />}
-              onClick={() => setRefreshKey((current) => current + 1)}
-              disabled={loading || loadingMore}
-              aria-label={t("common.refresh", "Refresh")}
-              title={t("common.refresh", "Refresh")}
-            />
-          </div>
-        </div>
+      <ExtensionControls panel={isOfficial ? "official" : "market"}>
+        {searchControl}
+      </ExtensionControls>
+      {!isOfficial && (
+        <Chips
+          label={t("appCenter.marketFilters")}
+          labels={[
+            t("appCenter.filterAll"),
+            t("appCenter.featured"),
+            t("appCenter.trending"),
+          ]}
+          active={filters.indexOf(filter)}
+          onChange={(i) => setFilter(filters[i])}
+          busy={loading || loadingMore}
+        />
       )}
 
       {error && (
@@ -474,11 +449,18 @@ export function AppMarket({
           type="warning"
           showIcon
           message={error}
+          action={
+            !plugins.length ? (
+              <Button onClick={() => setRefreshKey((value) => value + 1)}>
+                {t("common.retry", "Retry")}
+              </Button>
+            ) : undefined
+          }
           style={{ marginBottom: 16 }}
         />
       )}
 
-      <Spin spinning={loading}>
+      <Spin spinning={loading && !plugins.length}>
         {!loading && plugins.length === 0 && !error ? (
           <Empty
             image={<AppWindow size={44} strokeWidth={1} />}
@@ -491,19 +473,26 @@ export function AppMarket({
           />
         ) : (
           <>
-            <div className={styles.grid}>
+            <div
+              aria-busy={loading || loadingMore}
+              ref={(el) => {
+                if (el) el.inert = loading;
+              }}
+              className={`${styles.grid} ${layout.matrix}`}
+            >
               {plugins.map((entry) => {
+                const state = marketState(entry);
                 const iconSrc = entry.logo_url || FEATURED_APP_ICONS[entry.id];
                 return (
                   <InteractiveCard
                     key={entry.id}
                     tilt={2}
                     layoutId={`${surfacePrefix}:${entry.id}`}
-                    style={{ borderRadius: 20, height: "100%" }}
+                    style={{ height: "100%" }}
                   >
-                    <Card className={styles.appCard}>
-                      <div className={styles.cardTopRow}>
-                        <div className={styles.cardIcon}>
+                    <Card className={`${styles.appCard} ${layout.appTile}`}>
+                      <div className={`${styles.cardTopRow} ${layout.head}`}>
+                        <div className={`${styles.cardIcon} ${layout.iconBox}`}>
                           {iconSrc ? (
                             <img
                               src={iconSrc}
@@ -514,13 +503,6 @@ export function AppMarket({
                             <AppWindow size={24} strokeWidth={1.75} />
                           )}
                         </div>
-                        <CommunityFeedback
-                          origin={pluginMarketResource(entry)?.origin}
-                          resourceName={entry.display_name}
-                          variant="inline"
-                        />
-                      </div>
-                      <div className={styles.cardBody}>
                         <div className={styles.cardHeader}>
                           <button
                             className={`${styles.cardTitle} ${styles.previewTrigger}`}
@@ -531,9 +513,11 @@ export function AppMarket({
                           >
                             {entry.display_name}
                           </button>
-                          <span className={styles.versionBadge}>
-                            v{entry.version}
-                          </span>
+                          {state === "update" && (
+                            <span className={styles.versionBadge}>
+                              v{entry.version}
+                            </span>
+                          )}
                           {entry.is_featured === true && (
                             <span className={styles.featuredTag}>
                               <Sparkles size={11} strokeWidth={2} />
@@ -541,40 +525,52 @@ export function AppMarket({
                             </span>
                           )}
                         </div>
+                        <CommunityFeedback
+                          origin={pluginMarketResource(entry)?.origin}
+                          resourceName={entry.display_name}
+                          variant="icon"
+                        />
+                      </div>
+                      <div className={`${styles.cardBody} ${layout.textBody}`}>
                         <Paragraph
                           type="secondary"
-                          className={styles.cardDesc}
+                          className={`${styles.cardDesc} ${layout.brief}`}
                           ellipsis={{ rows: 2 }}
                         >
                           {pickDescription(entry, lang) ||
                             t("appCenter.noDescription", "No description")}
                         </Paragraph>
-                        <div className={styles.cardFooter}>
-                          <span className={styles.cardMeta}>
-                            {entry.developer || entry.owner || ""}
-                          </span>
-                          {entry.downloads != null && (
-                            <span className={styles.metaDownloads}>
-                              <Download size={12} strokeWidth={2} />
-                              {entry.downloads}
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className={`${styles.cardActions} ${styles.cardHoverActions}`}
-                        >
-                          {installButton(entry)}
-                          <Button
-                            icon={<ExternalLink size={14} />}
-                            disabled={!entry.details_url}
-                            onClick={() => {
-                              if (entry.details_url) {
-                                void openExternalLink(entry.details_url);
-                              }
-                            }}
+                        <div className={layout.catalogBottom}>
+                          <div
+                            className={`${styles.cardFooter} ${layout.info}`}
                           >
-                            {t("appCenter.details", "详情")}
-                          </Button>
+                            <span className={styles.cardMeta}>
+                              {entry.developer || entry.owner || ""}
+                            </span>
+                            {entry.downloads != null && (
+                              <span className={styles.metaDownloads}>
+                                <Download size={12} strokeWidth={2} />
+                                {entry.downloads}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className={`${layout.foot} ${styles.cardActions} ${styles.cardHoverActions}`}
+                          >
+                            {installButton(entry, state)}
+                            {entry.details_url && (
+                              <Button
+                                icon={<ExternalLink size={14} />}
+                                onClick={() => {
+                                  if (entry.details_url) {
+                                    void openExternalLink(entry.details_url);
+                                  }
+                                }}
+                              >
+                                {t("appCenter.details", "详情")}
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </Card>
@@ -627,7 +623,7 @@ export function AppMarket({
       >
         {preview && (
           <div className={styles.previewBody}>
-            <div className={styles.cardFooter}>
+            <div className={`${styles.cardFooter} ${layout.info}`}>
               <span className={styles.versionBadge}>v{preview.version}</span>
               <span>{preview.developer || preview.owner}</span>
               {preview.downloads != null && (

@@ -1,0 +1,614 @@
+@import (reference) "../../../../styles/controlStates.less";
+// SettingsDrawer provides the modal and sheet. Only this editor needs a writing rail.
+:is(:global(.ant-modal), :global(.qwenpaw-modal)):has(.host) {
+  --app-overlay-drawer-width: min(1120px, calc(100vw - 38px));
+  &:has(.host[data-short]) {
+    --app-overlay-drawer-width: min(980px, calc(100vw - 38px));
+  }
+  :is(:global(.ant-modal-content), :global(.qwenpaw-modal-content)) {
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    height: min(800px, 94dvh);
+  }
+  :is(:global(.ant-modal-header), :global(.qwenpaw-modal-header)) {
+    margin: 0;
+    padding: var(--app-space-3) var(--app-space-6);
+    border-bottom: 1px solid var(--app-border-subtle);
+  }
+  :is(:global(.ant-modal-body), :global(.qwenpaw-modal-body)) {
+    flex: 1;
+    min-height: 0;
+    max-height: none !important;
+    padding: 0 !important;
+    > div {
+      height: 100%;
+      padding-top: 0;
+    }
+  }
+  :is(:global(.ant-modal-footer), :global(.qwenpaw-modal-footer)) {
+    margin: 0;
+    padding: var(--app-space-3) var(--app-space-6);
+  }
+}
+@media (min-width: 934px) {
+  :is(:global(.ant-modal-content), :global(.qwenpaw-modal-content)):has(
+      .host[data-short]
+    ) {
+    height: min(568px, 94dvh);
+  }
+}
+.title,
+.footer,
+.buttons,
+.clock,
+.fold > button,
+.fold strong {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+}
+.title,
+.footer,
+.fold > button {
+  justify-content: space-between;
+}
+.title button,
+.fold > button,
+.clock {
+  font: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: 2px;
+  }
+}
+.title button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--app-space-1);
+  font-size: var(--app-font-caption);
+  font-weight: 400;
+  color: var(--app-text-secondary);
+  min-height: var(--app-control-md);
+  &:hover {
+    color: var(--app-text);
+  }
+}
+.host {
+  height: 100%;
+  container: cron / inline-size;
+}
+.editor {
+  display: block;
+  min-width: 0;
+  color: var(--app-text);
+  :is(:global(.ant-form-item), :global(.qwenpaw-form-item)) {
+    margin: 0 0 var(--app-space-3);
+    min-width: 0;
+  }
+  :is(
+      :global(.ant-form-item-required),
+      :global(.qwenpaw-form-item-required)
+    )::before,
+  :global(.qwenpaw-form-item-required-mark),
+  :global(.qwenpaw-spark-required-mark) {
+    display: none !important;
+  }
+  :is(:global(.ant-form-item-label), :global(.qwenpaw-form-item-label)) {
+    padding-bottom: var(--app-space-1);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :is(:global(.ant-form-item-control), :global(.qwenpaw-form-item-control)) {
+    min-width: 0;
+  }
+  :is(:global(.ant-form-item-row), :global(.qwenpaw-form-item-row)):has(
+      button[role="switch"]
+    ),
+  .inline > :first-child,
+  .model:not(:has(input[id$="_model"]:enabled)) > :first-child {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, var(--control-column, 62%));
+    gap: var(--app-space-2);
+    align-items: center;
+    > div {
+      padding: 0;
+      min-width: 0;
+      max-width: 100%;
+      width: 100%;
+      text-align: start;
+    }
+  }
+  :is(:global(.ant-form-item-row), :global(.qwenpaw-form-item-row)):has(
+      button[role="switch"]
+    ) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  [hidden] {
+    display: none !important;
+  }
+}
+.writing,
+.settings {
+  padding: var(--app-space-5) var(--app-space-6);
+  min-width: 0;
+}
+.writing {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.settings {
+  .console-switches();
+  background: var(--app-fill-subtle);
+  padding: var(--app-space-4) var(--app-space-5);
+  scroll-padding: var(--app-space-4);
+  overflow-wrap: anywhere;
+}
+.editor .name input,
+.editor .mainInput textarea {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: var(--app-space-1) 0;
+  color: var(--app-text);
+  &:focus-visible {
+    outline: 1px solid var(--app-border);
+    outline-offset: 2px;
+  }
+}
+.editor .name input {
+  font-size: calc(24px * var(--app-font-scale));
+  font-weight: 600;
+}
+.contentBar,
+.tools {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-1);
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.tools {
+  margin-inline-start: auto;
+}
+.tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--app-control-md);
+  min-width: var(--app-control-md);
+  background: none;
+  cursor: pointer;
+  border: 0;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
+.tools button:hover {
+  background: var(--app-fill-subtle);
+  border-radius: var(--app-radius);
+}
+.editor .task {
+  margin-bottom: 0;
+}
+.contentBar {
+  margin-bottom: var(--app-space-3);
+  padding-bottom: var(--app-space-3);
+  border-bottom: 1px solid var(--app-border-subtle);
+}
+.task label {
+  white-space: normal;
+  line-height: 1.5;
+}
+.task label > div,
+.settings
+  :is(
+    :global(.ant-segmented-item-label),
+    :global(.qwenpaw-segmented-item-label)
+  ) {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-1);
+  font-size: var(--app-font-caption);
+  white-space: normal;
+  line-height: 1.4;
+  min-height: var(--app-control-md);
+  overflow-wrap: anywhere;
+}
+
+.editor .mainInput textarea {
+  font-size: calc(15px * var(--app-font-scale));
+  height: clamp(120px, 20dvh, 170px);
+  line-height: 1.78;
+  resize: none;
+  overflow-y: auto;
+}
+.request {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.hint {
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+  line-height: 1.6;
+  margin: 0 0 var(--app-space-3);
+}
+.conversation {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.plan {
+  --number-stepper-idle-buttons: hidden;
+  padding-top: var(--app-space-1);
+  padding-bottom: var(--app-space-2);
+}
+.fold svg,
+.clock svg {
+  color: var(--app-text-secondary);
+  flex: none;
+}
+.clock {
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  background: var(--app-surface);
+  min-height: var(--app-control-lg);
+  overflow-wrap: anywhere;
+  &:hover {
+    border-color: var(--app-accent);
+  }
+
+  width: 100%;
+  padding: 0 var(--app-space-3);
+  font-variant-numeric: tabular-nums;
+  font-size: inherit;
+}
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: var(--app-space-2);
+}
+.timePopup {
+  width: min(216px, 76vw);
+}
+.timePopup .buttons {
+  justify-content: space-between;
+  margin-top: var(--app-space-2);
+}
+.fold {
+  border-top: 1px solid var(--app-border-subtle);
+}
+.fold > button {
+  width: 100%;
+  padding-block: var(--app-space-4);
+  text-align: start;
+  overflow-wrap: anywhere;
+  > span {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--app-space-2);
+    flex: 1;
+    min-width: 0;
+  }
+  strong {
+    flex: none;
+    font-size: var(--app-font-body);
+  }
+  small {
+    text-align: end;
+  }
+  &[aria-expanded="true"] > svg {
+    transform: rotate(180deg);
+  }
+  &:hover strong {
+    color: var(--app-accent-text);
+  }
+  small {
+    display: block;
+    margin-top: var(--app-space-1);
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-caption);
+    line-height: 1.6;
+  }
+}
+.fold > button[aria-expanded="true"] strong svg {
+  color: var(--app-accent-text);
+}
+.editor .approvalField {
+  margin-bottom: var(--app-space-1);
+}
+
+.footer {
+  text-align: start;
+}
+.summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  max-height: 17dvh;
+  overflow: auto;
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+  small {
+    font-size: inherit;
+  }
+  small span,
+  [role="alert"] {
+    color: var(--app-accent-text);
+  }
+  > div {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 var(--app-space-3);
+  }
+  b,
+  span:last-child {
+    color: var(--app-text);
+  }
+}
+.buttons {
+  flex: none;
+}
+@container cron (min-width:896px) {
+  .editor {
+    height: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(398px, 41%, 464px);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .settings {
+    border-inline-start: 1px solid var(--app-border-subtle);
+  }
+  .settings,
+  .writing {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .editor .mainInput,
+  .editor
+    .mainInput
+    :is(
+      :global(.ant-form-item-row),
+      :global(.qwenpaw-form-item-row),
+      :global(.ant-form-item-control),
+      :global(.qwenpaw-form-item-control),
+      :global(.ant-form-item-control-input),
+      :global(.qwenpaw-form-item-control-input)
+    ),
+  .request {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .editor .mainInput textarea {
+    flex: 1;
+    min-height: 96px;
+    height: 100%;
+  }
+}
+.host[data-zoom] .editor {
+  display: block;
+  height: 100%;
+}
+.host[data-zoom] .writing {
+  max-width: 850px;
+  margin: auto;
+  height: 100%;
+}
+@container cron (max-width:895px) {
+  .host[data-zoom] .editor .mainInput textarea {
+    height: 48dvh;
+  }
+}
+@container cron (max-width:560px) {
+  .writing,
+  .settings {
+    padding: var(--app-space-3) 0;
+  }
+  .settings {
+    background: transparent;
+    border-top: 1px solid var(--app-border-subtle);
+  }
+  .editor .name input {
+    font-size: calc(21px * var(--app-font-scale));
+  }
+  .editor .mainInput textarea {
+    height: 112px;
+  }
+  .contentBar {
+    margin-bottom: var(--app-space-2);
+    padding-bottom: var(--app-space-2);
+  }
+  .task label > div {
+    padding-inline: var(--app-space-1);
+  }
+}
+:global([data-vaul-drawer]) {
+  .title button {
+    width: auto;
+    display: flex;
+    padding-inline: var(--app-space-2);
+    border-radius: var(--app-radius);
+  }
+  .title {
+    gap: var(--app-space-4);
+  }
+  .footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .buttons button {
+    flex: 1;
+  }
+  .host[data-short] .mainInput textarea {
+    height: 88px;
+  }
+  .host {
+    height: auto;
+  }
+}
+@media (pointer: coarse) {
+  .clock {
+    min-height: var(--app-hit-touch);
+  }
+}
+.editor
+  .mainInput
+  :is(
+    :global(.ant-form-item-control-input-content),
+    :global(.qwenpaw-form-item-control-input-content)
+  ) {
+  width: 100%;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: static;
+}
+.editor
+  .mainInput
+  :is(
+    :global(.ant-form-item-control-input),
+    :global(.qwenpaw-form-item-control-input)
+  ) {
+  align-items: stretch;
+}
+.editor
+  :is(
+    :global(.ant-form-item-required),
+    :global(.qwenpaw-form-item-required)
+  )::after {
+  display: none !important;
+}
+.title {
+  padding-inline-end: var(--app-space-3);
+}
+.summary small span {
+  color: var(--app-accent-text);
+}
+@container cron (max-width:560px) {
+  .editor :is(:global(.ant-form-item), :global(.qwenpaw-form-item)):not(.task) {
+    margin-bottom: var(--app-space-2);
+  }
+  .writing {
+    padding: 0 0 var(--app-space-1);
+  }
+  .settings {
+    padding-top: var(--app-space-2);
+  }
+  .editor .settings :is(:global(.ant-form-item), :global(.qwenpaw-form-item)) {
+    margin-bottom: var(--app-space-1);
+  }
+  .plan {
+    padding-top: 0;
+  }
+  .editor .writing .mainInput {
+    margin-bottom: 0;
+  }
+}
+:global([data-vaul-drawer]) .title {
+  padding: 0;
+}
+:global([data-vaul-drawer]) div:has(> .host) {
+  padding-top: 0;
+}
+
+.fold > div {
+  padding-inline-start: var(--app-space-6);
+  padding-bottom: var(--app-space-1);
+}
+.options {
+  border-top: 1px solid var(--app-border-subtle);
+  padding-top: var(--app-space-3);
+}
+.settings .inline :is(:global(.ant-segmented), :global(.qwenpaw-segmented)) {
+  background: var(--app-fill);
+  border: 1px solid var(--app-border-subtle);
+}
+.editor
+  .settings
+  .inline
+  :is(
+    :global(.ant-segmented-item-label),
+    :global(.qwenpaw-segmented-item-label)
+  ) {
+  padding-inline: var(--app-space-1);
+  justify-content: center;
+  min-height: var(--app-control-sm);
+}
+.editor
+  .settings
+  .inline
+  :is(:global(.ant-segmented-group), :global(.qwenpaw-segmented-group)) {
+  align-items: stretch;
+}
+.runtimeLimits {
+  --number-stepper-width: 150px;
+  --number-stepper-idle-buttons: hidden;
+  padding-top: var(--app-space-3);
+  border-top: 1px solid var(--app-border-subtle);
+  :is(:global(.ant-form-item-row), :global(.qwenpaw-form-item-row)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--app-space-2);
+    > div {
+      padding: 0;
+      max-width: 100%;
+    }
+  }
+}
+@container cron (max-width:560px) {
+  .settings {
+    --control-column: 68%;
+  }
+  .fold > div {
+    padding-inline-start: 0;
+  }
+  .runtimeLimits {
+    --number-stepper-width: 132px;
+  }
+}
+.editor .options .inboxOption {
+  margin-bottom: 0;
+}
+.silentRow {
+  display: grid;
+  grid-template-columns: auto minmax(var(--app-control-sm), 1fr) auto;
+  align-items: center;
+  margin-bottom: var(--app-space-3);
+  label {
+    overflow-wrap: anywhere;
+  }
+}
+.silentHelp {
+  display: inline-flex;
+}
+.silentHint {
+  display: none;
+}
+@media (hover: none), (any-pointer: coarse) {
+  .silentRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .silentHelp {
+    display: none;
+  }
+  .silentHint {
+    display: block;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-caption);
+    line-height: 1.6;
+  }
+}

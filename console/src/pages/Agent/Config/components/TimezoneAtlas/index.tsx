@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { Button, Select, Spin } from "antd";
-import { Globe2, LocateFixed, ArrowUpRight } from "lucide-react";
+import { Clock3, LocateFixed, ChevronDown } from "lucide-react";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { getTimeZones } from "@vvo/tzdb";
 import NumberFlow from "@number-flow/react";
@@ -135,19 +135,21 @@ export default function TimezoneAtlas({
       <motion.button
         type="button"
         className={styles.trigger}
-        style={{ borderRadius: 18 }}
+        data-runtime-primary=""
         layoutId={reduced ? undefined : id}
         onClick={() => setOpen(true)}
         disabled={disabled}
         aria-label={`${t("agentConfig.timezone")}: ${value}`}
       >
-        <Globe2 size={22} />
+        <span className={styles.timeChip}>
+          <Clock3 size={13} />
+          {clock}
+        </span>
         <span className={styles.place}>
           <strong>{timezoneLabel}</strong>
           <small>{offset}</small>
         </span>
-        {clock}
-        <ArrowUpRight size={18} />
+        <ChevronDown size={15} />
       </motion.button>
       <SharedModal
         open={open}

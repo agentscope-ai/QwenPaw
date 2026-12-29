@@ -124,15 +124,21 @@ async function _uploadZip(
   return await response.json();
 }
 
+// Verification reads must neither use nor repopulate the list cache.
+export function readWorkspaceSkills(agentId?: string, signal?: AbortSignal) {
+  const opts: RequestOptions = { ...LIST_REQUEST_OPTIONS };
+  if (agentId) opts.headers = new Headers({ "X-Agent-Id": agentId });
+  if (signal) opts.signal = signal;
+  return request<SkillSpec[]>("/skills", opts);
+}
+
 export const skillApi = {
   listSkills: async (agentId?: string) => {
     const cacheKey = `/skills${agentId ? `?agent=${agentId}` : ""}`;
     const cached = getCached<SkillSpec[]>(cacheKey);
     if (cached) return cached;
 
-    const opts: RequestOptions = { ...LIST_REQUEST_OPTIONS };
-    if (agentId) opts.headers = new Headers({ "X-Agent-Id": agentId });
-    const data = await request<SkillSpec[]>("/skills", opts);
+    const data = await readWorkspaceSkills(agentId);
     setCache(cacheKey, data);
     return data;
   },
@@ -425,12 +431,18 @@ export const skillApi = {
       body: JSON.stringify(payload),
     }),
 
-  updatePoolBuiltin: (skillName: string, language: string) =>
+  updatePoolBuiltin: (
+    skillName: string,
+    language: string,
+    onlyIfNewer = false,
+  ) =>
     request<Record<string, unknown>>(
       `/skills/pool/${encodeURIComponent(skillName)}/update-builtin`,
       {
         method: "POST",
-        body: JSON.stringify({ language }),
+        body: JSON.stringify(
+          onlyIfNewer ? { only_if_newer: true } : { language },
+        ),
       },
     ),
 

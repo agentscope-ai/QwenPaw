@@ -41,6 +41,19 @@ describe("Settings Center copy", () => {
   });
 
   it.each(Object.entries(localeEntries))(
+    "%s keeps provider actions in the Console models namespace",
+    (_locale, messages) => {
+      for (const key of ["openProvidersTab", "addProviderTitle"]) {
+        expect(messages).toHaveProperty(
+          `models.${key}`,
+          expect.stringMatching(/\S/),
+        );
+        expect(messages.hub.governance.models).not.toHaveProperty(key);
+      }
+    },
+  );
+
+  it.each(Object.entries(localeEntries))(
     "%s includes every Settings Center key",
     (_locale, messages) => {
       expect(getKeyPaths(messages.settingsCenter).sort()).toEqual(

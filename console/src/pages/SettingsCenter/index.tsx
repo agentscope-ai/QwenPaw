@@ -1,13 +1,16 @@
+import { matchesRelatedSetting, relatedTasks } from "./relatedTasks";
+import { settingsSection } from "./sectionRoutes";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ComponentType,
   type ReactNode,
 } from "react";
-import { Alert, Button, Input, Select, Spin } from "antd";
+import { Alert, Button, Input, Select } from "antd";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import {
   Archive,
@@ -33,10 +36,16 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import {
+  Navigate,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
 import { ChunkErrorBoundary } from "@/components/ChunkErrorBoundary";
+import { RouteLoading } from "@/components/PageShell/CollectionLoading";
 import { ChunkRecoverySuspense } from "@/components/ChunkRecoverySuspense";
 import { useTheme } from "@/contexts/ThemeContext";
 import { channelApi } from "@/api/modules/channel";
@@ -139,85 +148,76 @@ const SETTINGS_GROUPS: SettingsGroupDefinition[] = [
     fallback: "Agent configuration",
     pages: [
       {
-        key: "cron-jobs",
+        ...settingsSection("cron-jobs"),
         labelKey: "nav.cronJobs",
         fallback: "Scheduled tasks",
         descriptionKey: "nav.cronJobs",
         descriptionFallback: "Scheduled tasks",
-        routeId: "core.cron-jobs",
         Icon: CalendarDays,
       },
       {
-        key: "channels",
+        ...settingsSection("channels"),
         labelKey: "nav.channels",
         fallback: "Channels",
         descriptionKey: "settingsCenter.descriptions.channels",
         descriptionFallback: "Connect IM and message channels",
-        routeId: "core.channels",
         Icon: Radio,
       },
       {
-        key: "heartbeat",
+        ...settingsSection("heartbeat"),
         labelKey: "nav.heartbeat",
         fallback: "Heartbeat",
         descriptionKey: "settingsCenter.descriptions.heartbeat",
         descriptionFallback: "Agent availability and periodic wake-up",
-        routeId: "core.heartbeat",
         Icon: HeartPulse,
       },
       {
-        key: "agent-skills",
+        ...settingsSection("agent-skills"),
         labelKey: "nav.skills",
         fallback: "Skills",
         descriptionKey: "settingsCenter.descriptions.skills",
         descriptionFallback: "Manage agent skills",
-        routeId: "core.skills",
         Icon: Sparkles,
       },
       {
-        key: "tools",
+        ...settingsSection("tools"),
         labelKey: "nav.tools",
         fallback: "Tools",
         descriptionKey: "settingsCenter.descriptions.tools",
         descriptionFallback: "Configure available tools",
-        routeId: "core.tools",
         Icon: Wrench,
       },
       {
-        key: "mcp",
+        ...settingsSection("mcp"),
         labelKey: "nav.mcp",
         fallback: "MCP",
         descriptionKey: "settingsCenter.descriptions.mcp",
         descriptionFallback: "Configure MCP services",
-        routeId: "core.mcp",
         Icon: Plug,
       },
       {
-        key: "acp",
+        ...settingsSection("acp"),
         labelKey: "nav.acp",
         fallback: "ACP",
         descriptionKey: "settingsCenter.descriptions.acp",
         descriptionFallback: "Configure ACP agents",
-        routeId: "core.acp",
         Icon: ScanLine,
       },
       {
-        key: "import",
+        ...settingsSection("import"),
         labelKey: "nav.import",
         fallback: "Import",
-        descriptionKey: "portabilityImport.description",
+        descriptionKey: "settingsCenter.descriptions.import",
         descriptionFallback:
           "Bring conversations and tool settings from other AI applications into QwenPaw.",
-        routeId: "core.import",
         Icon: Download,
       },
       {
-        key: "agent-config",
+        ...settingsSection("agent-config"),
         labelKey: "nav.agentConfig",
         fallback: "Configuration",
         descriptionKey: "settingsCenter.descriptions.agentConfig",
         descriptionFallback: "Configure agent runtime behavior",
-        routeId: "core.agent-config",
         Icon: SlidersHorizontal,
       },
     ],
@@ -228,111 +228,99 @@ const SETTINGS_GROUPS: SettingsGroupDefinition[] = [
     fallback: "Global settings",
     pages: [
       {
-        key: "marketplace",
+        ...settingsSection("marketplace"),
         labelKey: "nav.marketplace",
         fallback: "Extensions",
         descriptionKey: "nav.marketplace",
         descriptionFallback: "Extensions",
-        routeId: "core.marketplace",
         Icon: Blocks,
       },
       {
-        key: "agents",
+        ...settingsSection("agents"),
         labelKey: "nav.agents",
         fallback: "Agents",
         descriptionKey: "settingsCenter.descriptions.agents",
         descriptionFallback: "QwenPaw, Codex and Qoder profiles",
-        routeId: "core.agents",
         Icon: Bot,
       },
       {
-        key: "models",
+        ...settingsSection("models"),
         labelKey: "nav.models",
         fallback: "Models",
         descriptionKey: "settingsCenter.descriptions.models",
         descriptionFallback: "Providers, credentials and model catalog",
-        routeId: "core.models",
         Icon: Cpu,
       },
       {
-        key: "skill-pool",
+        ...settingsSection("skill-pool"),
         labelKey: "nav.skillPool",
         fallback: "Skill Pool",
         descriptionKey: "settingsCenter.descriptions.skillPool",
         descriptionFallback: "Reusable skills and extensions",
-        routeId: "core.skill-pool",
         Icon: Sparkles,
       },
       {
-        key: "environments",
+        ...settingsSection("environments"),
         labelKey: "nav.environments",
         fallback: "Environment variables",
         descriptionKey: "settingsCenter.descriptions.environments",
         descriptionFallback: "Runtime variables and secrets",
-        routeId: "core.environments",
         Icon: Globe,
       },
       {
-        key: "community",
+        ...settingsSection("community"),
         labelKey: "community.title",
         fallback: "Community",
         descriptionKey: "community.settingsDescription",
         descriptionFallback: "Community account and inbox sync",
-        routeId: "core.community",
         Icon: MessagesSquare,
       },
       {
-        key: "security",
+        ...settingsSection("security"),
         labelKey: "nav.security",
         fallback: "Security",
         descriptionKey: "settingsCenter.descriptions.security",
         descriptionFallback: "Execution policies and protection rules",
-        routeId: "core.security",
         Icon: ShieldCheck,
       },
       {
-        key: "offload-policy",
+        ...settingsSection("offload-policy"),
         labelKey: "nav.offloadPolicy",
         fallback: "Tool offload",
         descriptionKey: "settingsCenter.descriptions.offloadPolicy",
         descriptionFallback: "Background execution policy",
-        routeId: "core.offload-policy",
         Icon: Wrench,
       },
       {
-        key: "token-usage",
+        ...settingsSection("token-usage"),
         labelKey: "nav.tokenUsage",
         fallback: "Token usage",
         descriptionKey: "settingsCenter.descriptions.tokenUsage",
         descriptionFallback: "Usage statistics and trends",
-        routeId: "core.token-usage",
         Icon: Gauge,
       },
       {
-        key: "backups",
+        ...settingsSection("backups"),
         labelKey: "nav.backups",
         fallback: "Backups",
         descriptionKey: "settingsCenter.descriptions.backups",
         descriptionFallback: "Export, restore and migrate data",
-        routeId: "core.backups",
         Icon: Archive,
       },
       {
-        key: "debug",
+        ...settingsSection("debug"),
         labelKey: "nav.debug",
         fallback: "Debug",
         descriptionKey: "settingsCenter.descriptions.debug",
         descriptionFallback: "Logs and diagnostics",
-        routeId: "core.debug",
         Icon: Bug,
       },
       {
-        key: "voice",
+        ...settingsSection("voice"),
         labelKey: "nav.voiceTranscription",
         fallback: "Voice",
         descriptionKey: "settingsCenter.descriptions.voice",
         descriptionFallback: "Speech input and transcription",
-        routeId: "core.voice-transcription",
         Icon: Mic,
       },
     ],
@@ -423,34 +411,46 @@ export default function SettingsCenter({
     canConfigureRuntime,
     updateRuntimeAvailability,
   ]);
+  const [directoryVersion, retryDirectory] = useState(0);
   const [channelNames, setChannelNames] = useState<{
     agentId: string | null;
     labels: Record<string, string>;
+    failed?: boolean;
   } | null>(null);
   const hasChannels = routes.some((route) => route.id === "core.channels");
   useEffect(() => {
     if (!hasChannels) return;
     const controller = new AbortController();
+    setChannelNames(null);
+    const scope = {
+      agentId: selectedAgent || "default",
+      signal: controller.signal,
+    };
     void channelApi
-      .listChannelSchemas({
-        agentId: selectedAgent || "default",
-        signal: controller.signal,
-      })
-      .then((schemas) => {
+      .listChannelSchemas(scope)
+      .then(async (schemas) => {
+        // The schema catalog includes saved channels. Older hosts may expose only types.
+        const types = Object.keys(schemas ?? {}).length
+          ? []
+          : await channelApi.listChannelTypes(scope);
         if (controller.signal.aborted) return;
         setChannelNames({
           agentId: selectedAgent,
           labels: Object.fromEntries(
-            Object.entries(schemas ?? {}).map(([key, schema]) => [
-              key,
-              schema.label,
-            ]),
+            Object.keys(schemas ?? {})
+              .concat(types)
+              .map((key) => [key, schemas?.[key]?.label || key]),
           ),
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setChannelNames({ agentId: selectedAgent, labels: {}, failed: true });
+      });
     return () => controller.abort();
-  }, [hasChannels, selectedAgent]);
+  }, [hasChannels, selectedAgent, directoryVersion]);
+  const directory =
+    channelNames?.agentId === selectedAgent ? channelNames : null;
 
   const componentByRouteId = useMemo(() => {
     const result = new Map<string, ComponentType>();
@@ -563,6 +563,26 @@ export default function SettingsCenter({
       ? allPages.find((page) => page.routeId === pluginContext.routeId)
       : undefined);
   const activePage = matchedActivePage ?? allPages[0];
+  const navigationRef = useRef<HTMLElement>(null);
+  const lastReveal = useRef<{ key: string; scrollTop: number } | null>(null);
+  const currentKey = matchedActivePage?.key;
+  // Import can appear one row above the target after capabilities resolve.
+  // Finish that first reveal only if the user hasn't scrolled in the meantime.
+  useLayoutEffect(() => {
+    const nav = navigationRef.current;
+    if (!nav?.clientHeight || !currentKey) return;
+    const previous = lastReveal.current;
+    if (previous?.key === currentKey && previous.scrollTop !== nav.scrollTop)
+      return;
+    const current = nav.querySelector('button[aria-current="page"]');
+    if (!current) return;
+    const top = nav.getBoundingClientRect().top + nav.clientTop;
+    const bottom = top + nav.clientHeight;
+    const item = current.getBoundingClientRect();
+    if (item.top < top) nav.scrollTop += item.top - top;
+    else if (item.bottom > bottom) nav.scrollTop += item.bottom - bottom;
+    lastReveal.current = { key: currentKey, scrollTop: nav.scrollTop };
+  }, [currentKey, canImport]);
   const ActiveComponent = routeId
     ? componentByRouteId.get(routeId)
     : activePage?.Component
@@ -625,14 +645,38 @@ export default function SettingsCenter({
             : unavailableReason ?? target.hint,
         };
       });
-      if (page.key === "channels")
+      if (page.key === "channels" && query.trim() && directory?.failed) {
+        items.push({
+          id: "retry-channel-directory",
+          label: t("common.retry"),
+          path: t("channels.loadFailed"),
+          target: { page: "channels", label: t("common.retry") },
+        });
+      } else if (page.key === "channels")
         items.push(
-          ...searchChannelNames(
-            query,
-            t,
-            pageContext,
-            channelNames?.agentId === selectedAgent ? channelNames.labels : {},
-          ),
+          ...searchChannelNames(query, t, pageContext, directory?.labels)
+            .sort(
+              (a, b) =>
+                Number(b.label === query.trim()) -
+                Number(a.label === query.trim()),
+            )
+            .map((item) => {
+              const disabled =
+                !directory ||
+                !Object.prototype.hasOwnProperty.call(
+                  directory.labels,
+                  item.target.channelKey,
+                );
+              return {
+                ...item,
+                disabled,
+                reason: !directory
+                  ? t("common.loading")
+                  : disabled
+                  ? t("skills.channelUnavailable")
+                  : undefined,
+              };
+            }),
         );
       if (page.key === "tools") {
         items.push(...searchToolNames(query, t, pageContext));
@@ -680,7 +724,7 @@ export default function SettingsCenter({
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const filterNavigation = normalizedQuery !== "" || !canImport;
-  const visibleGroups = filterNavigation
+  const visibleGroups: SettingsGroupDefinition[] = filterNavigation
     ? availableGroups
         .map((group) => ({
           ...group,
@@ -688,6 +732,7 @@ export default function SettingsCenter({
             (page) =>
               (page.routeId !== "core.import" || canImport) &&
               (!normalizedQuery ||
+                matchesRelatedSetting(page.key, normalizedQuery, t) ||
                 matchesSettingsSearch(
                   normalizedQuery,
                   `${searchablePageLabel(page)} ${t(
@@ -701,13 +746,100 @@ export default function SettingsCenter({
         .filter((group) => group.pages.length > 0)
     : availableGroups;
 
+  // Operational shortcuts only exist in search. Do not register them as
+  // settings pages or allow the active settings host to render them.
+  if (normalizedQuery && currentAgent && !pluginsLoading) {
+    const pages = relatedTasks(query, t)
+      .filter(
+        ({ routeId, path }) =>
+          routes.some(
+            (route) =>
+              route.id === routeId &&
+              route.source === "core" &&
+              route.path === path,
+          ) &&
+          findMenuItem(rawAgentMenu, routeId)?.route === routeId &&
+          isAgentMenuItemAvailable(routeId, backendCapabilities),
+      )
+      .map((item) => ({
+        ...item,
+        fallback: item.label,
+        descriptionKey: "",
+        descriptionFallback: "",
+      }));
+    if (pages.length) {
+      visibleGroups.unshift({
+        key: "related-tasks",
+        labelKey: "settingsCenter.related.openInApp",
+        fallback: "Open in app",
+        pages,
+      });
+    }
+  }
+
+  // Query-only navigation within a settings page can discard router state.
+  // Carry only the plugin origin, never a stale search target or a POP entry.
+  const navigationType = useNavigationType();
+  const previousOrigin = useRef<{
+    pathname: string;
+    search: string;
+    settingsReturnTo: string;
+    pluginListEntry: string;
+  }>();
+  const navState = location.state as SettingsNavigationState | null;
+  const previous = previousOrigin.current;
+  const carry =
+    navigationType !== "POP" &&
+    !navState?.settingsReturnTo &&
+    navState?.settingsPluginContext !== null &&
+    previous?.pathname === location.pathname &&
+    previous.search !== location.search
+      ? previous
+      : undefined;
   const returnTo =
     pluginContext?.returnTo ||
-    (location.state as SettingsNavigationState | null)?.settingsReturnTo ||
+    navState?.settingsReturnTo ||
+    carry?.settingsReturnTo ||
     "/chat";
+  const pluginListEntry =
+    pluginContext?.pluginListEntry ??
+    navState?.pluginListEntry ??
+    carry?.pluginListEntry;
+  useEffect(() => {
+    previousOrigin.current = pluginListEntry
+      ? {
+          pathname: location.pathname,
+          search: location.search,
+          settingsReturnTo: returnTo,
+          pluginListEntry,
+        }
+      : undefined;
+    if (carry)
+      navigate(
+        {
+          pathname: location.pathname,
+          search: location.search,
+          hash: location.hash,
+        },
+        {
+          replace: true,
+          state: {
+            ...location.state,
+            settingsReturnTo: returnTo,
+            pluginListEntry,
+          },
+        },
+      );
+  }, [location, carry, returnTo, pluginListEntry, navigate]);
+  const origin = pluginListEntry ? { pluginListEntry } : {};
   const hasPluginRoute = Boolean(routeId && componentByRouteId.has(routeId));
   const backToApp = () =>
-    navigate(returnTo, { state: { settingsPluginContext: null } });
+    navigate(returnTo, {
+      state: {
+        settingsPluginContext: null,
+        ...origin,
+      },
+    });
 
   if (
     pluginsLoading &&
@@ -721,7 +853,7 @@ export default function SettingsCenter({
         data-theme={isDark ? "dark" : "light"}
       >
         <div className={styles.loading}>
-          <Spin tip={t("common.loading")} />
+          <RouteLoading />
         </div>
       </div>
     );
@@ -737,7 +869,7 @@ export default function SettingsCenter({
       <Navigate
         to="/settings/general"
         replace
-        state={{ settingsReturnTo: returnTo }}
+        state={{ ...origin, settingsReturnTo: returnTo }}
       />
     );
   }
@@ -753,6 +885,14 @@ export default function SettingsCenter({
       if (!target?.query) return path;
       const [pathname, search = ""] = path.split("?");
       const params = new URLSearchParams(search);
+      if (
+        destination.key === "marketplace" &&
+        location.pathname === "/settings/marketplace"
+      ) {
+        const scope = new URLSearchParams(location.search).get("target");
+        if (scope === "pool" || scope === "workspace")
+          params.set("target", scope);
+      }
       for (const [key, value] of Object.entries(target.query))
         params.set(key, value);
       return `${pathname}?${params}`;
@@ -768,12 +908,14 @@ export default function SettingsCenter({
       navigate(withQuery(destination.legacyPath), {
         state: {
           settingsSearchTarget: target,
+          ...origin,
           settingsReturnTo: returnTo,
           settingsPluginContext:
             destinationRoute?.source && destinationRoute.source !== "core"
               ? {
                   source: destinationRoute.source,
                   routeId: destinationRoute.id,
+                  ...origin,
                   returnTo,
                 }
               : undefined,
@@ -782,10 +924,19 @@ export default function SettingsCenter({
       return;
     }
     navigate(withQuery(`/settings/${destination.key}`), {
-      state: { settingsReturnTo: returnTo, settingsSearchTarget: target },
+      state: {
+        ...origin,
+        settingsReturnTo: returnTo,
+        settingsSearchTarget: target,
+      },
     });
   };
   const openResult = (page: SettingsPageDefinition, item: SearchResult) => {
+    if (item.disabled) return;
+    if (page.key === "channels" && item.id === "retry-channel-directory") {
+      retryDirectory((v) => v + 1);
+      return;
+    }
     const target = { ...item.target, agentId: selectedAgent };
     setSearchTarget(target);
     openPage(page, target);
@@ -797,7 +948,8 @@ export default function SettingsCenter({
           "settingsCenter.searchSelectTask",
           "Choose a task to edit, or create one, to locate this setting.",
         )
-      : activeSearchTarget?.surface === "channel"
+      : activeSearchTarget?.surface === "channel" &&
+        !activeSearchTarget.channelKey
       ? t(
           "settingsCenter.searchSelectChannel",
           "Choose a channel to locate this setting.",
@@ -825,7 +977,9 @@ export default function SettingsCenter({
             onSearch={setQuery}
             onChange={(value) => {
               const [pageKey, encodedItem] = value.split("::");
-              const page = allPages.find((item) => item.key === pageKey);
+              const page = visibleGroups
+                .flatMap((group) => group.pages)
+                .find((item) => item.key === pageKey);
               if (page) {
                 const item = encodedItem
                   ? matchingItems
@@ -840,7 +994,11 @@ export default function SettingsCenter({
                   openPage(page);
                 }
               }
-              setQuery("");
+              if (
+                !encodedItem ||
+                decodeURIComponent(encodedItem) !== "retry-channel-directory"
+              )
+                setQuery("");
             }}
             options={visibleGroups.map((group) => ({
               label: t(group.labelKey, group.fallback),
@@ -890,7 +1048,11 @@ export default function SettingsCenter({
               setSearchTarget(null);
             }}
           />
-          <nav className={styles.navigation} aria-label={t("nav.settings")}>
+          <nav
+            ref={navigationRef}
+            className={styles.navigation}
+            aria-label={t("nav.settings")}
+          >
             <LayoutGroup id="settings-navigation">
               {visibleGroups.map((group) => (
                 <section key={group.key} className={styles.navGroup}>
@@ -1002,9 +1164,12 @@ export default function SettingsCenter({
               >
                 <ChunkRecoverySuspense
                   fallback={
-                    <div className={styles.loading}>
-                      <Spin tip={t("common.loading")} />
-                    </div>
+                    <RouteLoading
+                      routeId={routeId ?? activePage?.routeId}
+                      title={
+                        activePage ? searchablePageLabel(activePage) : undefined
+                      }
+                    />
                   }
                 >
                   <SettingsRuntimeConfigContext.Provider

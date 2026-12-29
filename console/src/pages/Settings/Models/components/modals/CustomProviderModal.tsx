@@ -1,9 +1,16 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Form, Input, Modal, Select } from "@agentscope-ai/design";
 import api from "../../../../../api";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "../../../../../hooks/useAppMessage";
 import styles from "../../index.module.less";
+
+// BrowserRouter does not expose a data-router blocker. Listen only while
+// this modal is open, without changing the shared history or storing a draft.
+type Traversal = Event & {
+  navigationType: string;
+  destination: { sameDocument: boolean; key: string };
+};
 
 interface CustomProviderModalProps {
   open: boolean;
@@ -20,14 +27,110 @@ export function CustomProviderModal({
   const { message } = useAppMessage();
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
+  const [warnOnBack, setWarnOnBack] = useState(false);
+  const browser = window as Window & {
+    navigation?: EventTarget & { traverseTo: (key: string) => void };
+  };
+  const navigation =
+    typeof browser.navigation?.traverseTo === "function"
+      ? browser.navigation
+      : undefined;
 
   useEffect(() => {
     if (!open) return;
     setSaving(false);
+    setWarnOnBack(false);
     form.resetFields();
   }, [form, open]);
 
+  const prompt = useRef<ReturnType<typeof Modal.confirm> | null>(null);
+  const changed = useCallback(
+    () =>
+      form.isFieldsTouched() &&
+      (!!form.getFieldValue("id") ||
+        !!form.getFieldValue("name") ||
+        !!form.getFieldValue("default_base_url") ||
+        !!form.getFieldValue("api_key") ||
+        form.getFieldValue("chat_model") !== "OpenAIChatModel"),
+    [form],
+  );
+  const confirmLeave = useCallback(
+    (leave: () => void) => {
+      if (prompt.current) return;
+      prompt.current = Modal.confirm({
+        title: t("common.discardChangesTitle"),
+        content: t("common.discardChangesContent"),
+        okText: t("common.discardAndClose"),
+        cancelText: t("models.cancel"),
+        autoFocusButton: "cancel",
+        onCancel: () => {
+          prompt.current = null;
+        },
+        onOk: () => {
+          prompt.current = null;
+          leave();
+        },
+      });
+    },
+    [t],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    let allowed: string | undefined;
+    const traverse = (event: Event) => {
+      const { navigationType, destination } = event as Traversal;
+      if (
+        !navigation ||
+        navigationType !== "traverse" ||
+        !event.cancelable ||
+        !destination.sameDocument ||
+        !destination.key ||
+        event.defaultPrevented
+      )
+        return;
+      if (allowed === destination.key) {
+        allowed = undefined;
+        return;
+      }
+      if (!changed()) return;
+      event.preventDefault();
+      if (!saving)
+        confirmLeave(() => {
+          // Two history entries can render the same mounted page.
+          onClose();
+          allowed = destination.key;
+          navigation.traverseTo(destination.key);
+        });
+    };
+    const unload = (event: BeforeUnloadEvent) => {
+      if (!changed()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    navigation?.addEventListener("navigate", traverse);
+    window.addEventListener("beforeunload", unload);
+    return () => {
+      navigation?.removeEventListener("navigate", traverse);
+      window.removeEventListener("beforeunload", unload);
+    };
+  }, [open, changed, saving, confirmLeave, onClose, navigation]);
+
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      prompt.current?.destroy();
+      prompt.current = null;
+    };
+  }, [open]);
+
+  const close = () => {
+    if (saving) return;
+    if (changed()) confirmLeave(onClose);
+    else onClose();
+  };
   const handleSave = async () => {
+    if (saving) return;
     try {
       setSaving(true);
       const values = await form.validateFields();
@@ -46,11 +149,8 @@ export function CustomProviderModal({
       if (error && typeof error === "object" && "errorFields" in error) {
         return;
       }
-      const errorMessage =
-        error instanceof Error
-          ? error.message
-          : t("models.providerCreateFailed");
-      message.error(errorMessage);
+      // ApiError.message can contain the full response body.
+      message.error(t("models.providerCreateFailed"));
     } finally {
       setSaving(false);
     }
@@ -60,23 +160,34 @@ export function CustomProviderModal({
     <Modal
       title={t("models.addProviderTitle")}
       open={open}
-      onCancel={onClose}
-      width={720}
+      onCancel={close}
+      width={560}
       className={styles.modelManageModal}
       footer={
-        <div className={styles.modalActionRow}>
-          <Button disabled={saving} onClick={onClose}>
-            {t("models.cancel")}
-          </Button>
-          <Button type="primary" loading={saving} onClick={handleSave}>
-            {t("models.save")}
-          </Button>
-        </div>
+        <>
+          {warnOnBack && (
+            <span role="status" className={styles.draftBackWarning}>
+              {t("models.draftBackWarning")}
+            </span>
+          )}
+          <div className={styles.modalActionRow}>
+            <Button disabled={saving} onClick={close}>
+              {t("models.cancel")}
+            </Button>
+            <Button type="primary" loading={saving} onClick={handleSave}>
+              {t("models.save")}
+            </Button>
+          </div>
+        </>
       }
       destroyOnHidden
     >
       <Form
         form={form}
+        disabled={saving}
+        onValuesChange={() => {
+          if (!navigation) setWarnOnBack(changed());
+        }}
         layout="vertical"
         style={{ marginTop: 16 }}
         initialValues={{ chat_model: "OpenAIChatModel" }}
@@ -146,7 +257,6 @@ export function CustomProviderModal({
               message: t("models.selectProtocol"),
             },
           ]}
-          extra={t("models.protocolHint")}
         >
           <Select
             options={[

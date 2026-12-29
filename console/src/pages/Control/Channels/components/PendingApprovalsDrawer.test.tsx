@@ -68,6 +68,25 @@ describe("PendingApprovalsDrawer owner guard", () => {
     ]);
   });
 
+  it("keeps failed reads distinct from empty results and retries", async () => {
+    mocks.getPending.mockRejectedValueOnce(new Error("offline"));
+    render(
+      <PendingApprovalsDrawer
+        open
+        ownerAgentId="agent-a"
+        canMutate={() => true}
+        onStale={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "channels.loadFailed",
+    );
+    expect(screen.queryByText("channels.noPendingApprovals")).toBeNull();
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("Alice")).toBeInTheDocument();
+  });
+
   it("rejects captured approve, deny, and dismiss callbacks after agent switch", async () => {
     let currentAgent = "agent-a";
     const onStale = vi.fn();

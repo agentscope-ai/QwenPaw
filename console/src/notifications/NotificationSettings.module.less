@@ -1,10 +1,10 @@
 .section {
-  margin-bottom: 30px;
+  margin-bottom: 24px;
   scroll-margin-top: 24px;
 
   h3 {
-    margin: 0 2px 10px;
-    color: var(--app-text-secondary);
+    margin: 0 0 10px;
+    color: var(--app-text);
     font-size: var(--app-font-body);
     font-weight: 600;
   }
@@ -12,18 +12,17 @@
 
 .card {
   overflow: hidden;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 24px;
+  border: 1px solid var(--app-border);
+  border-radius: 14px;
   background: var(--app-surface);
-  box-shadow: 0 4px 24px rgb(0 0 0 / 3%);
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 16px;
-  min-height: 80px;
-  padding: 16px 24px;
+  gap: 14px;
+  min-height: 68px;
+  padding: 14px 18px;
 
   & + & {
     border-top: 1px solid var(--app-border-subtle);
@@ -34,15 +33,12 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--app-border-subtle);
-  border-radius: 12px;
-  background: var(--app-fill-subtle);
+  width: 18px;
   color: var(--app-text-secondary);
 
   svg {
-    stroke-width: 1.5;
+    width: 18px;
+    height: 18px;
   }
 }
 
@@ -51,15 +47,16 @@
   min-width: 0;
 
   strong {
-    color: var(--app-text-primary);
-    font-weight: 600;
+    color: var(--app-text);
+    font-size: var(--app-font-body);
+    font-weight: 500;
   }
 }
 
 .description,
 .permission {
   color: color-mix(in srgb, var(--app-text-secondary) 85%, var(--app-text));
-  font-size: var(--app-font-secondary);
+  font-size: var(--app-font-caption);
   line-height: 1.6;
   text-wrap: pretty;
 }
@@ -151,7 +148,8 @@
 
   svg {
     color: var(--app-text-secondary);
-    stroke-width: 1.5;
+    width: 18px;
+    height: 18px;
   }
 
   svg[data-selected="true"] {
@@ -164,7 +162,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 16px;
-  padding: 0 24px 12px;
+  padding: 0 18px 12px;
 
   :global(.ant-btn-link) {
     height: auto;
@@ -176,14 +174,11 @@
 }
 
 @media (max-width: 600px) {
-  .card {
-    border-radius: 18px;
-  }
   .row {
     display: grid;
-    grid-template-columns: 40px minmax(0, 1fr) auto;
-    gap: 12px;
-    padding: 16px;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 12px;
   }
   .permission {
     padding: 0 16px 12px;
@@ -196,7 +191,7 @@
     }
   }
   .row:has(.mode) {
-    grid-template-columns: 40px minmax(0, 1fr);
+    grid-template-columns: 18px minmax(0, 1fr);
 
     .control {
       grid-column: 2;

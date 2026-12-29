@@ -171,4 +171,35 @@ describe("useImportFlow", () => {
 
     expect(result.current.conflictMeta).toBeNull();
   });
+
+  it("consumes a failed overwrite token once and requires a new import", async () => {
+    const existing = makeExisting();
+    const onSuccess = vi.fn();
+    const { result } = renderHook(() => useImportFlow({ onSuccess }));
+    const file = new File([], "source.zip");
+    const conflict = {
+      detail: "backup_conflict",
+      existing,
+      pending_token: "once",
+    };
+    apiMocks.importBackup.mockRejectedValueOnce({ conflict });
+    apiMocks.resolveImportConflict.mockRejectedValueOnce(new Error("expired"));
+    await act(() => result.current.handleImport(file));
+    expect(result.current.fileName).toBe(file.name);
+    await act(() => result.current.handleConflictChoice());
+    expect(result.current.conflictMeta).toEqual(existing);
+    expect(result.current.overwriteFailed).toBe(true);
+    await act(() => result.current.handleConflictChoice());
+    expect(apiMocks.resolveImportConflict).toHaveBeenCalledTimes(1);
+    expect(onSuccess).not.toHaveBeenCalled();
+    act(() => result.current.clearConflict());
+    apiMocks.importBackup.mockRejectedValueOnce({
+      conflict: { ...conflict, pending_token: "fresh" },
+    });
+    await act(() => result.current.handleImport(file));
+    expect(result.current.overwriteFailed).toBe(false);
+    await act(() => result.current.handleConflictChoice());
+    expect(apiMocks.resolveImportConflict).toHaveBeenLastCalledWith("fresh");
+    expect(onSuccess).toHaveBeenCalledOnce();
+  });
 });

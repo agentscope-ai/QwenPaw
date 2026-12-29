@@ -1,0 +1,67 @@
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+.slot {
+  flex: 1 1 410px;
+  min-width: 0;
+  &:empty {
+    display: none;
+  }
+  > div {
+    margin: 0;
+    justify-content: flex-end;
+  }
+}
+.scope {
+  min-width: 0;
+  max-width: 100%;
+  flex: none;
+}
+.scope.scope,
+.segments.segments {
+  :global(:is(.ant-tabs-nav, .qwenpaw-tabs-nav)) {
+    margin: 0;
+    padding: 4px;
+    background: var(--app-fill-subtle);
+    border-radius: 12px;
+    &::before {
+      border: none;
+    }
+  }
+  :global(:is(.ant-tabs-ink-bar, .qwenpaw-tabs-ink-bar)) {
+    display: none;
+  }
+  :global(:is(.ant-tabs-tab, .qwenpaw-tabs-tab)) {
+    border-radius: 8px;
+    min-height: 32px;
+    padding: 4px 10px;
+    color: var(--app-text-secondary);
+    font-size: 13px;
+  }
+  :global(:is(.ant-tabs-tab-active, .qwenpaw-tabs-tab-active)) {
+    background: var(--app-surface);
+    box-shadow: var(--app-shadow-sm);
+    > div {
+      color: var(--app-text);
+      font-weight: 600;
+      text-shadow: none;
+    }
+  }
+}
+@media (max-width: 768px) {
+  .scope.scope,
+  .segments.segments {
+    :global(:is(.ant-tabs-tab, .qwenpaw-tabs-tab)) {
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+  }
+  .slot {
+    flex-basis: 100%;
+  }
+}

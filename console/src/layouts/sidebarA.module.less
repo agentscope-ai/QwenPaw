@@ -376,8 +376,8 @@
   min-height: 40px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 12%, transparent);
   border-radius: 14px;
-  background: var(--app-accent);
-  color: #fff;
+  background: var(--app-action-fill, var(--app-accent));
+  color: var(--app-action-foreground);
   box-shadow: 0 3px 8px color-mix(in srgb, var(--app-accent) 18%, transparent);
   font: inherit;
   font-size: 13px;
@@ -385,7 +385,11 @@
   text-align: left;
   cursor: pointer;
   &:hover {
-    background: color-mix(in srgb, var(--app-accent) 90%, #000);
+    background: color-mix(
+      in srgb,
+      var(--app-action-fill, var(--app-accent)) 86%,
+      white
+    );
   }
   &:active {
     box-shadow: inset 0 1px 3px rgb(0 0 0 / 10%);
@@ -461,5 +465,135 @@
     outline: 2px solid var(--app-accent);
     outline-offset: 4px;
     border-radius: 4px;
+  }
+}
+
+.week {
+  font-variant-numeric: tabular-nums;
+  color: var(--app-text);
+  button {
+    background: transparent;
+    cursor: pointer;
+    border: none;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    &:focus-visible {
+      outline: 2px solid var(--app-control-ink);
+      outline-offset: -2px;
+    }
+  }
+}
+.weekHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-2);
+  flex-wrap: wrap;
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+  strong {
+    display: block;
+    color: var(--app-text);
+    font-size: 1.75rem;
+    line-height: 1.35;
+  }
+  small {
+    font-size: var(--app-font-caption);
+    font-weight: 400;
+  }
+  button {
+    color: var(--app-nav-selected-text);
+    min-height: var(--app-hit-target);
+  }
+}
+.weekBars {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin-block-start: var(--app-space-3);
+  button {
+    display: grid;
+    gap: var(--app-space-2);
+    padding-block: var(--app-space-2);
+    font-size: var(--app-font-caption);
+    border-radius: var(--app-radius);
+    min-width: 0;
+    color: var(--app-text-secondary);
+    &:hover {
+      background: var(--app-fill);
+    }
+    &[aria-pressed="true"] {
+      background: var(--app-nav-selected-bg);
+      color: var(--app-nav-selected-text);
+      font-weight: 600;
+    }
+    &[aria-pressed="true"] .weekPlot > span {
+      background: var(--app-control-ink);
+    }
+  }
+}
+.weekPlot {
+  height: clamp(90px, 16dvh, 148px);
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  border-bottom: 1px solid var(--app-border);
+  > span {
+    display: block;
+    background: var(--app-control-fill);
+    width: min(54%, 28px);
+    border-radius: var(--app-space-1) var(--app-space-1) 0 0;
+    min-height: 2px;
+  }
+}
+.weekNote {
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+  margin-block: var(--app-space-1);
+}
+.weekStats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: var(--app-space-3) 0 0;
+  gap: var(--app-space-2);
+  dt {
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-caption);
+  }
+  dd {
+    margin: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .usageDetail {
+    .modelSelect {
+      margin-bottom: var(--app-space-2);
+    }
+    .usageDetailsLink {
+      margin-top: var(--app-space-1);
+      padding-block: var(--app-space-1);
+      min-height: var(--app-hit-touch);
+    }
+    .weekHeader strong {
+      font-size: 1.35rem;
+    }
+    .weekBars {
+      margin-block-start: var(--app-space-1);
+      button {
+        padding-block: var(--app-space-1);
+        gap: var(--app-space-1);
+      }
+    }
+    .weekPlot {
+      height: clamp(48px, calc(50dvh - 330px), 105px);
+    }
+    .weekStats {
+      margin-top: var(--app-space-1);
+    }
+    .weekNote {
+      margin-block: 0;
+    }
   }
 }

@@ -30,10 +30,6 @@ vi.mock("react-i18next", () => {
   const t = (key: string) => key;
   return { useTranslation: () => ({ t, i18n: { language: "en" } }) };
 });
-vi.mock("./ModelCapabilityTags", () => ({
-  CapabilityTags: () => null,
-  BillingTag: () => null,
-}));
 vi.mock("./ModelInfoPreview", () => ({
   ModelInfoPreview: () => <div>preview</div>,
 }));
@@ -151,6 +147,32 @@ beforeEach(() => {
   });
 });
 describe("model pool switches", () => {
+  it("always renders the full name and ID on separate lines", async () => {
+    const id = "antdigital/ling-3.2-air";
+    serverProvider = {
+      ...provider,
+      discovered_models: [
+        candidate,
+        { ...candidate, id, name: id },
+        { ...candidate, id: "antdigital/Ling-3.1-flash", name: "" },
+        { ...candidate, id: "plain", name: "plain" },
+      ],
+    };
+    await render();
+    for (const value of [id, "antdigital/Ling-3.1-flash", "plain"]) {
+      expect(
+        screen.getByText(value, { selector: "strong" }),
+      ).toBeInTheDocument();
+      expect(screen.getByTitle(value)).toHaveTextContent(value);
+      expect(screen.getAllByText(value)).toHaveLength(2);
+    }
+    expect(
+      screen
+        .getByText("vendor/free")
+        .closest("[data-model-id]")
+        ?.querySelector("strong"),
+    ).toHaveTextContent("New candidate");
+  });
   it("shows selected and unselected models together with their state", async () => {
     await render();
     expect(
@@ -164,7 +186,92 @@ describe("model pool switches", () => {
       }),
     ).toBeChecked();
     expect(screen.getByText("New")).toBeInTheDocument();
+    expect(screen.getByText("models.tagVision")).toBeVisible();
+    expect(screen.queryByText("models.tagNotProbed")).not.toBeInTheDocument();
     expect(screen.getByText(/1M/)).toBeInTheDocument();
+  });
+  it("omits unknown metadata from rows but preserves price filters and paid warnings", async () => {
+    serverProvider = {
+      ...provider,
+      discovered_models: [
+        candidate,
+        {
+          ...candidate,
+          id: "missing",
+          name: "Missing",
+          billing: "unknown",
+          effective_max_input_length: undefined,
+          max_output_length: undefined,
+          remote_missing: true,
+        },
+      ],
+    };
+    await render();
+    expect(
+      screen.queryByText("models.billing.unknown"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/models.unknown/)).not.toBeInTheDocument();
+    for (const key of [
+      "models.remoteMissing",
+      "models.billing.paid",
+      "models.billing.free",
+    ]) {
+      expect(screen.getByText(key)).toBeInTheDocument();
+    }
+    fireEvent.click(
+      screen.getByRole("button", { name: "models.pool.moreFilters" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "models.billing.unknown" }),
+    );
+    await waitFor(() =>
+      expect(api.getModelPool).toHaveBeenLastCalledWith(
+        "openrouter",
+        expect.objectContaining({ billing: "unknown" }),
+      ),
+    );
+  });
+  it("keeps rate details without claiming an unknown price or paid status", async () => {
+    serverProvider = {
+      ...provider,
+      discovered_models: [
+        { ...candidate, billing: "unknown", pricing: { prompt: "0.000001" } },
+      ],
+    };
+    await render({ id: "openai" });
+    const row = screen
+      .getByText(candidate.name)
+      .closest<HTMLElement>("[data-model-id]")!;
+    const rate = within(row).getByText("models.pool.filterLabels.billing");
+    expect(within(row).queryByText(/models.billing/)).not.toBeInTheDocument();
+    await userEvent.setup().click(rate);
+    expect(
+      await screen.findByText("models.apiPricing.standard"),
+    ).toBeInTheDocument();
+  });
+  it("shows subscription context once for the pool", async () => {
+    await render({ id: "openai-chatgpt" });
+    expect(screen.getAllByText("models.providerVariants.chatgpt")).toHaveLength(
+      1,
+    );
+    expect(screen.queryByText("models.billing.paid")).not.toBeInTheDocument();
+  });
+  it("avoids duplicate clear actions for search alone", async () => {
+    await render();
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "chosen" },
+    });
+    expect(
+      screen.queryByRole("button", { name: "models.pool.clear" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "models.pool.moreFilters" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "models.billing.paid" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "models.pool.clear" }));
+    expect(screen.getByRole("textbox")).toHaveValue("");
   });
   it("enables a candidate without removing its row", async () => {
     api.updateModelPool.mockImplementation((_p, _m, body) =>
@@ -230,6 +337,12 @@ describe("model pool switches", () => {
     );
     expect(screen.getByText("Chosen model")).toBeInTheDocument();
   });
+  async function batch(label: string) {
+    fireEvent.click(screen.getByRole("button", { name: "models.moreActions" }));
+    const item = await screen.findByRole("menuitem", { name: label });
+    expect(item).not.toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(item);
+  }
   it("can enable all after disabling all and refreshing the pool", async () => {
     // Disabled models remain discoverable and can be enabled again.
     serverProvider = { ...provider, discovered_models: [candidate, chosen] };
@@ -240,31 +353,25 @@ describe("model pool switches", () => {
       };
       return Promise.resolve(serverProvider);
     });
-    const user = userEvent.setup();
     await render();
-    await user.click(
-      screen.getByRole("button", {
-        name: "models.pool.disableAll",
-      }),
-    );
+    await batch("models.pool.disableAll");
+    expect(api.selectAllModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }));
     await waitFor(() => {
       expect(
         screen.getByRole("switch", {
           name: "models.pool.selectorToggle Chosen model",
         }),
       ).not.toBeChecked();
-      // Query the current DOM: Tooltip may replace its child as disabled changes.
       expect(
-        screen.getByRole("button", {
-          name: "models.pool.enableAll",
-        }),
+        screen.getByRole("button", { name: "models.moreActions" }),
       ).toBeEnabled();
     });
-    await user.click(
-      screen.getByRole("button", {
-        name: "models.pool.enableAll",
-      }),
+    await waitFor(() =>
+      expect(api.getModelPool.mock.calls.length).toBeGreaterThan(1),
     );
+    await batch("models.pool.enableAll");
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }));
     await waitFor(() => {
       expect(
         screen.getByRole("switch", {
@@ -294,9 +401,8 @@ describe("model pool switches", () => {
     });
     api.selectAllModels.mockResolvedValue(provider);
     await render();
-    fireEvent.click(
-      screen.getByRole("button", { name: "models.pool.enableAll" }),
-    );
+    await batch("models.pool.enableAll");
+    expect(screen.getByText("models.batchOutside")).toBeInTheDocument();
     expect(api.selectAllModels).not.toHaveBeenCalled();
     expect(
       screen.getByText("models.pool.enableAllConfirm"),
@@ -439,13 +545,23 @@ describe("model pool switches", () => {
     await render({ id: "deepseek" });
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole("button", { name: "models.billing.free" }),
+      screen.getByRole("button", { name: "models.pool.moreFilters" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "models.billing.free" }),
     );
     fireEvent.click(
       screen.getByRole("button", { name: "models.tagMultimodal" }),
     );
+    expect(
+      screen.getAllByRole("button", {
+        name: "models.pool.capabilityOptions.tool_calling",
+      }),
+    ).toHaveLength(1);
     fireEvent.click(
-      screen.getByRole("button", {
+      within(
+        screen.getByRole("group", { name: "models.pool.moreFilters" }),
+      ).getByRole("button", {
         name: "models.pool.capabilityOptions.tool_calling",
       }),
     );
@@ -459,9 +575,6 @@ describe("model pool switches", () => {
           offset: 0,
         }),
       ),
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "models.pool.moreFilters" }),
     );
     expect(
       await screen.findByRole("group", {
@@ -490,5 +603,17 @@ describe("model pool switches", () => {
     await render();
     fireEvent.click(screen.getByText("models.addModel"));
     expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  });
+
+  it("recovers a failed pool read without presenting an empty filter result", async () => {
+    api.getModelPool.mockRejectedValueOnce(new Error("offline"));
+    await render();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "models.poolReadError",
+    );
+    expect(screen.queryByText("models.pool.empty")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("Chosen model")).toBeInTheDocument();
+    expect(api.updateModelPool).not.toHaveBeenCalled();
   });
 });

@@ -309,9 +309,8 @@ describe("useVoiceTranscription initial load", () => {
     const { result } = renderHook(() => useVoiceTranscription());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.error).toEqual(new Error("down"));
-    expect(h.message.error).toHaveBeenCalledWith(
-      "voiceTranscription.loadFailed",
-    );
+    // The page owns the persistent load error and its retry action.
+    expect(h.message.error).not.toHaveBeenCalled();
     expect(errorSpy).toHaveBeenCalledWith(
       "Failed to load voice transcription settings:",
       expect.any(Error),
@@ -581,6 +580,11 @@ describe("local Whisper installation", () => {
 
   it.each([
     ["offline", "offline"],
+    ['demo-error - {"detail":"demo-error"}', "demo-error"],
+    [
+      '{"detail":{"internal":1}} - {"detail":{"internal":1}}',
+      "pluginManager.installFailed",
+    ],
     [
       "DEPENDENCY_ENVIRONMENT_AMBIGUOUS",
       "pluginManager.dependencyErrors.ambiguous",
@@ -595,6 +599,12 @@ describe("local Whisper installation", () => {
       await act(() => result.current.installLocalWhisper());
       expect(result.current.providerType).toBe("local_whisper");
       expect(result.current.localWhisperStatus?.state).toBe("failed");
+      expect(result.current.localWhisperStatus?.error).toBe(explanation);
+      h.getLocalWhisperStatus.mockResolvedValue(WHISPER_STATUS);
+      await act(async () => {
+        window.dispatchEvent(new Event("qwenpaw:plugins-changed"));
+      });
+      expect(result.current.localWhisperStatus?.state).toBe("missing");
       expect(result.current.localWhisperStatus?.error).toBe(explanation);
       const ready = {
         ...WHISPER_STATUS,

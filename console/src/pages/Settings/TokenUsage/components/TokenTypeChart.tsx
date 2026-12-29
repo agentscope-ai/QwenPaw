@@ -22,7 +22,12 @@ export function TokenTypeChart({ chartConfig }: TokenTypeChartProps) {
         </span>
       }
     >
-      <SnapTrend config={chartConfig} label={t("tokenUsage.date")} />
+      <SnapTrend
+        readoutLabel={t("tokenUsage.dailyUsage")}
+        direct
+        config={chartConfig}
+        label={t("tokenUsage.tokenTypeChart")}
+      />
     </Card>
   );
 }

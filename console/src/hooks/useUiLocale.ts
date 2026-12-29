@@ -30,6 +30,20 @@ export const uiLocaleLoaders = {
     ]);
     return locale.default;
   },
+  vi: async () => {
+    const [locale] = await Promise.all([
+      import("antd/locale/vi_VN"),
+      import("dayjs/locale/vi"),
+    ]);
+    return locale.default;
+  },
+  pt: async () => {
+    const [locale] = await Promise.all([
+      import("antd/locale/pt_BR"),
+      import("dayjs/locale/pt-br"),
+    ]);
+    return locale.default;
+  },
   id: async () => {
     const [locale] = await Promise.all([
       import("antd/locale/id_ID"),

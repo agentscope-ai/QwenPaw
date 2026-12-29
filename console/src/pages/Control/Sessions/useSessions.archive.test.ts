@@ -74,6 +74,7 @@ const seed: Row[] = [
 async function renderLoaded(rows: Row[] = seed) {
   mockedListChats.mockResolvedValue(rows);
   const view = renderHook(() => useSessions());
+  act(() => view.result.current.setActiveTab("active"));
   await waitFor(() => expect(view.result.current.loading).toBe(false));
   return view;
 }

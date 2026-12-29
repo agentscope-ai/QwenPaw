@@ -1,9 +1,34 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import type { MarketResult } from "@/api/modules/market";
 import { renderWithProviders } from "@/test/common_setup";
 import MarketplacePage from ".";
+
+// The shared test double renders tabs as buttons. Exercise the segmented
+// implementation's actual keyboard handling for this suite.
+vi.mock("@agentscope-ai/design", async (importOriginal) => {
+  const { Segmented } = await import("antd");
+  return {
+    ...(await importOriginal<object>()),
+    Tabs: ({
+      items,
+      activeKey,
+      onChange,
+    }: {
+      items: { key: string; label: string }[];
+      activeKey: string;
+      onChange: (value: string) => void;
+    }) => (
+      <Segmented
+        options={items.map(({ key, label }) => ({ label, value: key }))}
+        value={activeKey}
+        onChange={onChange}
+      />
+    ),
+  };
+});
 
 vi.mock("../../stores/agentStore", () => ({
   useAgentStore: (selector: (state: { selectedAgent: string }) => unknown) =>
@@ -30,9 +55,17 @@ vi.mock("../AppCenter", () => ({
   default: () => <div>apps-content</div>,
 }));
 
-vi.mock("../Settings/PluginManager", () => ({
-  default: () => <div>plugins-content</div>,
-}));
+vi.mock("../Settings/PluginManager", async () => {
+  const { MarketplaceHeader } = await import("./components/MarketplaceHeader");
+  return {
+    default: () => (
+      <>
+        <MarketplaceHeader activeSection="plugins" />
+        <div>plugins-content</div>
+      </>
+    ),
+  };
+});
 
 vi.mock("../Settings/Market/MarketPanel", () => ({
   MarketPanel: ({
@@ -66,10 +99,6 @@ vi.mock("../Settings/Market/MarketPanel", () => ({
   ),
 }));
 
-vi.mock("./components/MarketplaceHeader", () => ({
-  MarketplaceHeader: () => <div>marketplace-header</div>,
-}));
-
 function NavigationControls() {
   const navigate = useNavigate();
   return (
@@ -93,6 +122,47 @@ function renderMarketplace(initialEntry: string, withNavigation = false) {
 }
 
 describe("MarketplacePage", () => {
+  it.each(["/market", "/settings/marketplace"])(
+    "enters the selected radio in one Tab and exits naturally on %s",
+    async (path) => {
+      const user = userEvent.setup();
+      renderMarketplace(path + "?tab=plugins&target=pool");
+      await user.tab();
+      expect(screen.getAllByRole("radio")[1]).toHaveFocus();
+      // rc-segmented handles keydown. user-event additionally simulates
+      // radio selection on the detached group after the route changes.
+      fireEvent.keyDown(document.activeElement!, {
+        key: "ArrowRight",
+        keyCode: 39,
+      });
+      const skills = screen.getAllByRole("radio")[2];
+      expect(skills).toHaveFocus();
+      expect(skills).toBeChecked();
+      expect(screen.getByTestId("skill-market-target")).toHaveTextContent(
+        "pool",
+      );
+      await user.tab();
+      expect(screen.getByText("enqueue-skill")).toHaveFocus();
+      await user.tab({ shift: true });
+      expect(skills).toHaveFocus();
+      await user.tab({ shift: true });
+      expect(screen.getByRole("radiogroup")).not.toHaveFocus();
+    },
+  );
+
+  it("keeps arrow navigation on the selected radio across header remounts", () => {
+    renderMarketplace("/market?tab=skills&target=pool");
+    const skills = screen.getAllByRole("radio")[2];
+    act(() => skills.focus());
+    fireEvent.keyDown(skills, { key: "ArrowLeft", keyCode: 37 });
+    const plugins = screen.getAllByRole("radio")[1];
+    expect(plugins).toBeChecked();
+    expect(plugins).toHaveFocus();
+    fireEvent.keyDown(plugins, { key: "ArrowRight", keyCode: 39 });
+    expect(screen.getAllByRole("radio")[2]).toHaveFocus();
+    expect(screen.getByTestId("skill-market-target")).toHaveTextContent("pool");
+  });
+
   it("shows apps by default", () => {
     renderMarketplace("/market");
     expect(screen.getByText("apps-content")).toBeInTheDocument();

@@ -18,14 +18,8 @@
  * `checkpointsApi` and `useAppMessage` are mocked: this file asserts what the
  * modal sends and what it tells the user, not the transport.
  *
- * One arm is never hit by this suite and is pinned by observation instead of
- * being forced: `{previewing ? <Spin/> : ...}` lives inside the `preview`
- * branch, while `setPreview(result)` and `setPreviewing(false)` land in the
- * same async continuation. React 18 batching the two into a single render is
- * the assumed mechanism here, not an asserted one, so the test below only
- * claims what it measures: no spinner renders in flight, and none renders once
- * the host block is up either.
- * See "renders no spinner in flight nor once the preview resolved".
+ * Loading belongs to the preview button. The file list only mounts after
+ * the preview resolves.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
@@ -516,18 +510,6 @@ describe("preview request", () => {
   });
 
   it("renders no spinner in flight nor once the preview resolved", async () => {
-    // `previewing` is only true between the click and the resolution, and the
-    // only spinner that reads it sits inside the `preview` branch, gated by
-    // `includeFiles`. Two states are therefore checked, and they need two
-    // different controls:
-    //   - in flight the host block is not mounted at all, so an absent spinner
-    //     there says nothing about the selector. The host absence is asserted
-    //     first, so that the spinner assertion is read as "still on the scope
-    //     step" rather than as a finding.
-    //   - once the preview resolved the host IS mounted, so `.ant-spin` is
-    //     queried inside a scope that actually exists. That is the assertion
-    //     with discriminating power.
-    //
     // Positive control first: the `.ant-spin` selector does detect a real antd
     // Spin anywhere in the document.
     const control = render(<Spin size="small" />);
@@ -629,6 +611,19 @@ describe("preview block", () => {
     );
   });
 
+  it("warns about memory and counts only selected deletions", async () => {
+    renderModal();
+    clickCheckbox(LABEL_MEMORY);
+    clickCheckbox(LABEL_FILES);
+    await openPreview();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("checkpoints.memoryWarning");
+    expect(alert).toHaveTextContent('checkpoints.deleteWarning:{"count":0}');
+    fireEvent.click(checkbox("b.txtcheckpoints.restore.delete"));
+    expect(alert).toHaveTextContent('checkpoints.deleteWarning:{"count":1}');
+    fireEvent.click(checkbox("a.txtcheckpoints.restore.restore"));
+    expect(alert).toHaveTextContent('checkpoints.deleteWarning:{"count":1}');
+  });
   it("counts the ticks in the summary as files are selected", async () => {
     renderModal();
     clickCheckbox(LABEL_FILES);
@@ -946,6 +941,25 @@ describe("apply restore", () => {
     // Still on the preview step, so the user can retry.
     expect(screen.getByRole("alert")).toBeInTheDocument();
     expect(footer().textContent).toContain(BTN_CONFIRM);
+  });
+
+  it("keeps the preview without exposing transport error details", async () => {
+    cpMocks.restore.mockRejectedValue(
+      Object.assign(new Error('denied - {"detail":"private"}'), {
+        status: 403,
+      }),
+    );
+    const { onClose, onRestored } = renderModal();
+    await openPreview();
+    fireEvent.click(button(BTN_CONFIRM));
+    await waitFor(() =>
+      expect(messageMocks.error).toHaveBeenCalledExactlyOnceWith(
+        "checkpoints.restore.failed",
+      ),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(button(BTN_CONFIRM)).toBeEnabled();
   });
 
   it("leaves the confirm button usable again after a failure", async () => {

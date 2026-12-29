@@ -42,6 +42,7 @@ describe("settings localization", () => {
         ...flatten(en.heartbeat, "heartbeat."),
         ...flatten(en.skills, "skills."),
         ...flatten(en.tools, "tools."),
+        ...flatten(en.voiceTranscription, "voiceTranscription."),
         ...Object.fromEntries(
           navigationKeys.map((key) => [key, en.settingsCenter[key]]),
         ),
@@ -52,6 +53,7 @@ describe("settings localization", () => {
         ...flatten(resource.heartbeat, "heartbeat."),
         ...flatten(resource.skills, "skills."),
         ...flatten(resource.tools, "tools."),
+        ...flatten(resource.voiceTranscription, "voiceTranscription."),
         ...Object.fromEntries(
           navigationKeys.map((key) => [key, resource.settingsCenter[key]]),
         ),

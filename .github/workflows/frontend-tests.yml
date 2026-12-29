@@ -32,6 +32,7 @@ jobs:
     name: Detect console changes
     runs-on: ubuntu-latest
     outputs:
+      design: ${{ steps.filter.outputs.design }}
       code: ${{ github.event_name != 'pull_request' && 'true' || steps.filter.outputs.code }}
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +42,19 @@ jobs:
         id: filter
         with:
           filters: |
+            design:
+              - '.github/CODEOWNERS'
+              - 'CODEOWNERS'
+              - 'docs/CODEOWNERS'
+              - '.github/workflows/pr-spam-gate.yml'
+              - '.gitattributes'
+              - '.gitignore'
+              - '.npmrc'
+              - '.github/console/**'
+              - '.agents/skills/console-uiux/**'
+              - 'AGENTS.md'
+              - 'design.md'
+              - 'plugins/protocol/mcp/frontend/**'
             code:
               - 'console/**'
               - 'src/qwenpaw/plugins/frontend/**'
@@ -110,6 +124,256 @@ jobs:
           name: coverage-report
           path: console/coverage/
           retention-days: 7
+
+  # Advisory only. Do not add to frontend-summary.needs during calibration.
+  design-trial:
+    name: Console design trial (advisory)
+    needs: [spam-gate, changes]
+    if: |
+      always() && !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.code == 'true' || needs.changes.outputs.design == 'true') &&
+      (github.event_name == 'push' ||
+       (needs.spam-gate.result == 'success' && needs.spam-gate.outputs.blocked != 'true' &&
+        github.event.pull_request.draft == false))
+    permissions:
+      contents: read
+    continue-on-error: true
+    # Playwright 1.56.1 cannot install Chromium on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      baseline: ${{ steps.baseline.outcome }}
+      deps: ${{ steps.deps.outcome }}
+      previous: ${{ steps.previous.outcome }}
+      candidate: ${{ steps.candidate.outcome }}
+      types: ${{ steps.types.outcome }}
+      browser: ${{ steps.browser.outcome }}
+      matrix: ${{ steps.matrix.outcome }}
+      cards: ${{ steps.cards.outcome }}
+      existing: ${{ steps.existing.outcome }}
+      coverage: ${{ steps.previous.outputs.coverage }}
+      probes: ${{ steps.browser.outputs.probes }}
+      design: ${{ steps.previous.outputs.design }}
+      copy: ${{ steps.previous.outputs.copy }}
+    env:
+      TRIAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      TRIAL_TARGET: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Pin comparison and inspect protection changes
+        id: baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TRIAL_TARGET" =~ ^[a-f0-9]{40}$ && "$TRIAL_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$TRIAL_HEAD"
+          git cat-file -e "$TRIAL_TARGET^{commit}"
+          base="$TRIAL_TARGET"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base=$(git merge-base "$TRIAL_TARGET" "$TRIAL_HEAD")
+          fi
+          test "$base" != "$TRIAL_HEAD"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "DS_BASE=$base" >> "$GITHUB_ENV"
+          policy=.github/console/baseline.mjs
+          if git cat-file -e "$TRIAL_TARGET:$policy" 2>/dev/null; then
+            git show "$TRIAL_TARGET:$policy" > "$RUNNER_TEMP/policy.mjs"
+            policy="$RUNNER_TEMP/policy.mjs"
+          else
+            echo "::warning::Bootstrap only. No previous policy available for independent verification."
+          fi
+          node "$policy" "$GITHUB_EVENT_NAME" "$TRIAL_TARGET" "$TRIAL_HEAD" "$base"
+      - name: Install Console dependencies
+        id: deps
+        run: npm ci --prefix console --ignore-scripts
+      - name: Replay previous static checks on the candidate source
+        id: previous
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$TRIAL_TARGET:.github/console/verify.mjs" 2>/dev/null; then
+            echo "::warning::No comparison runner at baseline. Candidate checks only."
+            echo "coverage=bootstrap" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          dir=$(mktemp -d "$RUNNER_TEMP/previous.XXXXXX")
+          git archive "$TRIAL_TARGET" .github/console console/scripts/design-system console/package.json console/package-lock.json | tar -x -C "$dir"
+          npm ci --prefix "$dir/console" --ignore-scripts
+          export GIT_DIR="$PWD/.git" GIT_WORK_TREE="$dir" GIT_INDEX_FILE="$dir/index"
+          cd "$dir"
+          git read-tree "$TRIAL_HEAD"
+          git ls-files -z -- console/src | git checkout-index --stdin -z
+          DS_REPORT="$GITHUB_OUTPUT" node .github/console/verify.mjs
+          echo "coverage=replayed" >> "$GITHUB_OUTPUT"
+      - name: Candidate self-tests and incremental design rules
+        id: candidate
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node .github/console/verify.mjs
+      - name: Check Console types
+        id: types
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.baseline.outputs.scope != 'docs' }}
+        run: npm run check:types --prefix console
+      - name: Prepare isolated Chromium and local Vite
+        id: browser
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.baseline.outputs.scope != 'docs' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/ds-browser" --no-save --no-package-lock --ignore-scripts playwright@1.56.1
+          pw="$RUNNER_TEMP/ds-browser/node_modules/playwright"
+          node "$pw/cli.js" install --with-deps chromium
+          echo "DS_PLAYWRIGHT=$pw" >> "$GITHUB_ENV"
+          echo "DS_ORIGIN=http://127.0.0.1:5175" >> "$GITHUB_ENV"
+          probe=console/scripts/design-system/layout.cjs
+          if git cat-file -e "$TRIAL_TARGET:console/scripts/design-system/matrix.cjs" 2>/dev/null; then
+            dir=$(mktemp -d "$RUNNER_TEMP/probes.XXXXXX")
+            git archive "$TRIAL_TARGET" console/scripts/design-system | tar -x -C "$dir"
+            git archive "$TRIAL_HEAD" plugins/protocol/mcp/frontend/dist/index.js | tar -x -C "$dir"
+            probe="$dir/$probe"
+            echo "probes=target" >> "$GITHUB_OUTPUT"
+          else
+            echo "probes=bootstrap" >> "$GITHUB_OUTPUT"
+            echo "::warning::Browser checks are candidate-only."
+          fi
+          echo "DS_PROBE=$probe" >> "$GITHUB_ENV"
+          cd console
+          node_modules/.bin/vite --host 127.0.0.1 --port 5175 --strictPort > "$RUNNER_TEMP/design-vite.log" 2>&1 &
+          pid=$!
+          for i in {1..60}; do
+            kill -0 "$pid"
+            if curl -fsS http://127.0.0.1:5175/ >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Check 22 route pairs and controls
+        id: matrix
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        run: node "$DS_PROBE" --matrix-only
+      - name: Check theme borders and actual hit targets
+        id: cards
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        run: node "$DS_PROBE" --cards-only
+      - name: Run existing layout and B1 checks
+        id: existing
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        run: node "$DS_PROBE"
+      - name: Publish advisory outcomes including missing stages
+        if: always()
+        env:
+          BASE: ${{ steps.baseline.outputs.base }}
+          SCOPE: ${{ steps.baseline.outputs.scope || 'full' }}
+          REPLAY: ${{ steps.previous.outputs.coverage }}
+          RESULTS: >-
+            baseline=${{ steps.baseline.outcome }}
+            dependencies=${{ steps.deps.outcome }}
+            previous=${{ steps.previous.outcome }}
+            candidate=${{ steps.candidate.outcome }}
+            types=${{ steps.types.outcome }}
+            browser=${{ steps.browser.outcome }}
+            matrix=${{ steps.matrix.outcome }}
+            cards=${{ steps.cards.outcome }}
+            existing=${{ steps.existing.outcome }}
+        run: |
+          echo "### Console design trial (non-blocking)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Base $BASE · head $TRIAL_HEAD · prior rules ${REPLAY:-unavailable} · scope $SCOPE" >> "$GITHUB_STEP_SUMMARY"
+          for result in $RESULTS; do
+            echo "- $result" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$SCOPE" == docs && "$result" =~ ^(types|browser|matrix|cards|existing)=skipped$ ]]; then continue; fi
+            if [[ "$result" != *=success ]]; then echo "::warning::Design trial $result"; fi
+          done
+
+  # Clean runner. Do not execute candidate programs or install its dependencies here.
+  design-verdict:
+    name: Console design decision (advisory)
+    needs: [design-trial, changes, spam-gate]
+    if: |
+      always() && !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.code == 'true' || needs.changes.outputs.design == 'true') &&
+      (github.event_name == 'push' ||
+       (needs.spam-gate.result == 'success' && needs.spam-gate.outputs.blocked != 'true' &&
+        github.event.pull_request.draft == false))
+    permissions:
+      contents: read
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TRIAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      TRIAL_TARGET: ${{ github.event.pull_request.base.sha || github.event.before }}
+      TRIAL_RESULTS: ${{ toJSON(needs.design-trial.outputs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide using only the target policy
+        id: policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          hold() {
+            echo "::error::P0 HOLD — $1"
+            echo "### P0 HOLD — $1" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          [[ "$TRIAL_TARGET" =~ ^[a-f0-9]{40}$ && "$TRIAL_HEAD" =~ ^[a-f0-9]{40}$ ]] ||
+            hold "Invalid comparison revisions."
+          test "$(git rev-parse HEAD)" = "$TRIAL_HEAD"
+          test "$(git cat-file -t "$TRIAL_TARGET")" = commit
+          common=$(git merge-base "$TRIAL_TARGET" "$TRIAL_HEAD")
+          base="$TRIAL_TARGET"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base="$common"
+          fi
+          test "$base" != "$TRIAL_HEAD"
+          policy=.github/console/baseline.mjs
+          regular_file='^100(644|755) blob '
+          # An empty tree lookup means absence. A failed lookup must stop the job.
+          target_entry=$(git ls-tree "$TRIAL_TARGET" -- "$policy")
+          if [[ -n "$target_entry" ]]; then
+            [[ "$target_entry" =~ $regular_file ]] || hold "Invalid target policy entry."
+            git cat-file blob "$TRIAL_TARGET:$policy" > "$RUNNER_TEMP/decision.mjs"
+            node "$RUNNER_TEMP/decision.mjs" "$GITHUB_EVENT_NAME" "$TRIAL_TARGET" "$TRIAL_HEAD" "$base" --verdict
+            # A compatible policy emits one decision and exits nonzero on HOLD.
+            case "$(cat "$GITHUB_OUTPUT")" in
+              "decision=REVIEW"|"decision=AUTOMATED CHECKS CLEAR") exit 0 ;;
+            esac
+            hold "Missing or incompatible target decision."
+          fi
+
+          # Only a first introduction can lack a target policy. Inspect candidate metadata only.
+          prior=$(git ls-tree "$common" -- "$policy")
+          proposed=$(git ls-tree "$TRIAL_HEAD" -- "$policy")
+          [[ -z "$prior" && "$proposed" =~ $regular_file ]] ||
+            hold "Cannot establish first policy introduction."
+          test "$(git cat-file -s "$TRIAL_HEAD:$policy")" -gt 0
+          git cat-file blob "$TRIAL_TARGET:.github/workflows/frontend-tests.yml" |
+            ruby -ryaml -rjson -e '
+              jobs = YAML.safe_load(STDIN.read, aliases: true).fetch("jobs")
+              exit 1 unless jobs.is_a?(Hash) && !jobs.empty?
+              exit 1 if jobs.key?("design-verdict") || jobs.to_s.include?("--verdict")
+              trial = JSON.parse(ENV.fetch("TRIAL_RESULTS"))
+              stages = %w[baseline deps previous candidate types browser matrix cards existing]
+              exit 1 unless stages.all? { |key| trial[key] == "success" }
+              exit 1 unless trial["coverage"] == "bootstrap" && trial["probes"] == "bootstrap"
+            ' || hold "Cannot verify first rollout and complete candidate-only trial."
+          echo "bootstrap=true" >> "$GITHUB_OUTPUT"
+          echo "::warning::BOOTSTRAP — no independent design decision. Maintainer review required."
+          {
+            echo "### BOOTSTRAP — no independent design decision"
+            echo "Target $TRIAL_TARGET · base $base · candidate $TRIAL_HEAD"
+            echo "**Maintainer review required.** Candidate-only checks cannot establish design approval."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   frontend-summary:
     name: Frontend Summary

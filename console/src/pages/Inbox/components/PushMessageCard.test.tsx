@@ -1,19 +1,29 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
+import zh from "../../../locales/zh.json";
+import en from "../../../locales/en.json";
 import { PushMessageCard } from "./PushMessageCard";
 import type { PushMessage } from "../types";
 
-// `normalizeCronTaskName` is module-private, so the title rewriting is observed
+// Verify that the compact row and full cron label use the same task name
 // through the interpolation payload handed to `t("inbox.pushCronHeader", opts)`.
 // Recording `t` calls therefore doubles as the assertion surface for that
 // helper; the key itself is returned verbatim so DOM text stays greppable.
+vi.mock("@agentscope-ai/design", async () => ({
+  Popover: (await vi.importActual<typeof import("antd")>("antd")).Popover,
+}));
 const tCalls: Array<{ key: string; opts: unknown }> = [];
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, opts?: unknown) => {
       tCalls.push({ key, opts });
+      if (key === "inbox.fromSender")
+        return zh.inbox.fromSender.replace(
+          "{{name}}",
+          (opts as { name: string }).name,
+        );
       return key;
     },
   }),
@@ -41,32 +51,25 @@ interface MountResult {
   container: HTMLElement;
   onView: ReturnType<typeof vi.fn>;
   onDelete: ReturnType<typeof vi.fn>;
-  onMarkAsRead: ReturnType<typeof vi.fn>;
   onSelectChange: ReturnType<typeof vi.fn>;
 }
 
-/**
- * Renders the card with every callback wired to a spy.
- * `selectable` keeps `onSelectChange` off entirely so the checkbox arm that
- * renders `null` is reachable; passing the prop as `undefined` would not,
- * because the component tests the identifier for truthiness.
- */
 const mount = (
   msg: PushMessage,
-  extra: { selected?: boolean; selectable?: boolean } = {},
+  extra: { selected?: boolean; selectable?: boolean; selecting?: boolean } = {},
 ): MountResult => {
   const { selected, selectable = true } = extra;
   tCalls.length = 0;
   const onView = vi.fn();
   const onDelete = vi.fn();
-  const onMarkAsRead = vi.fn();
   const onSelectChange = vi.fn();
-  const shared = { message: msg, onView, onDelete, onMarkAsRead };
+  const shared = { message: msg, onView, onDelete };
   const { container } = render(
     selectable ? (
       <PushMessageCard
         {...shared}
         onSelectChange={onSelectChange}
+        selecting={extra.selecting}
         selected={selected}
       />
     ) : (
@@ -77,39 +80,17 @@ const mount = (
     container: container as HTMLElement,
     onView,
     onDelete,
-    onMarkAsRead,
     onSelectChange,
   };
 };
 
 const card = (container: HTMLElement) =>
-  container.querySelector(".ant-card") as HTMLElement;
+  container.querySelector("[data-inbox-message]") as HTMLElement;
 const tag = (container: HTMLElement) => container.querySelector(".ant-tag");
 const checkboxInput = (container: HTMLElement) =>
   container.querySelector(".ant-checkbox-input") as HTMLInputElement;
 const dangerButton = (container: HTMLElement) =>
-  container.querySelector("button.ant-btn-dangerous") as HTMLElement;
-const avatar = (container: HTMLElement) =>
-  container.querySelector(".ant-avatar") as HTMLElement;
-
-/** Opens the delete Popconfirm and returns its cancel/confirm buttons. */
-const openPopconfirm = (container: HTMLElement) => {
-  fireEvent.click(dangerButton(container));
-  const popover = document.querySelector(".ant-popover") as HTMLElement;
-  const buttons = [...popover.querySelectorAll("button")];
-  return {
-    popover,
-    // Located by antd's own styling role, never by positional index: the
-    // button order inside the popover is an antd layout detail.
-    cancel: buttons.find((b) =>
-      /ant-btn-default/.test(b.className),
-    ) as HTMLElement,
-    confirm: buttons.find((b) =>
-      /ant-btn-primary/.test(b.className),
-    ) as HTMLElement,
-  };
-};
-
+  container.querySelector("button[data-icon-button]") as HTMLElement;
 beforeEach(() => {
   tCalls.length = 0;
 });
@@ -124,7 +105,9 @@ describe("PushMessageCard cron title rewriting", () => {
     const { container } = mount(
       message({ title: "plain title", metadata: { sourceType: "cron" } }),
     );
-    expect(container.querySelector("h4")?.textContent).toBe(CRON_HEADER_KEY);
+    expect(
+      card(container).querySelector("[title]")?.getAttribute("title"),
+    ).toBe(CRON_HEADER_KEY);
     expect(cronNames()).toEqual([{ name: "plain title" }]);
   });
 
@@ -192,7 +175,7 @@ describe("PushMessageCard cron title rewriting", () => {
         metadata: { sourceType: "manual" },
       }),
     );
-    expect(container.querySelector("h4")?.textContent).toBe(
+    expect(card(container).querySelector("[title]")?.textContent).toBe(
       "cron result: nightly",
     );
     expect(cronNames()).toEqual([]);
@@ -204,7 +187,9 @@ describe("PushMessageCard cron title rewriting", () => {
       const { container } = mount(
         message({ title: "cron result: nightly", metadata: { sourceType } }),
       );
-      expect(container.querySelector("h4")?.textContent).toBe(CRON_HEADER_KEY);
+      expect(
+        card(container).querySelector("[title]")?.getAttribute("title"),
+      ).toBe(CRON_HEADER_KEY);
       expect(cronNames()).toEqual([{ name: "nightly" }]);
     },
   );
@@ -218,7 +203,7 @@ describe("PushMessageCard cron title rewriting", () => {
         metadata: { sourceType: " cron " },
       }),
     );
-    expect(container.querySelector("h4")?.textContent).toBe(
+    expect(card(container).querySelector("[title]")?.textContent).toBe(
       "cron result: nightly",
     );
     expect(cronNames()).toEqual([]);
@@ -233,7 +218,7 @@ describe("PushMessageCard cron title rewriting", () => {
     const { container } = mount(
       message({ title: "cron result: nightly", metadata }),
     );
-    expect(container.querySelector("h4")?.textContent).toBe(
+    expect(card(container).querySelector("[title]")?.textContent).toBe(
       "cron result: nightly",
     );
     expect(cronNames()).toEqual([]);
@@ -243,7 +228,9 @@ describe("PushMessageCard cron title rewriting", () => {
     const { container } = mount(
       message({ content: "the body", channelName: "Slack HQ" }),
     );
-    expect(container.querySelector("p")?.textContent).toBe("the body");
+    expect(container.querySelector("[class*=body]")?.textContent).toBe(
+      "the body",
+    );
     expect(container.textContent).toContain("Slack HQ");
   });
 
@@ -251,16 +238,25 @@ describe("PushMessageCard cron title rewriting", () => {
     const { container } = mount(
       message({ sender: { userId: "u", username: "bob" } }),
     );
-    expect(container.textContent).toContain("inbox.from");
+    expect(container.querySelector('[title="来自：bob"]')).toBeTruthy();
+    expect(tCalls).toContainEqual({
+      key: "inbox.fromSender",
+      opts: { name: "bob" },
+    });
+    expect(en.inbox.fromSender.replace("{{name}}", "bob")).toBe("From: bob");
+    expect(zh.inbox.fromSender.replace("{{name}}", "默认智能体")).toBe(
+      "来自：默认智能体",
+    );
     expect(container.textContent).toContain("bob");
   });
 
-  it("never invokes onMarkAsRead", () => {
-    // The prop is part of the public interface but the component body does not
-    // read it; pinning that keeps a future wiring change visible as a failure.
-    const { onMarkAsRead, container } = mount(message());
+  it("delegates opening without changing read state in the row", () => {
+    const msg = message();
+    const { container, onView } = mount(msg);
     fireEvent.click(card(container));
-    expect(onMarkAsRead).not.toHaveBeenCalled();
+    expect(onView).toHaveBeenCalledWith(msg.id);
+    expect(msg.read).toBe(false);
+    expect(container.querySelector('[aria-label="inbox.unread"]')).toBeTruthy();
   });
 });
 
@@ -317,20 +313,20 @@ describe("PushMessageCard priority tag", () => {
 
 describe("PushMessageCard channel presentation", () => {
   it.each([
-    ["wechat", "rgb(7, 193, 96)"],
-    ["slack", "rgb(74, 21, 75)"],
-    ["telegram", "rgb(0, 136, 204)"],
-    ["discord", "rgb(88, 101, 242)"],
-    ["email", "rgb(234, 67, 53)"],
-    ["memory", "rgb(124, 58, 237)"],
-    ["heartbeat", "rgb(88, 101, 242)"],
-    ["skill", "rgb(22, 119, 255)"],
-  ])("paints the %s avatar with %s and one icon", (channelType, bg) => {
-    const { container } = mount(
-      message({ channelType: channelType as PushMessage["channelType"] }),
-    );
-    expect(avatar(container).style.backgroundColor).toBe(bg);
-    expect(container.querySelectorAll(".ant-avatar svg").length).toBe(1);
+    "wechat",
+    "slack",
+    "telegram",
+    "discord",
+    "email",
+    "memory",
+    "heartbeat",
+    "skill",
+    "community",
+  ] as const)("uses a neutral icon for %s", (channelType) => {
+    const { container } = mount(message({ channelType }));
+    const symbol = container.querySelector("[class*=symbol]") as HTMLElement;
+    expect(symbol.style.backgroundColor).toBe("");
+    expect(symbol.querySelectorAll("svg")).toHaveLength(1);
   });
 });
 
@@ -388,28 +384,48 @@ describe("PushMessageCard interactions", () => {
     expect(onView).not.toHaveBeenCalled();
   });
 
-  it("asks for confirmation with the translated prompt", () => {
-    const { container } = mount(message());
-    const { popover } = openPopconfirm(container);
-    expect(popover.textContent).toContain("inbox.deleteMessageConfirm");
-    expect(popover.textContent).toContain("confirmation.deleteMessage");
-    expect(popover.textContent).toContain("common.cancel");
-  });
-
-  it("deletes the message on confirm without opening it", () => {
-    const { container, onDelete, onView } = mount(message({ id: "del-me" }));
-    const { confirm } = openPopconfirm(container);
-    fireEvent.click(confirm);
-    expect(onDelete).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledWith("del-me");
-    expect(onView).not.toHaveBeenCalled();
-  });
-
-  it("keeps the message on cancel without opening it", () => {
+  it("passes the id and exact opener to the shared review", () => {
     const { container, onDelete, onView } = mount(message());
-    const { cancel } = openPopconfirm(container);
-    fireEvent.click(cancel);
-    expect(onDelete).not.toHaveBeenCalled();
+    const trigger = dangerButton(container);
+    fireEvent.click(trigger);
+    expect(onDelete).toHaveBeenCalledWith("m1", trigger);
     expect(onView).not.toHaveBeenCalled();
+  });
+  it("toggles once without opening or offering a conflicting delete", () => {
+    const { container, onView, onSelectChange } = mount(message(), {
+      selecting: true,
+    });
+    fireEvent.click(card(container));
+    expect(onSelectChange).toHaveBeenCalledExactlyOnceWith("m1", true);
+    expect(onView).not.toHaveBeenCalled();
+    expect(dangerButton(container)).toBeNull();
+  });
+  it("shows the normalized name without the redundant channel prefix", () => {
+    const { container } = mount(
+      message({
+        title: "Cron result: daily",
+        metadata: { sourceType: "cron" },
+      }),
+    );
+    expect(card(container).querySelector("[title]")?.textContent).toBe("daily");
+  });
+  it("leaves an unknown time static unless another timestamp is available", () => {
+    const { container } = mount(message({ createdAt: null }));
+    expect(container.textContent).toContain("inbox.unknownTime");
+    expect(container.querySelector("time, [aria-expanded]")).toBeNull();
+  });
+  it("exposes a real receipt even without an occurrence, without opening the message", () => {
+    const { container, onView, onSelectChange } = mount(
+      message({
+        createdAt: null,
+        metadata: { sourceType: "community", payload: { received_at: 100 } },
+      }),
+    );
+    fireEvent.click(container.querySelector("[aria-expanded]")!);
+    expect(document.querySelector("time")?.dateTime).toBe(
+      new Date(100000).toISOString(),
+    );
+    expect(onView).not.toHaveBeenCalled();
+    expect(onSelectChange).not.toHaveBeenCalled();
   });
 });

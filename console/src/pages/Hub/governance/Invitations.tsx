@@ -1,16 +1,8 @@
+import { InputNumber } from "@/components/interaction/LocalizedInputNumber";
 import { useTranslation } from "react-i18next";
 import { createClientMessageId } from "../../../utils/clientMessageId";
 import { useCallback, useEffect, useState } from "react";
-import {
-  App,
-  Button,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Tag,
-  Select,
-} from "antd";
+import { App, Button, Form, Input, Modal, Tag, Select } from "antd";
 import { Download, Plus, X, Ticket, Info } from "lucide-react";
 import {
   governanceRequest as request,

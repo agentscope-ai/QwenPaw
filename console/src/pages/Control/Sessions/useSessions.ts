@@ -22,6 +22,8 @@ export function useSessions() {
   const selectedAgentRef = useRef(selectedAgent);
   const messageRef = useRef(message);
   const tRef = useRef(t);
+  // A → B → A must not revive a write from an earlier visit.
+  const visit = useRef(0);
   const requestIdRef = useRef(0);
   const stateRef = useRef<SessionsState>({
     agentId: selectedAgent,
@@ -30,7 +32,7 @@ export function useSessions() {
     error: null,
   });
   const [state, setState] = useState<SessionsState>(stateRef.current);
-  const [activeTab, setActiveTab] = useState<"active" | "archived">("active");
+  const [activeTab, setActiveTab] = useState<"active" | "archived">("archived");
 
   selectedAgentRef.current = selectedAgent;
   messageRef.current = message;
@@ -50,9 +52,12 @@ export function useSessions() {
         selectedAgentRef.current === requestAgentId;
 
       if (!isCurrent()) return;
+      const previous = stateRef.current;
+      const retained =
+        previous.agentId === requestAgentId ? previous.sessions : [];
       commitState({
         agentId: requestAgentId,
-        sessions: [],
+        sessions: retained,
         loading: true,
         error: null,
       });
@@ -72,7 +77,7 @@ export function useSessions() {
           console.error("Failed to load sessions:", error);
           commitState({
             agentId: requestAgentId,
-            sessions: [],
+            sessions: retained,
             loading: true,
             error:
               error instanceof Error
@@ -91,13 +96,19 @@ export function useSessions() {
 
   useEffect(() => {
     void fetchSessions(selectedAgent);
+    return () => {
+      visit.current++;
+      requestIdRef.current++;
+    };
   }, [fetchSessions, selectedAgent]);
 
   const canMutate = useCallback(
-    (ownerAgentId: string) =>
+    (ownerAgentId: string, started = visit.current) =>
+      started === visit.current &&
       selectedAgentRef.current === ownerAgentId &&
       stateRef.current.agentId === ownerAgentId &&
-      !stateRef.current.loading,
+      !stateRef.current.loading &&
+      !stateRef.current.error,
     [],
   );
 
@@ -117,9 +128,10 @@ export function useSessions() {
       ownerAgentId = selectedAgentRef.current,
     ) => {
       if (rejectStaleMutation(ownerAgentId)) return false;
+      const started = visit.current;
       try {
         const result = await api.updateSession(sessionId, values, ownerAgentId);
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         commitState({
           ...stateRef.current,
           sessions: stateRef.current.sessions.map((session) =>
@@ -129,7 +141,7 @@ export function useSessions() {
         messageRef.current.success(tRef.current("sessions.saveSuccess"));
         return true;
       } catch (error) {
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         console.error("Failed to save session:", error);
         messageRef.current.error(tRef.current("sessions.saveFailed"));
         return false;
@@ -141,10 +153,11 @@ export function useSessions() {
   const deleteSession = useCallback(
     async (sessionId: string, ownerAgentId = selectedAgentRef.current) => {
       if (rejectStaleMutation(ownerAgentId)) return false;
+      const started = visit.current;
       try {
         await api.deleteSession(sessionId, ownerAgentId);
         discardChatQueue(sessionId);
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         commitState({
           ...stateRef.current,
           sessions: stateRef.current.sessions.filter(
@@ -154,7 +167,7 @@ export function useSessions() {
         messageRef.current.success(tRef.current("sessions.deleteSuccess"));
         return true;
       } catch (error) {
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         console.error("Failed to delete session:", error);
         messageRef.current.error(tRef.current("sessions.deleteFailed"));
         return false;
@@ -166,10 +179,20 @@ export function useSessions() {
   const batchDeleteSessions = useCallback(
     async (sessionIds: string[], ownerAgentId = selectedAgentRef.current) => {
       if (rejectStaleMutation(ownerAgentId)) return false;
+      const started = visit.current;
       try {
-        await api.batchDeleteSessions(sessionIds, ownerAgentId);
-        sessionIds.forEach(discardChatQueue);
-        if (!canMutate(ownerAgentId)) return false;
+        const result = await api.batchDeleteSessions(sessionIds, ownerAgentId);
+        // A confirmed deletion also stops queued sends after navigation.
+        // Only the original visit may update the visible list or show feedback.
+        const rejected =
+          result?.success === false ||
+          (result && "deleted" in result && result.deleted === false);
+        if (!rejected) sessionIds.forEach(discardChatQueue);
+        if (!canMutate(ownerAgentId, started)) return false;
+        if (rejected) {
+          messageRef.current.error(tRef.current("sessions.batchDeleteFailed"));
+          return false;
+        }
         commitState({
           ...stateRef.current,
           sessions: stateRef.current.sessions.filter(
@@ -183,7 +206,7 @@ export function useSessions() {
         );
         return true;
       } catch (error) {
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         console.error("Failed to batch delete sessions:", error);
         messageRef.current.error(tRef.current("sessions.batchDeleteFailed"));
         return false;
@@ -195,9 +218,10 @@ export function useSessions() {
   const archiveSession = useCallback(
     async (sessionId: string, ownerAgentId = selectedAgentRef.current) => {
       if (rejectStaleMutation(ownerAgentId)) return false;
+      const started = visit.current;
       try {
         const updated = await chatApi.archiveChat(sessionId, ownerAgentId);
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         commitState({
           ...stateRef.current,
           sessions: stateRef.current.sessions.map((session) =>
@@ -209,7 +233,7 @@ export function useSessions() {
         );
         return true;
       } catch (error) {
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         console.error("Failed to archive session:", error);
         messageRef.current.error(
           tRef.current("sessions.archive.failed", "Failed to archive"),
@@ -223,9 +247,10 @@ export function useSessions() {
   const unarchiveSession = useCallback(
     async (sessionId: string, ownerAgentId = selectedAgentRef.current) => {
       if (rejectStaleMutation(ownerAgentId)) return false;
+      const started = visit.current;
       try {
         const updated = await chatApi.unarchiveChat(sessionId, ownerAgentId);
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         commitState({
           ...stateRef.current,
           sessions: stateRef.current.sessions.map((session) =>
@@ -237,7 +262,7 @@ export function useSessions() {
         );
         return true;
       } catch (error) {
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         console.error("Failed to unarchive session:", error);
         messageRef.current.error(
           tRef.current(
@@ -252,13 +277,28 @@ export function useSessions() {
   );
 
   const batchArchiveSessions = useCallback(
-    async (sessionIds: string[], ownerAgentId = selectedAgentRef.current) => {
+    async (
+      sessionIds: string[],
+      ownerAgentId = selectedAgentRef.current,
+      onFailed?: (ids: string[]) => void,
+    ) => {
       if (rejectStaleMutation(ownerAgentId)) return false;
+      const started = visit.current;
       try {
-        await chatApi.batchArchiveChats(sessionIds, ownerAgentId);
-        if (!canMutate(ownerAgentId)) return false;
+        const response = await chatApi.batchArchiveChats(
+          sessionIds,
+          ownerAgentId,
+        );
+        if (!canMutate(ownerAgentId, started)) return false;
         await fetchSessions(ownerAgentId);
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
+        if (response?.failed.length) {
+          onFailed?.(response.failed.map((item) => item.chat_id));
+          messageRef.current.error(
+            tRef.current("sessions.archive.batchFailed"),
+          );
+          return false;
+        }
         messageRef.current.success(
           tRef.current("sessions.archive.batchSuccess", {
             count: sessionIds.length,
@@ -267,7 +307,7 @@ export function useSessions() {
         );
         return true;
       } catch (error) {
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         console.error("Failed to batch archive sessions:", error);
         messageRef.current.error(
           tRef.current(
@@ -282,13 +322,28 @@ export function useSessions() {
   );
 
   const batchUnarchiveSessions = useCallback(
-    async (sessionIds: string[], ownerAgentId = selectedAgentRef.current) => {
+    async (
+      sessionIds: string[],
+      ownerAgentId = selectedAgentRef.current,
+      onFailed?: (ids: string[]) => void,
+    ) => {
       if (rejectStaleMutation(ownerAgentId)) return false;
+      const started = visit.current;
       try {
-        await chatApi.batchUnarchiveChats(sessionIds, ownerAgentId);
-        if (!canMutate(ownerAgentId)) return false;
+        const response = await chatApi.batchUnarchiveChats(
+          sessionIds,
+          ownerAgentId,
+        );
+        if (!canMutate(ownerAgentId, started)) return false;
         await fetchSessions(ownerAgentId);
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
+        if (response?.failed.length) {
+          onFailed?.(response.failed.map((item) => item.chat_id));
+          messageRef.current.error(
+            tRef.current("sessions.archive.batchUnarchiveFailed"),
+          );
+          return false;
+        }
         messageRef.current.success(
           tRef.current("sessions.archive.batchUnarchiveSuccess", {
             count: sessionIds.length,
@@ -297,7 +352,7 @@ export function useSessions() {
         );
         return true;
       } catch (error) {
-        if (!canMutate(ownerAgentId)) return false;
+        if (!canMutate(ownerAgentId, started)) return false;
         console.error("Failed to batch unarchive sessions:", error);
         messageRef.current.error(
           tRef.current(

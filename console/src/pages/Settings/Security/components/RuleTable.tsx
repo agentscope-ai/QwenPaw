@@ -1,6 +1,7 @@
+import { SearchField } from "@/components/interaction/SearchField";
 import { useMemo, useState } from "react";
-import { Button, Input, Switch, Tag, Empty, Popconfirm } from "antd";
-import { Eye, Pencil, Trash2, ChevronRight, Search } from "lucide-react";
+import { Button, Switch, Tag, Empty, Popconfirm } from "antd";
+import { Eye, Pencil, Trash2, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import NumberFlow from "@number-flow/react";
@@ -50,58 +51,51 @@ export function RuleTable({
     ? (grouped[category] ?? []).filter((rule) =>
         `${rule.id} ${description(rule)}`
           .toLowerCase()
-          .includes(query.toLowerCase()),
+          .includes(query.trim().toLowerCase()),
       )
     : [];
   return (
     <LayoutGroup>
+      {!rules.length && (
+        <Empty className={styles.empty} image={Empty.PRESENTED_IMAGE_SIMPLE} />
+      )}
       <div className={styles.categories}>
-        {Object.entries(grouped).map(([key, items]) => (
-          <motion.button
-            type="button"
-            key={key}
-            layoutId={reduced ? undefined : `rule-category:${key}`}
-            className={styles.category}
-            data-inactive={!enabled || undefined}
-            style={{ borderRadius: 18 }}
-            onClick={() => {
-              setQuery("");
-              setCategory(key);
-            }}
-            whileTap={reduced ? undefined : { scale: 0.98 }}
-          >
-            <span className={styles.categoryTop}>
+        {Object.entries(grouped).map(([key, items]) => {
+          const active = enabled
+            ? items.filter((rule) => !rule.disabled).length
+            : 0;
+          return (
+            <motion.button
+              type="button"
+              key={key}
+              layoutId={reduced ? undefined : `rule-category:${key}`}
+              className={styles.category}
+              data-state={
+                active === 0
+                  ? "off"
+                  : active === items.length
+                  ? "all"
+                  : "partial"
+              }
+              style={{ borderRadius: "var(--app-radius-card)" }}
+              onClick={() => {
+                setQuery("");
+                setCategory(key);
+              }}
+              whileTap={reduced ? undefined : { scale: 0.98 }}
+            >
               <strong>{label(key)}</strong>
-              <ChevronRight size={17} />
-            </span>
-            <span className={styles.count}>
-              <NumberFlow
-                value={
-                  enabled ? items.filter((rule) => !rule.disabled).length : 0
-                }
-                respectMotionPreference
-              />{" "}
-              <small>/ {items.length}</small>
-            </span>
-            <span className={styles.meter} aria-hidden="true">
-              <motion.span
-                animate={{
-                  width: `${
-                    ((enabled
-                      ? items.filter((rule) => !rule.disabled).length
-                      : 0) /
-                      items.length) *
-                    100
-                  }%`,
-                }}
-                transition={{ duration: reduced ? 0 : 0.25 }}
-              />
-            </span>
-            <span className={styles.caption}>
-              {t(enabled ? "common.enabled" : "common.disabled")}
-            </span>
-          </motion.button>
-        ))}
+              <span className={styles.count}>
+                <span>{t(active ? "common.enabled" : "common.disabled")}</span>
+                <span className={styles.ratio}>
+                  <NumberFlow value={active} respectMotionPreference />
+                  <span>/ {items.length}</span>
+                </span>
+              </span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </motion.button>
+          );
+        })}
       </div>
       <SharedModal
         open={category !== null}
@@ -111,13 +105,12 @@ export function RuleTable({
         footer={null}
         width={840}
       >
-        <Input
-          prefix={<Search size={16} />}
+        <SearchField
+          mode="instant"
+          className={styles.search}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={setQuery}
           placeholder={t("common.search")}
-          aria-label={t("common.search")}
-          allowClear
         />
         <div className={styles.rules}>
           {selected.map((rule) => (
@@ -203,7 +196,12 @@ export function RuleTable({
               </div>
             </article>
           ))}
-          {!selected.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+          {!selected.length && (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={query.trim() ? t("market.noResults") : undefined}
+            />
+          )}
         </div>
       </SharedModal>
     </LayoutGroup>

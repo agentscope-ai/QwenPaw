@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { type Dayjs } from "dayjs";
-import { lineChartChrome } from "./lineChartChrome";
+import { reportLineChart } from "./lineChartChrome";
 
 interface UseModelTrendConfigProps {
   byDateModel: Record<
@@ -63,7 +63,7 @@ export function useModelTrendConfig({
 
     return {
       data: chartData,
-      ...lineChartChrome({
+      ...reportLineChart({
         isDark: isDarkMode,
         tickCount: Math.min(10, Math.max(3, allDates.length)),
         startDate,
@@ -72,16 +72,17 @@ export function useModelTrendConfig({
         legend: {
           maxRows: 2,
           itemMarkerSize: 8,
-          itemLabelFontSize: 11,
+          itemLabelFontSize: 12,
           itemSpacing: 8,
           itemName: {
             style: {
               fill: isDarkMode ? "rgba(255, 255, 255, 0.85)" : "#333",
-              fontSize: 11,
+              fontSize: 12,
             },
           },
         },
       }),
+      height: 224,
     };
   }, [byDateModel, startDate, endDate, isDark]);
 }

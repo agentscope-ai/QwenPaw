@@ -6,3 +6,22 @@
   padding: @padding;
   border-bottom: 1px solid @border;
 }
+
+.console-page-heading() {
+  min-height: 76px;
+  padding-block: var(--app-space-2);
+  border-bottom: 0;
+  background: transparent;
+  backdrop-filter: none;
+  @media (max-width: 768px) {
+    min-height: 68px;
+  }
+}
+
+.console-page-title() {
+  font-weight: 600;
+  font-size: calc(22px * var(--app-font-scale, 1));
+  @media (max-width: 768px) {
+    font-size: calc(18px * var(--app-font-scale, 1));
+  }
+}

@@ -314,8 +314,13 @@ describe("Full-screen safe-area insets", () => {
       "utf8",
     );
 
-    expect(loginSource).toMatch(
-      /padding:\s*"calc\(24px \+ env\(safe-area-inset-top, 0px\)\) 16px calc\(24px \+ env\(safe-area-inset-bottom, 0px\)\)"/,
+    expect(loginSource).toContain("className={styles.page}");
+    const styles = readFileSync(
+      join(process.cwd(), "src/pages/Login/index.module.less"),
+      "utf8",
+    );
+    expect(styles.replace(/\s+/g, " ")).toContain(
+      "padding: calc(24px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px))",
     );
   });
 });

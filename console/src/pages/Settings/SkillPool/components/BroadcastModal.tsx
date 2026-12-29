@@ -1,3 +1,9 @@
+import {
+  broadcastPlan,
+  pairKey,
+  unconfirmedDeliveries,
+} from "../broadcastPlan";
+import type { BroadcastReview } from "../useSkillPool";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import { useEffect, useMemo, useState } from "react";
 import { Button, Select, Tooltip, Input } from "@agentscope-ai/design";
@@ -21,7 +27,12 @@ interface BroadcastModalProps {
   skills: PoolSkillSpec[];
   workspaces: WorkspaceSkillSummary[];
   initialSkillNames: string[];
+  review?: BroadcastReview | null;
+  excludedPairs?: ReadonlySet<string>;
+  matches?: PoolSkillSpec[];
+  retryIds?: string[];
   downloadState?: PoolDownloadState | null;
+  afterClose?: () => void;
   onCancel: () => void;
   onCancelDownload?: () => void;
   onConfirm: (skillNames: string[], workspaceIds: string[]) => Promise<void>;
@@ -33,7 +44,12 @@ export function BroadcastModal({
   skills,
   workspaces,
   initialSkillNames,
+  review,
+  excludedPairs = new Set(),
+  matches = skills,
+  retryIds,
   downloadState,
+  afterClose,
   onCancel,
   onCancelDownload,
   onConfirm,
@@ -44,7 +60,14 @@ export function BroadcastModal({
   const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState<string[]>(
     [],
   );
-  const [submitting, setSubmitting] = useState(false);
+  const [skipped, setSkipped] = useState(new Set<string>());
+  const [submittedLocks, setSubmittedLocks] = useState<Set<string> | null>(
+    null,
+  );
+  const submitting = submittedLocks !== null;
+  const [editingSelection, setEditingSelection] = useState(
+    !initialSkillNames.length,
+  );
   const [skillQuery, setSkillQuery] = useState("");
   const [workspaceQuery, setWorkspaceQuery] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -58,14 +81,50 @@ export function BroadcastModal({
 
   useEffect(() => {
     if (open) {
+      setEditingSelection(!initialSkillNames.length);
       setSkillQuery("");
       setWorkspaceQuery("");
       setSelectedSkillNames(initialSkillNames);
-      setSelectedWorkspaceIds([]);
+      setSelectedWorkspaceIds(
+        retryIds?.filter((id) => workspaces.some((w) => w.agent_id === id)) ??
+          [],
+      );
       setSearchTags([]);
     }
-  }, [open, initialSkillNames, setSearchTags]);
+  }, [open, initialSkillNames, setSearchTags, retryIds, workspaces]);
+  useEffect(() => setSkipped(new Set()), [review]);
+  // A retry can also exclude an unconfirmed pair. Keep its warning visible
+  // and count it only once, even after another attempt fails.
+  const selected = broadcastPlan(
+    selectedSkillNames,
+    selectedWorkspaceIds,
+    new Set(),
+  );
+  const locks = submittedLocks ?? unconfirmedDeliveries;
+  const locked = selected.filter(({ key }) => locks.has(key));
+  const plan = selected.filter(
+    ({ key }) =>
+      !locks.has(key) && !excludedPairs.has(key) && !skipped.has(key),
+  );
+  const unchanged = selected.length - plan.length - locked.length;
+  const workspaceNames = new Map(
+    workspaces.map((w) => [
+      w.agent_id,
+      w.agent_name && w.agent_name !== w.agent_id
+        ? w.agent_name + " (" + w.agent_id + ")"
+        : w.agent_id,
+    ]),
+  );
+  const visible = new Set(matches.map((s) => s.name));
+  const outside = new Set(
+    plan.filter((pair) => !visible.has(pair.name)).map((pair) => pair.name),
+  ).size;
+  const overwrites = review ? review.conflicts.length - skipped.size : 0;
+  const blocked = submitting && !review;
 
+  const matching = filteredSkills.filter((skill) =>
+    skill.name.toLocaleLowerCase().includes(skillQuery.toLocaleLowerCase()),
+  );
   const downloading = Boolean(downloadState);
 
   const handleCancel = () => {
@@ -78,6 +137,10 @@ export function BroadcastModal({
   // next safe point instead of closing the dialog, so the cancelling state
   // stays visible until the rollback has finished.
   const handleDialogCancel = () => {
+    if (review) {
+      review.resolve(null);
+      return;
+    }
     if (downloading) {
       onCancelDownload?.();
       return;
@@ -90,19 +153,25 @@ export function BroadcastModal({
       className={transferStyles.modal}
       open={open}
       surfaceId={surfaceId}
-      closable={!submitting}
-      maskClosable={!submitting}
-      keyboard={!submitting}
-      cancelButtonProps={{ disabled: submitting && !downloading }}
+      closable={!blocked}
+      maskClosable={!blocked}
+      keyboard={!blocked}
+      cancelButtonProps={{ autoFocus: true, disabled: blocked && !downloading }}
       cancelText={downloading ? t("skills.cancelImport") : undefined}
+      afterClose={afterClose}
       onCancel={handleDialogCancel}
       onOk={async () => {
+        if (!plan.length) return;
+        if (review) {
+          review.resolve(skipped);
+          return;
+        }
         if (submitting) return;
-        setSubmitting(true);
+        setSubmittedLocks(new Set(unconfirmedDeliveries));
         try {
           await onConfirm(selectedSkillNames, selectedWorkspaceIds);
         } finally {
-          setSubmitting(false);
+          setSubmittedLocks(null);
         }
       }}
       // The busy state lives on the OK button rather than in `confirmLoading`,
@@ -110,12 +179,19 @@ export function BroadcastModal({
       // is set — which made "Cancel import" look enabled during a download
       // while doing nothing.
       okButtonProps={{
-        loading: submitting,
-        disabled:
-          selectedSkillNames.length === 0 || selectedWorkspaceIds.length === 0,
+        loading: blocked,
+        danger: overwrites > 0,
+        disabled: !plan.length,
       }}
-      title={t("skillPool.broadcast")}
-      okText={t("confirmation.loadSkillsToAgents")}
+      title={review && overwrites > 0 ? review.title : t("skillPool.broadcast")}
+      okText={
+        (overwrites > 0
+          ? t("confirmation.overwriteSkills")
+          : t("confirmation.loadSkillsToAgents")) +
+        " (" +
+        plan.length +
+        ")"
+      }
       width={760}
     >
       <div className={transferStyles.summary} aria-live="polite">
@@ -135,6 +211,106 @@ export function BroadcastModal({
           <span>{t("skillPool.selectWorkspaces")}</span>
         </div>
       </div>
+      <div className={transferStyles.audit}>
+        {locked.length > 0 && (
+          <div role="alert">
+            {t("skillPool.unconfirmedDelivery")}
+            {locked.map(({ key, name, id }) => (
+              <div key={key}>
+                {name} → {workspaceNames.get(id)}
+              </div>
+            ))}
+          </div>
+        )}
+        <details>
+          <summary>
+            {t("skillPool.deliveryCount", { count: plan.length })}
+            {outside > 0 && " · " + t("skills.outside", { count: outside })}
+            {review &&
+              " · " + t("skillPool.replaceCount", { count: overwrites })}
+          </summary>
+          <div tabIndex={0}>
+            {[true, false].map((inside) => {
+              const rows = plan.filter(
+                (pair) => visible.has(pair.name) === inside,
+              );
+              if (!rows.length) return null;
+              return (
+                <div key={String(inside)}>
+                  {outside > 0 && (
+                    <strong>
+                      {inside
+                        ? t("tools.matchCount", {
+                            count: new Set(rows.map((row) => row.name)).size,
+                          })
+                        : t("skills.outside", { count: outside })}
+                    </strong>
+                  )}
+                  {rows.map(({ key, name, id }) => (
+                    <div key={key}>
+                      {name} → {workspaceNames.get(id)}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        </details>
+        {unchanged > 0 && (
+          <small>{t("skills.unchangedCount", { count: unchanged })}</small>
+        )}
+        {review && (
+          <>
+            <p>{t("skillPool.reviewOverwrites")}</p>
+            <div className={transferStyles.conflicts}>
+              {review.conflicts.map((conflict) => {
+                const key = pairKey(conflict.skill_name, conflict.workspace_id);
+                return (
+                  <label key={key}>
+                    <input
+                      type="checkbox"
+                      checked={!skipped.has(key)}
+                      onChange={() =>
+                        setSkipped((prev) => {
+                          const next = new Set(prev);
+                          if (!next.delete(key)) next.add(key);
+                          return next;
+                        })
+                      }
+                    />
+                    <span>
+                      {conflict.skill_name} →{" "}
+                      {workspaceNames.get(conflict.workspace_id)}
+                      {conflict.reason === "builtin_upgrade" ? (
+                        <>
+                          {"  "}
+                          {t("skillPool.currentVersion")}:{" "}
+                          {conflict.current_version_text || "-"}
+                          {"  ->  "}
+                          {t("skillPool.sourceVersion")}:{" "}
+                          {conflict.source_version_text || "-"}
+                        </>
+                      ) : null}
+                      {conflict.reason === "language_switch" ? (
+                        <>
+                          {"  "}
+                          {conflict.current_language === "zh"
+                            ? t("skillPool.langZh")
+                            : t("skillPool.langEn")}
+                          {"  →  "}
+                          {conflict.source_language === "zh"
+                            ? t("skillPool.langZh")
+                            : t("skillPool.langEn")}
+                        </>
+                      ) : null}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
       {downloading && (
         <div style={{ marginTop: 8, fontSize: 13, opacity: 0.75 }}>
           {downloadState === "cancelling"
@@ -142,117 +318,138 @@ export function BroadcastModal({
             : t("skillPool.downloading")}
         </div>
       )}
-      <fieldset disabled={submitting} className={transferStyles.fields}>
+      <fieldset
+        hidden={!!review}
+        disabled={submitting}
+        className={transferStyles.fields}
+      >
         <div style={{ display: "grid", gap: 12 }}>
-          <div className={styles.pickerSection}>
-            <div className={styles.pickerHeader}>
-              <div className={styles.pickerLabel}>
-                {t("skills.selectPoolItem")}
+          {!editingSelection ? (
+            <div className={transferStyles.review}>
+              <div className={transferStyles.chosen} tabIndex={0}>
+                {selectedSkillNames.map((name) => (
+                  <span key={name}>{name}</span>
+                ))}
               </div>
-              <div className={styles.bulkActions}>
-                <Button
-                  size="small"
-                  type="primary"
-                  onClick={() =>
-                    setSelectedSkillNames(filteredSkills.map((s) => s.name))
-                  }
-                >
-                  {t("agent.selectAll")}
-                </Button>
-                <Button
-                  size="small"
-                  onClick={() => setSelectedSkillNames(builtinSkillNames)}
-                >
-                  {t("agent.selectBuiltin")}
-                </Button>
-                <Button size="small" onClick={() => setSelectedSkillNames([])}>
-                  {t("skills.clearSelection")}
-                </Button>
-              </div>
+              <Button size="small" onClick={() => setEditingSelection(true)}>
+                {t("common.edit")}
+              </Button>
             </div>
-          </div>
-
-          <Input
-            prefix={<Search size={16} />}
-            value={skillQuery}
-            onChange={(event) => setSkillQuery(event.target.value)}
-            placeholder={t("skills.searchPlaceholder")}
-            aria-label={t("skills.searchPlaceholder")}
-            allowClear
-          />
-          <Select
-            disabled={submitting}
-            mode="multiple"
-            className={styles.tagSelect}
-            placeholder={t("skills.filterByTag")}
-            value={searchTags}
-            onChange={setSearchTags}
-            open={filterOpen}
-            onOpenChange={setFilterOpen}
-            allowClear
-            maxTagCount="responsive"
-            notFoundContent={<></>}
-            popupRender={() =>
-              allTags.length > 0 ? (
-                <SkillFilterDropdown
-                  allTags={allTags}
-                  searchTags={searchTags}
-                  setSearchTags={setSearchTags}
-                  styles={styles}
-                />
-              ) : (
-                <div className={styles.tagSelectEmpty}>
-                  {t("skills.noTags")}
+          ) : (
+            <>
+              {" "}
+              <div className={styles.pickerSection}>
+                <div className={styles.pickerHeader}>
+                  <div className={styles.pickerLabel}>
+                    {t("skills.selectPoolItem")}
+                  </div>
+                  <div className={styles.bulkActions}>
+                    <Button
+                      size="small"
+                      type="primary"
+                      onClick={() =>
+                        setSelectedSkillNames((prev) =>
+                          Array.from(
+                            new Set([...prev, ...matching.map((s) => s.name)]),
+                          ),
+                        )
+                      }
+                    >
+                      {t("agent.selectAll")}
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => setSelectedSkillNames(builtinSkillNames)}
+                    >
+                      {t("agent.selectBuiltin")}
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => setSelectedSkillNames([])}
+                    >
+                      {t("skills.clearSelection")}
+                    </Button>
+                  </div>
                 </div>
-              )
-            }
-          />
-
-          <div
-            className={`${styles.pickerGrid} ${styles.compactPickerGrid} ${transferStyles.pickerZone}`}
-          >
-            {filteredSkills
-              .filter((skill) =>
-                skill.name
-                  .toLocaleLowerCase()
-                  .includes(skillQuery.toLocaleLowerCase()),
-              )
-              .map((skill) => {
-                const selected = selectedSkillNames.includes(skill.name);
-                return (
-                  <button
-                    type="button"
-                    aria-pressed={selected}
-                    key={skill.name}
-                    className={`${styles.pickerCard} ${
-                      styles.compactPickerCard
-                    } ${selected ? styles.pickerCardSelected : ""}`}
-                    onClick={() =>
-                      setSelectedSkillNames(
-                        selected
-                          ? selectedSkillNames.filter((n) => n !== skill.name)
-                          : [...selectedSkillNames, skill.name],
-                      )
-                    }
-                  >
-                    {selected && (
-                      <span
-                        className={`${styles.pickerCheck} ${styles.compactPickerCheck}`}
-                      >
-                        <CheckOutlined size="1em" />
-                      </span>
-                    )}
-                    <Tooltip title={skill.name}>
-                      <div
-                        className={`${styles.pickerCardTitle} ${styles.compactPickerTitle}`}
-                      >
-                        {skill.name}
+              </div>
+              <Input
+                prefix={<Search size={16} />}
+                value={skillQuery}
+                onChange={(event) => setSkillQuery(event.target.value)}
+                placeholder={t("skills.searchPlaceholder")}
+                aria-label={t("skills.searchPlaceholder")}
+                allowClear
+              />
+              {allTags.length > 0 && (
+                <Select
+                  disabled={submitting}
+                  mode="multiple"
+                  className={styles.tagSelect}
+                  placeholder={t("skills.filterByTag")}
+                  value={searchTags}
+                  onChange={setSearchTags}
+                  open={filterOpen}
+                  onOpenChange={setFilterOpen}
+                  allowClear
+                  maxTagCount="responsive"
+                  notFoundContent={<></>}
+                  popupRender={() =>
+                    allTags.length > 0 ? (
+                      <SkillFilterDropdown
+                        allTags={allTags}
+                        searchTags={searchTags}
+                        setSearchTags={setSearchTags}
+                        styles={styles}
+                      />
+                    ) : (
+                      <div className={styles.tagSelectEmpty}>
+                        {t("skills.noTags")}
                       </div>
-                    </Tooltip>
-                  </button>
-                );
-              })}
-          </div>
+                    )
+                  }
+                />
+              )}
+              <div
+                className={`${styles.pickerGrid} ${styles.compactPickerGrid} ${transferStyles.pickerZone}`}
+              >
+                {matching.map((skill) => {
+                  const selected = selectedSkillNames.includes(skill.name);
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      key={skill.name}
+                      className={`${styles.pickerCard} ${
+                        styles.compactPickerCard
+                      } ${selected ? styles.pickerCardSelected : ""}`}
+                      onClick={() =>
+                        setSelectedSkillNames(
+                          selected
+                            ? selectedSkillNames.filter((n) => n !== skill.name)
+                            : [...selectedSkillNames, skill.name],
+                        )
+                      }
+                    >
+                      {selected && (
+                        <span
+                          className={`${styles.pickerCheck} ${styles.compactPickerCheck}`}
+                        >
+                          <CheckOutlined size="1em" />
+                        </span>
+                      )}
+                      <Tooltip title={skill.name}>
+                        <div
+                          className={`${styles.pickerCardTitle} ${styles.compactPickerTitle}`}
+                        >
+                          {skill.name}
+                        </div>
+                      </Tooltip>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
           <div className={styles.pickerSection}>
             <div className={styles.pickerHeader}>
               <div className={styles.pickerLabel}>
@@ -261,7 +458,6 @@ export function BroadcastModal({
               <div className={styles.bulkActions}>
                 <Button
                   size="small"
-                  type="primary"
                   onClick={() =>
                     setSelectedWorkspaceIds(workspaces.map((ws) => ws.agent_id))
                   }

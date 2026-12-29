@@ -2,7 +2,7 @@ vi.mock("../../plugins/pawapp-sdk/browserSession", () => ({
   prepareBrowserSession: vi.fn().mockResolvedValue(null),
 }));
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { Modal } from "antd";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocation } from "react-router-dom";
@@ -12,6 +12,7 @@ import AppCenterPage from "./index";
 
 const hoisted = vi.hoisted(() => ({
   listApps: vi.fn(),
+  lookup: vi.fn(),
   uninstall: vi.fn(),
   fetchMarketPlugins: vi.fn(),
   installPlugin: vi.fn(),
@@ -47,6 +48,11 @@ vi.mock("@/api/modules/pawapp", () => ({
     list: hoisted.listApps,
     uninstall: hoisted.uninstall,
   },
+}));
+
+vi.mock("@/api/modules/communityReport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/modules/communityReport")>()),
+  lookupInstalledPluginLinks: hoisted.lookup,
 }));
 
 vi.mock("@/api/modules/community", () => ({
@@ -161,6 +167,7 @@ function renderPage(initialEntries: string[] = ["/market"]) {
 describe("AppCenterPage", () => {
   beforeEach(() => {
     hoisted.listApps.mockReset();
+    hoisted.lookup.mockReset().mockResolvedValue({ resources: [] });
     hoisted.uninstall.mockReset();
     hoisted.fetchMarketPlugins.mockReset();
     hoisted.installPlugin.mockReset();
@@ -194,6 +201,50 @@ describe("AppCenterPage", () => {
     expect(hoisted.fetchMarketPlugins).not.toHaveBeenCalled();
   });
 
+  it("shares one retry and restores feedback after partial lookup failure", async () => {
+    const resource = (id: string) => ({
+      local_id: id,
+      origin: {
+        provider: "agentscope-platform",
+        resource_id: `@studio/${id}`,
+        resource_type: "app",
+      },
+    });
+    hoisted.lookup
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({
+        resources: [resource("alpha-app")],
+        lookup_failed_ids: ["beta-app"],
+      })
+      .mockResolvedValueOnce({
+        resources: [resource("alpha-app"), resource("beta-app")],
+      });
+    // Settle the list and lookup promises before querying or reusing the retry button.
+    await act(async () => {
+      renderPage();
+    });
+    const retry = await screen.findByRole("button", {
+      name: "communityFeedback.retryLookup",
+    });
+    expect(hoisted.lookup).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    await screen.findByLabelText("communityFeedback.forResource");
+    expect(hoisted.lookup).toHaveBeenLastCalledWith(true);
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    await waitFor(() =>
+      expect(
+        screen.getAllByLabelText("communityFeedback.forResource"),
+      ).toHaveLength(2),
+    );
+    expect(retry).not.toBeInTheDocument();
+    expect(hoisted.lookup).toHaveBeenCalledTimes(3);
+    expect(hoisted.loadPawApp).not.toHaveBeenCalled();
+  });
+
   it("preserves installed app provenance from the API through the local post composer", async () => {
     const origin = {
       provider: "agentscope-platform",
@@ -216,9 +267,9 @@ describe("AppCenterPage", () => {
     const feedback = await screen.findByRole("button", {
       name: "communityFeedback.forResource",
     });
-    expect(screen.getAllByText("communityFeedback.reportIssue")).toHaveLength(
-      1,
-    );
+    expect(
+      screen.getAllByLabelText("communityFeedback.forResource"),
+    ).toHaveLength(1);
     expect(screen.getByText("local-app")).toBeInTheDocument();
     fireEvent.click(feedback);
 
@@ -491,12 +542,21 @@ describe("AppCenterPage", () => {
     expect(await screen.findByText("Loaded PawApp")).toBeInTheDocument();
     expect(window.location.pathname).toBe("/apps/alpha-app");
     expect(window.history.state).toEqual({ pawappInline: true });
+    expect(screen.getByTitle("appCenter.moreOptions")).toHaveFocus();
+    const consumed = new KeyboardEvent("keydown", {
+      key: "Escape",
+      cancelable: true,
+    });
+    consumed.preventDefault();
+    fireEvent(window, consumed);
+    expect(screen.getByText("Loaded PawApp")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle("appCenter.backToListHint"));
 
     await waitFor(() => expect(window.location.pathname).toBe("/market"));
     expect(await screen.findByText("alpha-app")).toBeInTheDocument();
     expect(window.history.state).toEqual({});
+    expect(screen.getByRole("button", { name: "alpha-app" })).toHaveFocus();
 
     window.history.back();
     await waitFor(() => expect(window.location.pathname).toBe("/chat"));

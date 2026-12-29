@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Input, Button } from "@agentscope-ai/design";
-import { Popover, Select, Tag, Tooltip } from "antd";
-import { Boxes, Gift, Search, SlidersHorizontal, Wrench } from "lucide-react";
+import { Popover, Select, Tag } from "antd";
+import { Boxes, Search, SlidersHorizontal, Wrench } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   emptyPoolFilters,
@@ -13,11 +13,13 @@ export function ModelPoolFilters({
   value,
   onChange,
   families,
+  selection,
   actions,
 }: {
   value: Filters;
   onChange: (filters: Filters) => void;
   families: string[];
+  selection?: ReactNode;
   actions?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -72,52 +74,39 @@ export function ModelPoolFilters({
             onChange({ ...value, search: event.target.value })
           }
         />
-        {actions}
-      </div>
-      <div className={styles.quickFilters}>
-        <button
-          type="button"
-          className={styles.filterChip}
-          aria-pressed={value.billing === "free"}
-          onClick={() =>
-            onChange({
-              ...value,
-              billing: value.billing === "free" ? "all" : "free",
-            })
-          }
-        >
-          <Tooltip title={t("models.billing.free")}>
-            <Gift size={16} aria-label={t("models.billing.free")} />
-          </Tooltip>
-        </button>
-        <button
-          type="button"
-          className={styles.filterChip}
-          aria-pressed={value.multimodal}
-          onClick={() => onChange({ ...value, multimodal: !value.multimodal })}
-        >
-          <Tooltip title={t("models.tagMultimodal")}>
-            <Boxes size={16} aria-label={t("models.tagMultimodal")} />
-          </Tooltip>
-        </button>
-        <button
-          type="button"
-          className={styles.filterChip}
-          aria-pressed={value.tools}
-          onClick={() => onChange({ ...value, tools: !value.tools })}
-        >
-          <Tooltip title={t("models.pool.capabilityOptions.tool_calling")}>
-            <Wrench
-              size={16}
-              aria-label={t("models.pool.capabilityOptions.tool_calling")}
-            />
-          </Tooltip>
-        </button>
+
+        {selection}
         <Popover
           trigger="click"
           placement="bottomRight"
           content={
             <div className={styles.moreFilters}>
+              <div
+                className={styles.quickFilters}
+                role="group"
+                aria-label={t("models.pool.moreFilters")}
+              >
+                <button
+                  type="button"
+                  className={styles.filterChip}
+                  aria-pressed={value.multimodal}
+                  onClick={() =>
+                    onChange({ ...value, multimodal: !value.multimodal })
+                  }
+                >
+                  <Boxes size={15} aria-hidden />
+                  {t("models.tagMultimodal")}
+                </button>
+                <button
+                  type="button"
+                  className={styles.filterChip}
+                  aria-pressed={value.tools}
+                  onClick={() => onChange({ ...value, tools: !value.tools })}
+                >
+                  <Wrench size={15} aria-hidden />
+                  {t("models.pool.capabilityOptions.tool_calling")}
+                </button>
+              </div>
               {group(
                 "billing",
                 ["all", "free", "paid", "unknown"],
@@ -125,7 +114,7 @@ export function ModelPoolFilters({
               )}
               {group(
                 "capability",
-                ["all", "image", "audio", "video", "tool_calling", "unknown"],
+                ["all", "image", "audio", "video", "unknown"],
                 "models.pool.capabilityOptions",
               )}
               {group(
@@ -165,41 +154,43 @@ export function ModelPoolFilters({
           }
         >
           <Button
-            type="text"
-            title={t("models.pool.moreFilters")}
             aria-label={t("models.pool.moreFilters")}
             icon={<SlidersHorizontal size={17} />}
-          />
-        </Popover>
-      </div>
-      <div
-        className={styles.activeFilters}
-        style={{ display: active.length || value.search ? undefined : "none" }}
-      >
-        {active.map(([key, label]) => (
-          <Tag
-            key={key}
-            closable
-            onClose={() =>
-              onChange({
-                ...value,
-                [key]: emptyPoolFilters[key as keyof Filters],
-              })
-            }
           >
-            {label}
-          </Tag>
-        ))}
-        {(active.length > 0 || value.search) && (
-          <Button
-            size="small"
-            type="text"
-            onClick={() => onChange({ ...emptyPoolFilters })}
-          >
-            {t("models.pool.clear")}
+            <span className={styles.actionText}>
+              {t("models.pool.moreFilters")}
+            </span>
           </Button>
-        )}
+        </Popover>
+        {actions}
       </div>
+      {active.length > 0 && (
+        <div className={styles.activeFilters}>
+          {active.map(([key, label]) => (
+            <Tag
+              key={key}
+              closable
+              onClose={() =>
+                onChange({
+                  ...value,
+                  [key]: emptyPoolFilters[key as keyof Filters],
+                })
+              }
+            >
+              {label}
+            </Tag>
+          ))}
+          {(active.length > 1 || value.search) && (
+            <Button
+              size="small"
+              type="text"
+              onClick={() => onChange({ ...emptyPoolFilters })}
+            >
+              {t("models.pool.clear")}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

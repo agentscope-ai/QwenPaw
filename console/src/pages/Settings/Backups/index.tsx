@@ -1,16 +1,15 @@
+import actionPaint from "@/styles/primaryAction.module.less";
 /**
  * Backups page — thin assembly layer.
  * Owns the shared data (backup list + agent list) and composes the
  * sub-feature modules (list/, create/, restore/, import/) together.
- * All modal/flow logic lives in the dedicated hooks and components;
- * this file is intentionally kept short (~90 lines).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Spin } from "antd";
 import { Plus as PlusOutlined, RefreshCw, TriangleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import api, { agentsApi } from "@/api";
-import { PageHeader } from "@/components/PageHeader";
+import { CollectionPageShell } from "@/components/PageShell";
 import type { BackupJobSnapshot, BackupMeta } from "@/api/types/backup";
 import type { AgentSummary } from "@/api/types/agents";
 
@@ -35,13 +34,31 @@ export default function BackupsPage() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [resumeJob, setResumeJob] = useState<BackupJobSnapshot | null>(null);
   const requestIdRef = useRef(0);
+
+  // Refresh only after leaving the restore form so a failed list read
+  // cannot unmount a pending decision or discard custom selections.
+  const snapshotCreated = useRef(false);
+  const restoreTrigger = useRef<HTMLElement | null>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const focusAfterRefresh = useRef(false);
+  useEffect(() => {
+    if (loading || !focusAfterRefresh.current || createOpen) return;
+    focusAfterRefresh.current = false;
+    // A retry may settle after the user has moved to another control.
+    if (document.activeElement === document.body) {
+      content.current?.querySelector("input")?.focus();
+    }
+  }, [loading, createOpen]);
 
   /** Fetches backups and agents in parallel; both are needed before rendering the table. */
   const fetchData = useCallback(async () => {
     const requestId = ++requestIdRef.current;
     const isCurrent = () => requestIdRef.current === requestId;
+    focusAfterRefresh.current =
+      content.current !== null || focusAfterRefresh.current;
     setLoading(true);
     setError(null);
     try {
@@ -81,54 +98,65 @@ export default function BackupsPage() {
 
   if (loading) {
     return (
-      <div className={styles.page}>
-        <div className={styles.centerState}>
+      <CollectionPageShell className={styles.page} title={t("backup.title")}>
+        <div
+          role="status"
+          aria-label={t("common.loading")}
+          className={styles.centerState}
+        >
           <Spin />
         </div>
-      </div>
+      </CollectionPageShell>
     );
   }
 
   if (error) {
     return (
-      <div className={styles.page}>
+      <CollectionPageShell className={styles.page} title={t("backup.title")}>
         <div className={styles.centerState} role="alert">
           <TriangleAlert size={28} aria-hidden="true" />
           <span>{t("backup.loadFailed")}</span>
           <Button
             icon={<RefreshCw size="1em" />}
-            onClick={() => void fetchData()}
+            autoFocus
+            onClick={() => {
+              focusAfterRefresh.current = true;
+              void fetchData();
+            }}
           >
             {t("common.retry")}
           </Button>
         </div>
-      </div>
+      </CollectionPageShell>
     );
   }
 
   return (
-    <div className={styles.page}>
-      <PageHeader
-        className={styles.pageHeader}
-        current={t("backup.title")}
-        extra={
-          <div className={styles.headerRight}>
-            <ImportButton onPick={importFlow.handleImport} />
-            <Button
-              type="primary"
-              icon={<PlusOutlined size="1em" />}
-              onClick={() => {
-                setResumeJob(null);
-                setCreateOpen(true);
-              }}
-            >
-              {t("backup.create")}
-            </Button>
-          </div>
-        }
-      />
-
-      <div className={styles.content}>
+    <CollectionPageShell
+      className={styles.page}
+      busy={importFlow.pending || deleting}
+      title={t("backup.title")}
+      extra={
+        <div className={styles.headerRight}>
+          <ImportButton
+            pending={importFlow.pending}
+            onPick={importFlow.handleImport}
+          />
+          <Button
+            type="primary"
+            className={actionPaint.primary}
+            icon={<PlusOutlined size={16} />}
+            onClick={() => {
+              setResumeJob(null);
+              setCreateOpen(true);
+            }}
+          >
+            {t("backup.create")}
+          </Button>
+        </div>
+      }
+    >
+      <div ref={content} className={styles.content}>
         <BackupToolbar
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
@@ -136,14 +164,21 @@ export default function BackupsPage() {
         <BackupTable
           backups={backups}
           searchQuery={searchQuery}
-          onRestore={restoreFlow.handleRestore}
+          onRestore={(backup, trigger) => {
+            restoreTrigger.current = trigger;
+            restoreFlow.handleRestore(backup);
+          }}
           onRefresh={fetchData}
+          onDeletingChange={setDeleting}
         />
       </div>
 
       {/* Import flow */}
       <ImportConflictModal
         conflictMeta={importFlow.conflictMeta}
+        fileName={importFlow.fileName}
+        pending={importFlow.pending}
+        failed={importFlow.overwriteFailed}
         onChoice={importFlow.handleConflictChoice}
         onCancel={importFlow.clearConflict}
       />
@@ -181,7 +216,10 @@ export default function BackupsPage() {
         target={restoreFlow.preRestoreBackupTarget}
         agentIds={agents.map((a) => a.id)}
         onClose={restoreFlow.onPreRestoreBackupClose}
-        onSuccess={restoreFlow.onPreRestoreBackupSuccess}
+        onSuccess={() => {
+          snapshotCreated.current = true;
+          restoreFlow.onPreRestoreBackupSuccess();
+        }}
       />
 
       {restoreFlow.restoreTarget && (
@@ -189,10 +227,19 @@ export default function BackupsPage() {
           backup={restoreFlow.restoreTarget}
           agents={agents}
           open={!!restoreFlow.restoreTarget}
-          onClose={() => restoreFlow.setRestoreTarget(null)}
-          onSuccess={fetchData}
+          onClose={() => {
+            restoreFlow.setRestoreTarget(null);
+            if (snapshotCreated.current) {
+              snapshotCreated.current = false;
+              void fetchData();
+            } else restoreTrigger.current?.focus();
+          }}
+          onSuccess={() => {
+            snapshotCreated.current = false;
+            void fetchData();
+          }}
         />
       )}
-    </div>
+    </CollectionPageShell>
   );
 }

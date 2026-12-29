@@ -69,7 +69,7 @@ vi.mock("@/components/PageHeader", () => ({
 }));
 
 vi.mock("./list/BackupToolbar", () => ({
-  default: () => <div data-testid="backup-toolbar" />,
+  default: () => <input data-testid="backup-toolbar" />,
 }));
 
 vi.mock("./list/BackupTable", () => ({
@@ -172,6 +172,7 @@ describe("BackupsPage load recovery", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "backup.loadFailed",
     );
+    expect(screen.getByRole("banner")).toHaveTextContent("backup.title");
     expect(screen.queryByRole("button", { name: "backup.import" })).toBeNull();
     expect(screen.queryByRole("button", { name: "backup.create" })).toBeNull();
     expect(screen.queryByTestId("backup-table")).toBeNull();
@@ -181,8 +182,36 @@ describe("BackupsPage load recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
 
     expect(await screen.findByTestId("backup-table")).toHaveTextContent("0");
+    await waitFor(() =>
+      expect(screen.getByTestId("backup-toolbar")).toHaveFocus(),
+    );
     expect(screen.getByRole("button", { name: "backup.import" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "backup.create" })).toBeEnabled();
+  });
+
+  it("keeps focus outside the page when a retry finishes late", async () => {
+    let finish!: (items: BackupMeta[]) => void;
+    mocks.listBackups
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(
+        new Promise<BackupMeta[]>((resolve) => {
+          finish = resolve;
+        }),
+      );
+    render(
+      <>
+        <button>Outside</button>
+        <BackupsPage />
+      </>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "common.retry" }),
+    );
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+    await act(async () => finish([]));
+    expect(await screen.findByTestId("backup-table")).toBeInTheDocument();
+    expect(outside).toHaveFocus();
   });
 
   it("does not expose job actions before the initial request succeeds", () => {
@@ -190,6 +219,7 @@ describe("BackupsPage load recovery", () => {
     render(<BackupsPage />);
 
     expect(screen.getByTestId("loading")).toBeInTheDocument();
+    expect(screen.getByRole("banner")).toHaveTextContent("backup.title");
     expect(screen.queryByRole("button", { name: "backup.import" })).toBeNull();
     expect(screen.queryByRole("button", { name: "backup.create" })).toBeNull();
   });

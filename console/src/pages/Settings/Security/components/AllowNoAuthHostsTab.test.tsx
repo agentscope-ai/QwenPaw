@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfigProvider } from "antd";
 import { AllowNoAuthHostsTab } from "./AllowNoAuthHostsTab";
 const mock = vi.hoisted(() => ({
   get: vi.fn(),
@@ -49,7 +56,11 @@ describe("AllowNoAuthHostsTab", () => {
     expect(mock.update).not.toHaveBeenCalled();
   });
   it("preserves IPv6 and flushes on navigation", async () => {
-    const view = render(<AllowNoAuthHostsTab />);
+    const view = render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <AllowNoAuthHostsTab />
+      </ConfigProvider>,
+    );
     await screen.findByText("127.0.0.1");
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "2001:db8::1" },
@@ -57,7 +68,13 @@ describe("AllowNoAuthHostsTab", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "security.allowNoAuthHosts.add" }),
     );
-    await screen.findByText("2001:db8::1");
+    const dialog = within(await screen.findByRole("dialog"));
+    await waitFor(() => expect(dialog.getByText("2001:db8::1")).toBeVisible());
+    expect(mock.update).not.toHaveBeenCalled();
+    fireEvent.click(
+      dialog.getByRole("button", { name: "security.allowNoAuthHosts.add" }),
+    );
+    await screen.findByRole("button", { name: /2001:db8::1/ });
     view.unmount();
     await waitFor(() =>
       expect(mock.update).toHaveBeenCalledWith({

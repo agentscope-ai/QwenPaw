@@ -590,21 +590,34 @@ describe("memory writing model selector", () => {
     vi.mocked(providerApi.listProviders).mockResolvedValue(providers);
     const onSave = vi.fn();
     renderWithProviders(<MemoryModelForm onSave={onSave} />);
-    const selector = await screen.findByRole("button", {
-      name: "agentConfig.memoryModelLabel",
+    const selector = screen.getByLabelText("agentConfig.memoryModelLabel", {
+      selector: "button",
     });
-
+    const save = screen.getByText("Save memory settings");
+    for (const [button, name] of [
+      [selector, "agentConfig.memoryModelLabel"],
+      [save, "Save memory settings"],
+    ] as const) {
+      expect(button).toHaveRole("button");
+      expect(button).toHaveAccessibleName(name);
+      expect(button).toBeVisible();
+    }
     fireEvent.click(selector);
+    // Opening the popover starts React.lazy. Flush its import and React's
+    // Suspense update before querying buttons in the full settings form.
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
     fireEvent.click(
-      await screen.findByRole("button", { name: "Pick test memory model" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", {
+        name: "Pick test memory model",
+      }),
     );
     expect(screen.getByTestId("memory-model-value")).toHaveTextContent(
       '{"provider_id":"ollama","model":"qwen2.5:7b"}',
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save memory settings" }),
-    );
+    fireEvent.click(save);
     await waitFor(() =>
       expect(onSave).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -616,14 +629,12 @@ describe("memory writing model selector", () => {
     );
     fireEvent.click(selector);
     fireEvent.click(
-      await screen.findByRole("button", {
+      await within(await screen.findByRole("dialog")).findByRole("button", {
         name: "agentConfig.memoryModelUseMain",
       }),
     );
     expect(screen.getByTestId("memory-model-value")).toHaveTextContent("null");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save memory settings" }),
-    );
+    fireEvent.click(save);
     await waitFor(() =>
       expect(onSave).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -637,6 +648,23 @@ describe("memory writing model selector", () => {
 });
 
 describe("ReMe runtime status", () => {
+  it("keeps service health and diagnostics ahead of the memory settings", () => {
+    renderWithProviders(<MemoryForm />);
+    const heading = screen.getByRole("heading", {
+      name: "agentConfig.memoryOverviewTitle",
+    });
+    for (const item of [
+      screen.getByText("agentConfig.memoryRuntimeStatus"),
+      screen.getByRole("button", { name: /agentConfig.memoryBackgroundTasks/ }),
+      screen.getByRole("button", { name: /agentConfig.memoryDiagnostics/ }),
+    ]) {
+      expect(
+        item.compareDocumentPosition(heading) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  });
+
   it("groups the ReMe attribution and documentation with service status", () => {
     renderWithProviders(<MemoryForm />);
 
@@ -735,6 +763,34 @@ describe("ReMe runtime status", () => {
       screen.queryByText("agentConfig.memoryStatusRunning"),
     ).not.toBeInTheDocument();
   });
+
+  it.each(["tasks", "diagnostics"])(
+    "shows a status error once in %s",
+    async (view) => {
+      const failure = new Error(
+        'Service unavailable - {"detail":"Service unavailable","debug":"internal"}',
+      );
+      const status = vi.spyOn(agentsApi, "getMemoryRuntimeStatus");
+      if (view === "tasks") status.mockRejectedValue(failure);
+      else {
+        status.mockResolvedValue(memoryStatus.runtime);
+        vi.spyOn(agentsApi, "getMemoryStatus").mockRejectedValue(failure);
+      }
+      renderWithProviders(<MemoryForm withRuntimeStatus />);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name:
+            view === "tasks"
+              ? /agentConfig.memoryBackgroundTasks/
+              : /agentConfig.memoryDiagnostics/,
+        }),
+      );
+      expect(
+        await screen.findByText("Service unavailable"),
+      ).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent("internal");
+    },
+  );
 
   it("keeps runtime healthy when diagnostics fail", async () => {
     vi.spyOn(agentsApi, "getMemoryRuntimeStatus").mockResolvedValue(
@@ -974,7 +1030,7 @@ describe("long-term memory defaults", () => {
     expect(onEdit).toHaveBeenCalledOnce();
   });
 
-  it("renders defaults, sections, and collapsed Daily Paper settings", () => {
+  it("renders defaults, sections, and collapsed Daily Paper settings", async () => {
     renderWithProviders(<MemoryForm />);
 
     const switchInRow = (element: HTMLElement) =>
@@ -986,7 +1042,9 @@ describe("long-term memory defaults", () => {
       screen.getByText("agentConfig.memoryOrganizeSectionTitle"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("agentConfig.memorySearchSectionTitle"),
+      screen.getByRole("region", {
+        name: "agentConfig.memorySearchSectionTitle",
+      }),
     ).toBeInTheDocument();
 
     const sourceToggle = screen.getByRole("button", {
@@ -1011,6 +1069,13 @@ describe("long-term memory defaults", () => {
     expect(
       screen.getByText("agentConfig.dailyPaperUseHfMirror"),
     ).toBeInTheDocument();
+    expect(screen.queryByText("agentConfig.dreamCron")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: "agentConfig.memoryScheduledOrganizeTitle",
+      }),
+    );
+    expect(await screen.findByText("agentConfig.dreamCron")).toBeVisible();
     const notificationSwitches = screen
       .getAllByText("agentConfig.memoryNotifyTitle")
       .map(switchInRow);
@@ -1051,9 +1116,16 @@ describe("long-term memory defaults", () => {
     expect(
       screen.getByText("agentConfig.autoFinWindowHours"),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "cronJobs.cronTime: 18:00" }),
-    ).toBeDisabled();
+    for (const [part, time] of [
+      ["hour", "18"],
+      ["minute", "00"],
+    ]) {
+      const input = screen.getByRole("spinbutton", {
+        name: "cronJobs.cronTime · runtimeDesign." + part,
+      });
+      expect(input).toBeDisabled();
+      expect(input).toHaveValue(time);
+    }
     expect(screen.getByDisplayValue("黄金,机器人,半导体")).toBeDisabled();
     expect(screen.getByDisplayValue("24")).toBeDisabled();
     expect(
@@ -1104,7 +1176,10 @@ describe("embedding card separation", () => {
       const timeoutInput = screen.getByLabelText(
         "agentConfig.embeddingHealthCheckTimeout",
       ) as HTMLInputElement;
-      fireEvent.change(timeoutInput, { target: { value } });
+      // Finish the async Form.Item validator before waiting for its debounced error.
+      await act(async () => {
+        fireEvent.change(timeoutInput, { target: { value } });
+      });
       fireEvent.blur(timeoutInput);
 
       expect(
@@ -1341,8 +1416,8 @@ describe("embedding card separation", () => {
       await screen.findByText("agentConfig.embeddingIndexAvailable"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("agentConfig.embeddingIndexMatchesConfig"),
-    ).toBeInTheDocument();
+      screen.getByTitle("agentConfig.embeddingIndexMatchesConfig"),
+    ).toHaveTextContent("agentConfig.embeddingIndexAvailable");
     expect(
       screen.getByRole("button", {
         name: "agentConfig.rebuildEmbeddingIndex",
@@ -1429,14 +1504,8 @@ describe("embedding card separation", () => {
 });
 
 describe("reranker validation", () => {
-  function switchInRow(el: HTMLElement) {
-    return within(
-      el.closest(".ant-form-item") ??
-        el.closest("tr") ??
-        el.parentElement ??
-        el,
-    ).getByRole("switch") as HTMLElement;
-  }
+  const rerankerSwitch = () =>
+    screen.getByRole("switch", { name: "agentConfig.rerankerEnabled" });
 
   function RerankerForm({
     enabled = false,
@@ -1493,9 +1562,7 @@ describe("reranker validation", () => {
     );
     const form = formRef.current!;
 
-    const enableSwitch = switchInRow(
-      screen.getByText("agentConfig.rerankerEnabled"),
-    );
+    const enableSwitch = rerankerSwitch();
     expect(enableSwitch).toHaveAttribute("aria-checked", "true");
 
     const errors = await form
@@ -1523,9 +1590,7 @@ describe("reranker validation", () => {
     );
     const form = formRef.current!;
 
-    const enableSwitch = switchInRow(
-      screen.getByText("agentConfig.rerankerEnabled"),
-    );
+    const enableSwitch = rerankerSwitch();
     expect(enableSwitch).toHaveAttribute("aria-checked", "false");
 
     const errors = await form
@@ -1553,9 +1618,7 @@ describe("reranker validation", () => {
     );
     const form = formRef.current!;
 
-    const enableSwitch = switchInRow(
-      screen.getByText("agentConfig.rerankerEnabled"),
-    );
+    const enableSwitch = rerankerSwitch();
     expect(enableSwitch).toHaveAttribute("aria-checked", "false");
 
     await act(async () => {
@@ -1631,9 +1694,7 @@ describe("reranker validation", () => {
     expect(firstErrors).toHaveLength(2);
 
     // Toggle switch off — errors should clear
-    const enableSwitch = switchInRow(
-      screen.getByText("agentConfig.rerankerEnabled"),
-    );
+    const enableSwitch = rerankerSwitch();
     expect(enableSwitch).toHaveAttribute("aria-checked", "true");
 
     await act(async () => {
@@ -1674,9 +1735,7 @@ describe("reranker validation", () => {
     expect(rerankerDetailsVisible(container)).toBe(false);
 
     // Toggle on: details should expand (become visible)
-    const enableSwitch = switchInRow(
-      screen.getByText("agentConfig.rerankerEnabled"),
-    );
+    const enableSwitch = rerankerSwitch();
     await act(async () => {
       fireEvent.click(enableSwitch);
     });
@@ -1686,9 +1745,7 @@ describe("reranker validation", () => {
     await act(async () => {
       fireEvent.click(enableSwitch);
     });
-    expect(
-      switchInRow(screen.getByText("agentConfig.rerankerEnabled")),
-    ).toHaveAttribute("aria-checked", "false");
+    expect(rerankerSwitch()).toHaveAttribute("aria-checked", "false");
     expect(rerankerDetailsVisible(container)).toBe(false);
 
     // Re-enable: details expand again
@@ -1804,9 +1861,7 @@ describe("reranker validation", () => {
     expect(firstErrors.length).toBeGreaterThan(0);
 
     // Disable reranking: numeric fields plus base_url/model_name errors clear
-    const enableSwitch = switchInRow(
-      screen.getByText("agentConfig.rerankerEnabled"),
-    );
+    const enableSwitch = rerankerSwitch();
     await act(async () => {
       fireEvent.click(enableSwitch);
     });
@@ -2179,6 +2234,29 @@ describe("memory configuration count fields", () => {
       ).resolves.toBeDefined();
     },
   );
+
+  it("marks the recall limit only when editable and preserves its value", () => {
+    const formRef = {
+      current: null as ReturnType<typeof Form.useForm>[0] | null,
+    };
+    renderWithProviders(<CountFieldsForm formRef={formRef} />);
+    const toggle = screen.getByRole("switch", {
+      name: "agentConfig.memoryAutoRecallTitle",
+    });
+    const label = screen.getByText("agentConfig.autoMaxResults");
+    expect(label).toHaveTextContent("*");
+    fireEvent.click(toggle);
+    expect(label).not.toHaveTextContent("*");
+    fireEvent.click(toggle);
+    expect(label).toHaveTextContent("*");
+    expect(
+      formRef.current!.getFieldValue([
+        "reme_light_memory_config",
+        "auto_memory_search_config",
+        "max_results",
+      ]),
+    ).toBe(2);
+  });
 
   it("names every memory switch including expanded external sources", () => {
     const formRef = {

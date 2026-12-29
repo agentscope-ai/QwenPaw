@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Badge, Button, Space } from "antd";
+import { Badge, Button } from "antd";
 import {
   ShieldCheck as SafetyOutlined,
   ClipboardCheck as AuditOutlined,
@@ -35,6 +35,7 @@ import {
   normalizeChannelSubmitValues,
 } from "./components/channelConfig";
 import type { ChannelSaveJob } from "../../../api/modules/channel";
+import frame from "@/components/interaction/ServiceCollection.module.less";
 import styles from "./index.module.less";
 import { useSettingsSearchRequest } from "@/pages/SettingsCenter/SettingsSearchRequest";
 
@@ -64,6 +65,7 @@ function ChannelsPage() {
   const [activeKey, setActiveKey] = useState<ChannelKey | null>(null);
   const [drawerAgentId, setDrawerAgentId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const cardOpener = useRef<HTMLButtonElement | null>(null);
   const [aclDrawerOpen, setAclDrawerOpen] = useState(false);
   const [aclDrawerAgentId, setAclDrawerAgentId] = useState<string | null>(null);
   const [pendingDrawerOpen, setPendingDrawerOpen] = useState(false);
@@ -100,6 +102,7 @@ function ChannelsPage() {
   }, [agentId, fetchPendingCount]);
 
   const resetScope = useCallback(() => {
+    cardOpener.current = null;
     scopeGeneration.current += 1;
     pendingCountRequestIdRef.current += 1;
     proposalIdRef.current += 1;
@@ -162,8 +165,9 @@ function ChannelsPage() {
   }, [channels, orderedKeys, filter, isBuiltin]);
 
   const handleCardClick = useCallback(
-    (key: ChannelKey) => {
+    (key: ChannelKey, opener?: HTMLButtonElement) => {
       if (!ready) return;
+      cardOpener.current = opener ?? null;
       void fetchChannels(true);
       setActiveKey(key);
       setDrawerAgentId(agentId);
@@ -171,6 +175,16 @@ function ChannelsPage() {
     },
     [agentId, ready, fetchChannels],
   );
+
+  // The keyed editor unmounts before the desktop modal can return focus.
+  useLayoutEffect(() => {
+    if (drawerOpen) return;
+    const opener = cardOpener.current;
+    cardOpener.current = null;
+    if (opener?.isConnected && document.activeElement === document.body) {
+      opener.focus({ preventScroll: true });
+    }
+  }, [drawerOpen]);
 
   const handleDrawerClose = () => {
     setDrawerOpen(false);
@@ -236,7 +250,12 @@ function ChannelsPage() {
                 }
                 resolve(value && ownsProposal());
               };
+              const sheet =
+                document.activeElement?.closest<HTMLElement>(
+                  "[data-vaul-drawer]",
+                );
               const instance = modal.confirm({
+                getContainer: sheet ?? undefined,
                 centered: true,
                 title: t("channels.botConflictTitle"),
                 content: t("channels.botConflictDescription", {
@@ -345,44 +364,37 @@ function ChannelsPage() {
   ];
 
   return (
-    <div className={styles.channelsPage}>
+    <div className={frame.channelsPage} data-settings-frame="">
       <PageHeader
-        className={styles.pageHeader}
+        className={`${frame.pageHeader} ${styles.channelHeader}`}
         items={[{ title: t("channels.title") }]}
-        center={
-          <div className={styles.filterTabs}>
-            {FILTER_TABS.map(({ key, label }) => (
-              <button
-                key={key}
-                type="button"
-                data-press
-                aria-pressed={filter === key}
-                className={`${styles.filterTab} ${
-                  filter === key ? styles.filterTabActive : ""
-                }`}
-                onClick={() => setFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        }
         extra={
-          <Space size={8} wrap>
-            <Badge dot={pendingCount > 0} offset={[-4, 4]}>
-              <Button
-                icon={<AuditOutlined size="1em" />}
-                disabled={!ready}
-                onClick={() => {
-                  setPendingDrawerAgentId(agentId);
-                  setPendingDrawerOpen(true);
-                }}
-              >
-                {t("channels.pendingApprovals")}
-              </Button>
-            </Badge>
+          <div className={styles.headerActions}>
             <Button
-              icon={<SafetyOutlined size="1em" />}
+              aria-haspopup="dialog"
+              aria-description={
+                pendingCount > 0 ? String(pendingCount) : undefined
+              }
+              icon={
+                <Badge
+                  dot={pendingCount > 0}
+                  color="var(--app-error-text)"
+                  offset={[-1, 1]}
+                >
+                  <AuditOutlined size={16} aria-hidden />
+                </Badge>
+              }
+              disabled={!ready}
+              onClick={() => {
+                setPendingDrawerAgentId(agentId);
+                setPendingDrawerOpen(true);
+              }}
+            >
+              {t("channels.pendingApprovals")}
+            </Button>
+            <Button
+              aria-haspopup="dialog"
+              icon={<SafetyOutlined size={16} aria-hidden />}
               disabled={!ready}
               onClick={() => {
                 setAclDrawerAgentId(agentId);
@@ -391,13 +403,31 @@ function ChannelsPage() {
             >
               {t("channels.manageAccessControl")}
             </Button>
-          </Space>
+          </div>
         }
       />
-      <div className={styles.channelsContainer}>
+      <div className={frame.collectionControls}>
+        <div className={styles.filterTabs}>
+          {FILTER_TABS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              data-press
+              aria-pressed={filter === key}
+              className={`${styles.filterTab} ${
+                filter === key ? styles.filterTabActive : ""
+              }`}
+              onClick={() => setFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className={frame.channelsContainer}>
         {loading ? (
-          <div className={styles.loading}>
-            <span className={styles.loadingText}>{t("channels.loading")}</span>
+          <div className={frame.loading}>
+            <span className={frame.loadingText}>{t("channels.loading")}</span>
           </div>
         ) : error ? (
           <div className={styles.loadError} role="alert">
@@ -412,10 +442,22 @@ function ChannelsPage() {
           </div>
         ) : (
           <>
+            {searchRequest?.channelKey &&
+              !schemasLoading &&
+              !orderedKeys.includes(searchRequest.channelKey) && (
+                <div role="status">
+                  {searchRequest.label} · {t("skills.channelUnavailable")}{" "}
+                  <Button onClick={() => void fetchChannels()}>
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              )}
             {/* Enabled Channels Section */}
             <div className={styles.panelSection}>
               <div className={styles.panelTitle}>
-                <span className={styles.panelDotGreen} />
+                {enabledCards.length > 0 && (
+                  <span className={styles.enabledDot} aria-hidden />
+                )}
                 {t("channels.enabledSection")}
                 <span className={styles.panelCount}>
                   {t("channels.enabledCount", { count: enabledCards.length })}
@@ -423,14 +465,21 @@ function ChannelsPage() {
               </div>
 
               {enabledCards.length > 0 ? (
-                <div className={styles.channelsGrid}>
+                <div className={styles.channelGrid}>
                   {enabledCards.map(({ key, config }, index) => (
-                    <Cascade key={key} index={index}>
+                    <Cascade
+                      key={key}
+                      index={index}
+                      className={styles.cardSlot}
+                    >
                       <ChannelCard
                         channelKey={key}
                         config={config}
+                        isBuiltin={isBuiltin(key)}
                         iconUrl={channelSchemas[key]?.icon}
-                        onClick={() => handleCardClick(key)}
+                        onClick={(event) =>
+                          handleCardClick(key, event.currentTarget)
+                        }
                       />
                     </Cascade>
                   ))}
@@ -456,21 +505,24 @@ function ChannelsPage() {
 
             {/* Available Channels Section */}
             {disabledCards.length > 0 && (
-              <div
-                id="available-channels"
-                className={styles.panelSectionDashed}
-              >
+              <div id="available-channels" className={styles.panelSection}>
                 <div className={styles.panelTitle}>
-                  <span className={styles.panelDotGray} />
-                  {t("channels.availableSection")}
+                  {t("channels.availableSection")}{" "}
+                  <span className={styles.panelCount}>
+                    {t("channels.enabledCount", {
+                      count: disabledCards.length,
+                    })}
+                  </span>
                 </div>
-                <div className={styles.availableGrid}>
+                <div className={styles.channelGrid}>
                   {disabledCards.map(({ key }) => (
                     <ChannelAvailableItem
                       key={key}
                       channelKey={key}
                       iconUrl={channelSchemas[key]?.icon}
-                      onClick={() => handleCardClick(key)}
+                      onClick={(event) =>
+                        handleCardClick(key, event.currentTarget)
+                      }
                     />
                   ))}
                 </div>

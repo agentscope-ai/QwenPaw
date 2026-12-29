@@ -1,3 +1,5 @@
+@import (reference) "../../styles/pageHeader.less";
+
 .page {
   --files-bg: var(--app-surface);
   --files-panel: var(--app-surface-subtle);
@@ -14,6 +16,42 @@
   overflow: hidden;
   color: var(--files-ink);
   background: var(--files-bg);
+
+  > header {
+    .console-page-heading();
+    padding-inline: var(--app-space-4);
+    @media (min-width: 769px) {
+      padding-inline: var(--app-space-6);
+    }
+
+    strong {
+      .console-page-title();
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+}
+
+.page .path {
+  overflow-x: auto;
+  text-overflow: clip;
+  white-space: nowrap;
+  color: var(--files-muted);
+  font: var(--app-font-caption) / 1.5 monospace;
+  scrollbar-width: thin;
+
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  }
+}
+
+.drafts {
+  background: var(--app-warning-bg);
+  color: var(--app-text);
+  border: 1px solid var(--app-warning-border);
+  border-radius: var(--app-radius);
+  padding: var(--app-space-1) var(--app-space-2);
+  font-size: var(--app-font-caption);
 }
 
 .workspace {
@@ -22,4 +60,73 @@
   min-width: 0;
   display: flex;
   overflow: hidden;
+
+  button:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: -2px;
+  }
+
+  aside[data-source] {
+    // Match FilesWorkspace's transition from split view to a single pane.
+    @media (min-width: 769px) {
+      width: clamp(16rem, 26%, 22rem);
+    }
+
+    [role="tree"] button[role="treeitem"] {
+      min-height: 36px;
+      @media (pointer: coarse) {
+        min-height: var(--app-hit-touch);
+      }
+    }
+    // Agent roots without a switcher need no trailing button column.
+    header [data-root] {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      border: none;
+      background: transparent;
+      box-shadow: none;
+      padding: 0;
+
+      span[title] {
+        overflow-x: auto;
+        text-overflow: clip;
+        scrollbar-width: thin;
+      }
+    }
+
+    [role="tablist"] {
+      gap: var(--app-space-1);
+      button[role="tab"] {
+        min-height: 32px;
+        padding-inline: var(--app-space-2);
+        @media (pointer: coarse) {
+          min-height: var(--app-hit-touch);
+        }
+      }
+      padding-block-end: var(--app-space-2);
+      border-bottom: 1px solid var(--files-line);
+
+      button[role="tab"][aria-selected="true"] {
+        font-weight: 600;
+        color: var(--app-nav-selected-text);
+        background: var(--app-nav-selected-bg);
+      }
+    }
+
+    &[data-source="workspace"] [role="tree"] button > span {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.5;
+    }
+  }
+
+  // Keep the editor's mode switch and file actions reachable together.
+  main div:has(> button > :global(.lucide-save)) {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+
+    > div > button {
+      padding-inline: var(--app-space-1);
+    }
+  }
 }

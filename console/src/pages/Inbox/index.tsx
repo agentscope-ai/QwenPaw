@@ -9,7 +9,7 @@ import {
   Collapse,
   Pagination,
   Checkbox,
-  Popconfirm,
+  Grid,
   message,
   Modal,
   Descriptions,
@@ -23,6 +23,8 @@ import {
   Copy as CopyOutlined,
   ChevronDown as DownOutlined,
   LoaderCircle,
+  X,
+  CheckCheck,
   RefreshCcw,
   ShieldCheck as SafetyOutlined,
   TriangleAlert,
@@ -42,7 +44,11 @@ import {
 } from "@/utils/inboxEvents";
 import { openExternalLink } from "@/utils/openExternalLink";
 import { getCommunityMessageDetail } from "./utils/community";
-import { PageHeader } from "@/components/PageHeader";
+import { CollectionPageShell } from "@/components/PageShell";
+import { IconButton } from "@/components/interaction/IconButton";
+import { ActionConfirmation } from "@/components/interaction/ActionConfirmation";
+import { FullTime } from "./components/MessageTime";
+import { mailTime } from "./utils/messageTime";
 import { TraceMarkdown } from "./components/TraceMarkdown";
 import { ApprovalCard as GlobalApprovalCard } from "../../components/ApprovalCard/ApprovalCard";
 import { useApprovalContext } from "../../contexts/ApprovalContext";
@@ -95,6 +101,121 @@ const resolveInitialTab = (): TabKey => {
 const renderMarkdownText = (text: string, className: string) => (
   <TraceMarkdown text={text} className={className} />
 );
+
+function ExecutionDetail({
+  message,
+  run,
+  agent,
+  last,
+  failed,
+  loading,
+  onCopy,
+  children,
+}: {
+  message: PushMessage;
+  run: boolean;
+  agent: string;
+  last?: import("./utils/traceUtils").TraceDisplayItem;
+  failed: boolean;
+  loading: boolean;
+  onCopy: (value: string) => Promise<void>;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  if (!run)
+    return (
+      <div className={styles.messageDetailBlock}>
+        <div className={styles.messageDetailLabel}>
+          {t("inbox.detailExecutionTrace")}
+        </div>
+        {children}
+      </div>
+    );
+  const meta = message.metadata;
+  const status = meta?.status;
+  const error =
+    status === "error" || status === "failed" || status === "timeout";
+  const job = meta?.payload?.job_id;
+  const taskId =
+    meta?.sourceType === "cron"
+      ? typeof job === "string" && job
+        ? job
+        : meta.sourceId
+      : undefined;
+  const hasRun =
+    typeof meta?.payload?.run_id === "string" && !!meta.payload.run_id;
+  const reply =
+    last?.eventRecord.role === "assistant" &&
+    last.eventType === "push_preview" &&
+    last.traceText !== message.content
+      ? last.traceText
+      : null;
+  const generated =
+    message.content === t("inbox.cronAgentSuccess") &&
+    status === "success" &&
+    meta?.sourceType === "cron" &&
+    meta.payload?.task_type === "agent" &&
+    meta.payload?.save_result_to_inbox === true;
+  const identifier = (label: string, id: string) => (
+    <div className={styles.runId}>
+      <span>{label}</span>
+      <code>{id}</code>
+      <Button
+        type="text"
+        aria-label={t("common.copy") + " " + label}
+        icon={<CopyOutlined size={15} />}
+        onClick={() => void onCopy(id)}
+      />
+    </div>
+  );
+  return (
+    <div className={styles.runSummary}>
+      <div className={styles.runMeta}>
+        <Tag
+          color={error ? "error" : status === "success" ? "success" : undefined}
+        >
+          {status === "success"
+            ? t("inbox.runSuccess")
+            : status === "timeout"
+            ? t("inbox.runTimeout")
+            : error
+            ? t("inbox.runFailure")
+            : status || t("inbox.runUnknown")}
+        </Tag>
+        <span>{agent}</span>
+        <FullTime date={message.createdAt} />
+      </div>
+      {message.content &&
+        !(generated && reply) &&
+        renderMarkdownText(message.content, styles.traceMarkdownBlock)}
+      {reply && (
+        <div>
+          <div className={styles.messageDetailLabel}>
+            {t("inbox.latestReply")}
+          </div>
+          {renderMarkdownText(reply, styles.traceMarkdownBlock)}
+        </div>
+      )}
+      {failed && (
+        <div role="alert" className={styles.runWarning}>
+          {t("inbox.traceUnavailable")}
+        </div>
+      )}
+      <details className={styles.runRecord}>
+        <summary>
+          {t("inbox.detailExecutionTrace")}
+          {loading && <Spin size="small" />}
+        </summary>
+        {generated && reply && (
+          <div className={styles.messageDetailLabel}>{message.content}</div>
+        )}
+        {taskId && identifier(t("inbox.detailTaskId"), taskId)}
+        {identifier(t("inbox.messageId"), message.id)}
+        {hasRun && !failed && !loading && children}
+      </details>
+    </div>
+  );
+}
 
 interface MailTraceEntry {
   type: string;
@@ -195,18 +316,18 @@ export default function InboxPage() {
   });
   const [messagesPage, setMessagesPage] = useState(1);
   const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
-  const [batchMode, setBatchMode] = useState(false);
+
   const agents = useAgentStore((state) => state.agents);
   const [wobbleEnabled, toggleWobble] = useInboxWobble();
   const { approvals: pendingApprovals, setApprovals } = useApprovalContext();
   const {
     summary,
+    accessLost,
     pushMessages,
     pushMessagesLoading,
     pushMessagesError,
     markMessageAsRead,
     markAllMessagesAsRead,
-    deleteMessage,
     deleteMessages,
     refreshPushMessages,
   } = useInboxData({
@@ -312,6 +433,7 @@ export default function InboxPage() {
     detailOpen,
     selectedMessage,
     traceLoading,
+    traceFailed,
     traceEvents,
     expandedTraceMap,
     traceContainerRef,
@@ -322,6 +444,9 @@ export default function InboxPage() {
     handleTraceScroll,
   } = useTraceViewer(markMessageAsRead);
 
+  const isRun =
+    selectedMessage?.metadata?.sourceType === "cron" ||
+    selectedMessage?.metadata?.sourceType === "heartbeat";
   const communityDetail = useMemo(
     () => getCommunityMessageDetail(selectedMessage),
     [selectedMessage],
@@ -329,7 +454,7 @@ export default function InboxPage() {
   const openedNotification = useRef<string>();
   const requestedEvent = searchParams.get("event");
   useEffect(() => {
-    if (!requestedEvent) return;
+    if (!requestedEvent || accessLost) return;
     const key = `${location.key}:${requestedEvent}`;
     if (openedNotification.current === key) return;
     let cancelled = false;
@@ -338,7 +463,7 @@ export default function InboxPage() {
       .then(({ events }) => {
         if (cancelled) return;
         openedNotification.current = key;
-        if (!events[0]) {
+        if (!events[0] || events[0].id !== requestedEvent) {
           message.warning(t("inbox.messageNotFound"));
           return;
         }
@@ -353,7 +478,7 @@ export default function InboxPage() {
     return () => {
       cancelled = true;
     };
-  }, [requestedEvent, location.key, openMessageDetail, t]);
+  }, [accessLost, requestedEvent, location.key, openMessageDetail, t]);
 
   const mailDetail = useMemo(
     () => getMailDetail(selectedMessage),
@@ -373,10 +498,14 @@ export default function InboxPage() {
   }, [activeTab]);
 
   useEffect(() => {
-    if (!pushMessagesLoading && messagesPage > totalMessagePages) {
+    if (
+      !pushMessagesLoading &&
+      !pushMessagesError &&
+      messagesPage > totalMessagePages
+    ) {
       setMessagesPage(totalMessagePages);
     }
-  }, [messagesPage, totalMessagePages, pushMessagesLoading]);
+  }, [messagesPage, totalMessagePages, pushMessagesLoading, pushMessagesError]);
 
   useEffect(() => {
     const validIdSet = new Set(pushMessages.map((item) => item.id));
@@ -452,7 +581,6 @@ export default function InboxPage() {
     setSelectedSourceTypeFilter(value);
     if (value === "community") setSelectedAgentFilter(undefined);
     setMessagesPage(1);
-    setSelectedMessageIds([]);
     if (value) window.localStorage.setItem(INBOX_SOURCE_STORAGE_KEY, value);
     else window.localStorage.removeItem(INBOX_SOURCE_STORAGE_KEY);
     const params = new URLSearchParams(searchParams);
@@ -511,19 +639,184 @@ export default function InboxPage() {
     });
   };
 
-  const handleBatchDeleteMessages = async () => {
-    if (!selectedMessageIds.length) return;
-    const deletedIds = await deleteMessages(selectedMessageIds);
-    if (deletedIds.length > 0) {
-      const deleted = new Set(deletedIds);
-      setSelectedMessageIds((prev) => prev.filter((id) => !deleted.has(id)));
-      message.success(t("inbox.batchDeleteSuccess", { count: deleted.size }));
+  const selecting = selectedMessageIds.length > 0;
+  const contentRef = useRef<HTMLDivElement>(null);
+  const focusIndex = useRef<number | null>(null);
+  const restorePageFocus = useRef(false);
+  const [review, setReview] = useState<{
+    items: PushMessage[];
+    trigger: HTMLElement;
+    retry: boolean;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const compact = !Grid.useBreakpoint().md;
+  // A late response must not reopen a review, even after leaving and
+  // returning to the same filters.
+  const scopeVersion = useRef(0);
+  const dismissed = useRef(false);
+  useEffect(() => {
+    if (!accessLost) return;
+    if (review || detailOpen) focusIndex.current = 0;
+    closeDetail(true);
+  }, [accessLost, closeDetail, detailOpen, review]);
+  useEffect(() => {
+    scopeVersion.current++;
+    setReview(null);
+    setSelectedMessageIds([]);
+  }, [
+    activeTab,
+    accessLost,
+    selectedAgentFilter,
+    selectedSourceTypeFilter,
+    unreadOnly,
+    messagesPage,
+  ]);
+
+  const focusMessage = (index: number) => {
+    const root = contentRef.current;
+    const rows = root?.querySelectorAll<HTMLButtonElement>(
+      "[data-inbox-message]",
+    );
+    const target =
+      rows?.[Math.min(index, rows.length - 1)] ??
+      root?.querySelector<HTMLElement>("input:enabled");
+    target?.focus();
+  };
+  useEffect(() => {
+    restorePageFocus.current = false;
+  }, [activeTab, selectedAgentFilter, selectedSourceTypeFilter, unreadOnly]);
+
+  useEffect(() => {
+    if (!restorePageFocus.current || pushMessagesLoading) return;
+    // Wait for a server-confirmed page correction before moving focus.
+    if (!pushMessagesError && messagesPage > totalMessagePages) return;
+    restorePageFocus.current = false;
+    if (document.activeElement !== document.body) return;
+    const retry =
+      contentRef.current?.querySelector<HTMLButtonElement>(
+        "[data-inbox-retry]",
+      );
+    if (retry) retry.focus();
+    else focusMessage(0);
+  }, [pushMessagesLoading, pushMessagesError, messagesPage, totalMessagePages]);
+
+  useEffect(() => {
+    if (
+      focusIndex.current === null ||
+      review ||
+      pushMessagesLoading ||
+      messagesPage > totalMessagePages
+    )
+      return;
+    focusMessage(focusIndex.current);
+    focusIndex.current = null;
+  }, [
+    review,
+    pushMessagesLoading,
+    pushMessages,
+    messagesPage,
+    totalMessagePages,
+  ]);
+
+  const exitSelection = () => {
+    setSelectedMessageIds([]);
+    contentRef.current
+      ?.querySelector<HTMLElement>("[data-page-check] input")
+      ?.focus();
+  };
+  useEffect(() => {
+    if (!selecting || review || detailOpen || mailAclDrawerOpen) return;
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest('[aria-expanded="true"]')
+        )
+      )
+        exitSelection();
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [selecting, review, detailOpen, mailAclDrawerOpen]);
+
+  const askDelete = (ids: string[], trigger: HTMLElement) => {
+    const items = pushMessages.filter((m) => ids.includes(m.id));
+    if (!deleting && items.length && items.length === ids.length)
+      setReview({ items, trigger, retry: false });
+  };
+  const cancelReview = () => {
+    if (!review) return;
+    if (deleting) dismissed.current = true;
+    setReview(null);
+    requestAnimationFrame(() => {
+      if (review.trigger.isConnected && !review.trigger.matches(":disabled")) {
+        review.trigger.focus();
+      } else {
+        focusMessage(
+          Math.max(0, currentPageMessageIds.indexOf(review.items[0].id)),
+        );
+      }
+    });
+  };
+  const validReview = review?.items.every((m) =>
+    currentPageMessageIds.includes(m.id),
+  );
+  useEffect(() => {
+    if (!accessLost && review && !validReview && !deleting) {
+      setReview(null);
+      focusIndex.current = 0;
+      message.warning(t("inbox.messageNotFound"));
     }
-    if (deletedIds.length < selectedMessageIds.length) {
-      message.error(t("communityInbox.deleteFailed"));
+  }, [accessLost, review, validReview, deleting, t]);
+  const confirmDelete = async () => {
+    if (!review || !validReview || deleting) return;
+    const version = scopeVersion.current;
+    dismissed.current = false;
+    setDeleting(true);
+    try {
+      const deleted = await deleteMessages(review.items.map((m) => m.id));
+      if (scopeVersion.current !== version) return;
+      const failed = review.items.filter((m) => !deleted.includes(m.id));
+      setSelectedMessageIds((prev) =>
+        prev.filter((id) => !deleted.includes(id)),
+      );
+      if (dismissed.current) {
+        // The row used for pending dismissal may itself have been deleted.
+        if (deleted.length && document.activeElement === document.body) {
+          focusIndex.current = Math.max(
+            0,
+            currentPageMessageIds.indexOf(deleted[0]),
+          );
+        }
+        if (failed.length) message.error(t("confirmation.deleteFailed"));
+        else
+          message.success(
+            t("inbox.batchDeleteSuccess", { count: deleted.length }),
+          );
+        return;
+      }
+      if (failed.length) {
+        setReview({ ...review, items: failed, retry: true });
+      } else {
+        focusIndex.current = pushMessages.findIndex((m) =>
+          deleted.includes(m.id),
+        );
+        setReview(null);
+        message.success(
+          t("inbox.batchDeleteSuccess", { count: deleted.length }),
+        );
+      }
+    } finally {
+      setDeleting(false);
     }
   };
-
+  const sourceLabel = (item: PushMessage) => {
+    const key = SOURCE_TYPE_LABEL_KEYS[item.metadata?.sourceType || ""];
+    return key ? t(key) : item.channelName;
+  };
   const pushMessagesEmptyDescription = (() => {
     if (unreadOnly) return t("inbox.emptyUnread");
     if (selectedSourceTypeFilter === "community") {
@@ -542,7 +835,8 @@ export default function InboxPage() {
           {summary.pushMessages.unread > 0 && (
             <Badge
               count={summary.pushMessages.unread}
-              color="var(--app-accent)"
+              color="var(--app-control-fill)"
+              style={{ color: "var(--app-switch-thumb)" }}
             />
           )}
         </span>
@@ -557,14 +851,13 @@ export default function InboxPage() {
                 onChange={(value) => {
                   setSelectedAgentFilter(value);
                   setMessagesPage(1);
-                  setSelectedMessageIds([]);
                 }}
                 disabled={selectedSourceTypeFilter === "community"}
                 aria-label={t("inbox.filterByAgent")}
                 allowClear
                 options={pushMessageAgentOptions}
                 style={{ width: 180 }}
-                placeholder={t("inbox.filterByAgent")}
+                placeholder={t("inbox.allAgents")}
               />
               <Select
                 size="middle"
@@ -574,77 +867,72 @@ export default function InboxPage() {
                 allowClear
                 options={sourceTypeOptions}
                 style={{ width: 160 }}
-                placeholder={t("inbox.filterBySourceType")}
+                placeholder={t("inbox.allSources")}
               />
               <Checkbox
                 checked={unreadOnly}
-                className={styles.unreadFilter}
                 onChange={(event) => {
                   setUnreadOnly(event.target.checked);
                   setMessagesPage(1);
-                  setSelectedMessageIds([]);
                 }}
               >
                 {t("inbox.unreadOnly")}
               </Checkbox>
             </div>
-            <div className={styles.messagesSelectionTools}>
-              {batchMode ? (
+            <div className={selecting ? styles.selection : styles.commands}>
+              <span data-page-check="">
+                <Checkbox
+                  checked={allCurrentPageSelected}
+                  indeterminate={selecting && !allCurrentPageSelected}
+                  disabled={
+                    !currentPageMessageIds.length || markAllReading || deleting
+                  }
+                  onChange={(e) =>
+                    handleToggleSelectCurrentPage(e.target.checked)
+                  }
+                >
+                  {t("inbox.selectPage")}
+                </Checkbox>
+              </span>
+              {selecting ? (
                 <>
-                  <Checkbox
-                    checked={allCurrentPageSelected}
-                    onChange={(event) =>
-                      handleToggleSelectCurrentPage(event.target.checked)
-                    }
-                    disabled={currentPageMessageIds.length <= 0}
-                  >
-                    {t("inbox.selectAllCurrentPage")}
-                  </Checkbox>
-                  <span className={styles.selectedCountText}>
+                  <span role="status">
                     {t("inbox.selectedItems", {
                       count: selectedMessageIds.length,
                     })}
                   </span>
-                  <Popconfirm
-                    title={t("inbox.batchDeleteConfirm", {
-                      count: selectedMessageIds.length,
-                    })}
-                    onConfirm={handleBatchDeleteMessages}
-                    okText={t("confirmation.deleteSelectedMessages")}
-                    okButtonProps={{ danger: true }}
-                    cancelText={t("common.cancel")}
-                    disabled={selectedMessageIds.length <= 0}
-                  >
-                    <Button danger disabled={selectedMessageIds.length <= 0}>
-                      {t("inbox.batchDeleteButton")}
-                    </Button>
-                  </Popconfirm>
                   <Button
-                    onClick={() => {
-                      setBatchMode(false);
-                      setSelectedMessageIds([]);
-                    }}
+                    danger
+                    disabled={deleting}
+                    onClick={(e) =>
+                      askDelete(selectedMessageIds, e.currentTarget)
+                    }
                   >
-                    {t("inbox.exitBatch")}
+                    {t("common.delete")}
                   </Button>
+                  <IconButton
+                    label={t("inbox.exitBatch")}
+                    icon={X}
+                    type="text"
+                    onClick={exitSelection}
+                  />
                 </>
               ) : (
-                <>
-                  <Button onClick={() => setBatchMode(true)}>
-                    {t("inbox.batchOperation")}
-                  </Button>
-                  <Button
-                    onClick={() => void handleMarkAllRead()}
-                    loading={markAllReading}
-                    disabled={summary.pushMessages.unread <= 0}
-                  >
-                    {t(
-                      selectedSourceTypeFilter === "community"
-                        ? "communityInbox.markAllRead"
-                        : "inbox.markAllRead",
-                    )}
-                  </Button>
-                </>
+                <Button
+                  type="text"
+                  icon={compact ? undefined : <CheckCheck size={16} />}
+                  loading={markAllReading}
+                  disabled={!summary.pushMessages.unread || deleting}
+                  onClick={() => void handleMarkAllRead()}
+                >
+                  {t(
+                    selectedSourceTypeFilter === "community"
+                      ? "communityInbox.markAllRead"
+                      : selectedSourceTypeFilter || selectedAgentFilter
+                      ? "inbox.markFilteredRead"
+                      : "inbox.markAllRead",
+                  )}
+                </Button>
               )}
             </div>
           </div>
@@ -653,7 +941,10 @@ export default function InboxPage() {
               <TriangleAlert size={18} aria-hidden="true" />
               <span>
                 {t(
-                  pushMessagesError.message === "community_history_unavailable"
+                  accessLost
+                    ? "inbox.accessLost"
+                    : pushMessagesError.message ===
+                      "community_history_unavailable"
                     ? "communityInbox.historyUnavailable"
                     : selectedSourceTypeFilter === "community"
                     ? "communityInbox.loadFailed"
@@ -663,7 +954,12 @@ export default function InboxPage() {
               <Button
                 icon={<RefreshCcw size={16} />}
                 loading={pushMessagesLoading}
-                onClick={() => void refreshPushMessages()}
+                data-inbox-retry
+                onClick={(event) => {
+                  restorePageFocus.current =
+                    event.currentTarget === document.activeElement;
+                  void refreshPushMessages();
+                }}
               >
                 {t("common.retry")}
               </Button>
@@ -680,26 +976,34 @@ export default function InboxPage() {
             </div>
           ) : pushMessagesError &&
             pushMessages.length === 0 ? null : pushMessages.length > 0 ? (
-            <div className={styles.cardList}>
+            <div className={styles.records}>
               {pagedPushMessages.map((item) => (
                 <PushMessageCard
                   key={item.id}
                   message={item}
-                  onMarkAsRead={markMessageAsRead}
-                  onDelete={deleteMessage}
                   onView={handleViewMessage}
+                  onDelete={(id, button) => askDelete([id], button)}
                   selected={selectedMessageIds.includes(item.id)}
-                  onSelectChange={
-                    batchMode ? handleToggleMessageSelection : undefined
-                  }
+                  selecting={selecting}
+                  reviewing={Boolean(review)}
+                  busy={markAllReading || deleting}
+                  compact={compact}
+                  sourceLabel={sourceLabel(item)}
+                  onSelectChange={handleToggleMessageSelection}
                 />
               ))}
-              <div className={styles.paginationWrap}>
+              <div className={styles.paginationWrap} data-inbox-pager>
                 <Pagination
                   current={messagesPage}
                   total={summary.pushMessages.total}
                   pageSize={PUSH_MESSAGES_PAGE_SIZE}
-                  onChange={setMessagesPage}
+                  onChange={(page) => {
+                    restorePageFocus.current =
+                      page !== messagesPage &&
+                      !!document.activeElement?.closest("[data-inbox-pager]");
+                    setMessagesPage(page);
+                    if (contentRef.current) contentRef.current.scrollTop = 0;
+                  }}
                   showSizeChanger={false}
                 />
               </div>
@@ -718,7 +1022,11 @@ export default function InboxPage() {
           <PackageOpen size={16} />
           {t("inbox.tabApprovals")}
           {approvalCount > 0 && (
-            <Badge count={approvalCount} color="var(--app-accent)" />
+            <Badge
+              count={approvalCount}
+              color="var(--app-control-fill)"
+              style={{ color: "var(--app-switch-thumb)" }}
+            />
           )}
         </span>
       ),
@@ -792,29 +1100,68 @@ export default function InboxPage() {
   ];
 
   return (
-    <div className={styles.inboxPage}>
-      <PageHeader
-        items={[{ title: t("inbox.title") }]}
-        extra={
-          <Badge dot={pendingCount > 0} offset={[-4, 4]}>
-            <Button
-              icon={<SafetyOutlined size="1em" />}
-              className={`${styles.mailAclButton} ${
-                mailAclNewArrival && wobbleEnabled ? styles.mailAclShake : ""
-              }`}
-              onMouseEnter={markMailAclSeen}
-              onClick={() => {
-                markMailAclSeen();
-                setMailAclDrawerOpen(true);
-              }}
-            >
-              {t("inbox.mailAccessControl")}
-            </Button>
-          </Badge>
-        }
-      />
-
-      <div className={styles.pageContent}>
+    <CollectionPageShell
+      className={styles.inboxPage}
+      title={t("inbox.title")}
+      extra={
+        <Badge dot={pendingCount > 0} offset={[-4, 4]}>
+          <Button
+            icon={<SafetyOutlined size="1em" />}
+            className={`${styles.mailAclButton} ${
+              mailAclNewArrival && wobbleEnabled ? styles.mailAclShake : ""
+            }`}
+            onMouseEnter={markMailAclSeen}
+            onClick={() => {
+              markMailAclSeen();
+              setMailAclDrawerOpen(true);
+            }}
+          >
+            {t("inbox.mailAccessControl")}
+          </Button>
+        </Badge>
+      }
+    >
+      {review && (
+        <ActionConfirmation
+          title={t("inbox.deleteCount", { count: review.items.length })}
+          danger
+          busy={deleting}
+          onClose={cancelReview}
+          onConfirm={confirmDelete}
+          confirmLabel={t(
+            review.retry
+              ? "inbox.retryDelete"
+              : review.items.length === 1
+              ? "confirmation.deleteMessage"
+              : "confirmation.deleteSelectedMessages",
+          )}
+        >
+          {review.retry && (
+            <Alert
+              type="error"
+              role="alert"
+              message={t("inbox.deleteRetryHint")}
+            />
+          )}
+          <p className={styles.impact}>
+            <TriangleAlert size={16} />
+            {t("inbox.deleteImpact")}
+          </p>
+          <div className={styles.targets} tabIndex={0}>
+            {review.items.map((item) => (
+              <div key={item.id}>
+                <strong>{item.title}</strong>
+                <br />
+                <small>
+                  {sourceLabel(item)} · {item.sender.username} ·{" "}
+                  <FullTime date={item.createdAt} /> · {item.id}
+                </small>
+              </div>
+            ))}
+          </div>
+        </ActionConfirmation>
+      )}
+      <div ref={contentRef} className={styles.pageContent}>
         <MailProcessingPauses />
         <Tabs
           activeKey={activeTab}
@@ -851,9 +1198,9 @@ export default function InboxPage() {
         open={detailOpen}
         className={styles.messageDetailModal}
         styles={{ content: { padding: "20px 24px" } }}
-        onCancel={closeDetail}
+        onCancel={() => closeDetail()}
         footer={null}
-        width={820}
+        width={isRun ? 640 : 820}
         title={
           <div className={styles.messageDetailTitle}>
             <span>
@@ -877,7 +1224,7 @@ export default function InboxPage() {
               <>
                 <Descriptions
                   size="small"
-                  column={2}
+                  column={compact ? 1 : 2}
                   bordered
                   className={styles.messageDetailMeta}
                 >
@@ -891,10 +1238,10 @@ export default function InboxPage() {
                     {t(communityDetail.eventLabelKey)}
                   </Descriptions.Item>
                   <Descriptions.Item label={t("communityInbox.occurredAt")}>
-                    {selectedMessage.createdAt.toLocaleString()}
+                    <FullTime date={selectedMessage.createdAt} />
                   </Descriptions.Item>
                   <Descriptions.Item label={t("inbox.detailReceivedAt")}>
-                    {communityDetail.receivedAt.toLocaleString()}
+                    <FullTime date={communityDetail.receivedAt} />
                   </Descriptions.Item>
                   <Descriptions.Item label={t("communityInbox.resource")}>
                     <CommunityRelatedResources
@@ -925,60 +1272,62 @@ export default function InboxPage() {
               </>
             ) : (
               <>
-                <Descriptions
-                  size="small"
-                  column={2}
-                  bordered
-                  className={styles.messageDetailMeta}
-                >
-                  <Descriptions.Item label={t("inbox.detailStatus")}>
-                    <Tag
-                      color={
-                        selectedMessage.metadata?.status === "error"
-                          ? "error"
-                          : "success"
-                      }
-                    >
-                      {selectedMessage.metadata?.status || "success"}
-                    </Tag>
-                  </Descriptions.Item>
-                  <Descriptions.Item label={t("inbox.detailAgent")}>
-                    {(() => {
-                      const agentId =
-                        selectedMessage.metadata?.agentId || DEFAULT_AGENT_ID;
-                      return (
-                        agentDisplayNameById.get(agentId) ||
-                        (agentId === DEFAULT_AGENT_ID
-                          ? t("agent.defaultDisplayName")
-                          : agentId)
-                      );
-                    })()}
-                  </Descriptions.Item>
-                  <Descriptions.Item label={t("inbox.detailReceivedAt")}>
-                    {selectedMessage.createdAt.toLocaleString()}
-                  </Descriptions.Item>
-                  <Descriptions.Item label={t("inbox.detailTaskId")}>
-                    {selectedMessage.id || "-"}
-                  </Descriptions.Item>
-                  {mailDetail ? (
-                    <Descriptions.Item label={t("inbox.mailDetailSender")}>
-                      {mailDetail.sender || "-"}
+                {isRun ? null : (
+                  <Descriptions
+                    size="small"
+                    column={compact ? 1 : 2}
+                    bordered
+                    className={styles.messageDetailMeta}
+                  >
+                    <Descriptions.Item label={t("inbox.detailStatus")}>
+                      <Tag
+                        color={
+                          selectedMessage.metadata?.status === "error"
+                            ? "error"
+                            : "success"
+                        }
+                      >
+                        {selectedMessage.metadata?.status || "success"}
+                      </Tag>
                     </Descriptions.Item>
-                  ) : null}
-                  {mailDetail ? (
-                    <Descriptions.Item label={t("inbox.mailDetailDate")}>
-                      {mailDetail.date || "-"}
+                    <Descriptions.Item label={t("inbox.detailAgent")}>
+                      {(() => {
+                        const agentId =
+                          selectedMessage.metadata?.agentId || DEFAULT_AGENT_ID;
+                        return (
+                          agentDisplayNameById.get(agentId) ||
+                          (agentId === DEFAULT_AGENT_ID
+                            ? t("agent.defaultDisplayName")
+                            : agentId)
+                        );
+                      })()}
                     </Descriptions.Item>
-                  ) : null}
-                  {mailDetail ? (
-                    <Descriptions.Item
-                      label={t("inbox.mailDetailSubject")}
-                      span={2}
-                    >
-                      {mailDetail.subject || "-"}
+                    <Descriptions.Item label={t("inbox.recordedAt")}>
+                      <FullTime date={selectedMessage.createdAt} />
                     </Descriptions.Item>
-                  ) : null}
-                </Descriptions>
+                    <Descriptions.Item label={t("inbox.detailTaskId")}>
+                      {selectedMessage.id || "-"}
+                    </Descriptions.Item>
+                    {mailDetail ? (
+                      <Descriptions.Item label={t("inbox.mailDetailSender")}>
+                        {mailDetail.sender || "-"}
+                      </Descriptions.Item>
+                    ) : null}
+                    {mailDetail ? (
+                      <Descriptions.Item label={t("inbox.mailDetailDate")}>
+                        <FullTime date={mailTime(mailDetail.date)} />
+                      </Descriptions.Item>
+                    ) : null}
+                    {mailDetail ? (
+                      <Descriptions.Item
+                        label={t("inbox.mailDetailSubject")}
+                        span={2}
+                      >
+                        {mailDetail.subject || "-"}
+                      </Descriptions.Item>
+                    ) : null}
+                  </Descriptions>
+                )}
 
                 {mailDetail ? (
                   <div className={styles.messageDetailBlock}>
@@ -1020,10 +1369,20 @@ export default function InboxPage() {
                     )}
                   </div>
                 ) : (
-                  <div className={styles.messageDetailBlock}>
-                    <div className={styles.messageDetailLabel}>
-                      {t("inbox.detailExecutionTrace")}
-                    </div>
+                  <ExecutionDetail
+                    key={selectedMessage.id}
+                    message={selectedMessage}
+                    run={isRun}
+                    agent={
+                      agentDisplayNameById.get(
+                        selectedMessage.metadata?.agentId || DEFAULT_AGENT_ID,
+                      ) || selectedMessage.sender.username
+                    }
+                    last={traceEvents[traceEvents.length - 1]}
+                    failed={traceFailed}
+                    loading={traceLoading}
+                    onCopy={copyTraceBlock}
+                  >
                     {traceLoading ? (
                       <div className={styles.traceLoading}>
                         <Spin size="small" />
@@ -1266,7 +1625,7 @@ export default function InboxPage() {
                         {t("inbox.detailTraceEmpty")}
                       </div>
                     )}
-                  </div>
+                  </ExecutionDetail>
                 )}
               </>
             )}
@@ -1280,6 +1639,6 @@ export default function InboxPage() {
           void refreshPendingCount();
         }}
       />
-    </div>
+    </CollectionPageShell>
   );
 }

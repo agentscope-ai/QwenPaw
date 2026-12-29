@@ -47,6 +47,10 @@
 
 ## Evidence
 
+<!-- Console UI changes: see .github/console/checks.md. Include base, type diagnostics, variant consumers, container widths, checks,
+     matched before/after captures, routes and changed states (including
+     expansion or failure where relevant). Note exceptions and unverified paths. -->
+
 <!-- Required for external contributors. The CI "Real behavior proof" check
      will block your PR if this section is missing or empty. Template
      comments (like this one) do NOT count as evidence.

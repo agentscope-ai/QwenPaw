@@ -25,7 +25,7 @@
  *    genuine article. Inactive panes stay mounted but display-hidden after
  *    being visited, so pane visibility (not mere presence) is what tells the
  *    active tab apart.
- * 6. `updates.size > 0` renders an antd Badge with the count inside the
+ * 6. The installed count remains visible independently of updates in the
  *    installed tab label; `updates` is a `Map`, so the stub hands the page a
  *    real Map.
  * 7. `handleInstalled` is passed to `useInstallModal` and also to the official
@@ -149,8 +149,17 @@ vi.mock("./components/InstallPluginModal", () => ({
   ),
 }));
 
+vi.mock("@/plugins/registry/hooks", () => ({
+  useMenuItems: () => [{ route: "demo.settings" }],
+  useRoutes: () => [
+    { id: "demo.app", path: "/demo", source: "p1" },
+    { id: "demo.settings", path: "/demo-settings", source: "p1" },
+  ],
+}));
+
 vi.mock("./components/InstalledPluginList", () => ({
   InstalledPluginList: (props: {
+    getSettingsAction: (plugin: PluginInfo) => (() => void) | null;
     plugins: PluginInfo[] | null;
     loading: boolean;
     uninstallingId: string | null;
@@ -174,6 +183,15 @@ vi.mock("./components/InstalledPluginList", () => ({
       data-updating-all={String(props.updatingAll)}
     >
       <button onClick={() => props.onRefresh()}>pane-refresh</button>
+      {props.plugins?.map((plugin) => (
+        <div key={plugin.id}>
+          {props.getSettingsAction(plugin) && (
+            <button onClick={props.getSettingsAction(plugin)!}>
+              common.configure
+            </button>
+          )}
+        </div>
+      ))}
       <button onClick={() => props.onUninstall("p9")}>pane-uninstall</button>
       <button onClick={() => props.onUpdate("p8")}>pane-update-one</button>
       <button onClick={() => props.onUpdateAll()}>pane-update-all</button>
@@ -227,7 +245,15 @@ import PluginManagerPage from "./index";
 
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="probe-search">{location.search}</div>;
+  return (
+    <div
+      data-testid="probe-search"
+      data-path={location.pathname}
+      data-return={location.state?.settingsReturnTo}
+    >
+      {location.search}
+    </div>
+  );
 }
 
 function renderPage(initialEntry = "/market?tab=plugins") {
@@ -256,6 +282,18 @@ function installedTab() {
 }
 
 describe("PluginManagerPage", () => {
+  it.each(["/market", "/settings/marketplace"])(
+    "targets only the registered settings route and returns to %s",
+    (path) => {
+      const url = `${path}?tab=plugins&plugin=p1`;
+      renderPage(url);
+      fireEvent.click(screen.getByText("common.configure"));
+      const location = screen.getByTestId("probe-search");
+      expect(location).toHaveAttribute("data-path", "/demo-settings");
+      expect(location).toHaveAttribute("data-return", url);
+    },
+  );
+
   beforeEach(() => {
     vi.clearAllMocks();
     env.plugins = [makePlugin("p1"), makePlugin("p2")];
@@ -333,7 +371,7 @@ describe("PluginManagerPage", () => {
     expect(screen.getByTestId("probe-search").textContent).toBe("?tab=plugins");
   });
 
-  it("shows the update badge count inside the installed tab label", () => {
+  it("counts installed plugins independently of available updates", () => {
     env.updates = new Map([
       ["p1", { version: "2.0.0", source: "s1", name: "Plugin p1" }],
       ["p2", { version: "3.1.0", source: "s2", name: "Plugin p2" }],
@@ -344,13 +382,13 @@ describe("PluginManagerPage", () => {
     expect(installedTab().textContent).toContain("2");
   });
 
-  it("shows no badge when there is nothing to update", () => {
+  it("retains the installed count when there is nothing to update", () => {
     env.updates = new Map();
 
     renderPage();
 
     const tab = installedTab();
-    expect(tab.textContent).toBe("pluginManager.installed");
+    expect(tab.textContent).toBe("pluginManager.installed2");
   });
 
   it("passes the manager state down to the installed pane", () => {

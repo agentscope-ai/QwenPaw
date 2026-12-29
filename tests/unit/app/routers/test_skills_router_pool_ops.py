@@ -668,6 +668,19 @@ class TestSpecBuilderFailureLegs:
         assert specs[0].source == "customized"
         assert specs[0].auto_update is False
 
+    def test_pool_spec_shows_available_builtin_version(self, workspace_agent):
+        pool_dir = workspace_agent.parent.parent / "skill_pool"
+        _write_skill(pool_dir / "demo", "demo")
+        _write_pool_manifest(pool_dir, {"demo": {"source": "builtin"}})
+        info = {"sync_status": "outdated", "latest_version_text": "2.0"}
+        with patch.object(
+            skills_module,
+            "get_pool_builtin_sync_status",
+            return_value={"demo": info},
+        ):
+            specs = skills_module._build_pool_skill_specs()
+        assert specs[0].latest_version_text == "2.0"
+
     def test_pool_spec_build_error_is_skipped(self, workspace_agent):
         pool_dir = workspace_agent.parent.parent / "skill_pool"
         _write_skill(pool_dir / "demo", "demo")
@@ -1665,7 +1678,12 @@ class TestDownloadPoolSkillLocks(_DownloadBodyBuilder):
         locked: list[str] = []
         executed: list[list[str]] = []
 
-        def _fake_locked(body: Any, targets: Any) -> dict[str, Any]:
+        def _fake_locked(
+            body: Any,
+            targets: Any,
+            *,
+            restore_failures=None,
+        ) -> dict[str, Any]:
             executed.append([item.workspace_id for item in targets])
             return {"downloaded": []}
 
@@ -2591,28 +2609,70 @@ class TestUpdatePoolBuiltin:
 
         assert response.status_code == 200
         assert response.json() == {"updated": "demo"}
-        assert update_mock.call_args[0][0] == "demo"
-        assert update_mock.call_args.kwargs["language"] is None
+        update_mock.assert_called_once_with("demo", language=None)
         follow_mock.assert_awaited_once_with()
 
-    def test_valid_language_forwarded(self, client):
+    @pytest.mark.parametrize(
+        "extra",
+        [{}, {"language": skills_module.BUILTIN_SKILL_LANGUAGES[0]}],
+    )
+    def test_upgrade_keeps_current_language(self, client, no_auto_sync, extra):
+        result = {"name": "demo"}
+        with patch.object(
+            skills_module,
+            "update_single_builtin",
+            return_value=result,
+        ) as update:
+            response = client.post(
+                "/api/skills/pool/demo/update-builtin",
+                json={"only_if_newer": True, **extra},
+            )
+
+        assert response.status_code == 200
+        assert response.json() == result
+        update.assert_called_once_with(
+            "demo",
+            language=None,
+            only_if_newer=True,
+        )
+        no_auto_sync.assert_awaited_once_with("demo")
+
+    def test_stale_upgrade_skips_sync(self, client, no_auto_sync):
+        with patch.object(
+            skills_module,
+            "update_single_builtin",
+            return_value={},
+        ) as update:
+            response = client.post(
+                "/api/skills/pool/demo/update-builtin",
+                json={"only_if_newer": True},
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {}
+        update.assert_called_once_with(
+            "demo",
+            language=None,
+            only_if_newer=True,
+        )
+        no_auto_sync.assert_not_awaited()
+
+    @pytest.mark.parametrize("extra", [{}, {"only_if_newer": False}])
+    def test_valid_language_forwarded(self, client, no_auto_sync, extra):
         language = skills_module.BUILTIN_SKILL_LANGUAGES[0]
         with patch.object(
             skills_module,
             "update_single_builtin",
             return_value={"updated": "demo"},
-        ) as update_mock, patch.object(
-            skills_module,
-            "_follow_auto_sync",
-            new=AsyncMock(return_value=None),
-        ):
+        ) as update_mock:
             response = client.post(
                 "/api/skills/pool/demo/update-builtin",
-                json={"language": language},
+                json={"language": language, **extra},
             )
 
         assert response.status_code == 200
-        assert update_mock.call_args.kwargs["language"] == language
+        update_mock.assert_called_once_with("demo", language=language)
+        no_auto_sync.assert_awaited_once_with()
 
     def test_invalid_language_400(self, client):
         with patch.object(skills_module, "update_single_builtin") as update:
@@ -3161,7 +3221,7 @@ def test_pool_download_serializes_overlapping_requests(monkeypatch):
     release_first = threading.Event()
     order: list[str] = []
 
-    def fake_locked(body, targets):
+    def fake_locked(body, targets, *, restore_failures=None):
         tag = body.skill_name
         events.append(f"{tag}:enter")
         order.append(tag)

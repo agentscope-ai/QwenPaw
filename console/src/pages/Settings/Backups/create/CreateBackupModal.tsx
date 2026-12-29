@@ -47,7 +47,11 @@ export default function CreateBackupModal({
       runner.resume(resumeJob);
       return;
     }
-    setName(`Backup ${dayjs().format("YYYY-MM-DD HH:mm")}`);
+    setName(
+      t("backup.defaultName", {
+        timestamp: dayjs().format("YYYY-MM-DD HH:mm"),
+      }),
+    );
     setDescription("");
     setScope(defaultCreateScope(agents.map((a) => a.id)));
     runner.reset();

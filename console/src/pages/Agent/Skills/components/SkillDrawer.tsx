@@ -273,6 +273,7 @@ export function SkillDrawer({
         </div>
       ) : (
         <Form
+          data-skill-editor=""
           form={form}
           layout="vertical"
           onFinish={handleSubmit}

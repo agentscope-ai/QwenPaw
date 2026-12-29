@@ -103,3 +103,134 @@
     }
   }
 }
+
+// Mobile and older browsers keep actions below the navigation.
+.frame {
+  flex: none;
+  container: marketplace / inline-size;
+  display: grid;
+  grid-template-columns: minmax(min-content, 1fr) max-content minmax(
+      min-content,
+      1fr
+    );
+}
+
+.header {
+  grid-area: 1 / 1 / auto / -1;
+  @media (min-width: 769px) {
+    > :first-child {
+      min-height: var(--app-control-md);
+      justify-content: center;
+    }
+  }
+}
+
+.actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px var(--extension-edge, 24px) 0;
+
+  > * {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  @media (max-width: 768px) {
+    padding-inline: var(--extension-edge, 16px);
+  }
+}
+
+@container marketplace (width < 48rem) {
+  .header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--app-space-2);
+
+    > :has(> .navigation) {
+      position: static;
+      transform: none;
+      grid-column: 1;
+      grid-row: 2;
+      width: 100%;
+      min-width: 0;
+    }
+  }
+
+  .navigation {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .sectionSwitch {
+    min-width: max-content;
+  }
+}
+
+// Size both side tracks from their contents instead of estimating tab widths.
+@supports (grid-template-columns: subgrid) {
+  @container marketplace (min-width: 48rem) {
+    .header {
+      display: grid;
+      grid-template-columns: subgrid;
+
+      > :has(> .navigation) {
+        grid-column: 2;
+        position: static;
+        transform: none;
+      }
+    }
+
+    .actions {
+      // Keep plain links above the positioned header spanning this track.
+      position: relative;
+      grid-area: 1 / 3;
+      place-self: center end;
+      padding: 0;
+      margin-inline: var(--app-space-3) var(--extension-edge, 24px);
+    }
+  }
+}
+
+// Keep the existing radio group and native arrow-key navigation. The
+// secondary view switch remains segmented, so only one level uses a tray.
+.navigation .sectionSwitch:global(.qwenpaw-segmented) {
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+
+  :global(.qwenpaw-segmented-thumb) {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :global(.qwenpaw-segmented-item) {
+    background: transparent;
+    color: var(--app-readable-muted);
+    box-shadow: none;
+
+    &:hover {
+      color: var(--app-text);
+      background: var(--app-fill-subtle);
+    }
+    &:has(input:focus-visible) {
+      outline: 2px solid var(--app-focus-ring);
+      outline-offset: -2px;
+    }
+  }
+
+  :global(.qwenpaw-segmented-item-label) {
+    padding-inline: var(--app-space-4);
+    color: inherit;
+  }
+
+  :global(.qwenpaw-segmented-item-selected) {
+    color: var(--app-text);
+    font-weight: 600;
+    :global(.qwenpaw-segmented-item-label) {
+      color: var(--app-control-ink);
+      box-shadow: inset 0 -2px var(--app-control-ink);
+    }
+  }
+}

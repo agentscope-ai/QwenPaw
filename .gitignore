@@ -9,6 +9,11 @@
 # AI agent / copilot local config
 .aone_copilot/
 .agents/
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/console-uiux/
 
 # dependencies
 /.pnp
@@ -112,6 +117,7 @@ logs/
 
 # vibe coding
 AGENTS.md
+!/AGENTS.md
 .claude
 openspec
 CLAUDE.md

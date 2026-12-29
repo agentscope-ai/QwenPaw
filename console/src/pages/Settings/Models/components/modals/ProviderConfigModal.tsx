@@ -435,7 +435,7 @@ export function ProviderConfigModal({
         ? t("models.anthropicEndpointHint")
         : t("models.openAICompatibleEndpoint");
     }
-    return t("models.apiEndpointHint");
+    return undefined;
   }, [
     canEditBaseUrl,
     useBaseUrlSelect,
@@ -499,9 +499,25 @@ export function ProviderConfigModal({
         })),
       );
     }
-  }, [provider, form, open]);
+  }, [provider, form, open, defaultChatModel]);
 
-  const handleSubmit = async () => {
+  const requestClose = () => {
+    if (saving || testing) return;
+    if (!formDirty) {
+      onClose();
+      return;
+    }
+    Modal.confirm({
+      centered: true,
+      title: t("common.discardChangesTitle"),
+      content: t("common.discardChangesContent"),
+      okText: t("common.discardAndClose"),
+      cancelText: t("models.cancel"),
+      autoFocusButton: "cancel",
+      onOk: onClose,
+    });
+  };
+  const submit = async () => {
     try {
       const values = await form.validateFields();
       setSaving(true);
@@ -574,6 +590,19 @@ export function ProviderConfigModal({
     }
   };
 
+  const handleSubmit = () => {
+    if (provider.enabled !== false && form.getFieldValue("enabled") === false) {
+      Modal.confirm({
+        title: t("models.disableBtn") + " · " + providerName,
+        content: t("models.disableImpact"),
+        cancelText: t("models.cancel"),
+        okText: t("models.disableBtn"),
+        autoFocusButton: "cancel",
+        okButtonProps: { danger: true },
+        onOk: submit,
+      });
+    } else void submit();
+  };
   const handleTest = async () => {
     setTesting(true);
     try {
@@ -648,36 +677,42 @@ export function ProviderConfigModal({
 
   return (
     <SharedModal
-      width={800}
+      width={provider.is_custom || subscription ? 680 : 568}
       className={styles.modelManageModal}
       title={t("models.configureProvider", { name: providerName })}
       open={open}
-      onCancel={onClose}
+      onCancel={requestClose}
       footer={
         <div className={styles.modalFooter}>
           <div className={styles.modalFooterLeft}>
             {provider.api_key && (
-              <Button danger size="small" onClick={handleRevoke}>
+              <Button
+                danger
+                disabled={saving || testing}
+                onClick={handleRevoke}
+              >
                 {t("confirmation.clearLocalKey")}
               </Button>
             )}
+          </div>
+          <div className={styles.modalFooterRight}>
             {provider.support_connection_check && (
               <Button
-                size="small"
                 icon={<ApiOutlined size="1em" />}
+                disabled={saving}
                 onClick={handleTest}
                 loading={testing}
               >
                 {t("models.testConnection")}
               </Button>
             )}
-          </div>
-          <div className={styles.modalFooterRight}>
-            <Button onClick={onClose}>{t("models.cancel")}</Button>
+            <Button disabled={saving || testing} onClick={requestClose}>
+              {t("models.cancel")}
+            </Button>
             <Button
               type="primary"
               loading={saving}
-              disabled={!formDirty}
+              disabled={!formDirty || testing}
               onClick={handleSubmit}
             >
               {t("models.save")}
@@ -705,7 +740,21 @@ export function ProviderConfigModal({
       >
         <Form.Item
           name="enabled"
-          label={t("models.providerEnabled")}
+          className={styles.enabledRow}
+          label={
+            <span>
+              {t("models.providerEnabled")}
+              <small
+                style={{
+                  display: "block",
+                  fontWeight: 400,
+                  color: "var(--app-text-secondary)",
+                }}
+              >
+                {t("models.savedOnSubmit")}
+              </small>
+            </span>
+          }
           valuePropName="checked"
         >
           <Switch />
@@ -736,7 +785,6 @@ export function ProviderConfigModal({
                 message: t("models.selectProtocol"),
               },
             ]}
-            extra={t("models.protocolHint")}
           >
             <Select
               disabled
@@ -766,6 +814,7 @@ export function ProviderConfigModal({
           apiKeyLabel={
             <span>
               {apiKeyLabel}
+              {provider.api_key && ` · ${t("models.cardStatus.configured")}`}
               <ProviderApiKeyLink url={provider.meta?.api_key_url} />
             </span>
           }
@@ -791,6 +840,7 @@ export function ProviderConfigModal({
             <button
               type="button"
               className={styles.advancedConfigToggle}
+              aria-expanded={advancedOpen}
               onClick={() => setAdvancedOpen((prev) => !prev)}
             >
               <span className={styles.advancedConfigToggleLabel}>

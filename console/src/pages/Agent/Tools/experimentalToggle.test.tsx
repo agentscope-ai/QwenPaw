@@ -39,7 +39,8 @@ vi.mock("react-i18next", async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock("@agentscope-ai/design", () => ({
+vi.mock("@agentscope-ai/design", async () => ({
+  Popover: (await import("antd")).Popover,
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   Switch: ({
     checked,

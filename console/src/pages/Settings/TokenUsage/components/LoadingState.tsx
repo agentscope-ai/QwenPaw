@@ -10,7 +10,8 @@ export function LoadingState({
   error,
   onRetry,
   className,
-}: LoadingStateProps) {
+  retryLabel,
+}: LoadingStateProps & { retryLabel?: string }) {
   const { t } = useTranslation();
 
   return (
@@ -19,9 +20,9 @@ export function LoadingState({
       textClassName={styles.loadingText}
       message={message}
       error={error}
-      errorColor="#ff4d4f"
+      errorColor="var(--usage-error, #ff4d4f)"
       onRetry={onRetry}
-      retryLabel={t("common.refresh")}
+      retryLabel={retryLabel ?? t("common.refresh")}
     />
   );
 }

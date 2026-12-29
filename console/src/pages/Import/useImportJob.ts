@@ -89,16 +89,21 @@ export function useImportJob() {
   const [streamError, setStreamError] = useState("");
   const failure = useCallback(
     (agentId: string, reason: unknown) => {
-      const parsed = parseErrorDetail(reason);
+      const detail: unknown = parseErrorDetail(reason);
       const requirement =
-        parsed?.code === "harness_plugin_required"
-          ? (parsed as HarnessPluginRequirement)
+        detail &&
+        typeof detail === "object" &&
+        "code" in detail &&
+        detail.code === "harness_plugin_required"
+          ? (detail as HarnessPluginRequirement)
           : undefined;
       const errorMessage = requirement
         ? t("portabilityImport.harnessRequired", {
             plugin: requirement.plugin_id,
             state: t(`portabilityImport.pluginStates.${requirement.state}`),
           })
+        : typeof detail === "string" && detail.trim()
+        ? detail
         : message(reason);
       setErrorState({ agentId, message: errorMessage, requirement });
       return errorMessage;

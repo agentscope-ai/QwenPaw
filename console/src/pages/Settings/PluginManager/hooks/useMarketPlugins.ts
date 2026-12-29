@@ -1,3 +1,8 @@
+import {
+  allowsMarketInstall,
+  reserveCatalog,
+  releaseCatalog,
+} from "../pluginOperations";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "@/hooks/useAppMessage";
@@ -256,7 +261,9 @@ export function useMarketPlugins({
   );
 
   const handleInstall = useCallback(
-    async (entry: MarketPluginEntry) => {
+    async (entry: MarketPluginEntry, pluginId = entry.id) => {
+      if (!allowsMarketInstall(entry.id, pluginId) || !reserveCatalog(pluginId))
+        return;
       setInstallingId(entry.id);
       try {
         const downloadUrl = buildMarketDownloadUrl(entry);
@@ -278,6 +285,7 @@ export function useMarketPlugins({
           ),
         );
       } finally {
+        releaseCatalog(pluginId);
         setInstallingId(null);
       }
     },

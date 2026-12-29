@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoSave } from "@/hooks/useAutoSave";
 import { SettingsDrawer } from "./SettingsDrawer";
+import InlineHelp from "../InlineHelp";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -75,6 +76,62 @@ async function findConfirmation() {
 }
 
 describe("configuration editor dismissal", () => {
+  it("returns to the keyboard opener after closing a controlled mobile sheet", async () => {
+    vi.spyOn(Grid, "useBreakpoint").mockReturnValue({ md: false });
+    function Host() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>Open editor</button>
+          <SettingsDrawer
+            title="Editor"
+            open={open}
+            onClose={() => setOpen(false)}
+          >
+            <input aria-label="Entry" />
+          </SettingsDrawer>
+        </>
+      );
+    }
+    render(<Host />);
+    const trigger = screen.getByRole("button", { name: "Open editor" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const field = await screen.findByLabelText("Entry");
+    field.focus();
+    expect(field).toHaveFocus();
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 27 });
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+  it("leaves Escape to nested dialogs and expanded pickers on mobile", async () => {
+    vi.spyOn(Grid, "useBreakpoint").mockReturnValue({ md: false });
+    const onClose = vi.fn();
+    render(
+      <SettingsDrawer title="Access" open onClose={onClose}>
+        <section role="dialog" aria-label="Add user">
+          <input aria-label="User" />
+        </section>
+        <input role="combobox" aria-label="Channel" aria-expanded="true" />
+        <InlineHelp inline subject="Access">
+          Access settings
+        </InlineHelp>
+      </SettingsDrawer>,
+    );
+    const escape = { key: "Escape", keyCode: 27 };
+    fireEvent.keyDown(await screen.findByLabelText("User"), escape);
+    fireEvent.keyDown(screen.getByLabelText("Channel"), escape);
+    expect(onClose).not.toHaveBeenCalled();
+    const help = screen.getByRole("button", { name: "Access · common.help" });
+    fireEvent.keyDown(help, { key: "Enter" });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Access settings",
+    );
+    fireEvent.keyDown(help, escape);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(help, escape);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it.each(["button", "backdrop", "escape"])(
     "allows discarding invalid desktop edits using the %s",
     async (action) => {

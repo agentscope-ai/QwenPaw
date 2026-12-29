@@ -1,20 +1,20 @@
 .cardGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
 }
 
 .pluginCard {
   position: relative;
   display: flex;
   min-width: 0;
-  min-height: 180px;
+
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
-  padding: 14px;
+  padding: 16px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: var(--app-radius-card);
   background: var(--app-surface);
   box-shadow: none;
   transition:
@@ -24,24 +24,10 @@
 
   &:hover,
   &:focus-within {
-    border-color: var(--app-border-hover);
+    border-color: var(--app-accent-border);
     box-shadow: var(--app-shadow-sm);
-    transform: translateY(-2px);
-  }
-
-  &:hover .cardActions,
-  &:focus-within .cardActions {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translateY(0);
-  }
-
-  &:hover .cardFooter,
-  &:focus-within .cardFooter {
-    opacity: 0;
   }
 }
-
 .cardIcon {
   display: flex;
   align-items: center;
@@ -65,8 +51,7 @@
 
 .cardTopRow {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
 }
 
@@ -75,10 +60,47 @@
   align-items: center;
   min-width: 0;
   gap: 6px;
-  flex-wrap: wrap;
+  flex: 1;
+  container-type: inline-size;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: help;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+
+  > :global(.qwenpaw-tag),
+  > :global(.ant-tag) {
+    flex: none;
+    max-width: 34%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-inline: var(--app-space-1);
+  }
+}
+
+.shortVersion {
+  display: none;
+}
+
+/* Reserve space for the name when a full compatibility label cannot fit. */
+@container (width < 310px) {
+  .fullVersion {
+    display: none;
+  }
+  .shortVersion {
+    display: inline;
+  }
 }
 
 .cardTitle {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   min-width: 0;
   flex: 0 1 auto;
   font-size: 14px;
@@ -86,10 +108,10 @@
 
 .cardDescription {
   display: -webkit-box;
-  min-height: 40px;
+
   overflow: hidden;
   color: var(--app-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 20px;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -102,7 +124,7 @@
   gap: 8px;
   min-height: 24px;
   margin-top: auto;
-  color: var(--app-text-quaternary);
+  color: var(--app-text-secondary);
   font-size: 11px;
   transition: opacity 0.16s ease;
 }
@@ -124,26 +146,19 @@
 }
 
 .cardActions {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  left: 14px;
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(4px);
-  transition:
-    opacity 0.16s ease,
-    transform 0.16s ease;
-
-  :global(.ant-btn),
-  :global(.qwenpaw-btn) {
-    min-width: 0;
-    flex: 1 1 0;
+  flex-wrap: wrap;
+  min-width: 0;
+  > * {
+    max-width: 100%;
+  }
+  &:empty {
+    display: none;
   }
 }
-
 .loadMoreRow {
   display: flex;
   align-items: center;
@@ -176,24 +191,7 @@
     grid-template-columns: 1fr;
     gap: 12px;
   }
-
-  .pluginCard {
-    min-height: 188px;
-  }
 }
-
-@media (hover: none) {
-  .pluginCard .cardActions {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translateY(0);
-  }
-
-  .pluginCard .cardFooter {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .pluginCard,
   .pluginCard:hover,

@@ -188,6 +188,33 @@ describe("useSkills", () => {
     apiMocks.getSkillScanner.mockResolvedValue({});
   });
 
+  it("receives in-flight writes across loader replacement but never across workspaces", async () => {
+    const { result, rerender } = renderSkillsHook();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const owner = result.current.captureMutationOwner()!;
+    const loading = deferred<SkillSpec[]>();
+    apiMocks.listSkills.mockReturnValueOnce(loading.promise);
+    const old = hoisted.stableT;
+    try {
+      hoisted.stableT = (k) => old(k);
+      rerender();
+      expect(result.current.ready).toBe(false);
+      expect(result.current.ownsMutationOwner(owner)).toBe(false);
+      expect(result.current.ownsReceipt(owner)).toBe(true);
+      await act(async () => loading.resolve([]));
+      expect(result.current.ownsReceipt(owner)).toBe(true);
+      agentState.selectedAgent = "agent-2";
+      rerender();
+      expect(result.current.ownsReceipt(owner)).toBe(false);
+      agentState.selectedAgent = "agent-1";
+      rerender();
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      expect(result.current.ownsReceipt(owner)).toBe(false);
+    } finally {
+      hoisted.stableT = old;
+    }
+  });
+
   it("fetchSkills success: sets skills list and loading true->false", async () => {
     const skills = [makeSkill({ name: "a" }), makeSkill({ name: "b" })];
     apiMocks.listSkills.mockResolvedValue(skills);
@@ -261,13 +288,13 @@ describe("useSkills", () => {
     expect(result.current.providerSkills[0].read_only).toBe(true);
   });
 
-  it("fetchSkills failure: message.error", async () => {
+  it("keeps initial load errors inline without an extra toast", async () => {
     apiMocks.listSkills.mockRejectedValue(new Error("boom"));
     const { result } = renderSkillsHook();
     await waitFor(() => {
       expect(result.current.loading).toBe(false);
     });
-    expect(messageMock.error).toHaveBeenCalledWith("skills.loadFailed");
+    expect(messageMock.error).not.toHaveBeenCalled();
     expect(result.current.error).toEqual(new Error("boom"));
     expect(result.current.ready).toBe(false);
   });

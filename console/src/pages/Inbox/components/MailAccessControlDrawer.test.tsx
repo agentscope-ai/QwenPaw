@@ -63,19 +63,6 @@ vi.mock("../../../api/modules/mailAccessControl", () => ({
   },
 }));
 
-vi.mock("lucide-react", () => {
-  const make = (n: string) =>
-    function Icon() {
-      return React.createElement("span", { "data-testid": "icon-" + n });
-    };
-  return {
-    Check: make("check"),
-    Plus: make("plus"),
-    Trash2: make("trash"),
-    X: make("x"),
-  };
-});
-
 // antd stubs: Drawer renders inline; Table renders rows via column render
 // functions so cell logic executes; Tabs/Modal/Select/Popconfirm are
 // minimal but functional for the flows under test.
@@ -256,6 +243,12 @@ vi.mock("antd", async () => {
   };
 });
 
+vi.mock("@/components/interaction/SettingsDrawer", async () => ({
+  SettingsDrawer: (await import("antd")).Drawer,
+}));
+vi.mock("@/components/interaction/SharedModal", async () => ({
+  SharedModal: (await import("antd")).Modal,
+}));
 import { MailAccessControlDrawer } from "./MailAccessControlDrawer";
 
 // ---- Fixtures --------------------------------------------------------------
@@ -340,7 +333,7 @@ describe("MailAccessControlDrawer", () => {
     await waitFor(() => {
       expect(screen.getByText("news@blog.com")).toBeTruthy();
     });
-    expect(screen.getAllByText("-").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
   });
 
   it("approves a pending sender and refreshes", async () => {
@@ -409,9 +402,11 @@ describe("MailAccessControlDrawer", () => {
     fireEvent.click(screen.getByTestId("row-select-agent-a:news@blog.com"));
     fireEvent.click(screen.getByTestId("row-select-agent-a:two@blog.com"));
     await waitFor(() => {
-      expect(screen.getByText("inbox.batchApprove")).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "inbox.batchApprove" }),
+      ).toBeTruthy();
     });
-    fireEvent.click(screen.getByText("inbox.batchApprove"));
+    fireEvent.click(screen.getByRole("button", { name: "inbox.batchApprove" }));
     await waitFor(() => {
       expect(mocks.approveMailPending).toHaveBeenCalledWith([
         { agent_id: "agent-a", address: "news@blog.com" },
@@ -424,6 +419,7 @@ describe("MailAccessControlDrawer", () => {
   it("renders the merged whitelist across agents when no agent is selected", async () => {
     mocks.getMailAclAll.mockResolvedValue(aclData);
     renderDrawer();
+    fireEvent.click(screen.getByTestId("tab-whitelist"));
     await waitFor(() => {
       expect(screen.getByText("ok@mail.com")).toBeTruthy();
     });
@@ -433,6 +429,7 @@ describe("MailAccessControlDrawer", () => {
   it("switches to the blacklist tab", async () => {
     mocks.getMailAclAll.mockResolvedValue(aclData);
     renderDrawer();
+    fireEvent.click(screen.getByTestId("tab-whitelist"));
     await waitFor(() => {
       expect(screen.getByText("ok@mail.com")).toBeTruthy();
     });
@@ -446,6 +443,7 @@ describe("MailAccessControlDrawer", () => {
   it("opens the add-sender modal and validates the address", async () => {
     mocks.getMailAgents.mockResolvedValue({ agents: ["agent-a"] });
     renderDrawer();
+    fireEvent.click(screen.getByTestId("tab-whitelist"));
     fireEvent.click(screen.getByText("inbox.addSender"));
     await waitFor(() => {
       expect(screen.getByTestId("acl-modal")).toBeTruthy();
@@ -465,6 +463,7 @@ describe("MailAccessControlDrawer", () => {
 
   it("adds a valid address to the active list", async () => {
     renderDrawer();
+    fireEvent.click(screen.getByTestId("tab-whitelist"));
     fireEvent.click(screen.getByText("inbox.addSender"));
     await waitFor(() => {
       expect(screen.getByTestId("acl-modal")).toBeTruthy();
@@ -489,6 +488,7 @@ describe("MailAccessControlDrawer", () => {
 
   it("accepts a domain wildcard address", async () => {
     renderDrawer();
+    fireEvent.click(screen.getByTestId("tab-whitelist"));
     fireEvent.click(screen.getByText("inbox.addSender"));
     await waitFor(() => {
       expect(screen.getByTestId("acl-modal")).toBeTruthy();
@@ -505,6 +505,7 @@ describe("MailAccessControlDrawer", () => {
 
   it("cancels the add modal and clears the form", async () => {
     renderDrawer();
+    fireEvent.click(screen.getByTestId("tab-whitelist"));
     fireEvent.click(screen.getByText("inbox.addSender"));
     await waitFor(() => {
       expect(screen.getByTestId("acl-modal")).toBeTruthy();
@@ -515,6 +516,7 @@ describe("MailAccessControlDrawer", () => {
 
   it("routes adds on the blacklist tab to the blacklist API", async () => {
     renderDrawer();
+    fireEvent.click(screen.getByTestId("tab-whitelist"));
     fireEvent.click(screen.getByTestId("tab-blacklist"));
     fireEvent.click(screen.getByText("inbox.addSender"));
     await waitFor(() => {
@@ -528,4 +530,43 @@ describe("MailAccessControlDrawer", () => {
     });
     expect(mocks.addMailWhitelist).not.toHaveBeenCalled();
   });
+});
+
+it("keeps failed pending reads distinct from empty results and recovers", async () => {
+  mocks.getMailPendingAll
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue([pendingEntry]);
+  renderDrawer();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "channels.loadFailed",
+  );
+  fireEvent.click(screen.getByText("common.retry"));
+  expect(await screen.findByText("news@blog.com")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it("clears selected pending entries when filtering or switching lists", async () => {
+  mocks.getMailPendingAll.mockResolvedValue([pendingEntry]);
+  renderDrawer();
+  const select = await screen.findByTestId("row-select-agent-a:news@blog.com");
+  fireEvent.click(select);
+  expect(
+    screen.getByRole("button", { name: "inbox.batchApprove" }),
+  ).toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText("common.search"), {
+    target: { value: "unmatched" },
+  });
+  expect(screen.queryByText("news@blog.com")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "inbox.batchApprove" }),
+  ).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText("common.search"), {
+    target: { value: "news" },
+  });
+  fireEvent.click(screen.getByTestId("row-select-agent-a:news@blog.com"));
+  fireEvent.click(screen.getByTestId("tab-whitelist"));
+  fireEvent.click(screen.getByTestId("tab-pending"));
+  expect(
+    screen.queryByRole("button", { name: "inbox.batchApprove" }),
+  ).toBeNull();
+  expect(mocks.approveMailPending).not.toHaveBeenCalled();
 });

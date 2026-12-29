@@ -124,6 +124,40 @@ describe("LoginPage", () => {
     );
   });
 
+  it("retries a failed status check before showing first-user registration", async () => {
+    vi.mocked(authApi.getStatus)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ enabled: true, has_users: false });
+    render(<LoginPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "common.retry" }),
+    );
+    expect(await screen.findByText("login.firstUserHint")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(authApi.login).not.toHaveBeenCalled();
+  });
+
+  it("retains the username and clears the failure on edit", async () => {
+    vi.mocked(authApi.getStatus).mockResolvedValue({
+      enabled: true,
+      has_users: true,
+      registration_enabled: true,
+    });
+    vi.mocked(authApi.login).mockRejectedValueOnce(new Error("Denied"));
+    render(<LoginPage />);
+    await screen.findByText("login.createAccount");
+    const user = screen.getByLabelText("login.usernamePlaceholder");
+    const password = screen.getByLabelText("login.passwordPlaceholder");
+    fireEvent.change(user, { target: { value: "Demo" } });
+    fireEvent.change(password, { target: { value: "fixture" } });
+    fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Denied");
+    expect(user).toHaveValue("Demo");
+    fireEvent.change(password, { target: { value: "retry" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("does not change the standard app login", async () => {
     vi.mocked(authApi.getStatus).mockResolvedValue({
       enabled: true,

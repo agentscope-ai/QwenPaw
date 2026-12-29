@@ -30,7 +30,7 @@ vi.mock("../../../hooks/useAppMessage", () => ({
   }),
 }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
 vi.mock("@agentscope-ai/design", async () => vi.importActual("antd"));
 vi.mock("@number-flow/react", () => ({
@@ -299,9 +299,10 @@ describe("Heartbeat schedule", () => {
   });
   it("saves a newer edit made while the previous save is running", async () => {
     const firstSave = deferred<void>();
+    const secondSave = deferred<void>();
     api.updateHeartbeatConfig
       .mockImplementationOnce(() => firstSave.promise)
-      .mockResolvedValueOnce({});
+      .mockImplementationOnce(() => secondSave.promise);
     render(<HeartbeatPage />);
 
     fireEvent.click(
@@ -327,6 +328,11 @@ describe("Heartbeat schedule", () => {
       ),
     );
     expect(api.updateHeartbeatConfig).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("heartbeat.policySaved")).toBeNull();
+    await act(async () => secondSave.resolve());
+    expect(await screen.findByText("heartbeat.policySaved")).toBeVisible();
+    fireEvent.click(screen.getByRole("switch", { name: "heartbeat.enabled" }));
+    expect(screen.queryByText("heartbeat.policySaved")).toBeNull();
   });
   it("keeps the interval read-only while disabled and restores it on enable", async () => {
     api.getHeartbeatConfig.mockResolvedValue({
@@ -336,12 +342,19 @@ describe("Heartbeat schedule", () => {
       timeoutSeconds: 300,
     });
     render(<HeartbeatPage />);
-    const preset = await screen.findByRole("button", {
-      name: "3 heartbeat.unitHours",
+    const interval = await screen.findByRole("group", {
+      name: "heartbeat.every",
     });
-    expect(preset).toBeDisabled();
-    expect(screen.queryAllByRole("spinbutton")).toHaveLength(0);
-    fireEvent.click(preset);
+    expect(interval).toHaveTextContent("heartbeat.savedInterval");
+    expect(interval).toHaveTextContent("6 heartbeat.unitHours");
+    expect(interval).toHaveTextContent("heartbeat.intervalHint");
+    expect(interval.querySelector("button")).toBeNull();
+    const timeout = screen.getByRole("spinbutton", {
+      name: "heartbeat.timeoutSeconds",
+    });
+    expect(screen.getAllByRole("spinbutton")).toEqual([timeout]);
+    expect(timeout).toBeEnabled();
+    fireEvent.click(interval);
     expect(api.updateHeartbeatConfig).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("switch", { name: "heartbeat.enabled" }));
     await waitFor(() =>
@@ -361,6 +374,66 @@ describe("Heartbeat schedule", () => {
         ),
       { timeout: 2500 },
     );
+  });
+  it("keeps the example out of the file and exposes the timeout limits", async () => {
+    render(<HeartbeatPage />);
+    const editor = await screen.findByPlaceholderText(
+      "heartbeat.instructionsExample",
+    );
+    expect(editor).toHaveValue("");
+    expect(api.saveFile).not.toHaveBeenCalled();
+    const slider = await screen.findByRole("slider", {
+      name: "heartbeat.timeoutSeconds",
+    });
+    expect(slider).toHaveAttribute("aria-valuemin", "1");
+    expect(slider).toHaveAttribute("aria-valuemax", "3600");
+    expect(screen.getByText("3600")).toBeVisible();
+    fireEvent.click(screen.getByText("3600"));
+    await waitFor(() =>
+      expect(slider).toHaveAttribute("aria-valuenow", "3600"),
+    );
+    await waitFor(
+      () =>
+        expect(api.updateHeartbeatConfig).toHaveBeenCalledWith(
+          expect.objectContaining({ timeoutSeconds: 3600 }),
+          "default",
+        ),
+      { timeout: 2500 },
+    );
+    expect(api.saveFile).not.toHaveBeenCalled();
+  });
+  it("keeps mixed intervals and overnight hours when editing while off", async () => {
+    api.getHeartbeatConfig.mockResolvedValue({
+      ...config("95m"),
+      enabled: false,
+      activeHours: { start: "22:15", end: "07:30" },
+    });
+    render(<HeartbeatPage />);
+    const group = await screen.findByRole("group", { name: "heartbeat.every" });
+    expect(group).toHaveTextContent(
+      "1 heartbeat.unitHours 35 heartbeat.unitMinutes",
+    );
+    expect(screen.getByText("+1 day")).toBeVisible();
+    expect(screen.getByLabelText("HEARTBEAT.md")).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "heartbeat.targetInbox" }),
+    );
+    await waitFor(
+      () =>
+        expect(api.updateHeartbeatConfig).toHaveBeenCalledWith(
+          {
+            ...config("95m", "inbox"),
+            enabled: false,
+            activeHours: { start: "22:15", end: "07:30" },
+          },
+          "default",
+        ),
+      { timeout: 2500 },
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "heartbeat.enabled" }));
+    expect(
+      screen.getByRole("spinbutton", { name: "heartbeat.unitMinutes" }),
+    ).toHaveAttribute("aria-valuenow", "35");
   });
   it("edits HEARTBEAT.md and flushes the current agent's content on leaving", async () => {
     api.loadFile.mockResolvedValue({ content: "Check inbox" });

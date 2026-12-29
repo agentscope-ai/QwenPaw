@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Checkbox, Divider, Modal, Spin } from "antd";
+import { Alert, Button, Checkbox, Modal } from "antd";
 import { useTranslation } from "react-i18next";
 import { checkpointsApi } from "@/api/modules/checkpoints";
 import type {
@@ -23,7 +23,7 @@ export function RestoreModal({
   onClose,
   onRestored,
 }: RestoreModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { message } = useAppMessage();
   const [includeMemory, setIncludeMemory] = useState(false);
   const [includeFiles, setIncludeFiles] = useState(false);
@@ -49,6 +49,20 @@ export function RestoreModal({
     include_files: includeFiles,
   });
 
+  // The HTTP adapter appends the entire response to its error message.
+  // Show local validation messages, never the transport payload.
+  const restoreFailure = (error: unknown) => {
+    const detail =
+      error instanceof Error && !("status" in error)
+        ? error.message.trim()
+        : "";
+    message.error(
+      detail && !/[{}[\]<>\r\n]/.test(detail)
+        ? detail
+        : t("checkpoints.restore.failed"),
+    );
+  };
+
   const previewRestore = async () => {
     if (!node) return;
     setPreviewing(true);
@@ -57,7 +71,7 @@ export function RestoreModal({
       setPreview(result);
       setSelectedFiles([]);
     } catch (error) {
-      message.error((error as Error).message);
+      restoreFailure(error);
     } finally {
       setPreviewing(false);
     }
@@ -77,7 +91,7 @@ export function RestoreModal({
       onClose();
       onRestored();
     } catch (error) {
-      message.error((error as Error).message);
+      restoreFailure(error);
     } finally {
       setRestoring(false);
     }
@@ -91,6 +105,10 @@ export function RestoreModal({
     }));
   }, [preview]);
 
+  const busy = previewing || restoring;
+  const deletedCount = fileStatus.filter(
+    (item) => item.deleted && selectedFiles.includes(item.path),
+  ).length;
   const scopeChanged = () => {
     setPreview(null);
     setSelectedFiles([]);
@@ -102,12 +120,17 @@ export function RestoreModal({
       title={t("checkpoints.restore.title")}
       onCancel={onClose}
       width={620}
+      rootClassName={styles.restoreModal}
+      maskClosable={false}
+      keyboard={!busy}
+      closable={!busy}
       destroyOnHidden
       footer={
         preview
           ? [
               <Button
                 key="back"
+                autoFocus
                 onClick={() => setPreview(null)}
                 disabled={restoring}
               >
@@ -125,7 +148,7 @@ export function RestoreModal({
               </Button>,
             ]
           : [
-              <Button key="cancel" onClick={onClose}>
+              <Button key="cancel" disabled={busy} onClick={onClose}>
                 {t("common.cancel")}
               </Button>,
               <Button
@@ -142,7 +165,16 @@ export function RestoreModal({
       <div className={styles.restoreBody}>
         <div className={styles.restoreTarget}>
           <span>{node?.query || node?.name || node?.subject}</span>
-          <code>{node?.commit}</code>
+          {node && (
+            <div>
+              {node.session_title || node.session_id || node.session_key} ·{" "}
+              {node.channel} ·{" "}
+              {new Date(node.timestamp_ms).toLocaleString(
+                i18n?.resolvedLanguage,
+              )}
+            </div>
+          )}
+          <code>{preview?.commit || node?.commit}</code>
         </div>
         {!preview ? (
           <div className={styles.scopeOptions}>
@@ -150,6 +182,7 @@ export function RestoreModal({
               {t("checkpoints.restore.conversation")}
             </Checkbox>
             <Checkbox
+              disabled={busy}
               checked={includeMemory}
               onChange={(event) => {
                 setIncludeMemory(event.target.checked);
@@ -159,6 +192,7 @@ export function RestoreModal({
               {t("checkpoints.restore.memory")}
             </Checkbox>
             <Checkbox
+              disabled={busy}
               checked={includeFiles}
               onChange={(event) => {
                 setIncludeFiles(event.target.checked);
@@ -174,6 +208,15 @@ export function RestoreModal({
               type="warning"
               showIcon
               message={t("checkpoints.restore.refreshWarning")}
+              description={
+                includeFiles || includeMemory ? (
+                  <>
+                    {includeMemory && t("checkpoints.memoryWarning")}{" "}
+                    {includeFiles &&
+                      t("checkpoints.deleteWarning", { count: deletedCount })}
+                  </>
+                ) : undefined
+              }
             />
             <div className={styles.previewSummary}>
               <span>{t("checkpoints.restore.conversation")}</span>
@@ -188,8 +231,8 @@ export function RestoreModal({
             </div>
             {includeFiles && (
               <>
-                <Divider />
                 <Checkbox
+                  disabled={busy || !fileStatus.length}
                   indeterminate={
                     selectedFiles.length > 0 &&
                     selectedFiles.length < fileStatus.length
@@ -209,11 +252,10 @@ export function RestoreModal({
                   {t("checkpoints.restore.selectAll")}
                 </Checkbox>
                 <div className={styles.fileSelection}>
-                  {previewing ? (
-                    <Spin size="small" />
-                  ) : fileStatus.length ? (
+                  {fileStatus.length ? (
                     fileStatus.map((item) => (
                       <Checkbox
+                        disabled={busy}
                         key={item.path}
                         checked={selectedFiles.includes(item.path)}
                         onChange={(event) =>

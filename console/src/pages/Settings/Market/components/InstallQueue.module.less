@@ -1,0 +1,237 @@
+.taskhead,
+.qline,
+.qline button,
+.taskhead button {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  min-width: 0;
+}
+.tasks button {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border-radius: 8px;
+  padding: 5px var(--app-space-2);
+}
+.tasks button:hover {
+  background: var(--app-fill);
+}
+.tasks {
+  position: absolute;
+  z-index: 90;
+  bottom: 18px;
+  right: 20px;
+  max-width: calc(100% - 40px);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 25px;
+  box-shadow: var(--app-shadow-panel);
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tasks.wide {
+  width: 392px;
+  max-height: min(520px, 72%);
+  border-radius: 17px;
+  overflow: hidden;
+}
+.taskhead {
+  justify-content: space-between;
+  padding: var(--app-space-1);
+  gap: 3px;
+}
+.wide .taskhead {
+  border-bottom: 1px solid var(--app-border);
+  padding: var(--app-space-2) 9px;
+}
+.tasks .toggleQ {
+  padding: 7px 11px;
+  flex-wrap: wrap;
+  gap: 7px;
+  border-radius: 20px;
+  min-height: 34px;
+}
+.toggleQ span,
+.qstate,
+.qname small,
+.tasks .clear,
+.qmeta {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+.tasks .clear {
+  white-space: nowrap;
+}
+.toggleQ em {
+  font-style: normal;
+  color: var(--app-error-text);
+  font-size: 12px;
+}
+.tasks .qicon {
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  color: var(--app-text-secondary);
+}
+.qscroll {
+  padding: 0 15px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.task {
+  padding: 9px 0;
+}
+.task + .task {
+  border-top: 1px solid var(--app-border);
+}
+.qline {
+  gap: 6px;
+}
+.tasks .qname {
+  flex: 1;
+  text-align: left;
+  padding: var(--app-space-1);
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.qname > svg {
+  color: var(--app-text-secondary);
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.qname strong {
+  display: block;
+  font-weight: 550;
+}
+.qname strong svg {
+  margin-left: 5px;
+  vertical-align: middle;
+  color: var(--app-text-secondary);
+}
+.qname[aria-expanded="true"] strong svg {
+  transform: rotate(90deg);
+}
+.qname small {
+  display: block;
+  margin-top: 2px;
+}
+.qstate {
+  white-space: nowrap;
+}
+.tasks .retry {
+  border: 1px solid var(--app-border);
+  gap: var(--app-space-1);
+  font-size: 12px;
+  padding: 5px var(--app-space-2);
+}
+.toggleQ .pending,
+.unverified .qstate,
+.unverified .qname > svg {
+  color: var(--app-control-ink);
+}
+.unverified .reason {
+  color: var(--app-text);
+}
+.failed .qstate,
+.failed .qname > svg,
+.reason {
+  color: var(--app-error-text);
+}
+.reason,
+.qmeta {
+  margin: 3px 0 3px 30px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.qmeta {
+  padding: 9px var(--app-space-3);
+  background: var(--app-fill-subtle);
+  border-radius: 9px;
+  line-height: 1.9;
+}
+.completed .qname > svg {
+  color: var(--app-success-text);
+}
+.tasks .turn,
+.installing .qstate {
+  color: var(--app-accent-text);
+}
+.turn {
+  animation: turn 1.5s infinite linear;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.tasks :focus-visible {
+  outline: 2px solid var(--app-accent-text);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn {
+    animation: none;
+  }
+}
+@container extension (max-width:480px) {
+  .tasks {
+    bottom: 10px;
+    right: 9px;
+    max-width: calc(100% - 18px);
+  }
+  .tasks.wide {
+    width: 100%;
+    max-width: 100%;
+    right: 0;
+    bottom: 0;
+    border-radius: 20px 20px 0 0;
+    max-height: 65%;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .wide .taskhead {
+    padding: 7px;
+    gap: 1px;
+  }
+  .tasks .toggleQ {
+    padding: 6px;
+    gap: 5px;
+  }
+  .tasks .qicon,
+  .tasks .retry,
+  .tasks .clear {
+    min-height: 40px;
+  }
+  .tasks .qicon {
+    width: 36px;
+  }
+  .tasks .clear {
+    padding: var(--app-space-1);
+  }
+  .qscroll {
+    padding: 0 10px;
+  }
+  .qline {
+    gap: 3px;
+  }
+}
+.tasks:not(.wide) {
+  bottom: 10px;
+}
+.taskhead .toggleQ {
+  overflow-wrap: anywhere;
+}
+.taskhead .clear {
+  white-space: normal;
+}
+.qline .qname {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
