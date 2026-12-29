@@ -48,6 +48,7 @@ def _record(task_id: str, **overrides: Any) -> dict[str, Any]:
         caller_agent_id="agent-1",
         target_session_id="target-1",
         title=task_id,
+        notify_policy=task_store.NOTIFY_POLICY_USER,
     )
     record.update(overrides)
     return record
@@ -325,6 +326,39 @@ async def test_mutations_wait_for_another_process_lock(store_path: Path):
         holder.wait()
 
 
+def test_is_notifiable_record_only_accepts_user_policy():
+    assert (
+        task_store.is_notifiable_record(
+            {"notify_policy": task_store.NOTIFY_POLICY_USER},
+        )
+        is True
+    )
+    assert (
+        task_store.is_notifiable_record(
+            {"notify_policy": task_store.NOTIFY_POLICY_NONE},
+        )
+        is False
+    )
+    assert task_store.is_notifiable_record({}) is False
+
+
+def test_new_task_record_notify_policy_defaults_to_none():
+    default_record = task_store.new_task_record(task_id="task-default")
+    assert default_record["notify_policy"] == task_store.NOTIFY_POLICY_NONE
+
+    user_record = task_store.new_task_record(
+        task_id="task-user",
+        notify_policy=task_store.NOTIFY_POLICY_USER,
+    )
+    assert user_record["notify_policy"] == task_store.NOTIFY_POLICY_USER
+
+    with pytest.raises(ValueError, match="notify_policy"):
+        task_store.new_task_record(
+            task_id="task-bad",
+            notify_policy="auto",
+        )
+
+
 @pytest.mark.asyncio
 async def test_mark_notified_is_exactly_once(store_path: Path):
     await task_store.create_task(
@@ -386,6 +420,34 @@ async def test_list_notifiable_returns_unclaimed_terminal_records(
 
     limited = await task_store.list_notifiable(limit=1)
     assert [item["task_id"] for item in limited] == ["other"]
+
+
+@pytest.mark.asyncio
+async def test_list_notifiable_skips_none_and_legacy_records(
+    store_path: Path,
+):
+    await task_store.create_task(
+        _record("user-task", state=task_store.STATE_COMPLETED),
+    )
+    await task_store.create_task(
+        _record(
+            "internal-task",
+            state=task_store.STATE_COMPLETED,
+            notify_policy=task_store.NOTIFY_POLICY_NONE,
+        ),
+    )
+    legacy = _record("legacy-task", state=task_store.STATE_COMPLETED)
+    legacy.pop("notify_policy")
+    await task_store.create_task(legacy)
+
+    pending = await task_store.list_notifiable()
+    assert [item["task_id"] for item in pending] == ["user-task"]
+
+    assert await task_store.mark_notified("internal-task") is False
+    assert await task_store.mark_notified("legacy-task") is False
+    assert (await task_store.get_task("internal-task"))["notified_at"] is None
+    assert (await task_store.get_task("legacy-task"))["notified_at"] is None
+    assert await task_store.mark_notified("user-task") is True
 
 
 @pytest.mark.asyncio
@@ -466,6 +528,7 @@ def test_task_view_projects_legacy_status(store_path: Path):
     assert view["state"] == "running"
     assert view["status"] == "running"
     assert view["metadata"] == {"batch": "b-1"}
+    assert "notify_policy" not in view
     assert "result" not in view
 
     done = _record(
