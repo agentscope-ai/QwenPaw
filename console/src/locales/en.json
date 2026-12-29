@@ -4536,6 +4536,13 @@
     "privateReplyUnknown": "Delivery unconfirmed. Check the private chat.",
     "inputPlaceholder": "\"↑↓\" for message navigation · \"/\" for quick commands",
     "composer": {
+      "preparing": "The previous message is being prepared. Please send this draft again in a moment.",
+      "recoveryCount": "Drafts to recover ({{count}})",
+      "discardAll": "Discard all",
+      "confirmDiscard": "Discard these {{count}} drafts and their attachments? This cannot be undone.",
+      "unconfirmed": "Delivery unconfirmed · {{preview}}",
+      "restore": "Restore draft",
+      "emptyFirst": "Finish or clear the current draft first, including attachments.",
       "tools": "Chat tools",
       "menu": {
         "speech": "Voice input",

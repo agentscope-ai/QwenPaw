@@ -2769,7 +2769,80 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("clears an accepted draft only when the SDK consumes the input", async () => {
+  it("keeps the next draft while admission is pending and releases the guard after rejection", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const sender = capturedOptions.sender;
+    let value = "first";
+    sender.draftEditorRef.current = {
+      getContent: () => value,
+      setContent: (next: string) => {
+        value = next;
+      },
+      getFileList: () => [],
+      revision: () => 0,
+      mentionsRevision: () => 0,
+      resetPrompt: () => {},
+    };
+    let reject!: (error: Error) => void;
+    mockGetChatStatus.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    let rollback!: () => void;
+    const admission = sender.beforeSubmit({ query: value }, () => {
+      const pending = sender.beginPendingDraft(
+        {
+          originalContent: value,
+          submitScope: sender.getSubmitScope(),
+          mentionsRevision: 0,
+        },
+        [],
+      );
+      rollback = pending.rollback;
+      return pending.accept;
+    });
+    expect(value).toBe("");
+    value = "second";
+    sender.onDraftChange(value);
+    const nextStage = vi.fn();
+    expect(await sender.beforeSubmit({ query: value }, nextStage)).toBe(false);
+    expect(nextStage).not.toHaveBeenCalled();
+    reject(new Error("status unavailable"));
+    expect(await admission).toBe(false);
+    act(() => rollback());
+    expect(value).toBe("second");
+    expect(
+      await sender.beforeSubmit({ query: value }, nextStage),
+    ).toMatchObject({ proceed: true });
+    expect(nextStage).toHaveBeenCalledOnce();
+  });
+
+  it("consumes only the matching stored draft without optimistic staging", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const key = getDraftStorageKey("default", "test-session");
+    fireEvent.input(mountSender(), { target: { value: "my draft" } });
+    const sender = capturedOptions.sender;
+    const scope = sender.getSubmitScope();
+    await sender.beforeSubmit({
+      query: "my draft",
+      session_id: "test-session",
+    });
+    expect(localStorage.getItem(key)).toContain("my draft");
+    sender.onDraftConsumed("my draft", scope);
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("stages before status checks and preserves subsequent edits", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -2777,17 +2850,27 @@ describe("ChatPage coverage", () => {
     await act(async () => {});
 
     const draftKey = getDraftStorageKey("default", "test-session");
-    fireEvent.input(mountSender(), {
+    const draftSender = mountSender();
+    fireEvent.input(draftSender, {
       target: { value: "my draft" },
     });
-    const admission = await capturedOptions.sender.beforeSubmit({
-      query: "my draft",
-      session_id: "test-session",
-      context: { captured: "keep on wire" },
-    });
+    const stage = vi.fn(() => vi.fn());
+    const request = capturedOptions.sender.beforeSubmit(
+      {
+        query: "my draft",
+        session_id: "test-session",
+        context: { captured: "keep on wire" },
+      },
+      stage,
+    );
+    expect(stage).toHaveBeenCalledOnce();
+    const admission = await request;
     expect(admission.clear).not.toBe(true);
     expect(localStorage.getItem(draftKey)).toContain("my draft");
 
+    fireEvent.input(draftSender, {
+      target: { value: "next draft" },
+    });
     const transportData = {
       context: admission.context,
       input: [{ role: "user", content: "my draft" }],
@@ -2808,12 +2891,7 @@ describe("ChatPage coverage", () => {
       channel: "console",
       agent_id: "default",
     });
-    expect(localStorage.getItem(draftKey)).toContain("my draft");
-    capturedOptions.sender.onDraftConsumed(
-      "my draft",
-      capturedOptions.sender.getSubmitScope(),
-    );
-    expect(localStorage.getItem(draftKey)).toBeNull();
+    expect(localStorage.getItem(draftKey)).toContain("next draft");
 
     act(() => {
       sessionSwitch.begin({
@@ -4476,10 +4554,36 @@ describe("ChatPage coverage", () => {
       });
       await screen.findByTestId("chat-ui");
       mockGetChatStatus.mockResolvedValue({ status: "idle" });
-      const submit = capturedOptions.sender.beforeSubmit;
-      const first = submit({ query: "A" });
+      const sender = capturedOptions.sender;
+      let value = "";
+      sender.draftEditorRef.current = {
+        getContent: () => value,
+        setContent: (next: string) => {
+          value = next;
+        },
+        getFileList: () => [],
+        revision: () => 0,
+        mentionsRevision: () => 0,
+        resetPrompt: () => {},
+      };
+      const submit = (query: string) => {
+        value = query;
+        sender.onDraftChange(query);
+        return sender.beforeSubmit(
+          { query },
+          () =>
+            sender.beginPendingDraft({
+              originalContent: query,
+              submitScope: sender.getSubmitScope(),
+              mentionsRevision: 0,
+            }).accept,
+        );
+      };
+      const first = submit("A");
+      expect(value).toBe("");
       await waitFor(() => expect(mockRuntimeSubmit).toHaveBeenCalledTimes(1));
-      const second = submit({ query: "B" });
+      const second = submit("B");
+      expect(value).toBe("");
       mockGetChatStatus.mockResolvedValue({
         status: "running",
         run_id: "previous-run",
@@ -4865,9 +4969,11 @@ describe("ChatPage coverage", () => {
     await act(async () => window.dispatchEvent(new Event("online")));
     await screen.findByRole("button", { name: "Stop generating" });
 
-    return (query: string) =>
+    return (query: string, stage?: () => () => void) =>
       act(async () => {
-        expect(await capturedOptions.sender.beforeSubmit({ query })).toEqual({
+        expect(
+          await capturedOptions.sender.beforeSubmit({ query }, stage),
+        ).toEqual({
           proceed: false,
           clear: true,
         });
@@ -4958,7 +5064,11 @@ describe("ChatPage coverage", () => {
       );
       const submit = await openRunningComposer(chatId);
       const query = `${command} check page two`;
-      await submit(query);
+      const accepted = vi.fn();
+      const stage = vi.fn(() => accepted);
+      await submit(query, stage);
+      expect(stage).toHaveBeenCalledOnce();
+      expect(accepted).toHaveBeenCalledOnce();
       expect(chatApi.parseSessionCommand).toHaveBeenCalledExactlyOnceWith(
         query,
         false,

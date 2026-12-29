@@ -1362,6 +1362,13 @@
     "privateReplyUnknown": "Pengiriman belum dikonfirmasi. Periksa obrolan pribadi.",
     "inputPlaceholder": "\"↑↓\" untuk navigasi pesan · \"/\" untuk perintah cepat",
     "composer": {
+      "preparing": "Pesan sebelumnya sedang disiapkan. Coba kirim draf ini lagi sebentar lagi.",
+      "recoveryCount": "Draf yang dapat dipulihkan ({{count}})",
+      "discardAll": "Buang semua",
+      "confirmDiscard": "Buang {{count}} draf ini beserta lampirannya? Tindakan ini tidak dapat dibatalkan.",
+      "unconfirmed": "Pengiriman belum dikonfirmasi · {{preview}}",
+      "restore": "Pulihkan draf",
+      "emptyFirst": "Kirim atau hapus draf saat ini beserta lampirannya terlebih dahulu.",
       "attach": "Lampirkan file",
       "send": "Kirim pesan",
       "stop": "Hentikan pembuatan"
