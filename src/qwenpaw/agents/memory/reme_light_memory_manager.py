@@ -95,6 +95,10 @@ if TYPE_CHECKING:
 
 
 def _supports_images(model: Any) -> bool:
+    if isinstance(model, FallbackChatModel):
+        # Cooling models remain eligible if earlier candidates fail.
+        candidates = model._models  # pylint: disable=protected-access
+        return all(_supports_images(candidate) for candidate in candidates)
     return getattr(
         getattr(model, "formatter", None),
         "qwenpaw_supports_image",

@@ -1540,6 +1540,54 @@ async def test_builder_preserves_fallback_formatter_during_cooldown(
     assert model.formatter is fallback_formatter
 
 
+@pytest.mark.parametrize(
+    (f"primary", f"backup"),
+    [(f"text", f"vision"), (f"vision", f"text")],
+)
+async def test_proactive_screenshot_follows_cooldown(
+    monkeypatch,
+    primary,
+    backup,
+):
+    models = [
+        TokenRecordingModelWrapper(f"unit", _ok_stream_model(name))
+        for name in (primary, backup)
+    ]
+    chain = FallbackChatModel(models)
+    model_cooldown.record_model_failure(
+        models[0].model_key,
+        HttpError(503),
+        CooldownPolicy(),
+    )
+    infos = [
+        ModelInfo(id=f"text", name=f"Text", supports_multimodal=False),
+        ModelInfo(id=f"vision", name=f"Vision", supports_image=True),
+    ]
+    provider = SimpleNamespace(all_models=lambda: infos)
+    monkeypatch.setattr(
+        model_factory.ProviderManager,
+        f"get_instance",
+        lambda: SimpleNamespace(get_provider=lambda _: provider),
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"create_model_and_formatter",
+        lambda **kwargs: (chain, None),
+    )
+    monkeypatch.setattr(
+        proactive_responder,
+        f"load_agent_config",
+        lambda _: SimpleNamespace(id=f"agent"),
+    )
+
+    with runtime_model_context(models[0]):
+        agent = await proactive_responder._initialize_single_proactive_agent()
+
+    assert agent.model.model == backup
+    screenshot = await agent.toolkit.get_tool(f"desktop_screenshot")
+    assert (screenshot is not None) == (backup == f"vision")
+
+
 def test_factory_metadata_follows_cooldown(monkeypatch, cooldown_clock):
     """The name and image capability follow the planned start model."""
     config = AgentProfileConfig(
