@@ -65,6 +65,7 @@ function AgentConfigPage() {
     approvalLevel,
     setApprovalLevel,
     configLoadRevision,
+    persistedRerankerConfig,
     fetchConfig,
     handleSave,
     handleLanguageChange,
@@ -350,6 +351,7 @@ function AgentConfigPage() {
             reindexing,
             setReindexing: setLocalReindexing,
             persistedEmbeddingFingerprint,
+            persistedRerankerConfig,
             setPersistedEmbeddingFingerprint,
             openMemorySettings: () =>
               document
@@ -361,6 +363,7 @@ function AgentConfigPage() {
             rerankerExpanded,
             setRerankerExpanded,
             configLoadRevision,
+            refreshConfig: fetchConfig,
           }}
         >
           <ConfigAutoSaveContext.Provider value={scheduleSave}>

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useContext, useRef } from "react";
 import { Form, Modal } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import api from "../../../api";
-import type { AgentsRunningConfig } from "../../../api/types";
+import type { AgentsRunningConfig, RerankerConfig } from "../../../api/types";
 import { useAutoSave } from "../../../hooks/useAutoSave";
 import { useAppMessage } from "../../../hooks/useAppMessage";
 import { useAgentStore } from "../../../stores/agentStore";
@@ -33,6 +33,11 @@ export function useAgentConfig(
   // watched field may come back with the same value and only this counter
   // changes.
   const [configLoadRevision, setConfigLoadRevision] = useState(0);
+  const [persistedRerankerConfig, setPersistedRerankerConfig] = useState<{
+    agentId: string;
+    config: RerankerConfig;
+    revision?: string;
+  }>();
   const originalConfigRef = useRef<AgentsRunningConfig | null>(null);
   const latestConfigRequestRef = useRef(0);
 
@@ -96,6 +101,11 @@ export function useAgentConfig(
 
       // Store original config for complete save
       originalConfigRef.current = config;
+      setPersistedRerankerConfig({
+        agentId: requestedAgent,
+        config: config.reme_light_memory_config.reranker_config,
+        revision: config.reranker_config_revision ?? undefined,
+      });
       updateSearchConfig(selectedAgent, config);
       onConfigLoaded?.(config);
       setConfigLoadRevision((revision) => revision + 1);
@@ -189,6 +199,7 @@ export function useAgentConfig(
           max_iters:
             formValues.loop?.iteration?.max_iterations ?? original.max_iters,
         };
+        delete configToSave.reranker_config_revision;
 
         const savedConfig = automatic
           ? await api.updateAgentRunningConfig(
@@ -199,6 +210,12 @@ export function useAgentConfig(
 
         // Update original config after successful save
         originalConfigRef.current = savedConfig;
+        setPersistedRerankerConfig({
+          agentId: selectedAgent || "default",
+          config: savedConfig.reme_light_memory_config.reranker_config,
+          revision: savedConfig.reranker_config_revision ?? undefined,
+        });
+        setConfigLoadRevision((revision) => revision + 1);
         updateSearchConfig(selectedAgent, savedConfig);
         onConfigLoaded?.(savedConfig);
         if (!automatic) message.success(t("agentConfig.saveSuccess"));
@@ -296,6 +313,7 @@ export function useAgentConfig(
     approvalLevel,
     setApprovalLevel,
     configLoadRevision,
+    persistedRerankerConfig,
     fetchConfig,
     handleSave,
     handleLanguageChange,

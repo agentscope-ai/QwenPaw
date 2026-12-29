@@ -12,11 +12,13 @@ import pytest
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+import qwenpaw.app.routers.workspace as workspace_module
 from qwenpaw.app.routers.workspace import (
     _ConfigRollbackConflict,
     _conditionally_restore_config_changes,
     _mask_memory_backend_secrets,
     _safe_memory_validation_error,
+    get_agents_running_config,
     put_agent_language,
     put_agents_running_config,
 )
@@ -28,6 +30,89 @@ from qwenpaw.memory import memory_registry
 class _RemoteMemoryConfig(BaseModel):
     endpoint: str = ""
     token: str = ""
+
+
+@pytest.mark.asyncio
+async def test_running_config_get_returns_opaque_reranker_revision(
+    monkeypatch,
+) -> None:
+    reranker = AgentsRunningConfig().reme_light_memory_config.reranker_config
+    reranker.enabled = True
+    reranker.base_url = "https://reranker.example/v1"
+    reranker.model_name = "model-a"
+    reranker.api_key = "test-api-key"
+    running = AgentsRunningConfig()
+    running.reme_light_memory_config.reranker_config = reranker
+    agent_config = AgentProfileConfig(
+        id="bot",
+        name="Bot",
+        running=running,
+    )
+    workspace = SimpleNamespace(agent_id="bot")
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.workspace.get_agent_for_request",
+        AsyncMock(return_value=workspace),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.workspace.load_agent_config",
+        lambda _agent_id: agent_config,
+    )
+
+    expected_revision_a = workspace_module.service_fingerprint(reranker)
+    response_a = await get_agents_running_config(MagicMock())
+    revision_a = response_a.reranker_config_revision
+    reranker.api_key = "test-api-key-rotated"
+    response_b = await get_agents_running_config(MagicMock())
+
+    assert revision_a == expected_revision_a
+    assert response_b.reranker_config_revision != revision_a
+    assert "test-api-key-rotated" not in response_b.reranker_config_revision
+
+
+@pytest.mark.asyncio
+async def test_running_config_put_returns_revision_for_persisted_api_key(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    old_running = AgentsRunningConfig()
+    old_reranker = old_running.reme_light_memory_config.reranker_config
+    old_reranker.enabled = True
+    old_reranker.base_url = "https://reranker.example/v1"
+    old_reranker.model_name = "model-a"
+    old_reranker.api_key = "key-before"
+    submitted = old_running.model_copy(deep=True)
+    submitted.reme_light_memory_config.reranker_config.api_key = "key-after"
+    agent_config = AgentProfileConfig(
+        id="bot",
+        name="Bot",
+        running=old_running,
+    )
+    workspace = SimpleNamespace(
+        agent_id="bot",
+        workspace_dir=tmp_path,
+        memory_manager=None,
+    )
+
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.workspace.get_agent_for_request",
+        AsyncMock(return_value=workspace),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.workspace.update_agent_config_async",
+        _config_transaction(agent_config),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.workspace.schedule_agent_reload",
+        MagicMock(),
+    )
+
+    response = await put_agents_running_config(submitted, MagicMock())
+
+    expected = workspace_module.service_fingerprint(
+        agent_config.running.reme_light_memory_config.reranker_config,
+    )
+    assert response.reranker_config_revision == expected
+    assert response.reranker_config_revision != "key-after"
 
 
 def _embedding_update_configs():
@@ -638,7 +723,12 @@ async def test_running_config_persists_before_embedding_hot_update() -> None:
         )
 
     assert events == ["save", "apply"]
-    assert response == new_running
+    expected_running = new_running.model_copy(deep=True)
+    expected_running.approval_level = agent_config.approval_level
+    assert response.model_dump(exclude={"reranker_config_revision"}) == (
+        expected_running.model_dump()
+    )
+    assert response.reranker_config_revision is None
     assert response.reme_light_memory_config.needs_reindex is True
     previous = (
         response.reme_light_memory_config.pending_reindex_embedding_config
