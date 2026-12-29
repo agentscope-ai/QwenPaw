@@ -207,9 +207,10 @@ describe("conversation model selection", () => {
   it.each(["page", "window"])(
     "keeps the nonmodal desktop panel and Escape focus in its %s host",
     async (host) => {
-      const overlay = host === "window"
-        ? document.body.appendChild(document.createElement("div"))
-        : null;
+      const overlay =
+        host === "window"
+          ? document.body.appendChild(document.createElement("div"))
+          : null;
       const view = render(
         <OsWindowContainerContext.Provider value={overlay}>
           <ConversationModel

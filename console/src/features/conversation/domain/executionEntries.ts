@@ -154,15 +154,19 @@ export function toolResultTiming(
     return { source: "server", durationMs };
 }
 
-export function toolOffloadInstance(result?: ExecutionRecord): string | undefined {
+export function toolOffloadInstance(
+  result?: ExecutionRecord,
+): string | undefined {
   if (
     !result ||
     "runId" in result.scope ||
     result.message.role !== "tool" ||
     result.message.type !== "plugin_call_output"
-  ) return;
-  const instance = (result.message.metadata as Record<string, unknown> | undefined)
-    ?.qwenpaw_offload_instance_id;
+  )
+    return;
+  const instance = (
+    result.message.metadata as Record<string, unknown> | undefined
+  )?.qwenpaw_offload_instance_id;
   return typeof instance === "string" && instance ? instance : undefined;
 }
 

@@ -1,4 +1,11 @@
-import { CircleCheck, CircleHelp, CirclePause, CircleX, LoaderCircle, Square } from "lucide-react";
+import {
+  CircleCheck,
+  CircleHelp,
+  CirclePause,
+  CircleX,
+  LoaderCircle,
+  Square,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { hasDuration, type ExecutionTiming } from "../domain/timing";
 import { ExecutionTimingLabel } from "./ExecutionTimingLabel";
@@ -21,21 +28,41 @@ export function ExecutionSummary({
 }: {
   status: keyof typeof states;
   timing?: ExecutionTiming;
-  identity?: {name: string; avatar?: string};
+  identity?: { name: string; avatar?: string };
   showStatusIcon?: boolean;
 }) {
-  const {t} = useTranslation();
+  const { t } = useTranslation();
   const [Icon, fallback] = states[status];
-  const visible = hasDuration(timing) && (status === "running" ||
-    ((status === "completed" || status === "interrupted") &&
-      (timing.source === "server" || timing.observingSinceMs === undefined)));
-  return <span className={styles.executionSummary} data-state={status}>
-    {identity?.name && <>
-      {identity.avatar && <img width={20} height={20} alt="" src={identity.avatar} />}
-      <span title={identity.name}>{identity.name}</span>
-    </>}
-    {showStatusIcon && <Icon size={14} aria-hidden="true" />}
-    {t(`chat.${["completed", "unknown", "cancelled"].includes(status) ? "executionSummary" : "toolStatus"}.${status}`, fallback)}
-    {visible && <span aria-live="off"> · <ExecutionTimingLabel timing={timing} /></span>}
-  </span>;
+  const visible =
+    hasDuration(timing) &&
+    (status === "running" ||
+      ((status === "completed" || status === "interrupted") &&
+        (timing.source === "server" || timing.observingSinceMs === undefined)));
+  return (
+    <span className={styles.executionSummary} data-state={status}>
+      {identity?.name && (
+        <>
+          {identity.avatar && (
+            <img width={20} height={20} alt="" src={identity.avatar} />
+          )}
+          <span title={identity.name}>{identity.name}</span>
+        </>
+      )}
+      {showStatusIcon && <Icon size={14} aria-hidden="true" />}
+      {t(
+        `chat.${
+          ["completed", "unknown", "cancelled"].includes(status)
+            ? "executionSummary"
+            : "toolStatus"
+        }.${status}`,
+        fallback,
+      )}
+      {visible && (
+        <span aria-live="off">
+          {" "}
+          · <ExecutionTimingLabel timing={timing} />
+        </span>
+      )}
+    </span>
+  );
 }

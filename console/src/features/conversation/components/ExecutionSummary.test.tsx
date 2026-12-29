@@ -5,7 +5,11 @@ import { ExecutionSummary } from "./ExecutionSummary";
 it("resumes from the supplied clock and stops ticking on terminal states", () => {
   vi.useFakeTimers();
   try {
-    const timing = { source: "local-observation", durationMs: 2000, observingSinceMs: performance.now() } as const;
+    const timing = {
+      source: "local-observation",
+      durationMs: 2000,
+      observingSinceMs: performance.now(),
+    } as const;
     const running = <ExecutionSummary status="running" timing={timing} />;
     const first = render(running);
     act(() => vi.advanceTimersByTime(1000));
@@ -14,7 +18,12 @@ it("resumes from the supplied clock and stops ticking on terminal states", () =>
     expect(vi.getTimerCount()).toBe(0);
     const next = render(running);
     expect(next.container).toHaveTextContent("3.0 s");
-    next.rerender(<ExecutionSummary status="completed" timing={{source: "server", durationMs: 3800}} />);
+    next.rerender(
+      <ExecutionSummary
+        status="completed"
+        timing={{ source: "server", durationMs: 3800 }}
+      />,
+    );
     act(() => vi.advanceTimersByTime(2000));
     expect(next.container).toHaveTextContent("3.8 s");
     next.rerender(running);
@@ -33,7 +42,13 @@ it("removes stale time on failure and distinguishes cancellation", () => {
   );
   const view = render(row("running"));
   expect(view.container).toHaveTextContent("执行中 · 4.2 s");
-  for (const [state, text] of [["failed", "执行失败"], ["cancelled", "已取消"], ["unknown", "状态未知"], ["interrupted", "已中断 · 4.2 s"], ["completed", "执行完成 · 4.2 s"]] as const) {
+  for (const [state, text] of [
+    ["failed", "执行失败"],
+    ["cancelled", "已取消"],
+    ["unknown", "状态未知"],
+    ["interrupted", "已中断 · 4.2 s"],
+    ["completed", "执行完成 · 4.2 s"],
+  ] as const) {
     view.rerender(row(state));
     expect(view.container.textContent).toBe(text);
   }
@@ -44,7 +59,9 @@ it("renders only supplied identity and preserves the full name", () => {
   expect(view.container.querySelector("[title], img")).toBeNull();
   const name = "Agent".repeat(50);
   for (const avatar of [undefined, "/avatar.png"]) {
-    view.rerender(<ExecutionSummary status="completed" identity={{name, avatar}} />);
+    view.rerender(
+      <ExecutionSummary status="completed" identity={{ name, avatar }} />,
+    );
     expect(view.getByTitle(name)).toHaveTextContent(name);
     expect(view.container.querySelectorAll("img")).toHaveLength(avatar ? 1 : 0);
   }

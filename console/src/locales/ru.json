@@ -3769,7 +3769,11 @@
       "error": "Подсказки недоступны. Измените запрос или закройте список."
     },
     "executionStepFailed": "Есть ошибки на отдельных этапах",
-    "executionSummary": { "completed": "Выполнено", "cancelled": "Отменено", "unknown": "Статус неизвестен" },
+    "executionSummary": {
+      "completed": "Выполнено",
+      "cancelled": "Отменено",
+      "unknown": "Статус неизвестен"
+    },
     "executionProcess": "Ход выполнения",
     "executionElapsed": "Затрачено",
     "expandUserMessage": "Развернуть сообщение",

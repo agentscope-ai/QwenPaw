@@ -420,30 +420,32 @@ function ModelControl({
         fresh
         getPopupContainer={overlay ? () => overlay : undefined}
         classNames={{ root: styles.popover }}
-        content={layout.sheet ? null : (
-          <section
-            className={styles.panel}
-            style={{ maxHeight: layout.height }}
-            role="dialog"
-            aria-label={title}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.defaultPrevented) return;
-              event.stopPropagation();
-              close();
-            }}
-          >
-            <header className={styles.panelHeader}>
-              {panelTitle}
-              <Button
-                type="text"
-                aria-label={t("common.close", "Close")}
-                icon={<X size={16} />}
-                onClick={close}
-              />
-            </header>
-            {body}
-          </section>
-        )}
+        content={
+          layout.sheet ? null : (
+            <section
+              className={styles.panel}
+              style={{ maxHeight: layout.height }}
+              role="dialog"
+              aria-label={title}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || event.defaultPrevented) return;
+                event.stopPropagation();
+                close();
+              }}
+            >
+              <header className={styles.panelHeader}>
+                {panelTitle}
+                <Button
+                  type="text"
+                  aria-label={t("common.close", "Close")}
+                  icon={<X size={16} />}
+                  onClick={close}
+                />
+              </header>
+              {body}
+            </section>
+          )
+        }
       >
         <span className={styles.anchor} ref={anchor} data-model-anchor>
           {launcher}

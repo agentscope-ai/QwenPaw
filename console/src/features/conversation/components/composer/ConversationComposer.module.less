@@ -233,7 +233,10 @@
   }
   select,
   > button,
-  :where([data-composer-control="model"] > button, [data-model-anchor] > button),
+  :where(
+      [data-composer-control="model"] > button,
+      [data-model-anchor] > button
+    ),
   summary {
     min-height: var(--app-hit-target);
     padding: 4px 8px;

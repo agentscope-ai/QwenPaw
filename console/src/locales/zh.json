@@ -4359,7 +4359,11 @@
     "scrollableFormula": "可用左右方向键滚动公式",
     "scrollableTable": "可用左右方向键滚动表格",
     "executionStepFailed": "有步骤失败",
-    "executionSummary": { "completed": "执行完成", "cancelled": "已取消", "unknown": "状态未知" },
+    "executionSummary": {
+      "completed": "执行完成",
+      "cancelled": "已取消",
+      "unknown": "状态未知"
+    },
     "executionProcess": "执行过程",
     "expandUserMessage": "展开完整消息",
     "collapseUserMessage": "收起消息",

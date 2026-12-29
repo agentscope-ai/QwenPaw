@@ -384,11 +384,12 @@ export function UserMessageParts<T>({
   });
   return (
     <>
-      {text.length > 0 && (foldable ? (
-        <UserMessageText>{text}</UserMessageText>
-      ) : (
-        <div data-user-text="">{text}</div>
-      ))}
+      {text.length > 0 &&
+        (foldable ? (
+          <UserMessageText>{text}</UserMessageText>
+        ) : (
+          <div data-user-text="">{text}</div>
+        ))}
       {media.length > 0 && (
         <div data-user-attachments="" className={styles.userAttachments}>
           {media}
