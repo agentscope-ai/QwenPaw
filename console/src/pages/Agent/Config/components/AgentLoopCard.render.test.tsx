@@ -1,5 +1,5 @@
 import { ConfigAutoSaveContext } from "../configAutoSaveContext";
-import { useEffect } from "react";
+import { type ComponentProps, type ComponentRef, useEffect } from "react";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -10,9 +10,20 @@ import { renderWithProviders } from "@/test/common_setup";
 import { AgentLoopCard } from "./AgentLoopCard";
 import { buildCustomLoopMode } from "./agentLoopHelpers";
 
-vi.mock("@agentscope-ai/design", async () =>
-  vi.importActual<typeof import("antd")>("antd"),
-);
+vi.mock("@agentscope-ai/design", async () => {
+  const antd = await vi.importActual<typeof import("antd")>("antd");
+  const { forwardRef } = await import("react");
+  const { TextArea } = antd.Input;
+  // jsdom cannot measure row height. Keep the real fields and skip repeated
+  // auto-size measurements when templates mount or duplicate several gates.
+  const FixedTextArea = forwardRef<
+    ComponentRef<typeof TextArea>,
+    ComponentProps<typeof TextArea>
+  >(function FixedTextArea(props, ref) {
+    return <TextArea {...props} ref={ref} autoSize={false} />;
+  });
+  return { ...antd, Input: { ...antd.Input, TextArea: FixedTextArea } };
+});
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -136,7 +147,8 @@ describe("AgentLoopCard custom mode rendering", () => {
     );
 
     fireEvent.click(screen.getByLabelText("Create custom loop mode"));
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "OK" }));
 
     expect(
       await screen.findByRole("tab", { name: "New Loop Mode" }),
@@ -171,9 +183,10 @@ describe("AgentLoopCard custom mode rendering", () => {
     );
 
     fireEvent.click(screen.getByLabelText("Create custom loop mode"));
-    fireEvent.mouseDown(screen.getByRole("combobox"));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.mouseDown(dialog.getByRole("combobox"));
     fireEvent.click(await screen.findByText("Blank pipeline"));
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    fireEvent.click(dialog.getByRole("button", { name: "OK" }));
 
     const editor = within(await screen.findByRole("tabpanel"));
     expect(form?.getFieldValue(["loop", "custom_modes", 0, "enabled"])).toBe(

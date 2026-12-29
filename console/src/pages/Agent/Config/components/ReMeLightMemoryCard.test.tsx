@@ -590,11 +590,18 @@ describe("memory writing model selector", () => {
     vi.mocked(providerApi.listProviders).mockResolvedValue(providers);
     const onSave = vi.fn();
     renderWithProviders(<MemoryModelForm onSave={onSave} />);
-    const selector = await screen.findByRole("button", {
-      name: "agentConfig.memoryModelLabel",
+    const selector = screen.getByLabelText("agentConfig.memoryModelLabel", {
+      selector: "button",
     });
-
-    const save = screen.getByRole("button", { name: "Save memory settings" });
+    const save = screen.getByText("Save memory settings");
+    for (const [button, name] of [
+      [selector, "agentConfig.memoryModelLabel"],
+      [save, "Save memory settings"],
+    ] as const) {
+      expect(button).toHaveRole("button");
+      expect(button).toHaveAccessibleName(name);
+      expect(button).toBeVisible();
+    }
     fireEvent.click(selector);
     // Opening the popover starts React.lazy. Flush its import and React's
     // Suspense update before querying buttons in the full settings form.
@@ -1169,7 +1176,10 @@ describe("embedding card separation", () => {
       const timeoutInput = screen.getByLabelText(
         "agentConfig.embeddingHealthCheckTimeout",
       ) as HTMLInputElement;
-      fireEvent.change(timeoutInput, { target: { value } });
+      // Finish the async Form.Item validator before waiting for its debounced error.
+      await act(async () => {
+        fireEvent.change(timeoutInput, { target: { value } });
+      });
       fireEvent.blur(timeoutInput);
 
       expect(

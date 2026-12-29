@@ -2,7 +2,7 @@ vi.mock("../../plugins/pawapp-sdk/browserSession", () => ({
   prepareBrowserSession: vi.fn().mockResolvedValue(null),
 }));
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { Modal } from "antd";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocation } from "react-router-dom";
@@ -219,15 +219,22 @@ describe("AppCenterPage", () => {
       .mockResolvedValueOnce({
         resources: [resource("alpha-app"), resource("beta-app")],
       });
-    renderPage();
+    // Settle the list and lookup promises before querying or reusing the retry button.
+    await act(async () => {
+      renderPage();
+    });
     const retry = await screen.findByRole("button", {
       name: "communityFeedback.retryLookup",
     });
     expect(hoisted.lookup).toHaveBeenCalledTimes(1);
-    fireEvent.click(retry);
+    await act(async () => {
+      fireEvent.click(retry);
+    });
     await screen.findByLabelText("communityFeedback.forResource");
     expect(hoisted.lookup).toHaveBeenLastCalledWith(true);
-    fireEvent.click(retry);
+    await act(async () => {
+      fireEvent.click(retry);
+    });
     await waitFor(() =>
       expect(
         screen.getAllByLabelText("communityFeedback.forResource"),
