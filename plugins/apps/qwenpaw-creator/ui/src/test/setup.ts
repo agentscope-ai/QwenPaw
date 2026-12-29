@@ -6,6 +6,11 @@ import i18n from "@/i18n";
 await i18n.init();
 await i18n.changeLanguage("zh");
 
+// jsdom starts with an empty title, but production serves ui/index.html whose
+// <title> is in place before any bundle module evaluates.  Components may
+// capture the pristine title at module load, so mirror that ordering here.
+document.title = "QwenPaw Creator";
+
 // Node 22+ carries an experimental localStorage that stays unavailable unless
 // the process was started with --localstorage-file, and that shadowed jsdom's.
 // Restore a working in-memory Storage so persistence and quota paths are

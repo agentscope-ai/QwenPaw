@@ -1160,6 +1160,7 @@
     "expandForDecisions": "展开 Agent 面板，处理待决策项",
     "decisionsPending": "待决策",
     "productionConfirmPending": "{{count}} 项生产确认待处理",
+    "authorizationTitleBadge": "{{pending}} 项待授权 · {{base}}",
     "loadMoreMessages": "加载更多消息",
     "emptyHint": "描述你的修改意图，Agent 会给出执行计划并调度生成工具。",
     "emptyHint2": "当前选中的对象会自动带入上下文。",

@@ -181,11 +181,14 @@ function PromptTextArea({
         />
         {onRegenerate && (
           <div className="flex justify-end gap-3 px-3 pb-3 pt-1.5">
+            {/* Regenerate produces the prompt, so unlike the box above it must
+                not be gated on awaitingAgent (issue #84): an unwritten node
+                still needs a way to trigger generation. */}
             <RegeneratePill
               field={field}
               label={regenerateLabel ?? ""}
               loading={regenerating}
-              disabled={disabled || awaitingAgent}
+              disabled={disabled}
               onClick={onRegenerate}
             />
           </div>
@@ -1109,6 +1112,9 @@ export function WorkbenchSurface({
   const videoFailed =
     videoTask &&
     ["FAILED", "CANCELLED", "QUARANTINED"].includes(videoTask.status);
+  const storyboardFailed =
+    storyboardTask &&
+    ["FAILED", "CANCELLED", "QUARANTINED"].includes(storyboardTask.status);
   const videoTaskMessage = (() => {
     if (!videoTask) return "";
     return t(`r2v.stageTask.video.${videoTask.status}`);
@@ -2095,7 +2101,8 @@ export function WorkbenchSurface({
                     tokens={sbTokens}
                     regenerateDisabled={
                       referenceDraftChanged ||
-                      storyboardReferenceOrder?.ready === false
+                      (!storyboardFailed &&
+                        storyboardReferenceOrder?.ready === false)
                     }
                     collapseHeight={230}
                     onRegenerate={() => handleRegenerate("storyboard")}
@@ -2178,7 +2185,11 @@ export function WorkbenchSurface({
                     disabled={patching}
                     tokens={vdTokens}
                     regenerateDisabled={
-                      referenceDraftChanged || referenceOrder?.ready === false
+                      referenceDraftChanged ||
+                      // A failed node must always offer a manual retry, even if
+                      // its references are still resolving (issue #84): blocking
+                      // regenerate on a failed video is the workbench lockup.
+                      (!videoFailed && referenceOrder?.ready === false)
                     }
                     collapseHeight={460}
                     onRegenerate={() => handleRegenerate("video")}

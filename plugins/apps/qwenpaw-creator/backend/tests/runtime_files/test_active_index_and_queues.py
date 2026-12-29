@@ -74,7 +74,9 @@ def test_list_active_tasks_tracks_lifecycle(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.create_specialist_run(_run())
     store.create_task(_task())
-    assert [t.task_id for t in store.list_active_tasks(PROJECT_ID)] == ["task-1"]
+    assert [t.task_id for t in store.list_active_tasks(PROJECT_ID)] == [
+        "task-1",
+    ]
     assert _index(tmp_path, "tasks/.task-index.json")["directory_count"] == 1
 
     store.transition_task(
@@ -117,7 +119,9 @@ def test_reopened_failed_task_rejoins_active(tmp_path: Path) -> None:
         expected_status=TaskStatus.FAILED,
         status=TaskStatus.QUEUED,
     )
-    assert [t.task_id for t in store.list_active_tasks(PROJECT_ID)] == ["task-1"]
+    assert [t.task_id for t in store.list_active_tasks(PROJECT_ID)] == [
+        "task-1",
+    ]
 
 
 def test_terminal_align_queue_lifecycle(tmp_path: Path) -> None:

@@ -1036,19 +1036,6 @@ def recovery_failure() -> BaseException | None:
     return _recovery_error
 
 
-@contextmanager
-def preparing_file_services(root: Path) -> Iterator[None]:
-    """Discard this root's registration if startup recovery is interrupted."""
-    try:
-        yield
-    except BaseException:
-        with _registry_lock:
-            services = _registry.pop(root.expanduser().resolve(), None)
-            if services is not None:
-                services.poller.stop()
-        raise
-
-
 def clear_creator_file_service_registry() -> None:
     """Test/process-shutdown hook; durable state remains on disk."""
 

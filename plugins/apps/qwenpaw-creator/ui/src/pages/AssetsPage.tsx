@@ -1458,11 +1458,14 @@ export function GenerationPromptEditor({
           </button>
           {onRegenerate && (
             <span data-asset-regenerate>
+              {/* Regenerate produces the prompt, so unlike the edit pill it
+                  must not be gated on awaitingAgent (issue #84): an unwritten
+                  target still needs a way to trigger generation. */}
               <RegeneratePill
                 field={target.pointer}
                 label={regenerateLabel}
                 loading={regenerating}
-                disabled={saving || awaitingAgent}
+                disabled={saving}
                 onClick={onRegenerate}
               />
             </span>

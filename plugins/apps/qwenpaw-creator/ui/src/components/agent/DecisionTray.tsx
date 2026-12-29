@@ -60,6 +60,49 @@ const TRAY_MIN_HEIGHT = 120;
 const TRAY_KEYBOARD_STEP = 16;
 const FEED_MIN_HEIGHT = 120;
 
+// "Keep all" fires one decide per review back-to-back; each acquires the
+// project's lifecycle lock, so the burst can trip a RUNTIME_LOCK_TIMEOUT (503)
+// against a concurrent writer. That error is explicitly retryable — the lock is
+// a bounded 10s wait, not a rejection — so absorb transient contention with a
+// short exponential backoff, and space the batch out to avoid self-contention.
+const LOCK_RETRY_MAX_ATTEMPTS = 3;
+const LOCK_RETRY_BASE_DELAY_MS = 250;
+const BATCH_THROTTLE_DELAY_MS = 120;
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function isRetryableLockError(error: unknown): boolean {
+  return (
+    error instanceof CreatorHttpError &&
+    error.retryable &&
+    (error.code === "RUNTIME_LOCK_TIMEOUT" || error.status === 503)
+  );
+}
+
+/**
+ * Run an async op, retrying transient contention with backoff. Any retryable
+ * 503 is treated as lock contention (not just RUNTIME_LOCK_TIMEOUT); callers
+ * must be idempotent — decide reuses one Idempotency-Key across retries.
+ */
+async function withLockRetry<T>(run: () => Promise<T>): Promise<T> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await run();
+    } catch (error) {
+      attempt += 1;
+      if (!isRetryableLockError(error) || attempt >= LOCK_RETRY_MAX_ATTEMPTS) {
+        throw error;
+      }
+      await sleep(LOCK_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1));
+    }
+  }
+}
+
 function trayHeightBounds(section: HTMLElement) {
   const dock = section.closest<HTMLElement>("[data-agent-dock]");
   if (!dock || !dock.clientHeight) {
@@ -333,20 +376,44 @@ function DecisionTray({ projectId }: { projectId: string }) {
     let deferred = 0;
     const failures: string[] = [];
     try {
+      let processed = 0;
       for (const review of pendingReviews) {
         const operations = pendingUserReviewOperations(review);
         if (operations.length === 0) continue;
+        // Space out the batch so our own next decide does not collide with the
+        // previous one's follow-up publish still holding the lifecycle lock.
+        if (processed > 0) await sleep(BATCH_THROTTLE_DELAY_MS);
+        processed += 1;
         const reconciledBefore =
           useFileProjectReviewStore.getState().reconciledDecision?.at;
+        // The reconcile toast clears the stamp from a passive effect; a retry
+        // backoff would outlive it and the final catch could miss a keep that
+        // already landed. Capture the verdict per attempt, before any sleep.
+        let reconciledDuringRetry = false;
         try {
-          const decided = await decide(
-            projectId,
-            review.review_id,
-            operations.map((operation) => ({
-              operation_id: operation.operation_id,
-              decision: "ACCEPT",
-            })),
-          );
+          const decided = await withLockRetry(async () => {
+            try {
+              return await decide(
+                projectId,
+                review.review_id,
+                operations.map((operation) => ({
+                  operation_id: operation.operation_id,
+                  decision: "ACCEPT",
+                })),
+              );
+            } catch (error) {
+              const stamp =
+                useFileProjectReviewStore.getState().reconciledDecision;
+              if (
+                stamp &&
+                stamp.reviewId === review.review_id &&
+                stamp.at !== reconciledBefore
+              ) {
+                reconciledDuringRetry = true;
+              }
+              throw error;
+            }
+          });
           kept += 1;
           if (decided?.followupDeferred) deferred += 1;
         } catch (error) {
@@ -361,9 +428,10 @@ function DecisionTray({ projectId }: { projectId: string }) {
           const reconciled =
             useFileProjectReviewStore.getState().reconciledDecision;
           if (
-            reconciled &&
-            reconciled.reviewId === review.review_id &&
-            reconciled.at !== reconciledBefore
+            reconciledDuringRetry ||
+            (reconciled &&
+              reconciled.reviewId === review.review_id &&
+              reconciled.at !== reconciledBefore)
           ) {
             kept += 1;
             continue;

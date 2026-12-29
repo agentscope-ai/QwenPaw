@@ -111,6 +111,14 @@ interface DockSize {
   height: number;
 }
 
+// The title badge this component writes must never become its own base:
+// capture the pristine title once at module load, before any instance's
+// effect can badge it.  A render-phase capture instead re-reads the badged
+// title when a second AgentDock mounts before the first one's cleanup runs
+// (project page with pending authorizations straight into /blueprint-demo),
+// leaving the badge stuck or nested.
+const BASE_DOCUMENT_TITLE = document.title;
+
 const DOCK_MIN_WIDTH = 240;
 const DOCK_MIN_HEIGHT = 420;
 const DOCK_DEFAULT_SIZE: DockSize = { width: 340, height: 620 };
@@ -1691,6 +1699,23 @@ export default function AgentDock({
       setDecisionTrayCollapsed(false);
     }
   }, [pendingAuthorizationCount, setDecisionTrayCollapsed, setOpen]);
+
+  useEffect(() => {
+    // Popping the dock only helps while this tab is on screen.  A blocking
+    // authorization can idle the pipeline for minutes, so badge the document
+    // title as well; the tab strip stays visible when the user is elsewhere.
+    const base = BASE_DOCUMENT_TITLE;
+    document.title =
+      pendingAuthorizationCount === 0
+        ? base
+        : t("agent.authorizationTitleBadge", {
+            pending: pendingAuthorizationCount,
+            base,
+          });
+    return () => {
+      document.title = base;
+    };
+  }, [pendingAuthorizationCount, t]);
 
   useEffect(() => {
     if (fileReviews.length === 0 || pendingFileReviewCount === 0) return;

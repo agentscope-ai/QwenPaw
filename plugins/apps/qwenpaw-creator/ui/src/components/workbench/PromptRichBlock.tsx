@@ -260,12 +260,15 @@ export default function PromptRichBlock({
             <SquarePen className="h-5 w-5" />
             {t("r2v.fullscreenEdit")}
           </button>
+          {/* Regenerate is the escape hatch that produces the prompt, so it is
+              never gated on awaitingAgent — an unwritten or failed node still
+              needs a way forward (issue #84). Only the edit pill needs text. */}
           {onRegenerate && (
             <RegeneratePill
               field={field}
               label={regenerateLabel ?? ""}
               loading={regenerating}
-              disabled={disabled || regenerateDisabled || awaitingAgent}
+              disabled={disabled || regenerateDisabled}
               onClick={onRegenerate}
             />
           )}

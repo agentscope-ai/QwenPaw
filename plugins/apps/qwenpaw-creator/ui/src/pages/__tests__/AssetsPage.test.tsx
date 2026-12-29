@@ -567,6 +567,34 @@ describe("AssetsPage Project projection", () => {
       document.querySelector('[data-picker-asset="another-image"]'),
     ).toBeInTheDocument();
   });
+
+  it("keeps asset regeneration available while the prompt is unwritten", () => {
+    const project = cloneProject();
+    const entity = project.visual.entities.items.cat;
+    entity.variants.items["derived"] = {
+      ...entity.variants.items["variant:cat:default"],
+      variant_id: "derived",
+      prompt: "",
+      reference_artifact_version_ids: [],
+      generated_artifact_version_ids: [],
+      selected_artifact_version_id: null,
+    };
+    entity.variants.order.push("derived");
+    render(
+      <GenerationPromptEditor
+        target={visualEntityPromptTarget(project, entity, null, "derived")!}
+        onSave={vi.fn()}
+        saving={false}
+        onRegenerate={vi.fn()}
+        regenerateLabel="重新生成图片"
+      />,
+    );
+    expect(screen.getByText("等待 Agent 编写生成提示词")).toBeInTheDocument();
+    // Issue #84 (asset variant): regenerate produces the prompt, so an
+    // unwritten target must keep it clickable; only editing is gated.
+    expect(document.querySelector("[data-prompt-edit]")).toBeDisabled();
+    expect(document.querySelector("[data-prompt-regenerate]")).toBeEnabled();
+  });
 });
 
 it("uses the uploaded audio picked by the user even after entering a voice description", async () => {

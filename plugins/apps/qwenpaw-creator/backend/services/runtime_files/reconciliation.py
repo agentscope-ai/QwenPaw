@@ -10,6 +10,7 @@ replays provider work or changes a Task result.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,6 +25,10 @@ from domain.enums import (
 from .execution_models import TaskRecord
 from .execution_store import ExecutionStateConflict, ProjectExecutionStore
 
+
+logger = logging.getLogger(
+    "qwenpaw.creator.runtime_files.reconciliation",
+)
 
 _TASK_TO_RUN_STATUS = {
     TaskStatus.SUCCEEDED: SpecialistRunStatus.SUCCEEDED,
@@ -243,22 +248,33 @@ def reconcile_orphaned_queued_runs(
     normalized_projects = tuple(sorted(dict.fromkeys(project_ids)))
     cancelled: list[str] = []
     for project_id in normalized_projects:
-        candidates = [
-            run
-            for run in executions.list_active_specialist_runs(project_id)
-            if run.status in _ORPHANED_QUEUED_STATUSES
-            and moment - run.updated_at >= grace
-        ]
-        if not candidates:
-            # Steady state: no orphan candidates, so never pay a full Task
-            # scan just to prove an empty claimed set.  The scan only matters
-            # once a QUEUED Run actually looks orphaned.
+        try:
+            candidates = [
+                run
+                for run in executions.list_active_specialist_runs(project_id)
+                if run.status in _ORPHANED_QUEUED_STATUSES
+                and moment - run.updated_at >= grace
+            ]
+            if not candidates:
+                # Steady state: no orphan candidates, so never pay a full Task
+                # scan just to prove an empty claimed set.  The scan only
+                # matters once a QUEUED Run actually looks orphaned.
+                continue
+            claimed = {
+                task.run_id
+                for task in executions.list_tasks(project_id)
+                if task.run_id
+            }
+        except Exception:  # noqa: BLE001 - unreadable: retry next boot
+            # discover_project_ids() deliberately names Projects whose
+            # project.json is unreadable, so one damaged Project must not stop
+            # the healthy ones from being reconciled -- nor abort the startup
+            # recovery that already restarted work before reaching this point.
+            logger.exception(
+                "orphaned queued Run reconciliation skipped for %s",
+                project_id,
+            )
             continue
-        claimed = {
-            task.run_id
-            for task in executions.list_tasks(project_id)
-            if task.run_id
-        }
         for run in candidates:
             if run.run_id in claimed:
                 continue

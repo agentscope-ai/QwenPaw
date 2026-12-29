@@ -504,6 +504,135 @@ describe("DecisionTray", () => {
     expect(showBackendFeedback).not.toHaveBeenCalled();
   });
 
+  it("retries a review keep that hits a transient runtime lock timeout", async () => {
+    // A "keep all" burst fires one decide per review back-to-back; each grabs
+    // the project's lifecycle lock, so it can trip RUNTIME_LOCK_TIMEOUT (503).
+    // That error is retryable, so the batch must absorb it with a backoff
+    // instead of reporting a partial failure on the first contention.
+    seed({ reviews: [textReview("review-1", "/description")] });
+    const decide = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new CreatorHttpError(503, {
+          code: "RUNTIME_LOCK_TIMEOUT",
+          retryable: true,
+          message: "Creator Runtime 协调锁等待超时",
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+    const pollOnce = vi.fn(async () => undefined);
+    useFileProjectReviewStore.setState({
+      decide: decide as never,
+      pollOnce: pollOnce as never,
+    });
+    render(<DecisionTray projectId="p1" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "全部保留" }));
+
+    // Wait for the batch to finish (the button re-enables in the finally
+    // block), not just the second call starting, before asserting outcomes.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "全部保留" })).toBeEnabled(),
+    );
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(showBackendFeedback).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a review keep that fails for a non-lock reason", async () => {
+    // Only transient lock contention is retryable; a non-retryable decision
+    // error must surface immediately as a partial failure, not spin.
+    seed({ reviews: [textReview("review-1", "/description")] });
+    const decide = vi.fn().mockRejectedValue(
+      new CreatorHttpError(409, {
+        code: "REVIEW_TOKEN_EXPIRED",
+        retryable: false,
+        message: "审阅令牌已过期",
+      }),
+    );
+    const pollOnce = vi.fn(async () => undefined);
+    useFileProjectReviewStore.setState({
+      decide: decide as never,
+      pollOnce: pollOnce as never,
+    });
+    render(<DecisionTray projectId="p1" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "全部保留" }));
+
+    await waitFor(() => expect(showBackendFeedback).toHaveBeenCalled());
+    expect(decide).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces a partial failure once the lock retries are exhausted", async () => {
+    // Retryable but persistent contention: after the attempt cap the error
+    // must fall through to the per-item isolation catch, not spin forever.
+    seed({ reviews: [textReview("review-1", "/description")] });
+    const decide = vi.fn().mockRejectedValue(
+      new CreatorHttpError(503, {
+        code: "RUNTIME_LOCK_TIMEOUT",
+        retryable: true,
+        message: "Creator Runtime 协调锁等待超时",
+      }),
+    );
+    const pollOnce = vi.fn(async () => undefined);
+    useFileProjectReviewStore.setState({
+      decide: decide as never,
+      pollOnce: pollOnce as never,
+    });
+    render(<DecisionTray projectId="p1" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "全部保留" }));
+
+    // Backoff totals 750ms; leave headroom beyond waitFor's 1s default.
+    await waitFor(() => expect(showBackendFeedback).toHaveBeenCalled(), {
+      timeout: 3000,
+    });
+    expect(decide).toHaveBeenCalledTimes(3);
+    expect(showBackendFeedback).toHaveBeenCalledWith(
+      "warning",
+      "已保留 0 项，1 项失败：Creator Runtime 协调锁等待超时",
+      "部分审阅已保留",
+    );
+  });
+
+  it("credits a keep reconciled during retries after the stamp is cleared", async () => {
+    // The reconcile toast clears the stamp from a passive effect, and the
+    // retry backoff outlives it. The per-attempt capture inside the retry
+    // wrapper must still credit the keep when the final catch sees no stamp.
+    seed({ reviews: [textReview("review-1", "/description")] });
+    const decide = vi.fn().mockImplementation(async () => {
+      useFileProjectReviewStore.setState({
+        reconciledDecision: {
+          reviewId: "review-1",
+          at: new Date().toISOString(),
+        },
+      });
+      throw new CreatorHttpError(503, {
+        code: "RUNTIME_LOCK_TIMEOUT",
+        retryable: true,
+      });
+    });
+    const pollOnce = vi.fn(async () => {
+      // Simulate the toast's passive-effect clear racing the batch loop.
+      useFileProjectReviewStore.setState({ reconciledDecision: null });
+    });
+    useFileProjectReviewStore.setState({
+      decide: decide as never,
+      pollOnce: pollOnce as never,
+    });
+    render(<DecisionTray projectId="p1" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "全部保留" }));
+
+    await waitFor(
+      () =>
+        expect(screen.getByRole("button", { name: "全部保留" })).toBeEnabled(),
+      { timeout: 3000 },
+    );
+    expect(decide).toHaveBeenCalledTimes(3);
+    // Kept via the per-attempt stamp capture: no partial-failure toast.
+    expect(showBackendFeedback).not.toHaveBeenCalled();
+  });
+
   it("hoists blocking reviews above the blocked authorization and focuses them", () => {
     seed({
       reviews: [

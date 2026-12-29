@@ -1160,6 +1160,7 @@
     "expandForDecisions": "Expand Agent Panel to handle pending decisions",
     "decisionsPending": "DECISIONS",
     "productionConfirmPending": "{{count}} production confirmations pending",
+    "authorizationTitleBadge": "{{pending}} pending authorizations · {{base}}",
     "loadMoreMessages": "Load more messages",
     "emptyHint": "Describe your modification intent, the Agent will provide an execution plan and dispatch generation tools.",
     "emptyHint2": "Currently selected objects will be automatically included as context.",

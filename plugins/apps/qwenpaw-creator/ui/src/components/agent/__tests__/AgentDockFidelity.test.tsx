@@ -213,6 +213,64 @@ describe("AgentDock public output and interactions", () => {
     expect(composerBox()).toBeInTheDocument();
   });
 
+  it("badges the document title while a production confirmation waits", async () => {
+    // An auto-opened dock is invisible from another tab, and a blocking
+    // decision can idle the pipeline for minutes.  The title is the only cue
+    // left, so it has to carry the pending count and clear once resolved.
+    document.title = "QwenPaw Creator";
+    renderDock();
+    expect(document.title).toBe("QwenPaw Creator");
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({
+        projectId: "p1",
+        items: [makePendingAuthorization({ id: "auth-title" })],
+      }),
+    );
+    await waitFor(() =>
+      expect(document.title).toBe("1 项待授权 · QwenPaw Creator"),
+    );
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({ projectId: "p1", items: [] }),
+    );
+    await waitFor(() => expect(document.title).toBe("QwenPaw Creator"));
+  });
+
+  it("keeps one title badge when a second dock mounts before the first cleans up", async () => {
+    // Entering /blueprint-demo from a project page that already has a pending
+    // authorization mounts a second AgentDock before the first one's cleanup
+    // runs.  The base title is captured once at module load, so the second
+    // instance reuses the pristine title instead of re-badging the badged one
+    // it inherits (which would nest, then stick after the pipeline resolves).
+    document.title = "QwenPaw Creator";
+    renderDock();
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({
+        projectId: "p1",
+        items: [makePendingAuthorization({ id: "auth-title-first" })],
+      }),
+    );
+    await waitFor(() =>
+      expect(document.title).toBe("1 项待授权 · QwenPaw Creator"),
+    );
+
+    // Mount a second dock while the first is still badged and still mounted.
+    renderDock();
+    // It must not re-badge the inherited title into a nested badge.
+    await waitFor(() =>
+      expect(document.title).toBe("1 项待授权 · QwenPaw Creator"),
+    );
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({ projectId: "p1", items: [] }),
+    );
+    // Both docks share the pristine base, so the badge clears instead of
+    // sticking on the second instance's inherited title.
+    await waitFor(() => expect(document.title).toBe("QwenPaw Creator"));
+  });
+
   it("keeps workspace and collapse interactions, resizes and closes with Escape", async () => {
     useAgentDockUiStore.getState().setOpen(false);
     renderDock();
