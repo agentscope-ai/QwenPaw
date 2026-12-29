@@ -145,6 +145,7 @@ class ProviderInfo(BaseModel):
     name: str = Field(..., description="Human-readable provider name")
     base_url: str = Field(default="", description="API base URL")
     api_key: str = Field(default="", description="API key for authentication")
+    decision_protocol: Literal["systemone"] | None = None
     chat_model: str = Field(
         default="OpenAIChatModel",
         description="AgentScope ChatModel name (e.g., 'OpenAIChatModel')",
@@ -394,6 +395,22 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         exclude=True,
         description=f"Whether this provider exists only in memory.",
     )
+
+    @property
+    def supports_decision(self) -> bool:
+        return self.decision_model_protocol == "systemone" and callable(
+            getattr(self, "evaluate", None),
+        )
+
+    def validate_model_type(self, model_type: str) -> None:
+        if model_type == "decision" and not self.supports_decision:
+            raise ValueError("Decision models require a SystemOne provider")
+        if (
+            model_type == "chat"
+            and not self.chat_model
+            and self.supports_decision
+        ):
+            raise ValueError("This provider only supports decision models")
 
     def configuration_snapshot(self) -> Provider:
         """Copy validated configuration without live clients or locks."""
@@ -1242,6 +1259,8 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
                     value = config["model_type"]
                     if value not in ("chat", "decision"):
                         raise ValueError("model_type must be chat or decision")
+                    if model.model_type != value:
+                        model.reset_availability()
                     model.model_type = value
                     changed_fields.append("model_type")
                 for field in (
@@ -1649,6 +1668,7 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             base_url=self.base_url,
             api_key=api_key,
             chat_model=self.chat_model,
+            decision_protocol="systemone" if self.supports_decision else None,
             # Discovery is a separate catalog used by the add-model form.
             # Do not expose it as configured models to selectors or lists.
             models=[
@@ -1683,7 +1703,8 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             support_model_discovery=self.support_model_discovery,
             merge_with_catalog=self.merge_with_catalog,
             support_connection_check=self.support_connection_check
-            and not self.is_custom,
+            and not self.is_custom
+            and not (self.supports_decision and not self.chat_model),
             freeze_url=self.freeze_url,
             require_api_key=self.require_api_key,
             generate_kwargs=self.generate_kwargs,

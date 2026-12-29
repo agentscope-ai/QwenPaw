@@ -470,10 +470,24 @@ class ProviderManagerDiscoveryMixin(
             )
         revision = self._provider_revision(provider_id)
 
-        raw_result = await provider.check_model_connection(
-            model_id=model_id,
-            timeout=timeout,
+        model = provider.get_model_info(model_id.strip()) or (
+            provider.get_discovered_model_info(model_id.strip())
         )
+        if (
+            model is not None
+            and model.model_type == "decision"
+            and not provider.supports_decision
+        ):
+            raw_result = ModelConnectionResult(
+                success=False,
+                message="Decision models require a SystemOne provider",
+                verification="unverified",
+            )
+        else:
+            raw_result = await provider.check_model_connection(
+                model_id=model_id,
+                timeout=timeout,
+            )
         if isinstance(raw_result, ModelConnectionResult):
             result = self._classify_model_check(
                 raw_result.success,

@@ -3992,6 +3992,8 @@
     "executeDefault": "Jalankan alat"
   },
   "models": {
+    "systemOneHint": "Klien menambahkan /v1/systemone ke URL dasar. Setelah menyimpan, tambahkan dan uji model keputusan secara manual.",
+    "systemOneRequired": "Penyedia ini tidak mendukung model keputusan. Buat penyedia SystemOne.",
     "primaryModel": "Model utama",
     "discoveryOriginApi": "Terdeteksi via API",
     "discoveryOriginCatalog": "Katalog resmi",

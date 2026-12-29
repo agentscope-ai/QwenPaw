@@ -2825,6 +2825,8 @@
     "retry": "Retry"
   },
   "models": {
+    "systemOneHint": "Enter the decision service base URL. The client appends /v1/systemone. After saving, add and test a decision model manually.",
+    "systemOneRequired": "This provider cannot run decision models. Create a SystemOne provider.",
     "modelType": "Model type",
     "modelTypeChat": "Chat",
     "modelTypeDecision": "Decision",

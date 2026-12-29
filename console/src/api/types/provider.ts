@@ -82,6 +82,7 @@ export interface ProviderInfo {
   name: string;
   api_key_prefix: string;
   chat_model: string;
+  decision_protocol?: "systemone" | null;
   /** Built-in models (for built-in providers) or all models (for custom). */
   models: ModelInfo[];
   /** User-added models (deletable). Only populated for built-in providers. */
@@ -192,6 +193,7 @@ export interface CreateCustomProviderRequest {
   api_key?: string;
   api_key_prefix?: string;
   chat_model?: CustomChatModelName;
+  decision_protocol?: "systemone";
   models?: ModelInfo[];
 }
 

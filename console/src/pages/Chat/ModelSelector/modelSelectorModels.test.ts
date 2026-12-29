@@ -60,6 +60,29 @@ describe("modelSelectorModels (#5784 压缩阈值跨 provider 校验)", () => {
   });
 
   describe("buildEligibleProviders", () => {
+    it("requires a decision protocol and configured credentials", () => {
+      const legacy = makeProvider({
+        api_key: "masked",
+        is_custom: true,
+        base_url: "https://example.test",
+        models: [{ ...makeModel("judge", 1024), model_type: "decision" }],
+      });
+      const supported = {
+        ...legacy,
+        id: "relay",
+        chat_model: "",
+        decision_protocol: "systemone" as const,
+      };
+      const providers = [
+        legacy,
+        supported,
+        { ...supported, id: "empty", api_key: "", require_api_key: true },
+      ];
+      expect(
+        buildEligibleProviders(providers, "decision").map((p) => p.id),
+      ).toEqual(["relay"]);
+    });
+
     it("keeps enabled callback providers that require neither a key nor a URL", () => {
       const provider = makeProvider({
         id: "sdk-local",

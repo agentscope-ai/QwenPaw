@@ -9,6 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 
 import qwenpaw.providers.capability_baseline as capability_baseline_module
@@ -36,6 +37,107 @@ from qwenpaw.providers.provider import (
     ProviderInfo,
 )
 from qwenpaw.providers.provider_manager import ProviderManager
+from qwenpaw.providers.typesafe_provider import resolve_decision_model
+from qwenpaw.app.routers.model_validation import validate_model_slot
+
+
+async def test_custom_systemone_roundtrip(
+    isolated_secret_dir,
+    monkeypatch,
+    mock_typesafe,
+):
+    def handler(request):
+        if request.url.path.endswith("/models"):
+            return httpx2.Response(404)
+        assert request.url.path == "/relay/v1/systemone"
+        assert request.headers["X-Project"] == "demo"
+        assert request.headers["Authorization"] == "Bearer test-key"
+        assert json.loads(request.content)["model"] == "judge"
+        return httpx2.Response(
+            200,
+            json={
+                "model": "judge",
+                "answers": {"greeting": {"type": "noul", "noul": 0.8}},
+                "usage": {"input_tokens": 2, "output_tokens": 1},
+            },
+        )
+
+    mock_typesafe(handler)
+    manager = ProviderManager()
+    info = await manager.add_custom_provider(
+        ProviderInfo(
+            id="relay",
+            name="Relay",
+            decision_protocol="systemone",
+            api_key="test-key",
+            base_url="https://proxy.example/relay/v1/",
+        ),
+    )
+    assert not info.support_connection_check
+    await manager.update_provider_async(
+        "relay",
+        {"custom_headers": {"X-Project": "demo"}},
+    )
+    await manager.add_model_to_provider(
+        "relay",
+        ModelInfo(id="judge", name="Judge", model_type="decision"),
+    )
+    await manager.activate_model("relay", "judge", model_type="decision")
+    restored = ProviderManager()
+    monkeypatch.setattr(ProviderManager, "get_instance", lambda: restored)
+    validate_model_slot(restored, "relay", "judge", "decision")
+    provider, model = resolve_decision_model()
+    assert (await provider.get_info()).decision_protocol == "systemone"
+    listed, message = await provider.check_connection()
+    assert not listed and "404" in message
+    result = await provider.check_model_connection(model)
+    assert result.success and result.verification == "live"
+
+
+async def test_decision_listing_is_not_verification(
+    isolated_secret_dir,
+    monkeypatch,
+):
+    async def connected(self, timeout):
+        return True, ""
+
+    monkeypatch.setattr(OpenAIProvider, "check_connection", connected)
+    provider = OpenAIProvider(
+        id="legacy",
+        name="Legacy",
+        extra_models=[
+            ModelInfo(
+                id="judge",
+                name="Judge",
+                model_type="decision",
+                availability_status="available",
+                availability_verification="provider_only",
+            ),
+        ],
+    )
+    card = (await provider.get_info()).extra_models[0]
+    assert card.availability_status == "unverified"
+    assert card.availability_verification == "unverified"
+    result = await provider.check_model_connection("judge")
+    assert not result.success and result.verification == "unverified"
+
+
+async def test_reject_decision_for_chat_custom_provider(isolated_secret_dir):
+    manager = ProviderManager()
+    await manager.add_custom_provider(
+        ProviderInfo(id="chat-only", name="Chat only"),
+    )
+    with pytest.raises(ValueError, match="SystemOne"):
+        await manager.add_model_to_provider(
+            "chat-only",
+            ModelInfo(id="judge", name="Judge", model_type="decision"),
+        )
+    assert not manager.get_provider("chat-only").extra_models
+
+
+async def test_typesafe_save_without_listing(isolated_secret_dir):
+    provider = ProviderManager().get_provider("typesafe")
+    assert not (await provider.get_info()).support_connection_check
 
 
 def _install_v210_provider_fixture(

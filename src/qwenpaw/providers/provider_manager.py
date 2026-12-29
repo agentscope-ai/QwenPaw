@@ -8,6 +8,7 @@ providers, adding/removing custom providers, and fetching provider details."""
 import asyncio
 import logging
 import os
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable, Dict, List, get_args
 
@@ -642,20 +643,12 @@ class ProviderManager(
     @staticmethod
     def _reset_model_availability(provider: ProviderInfo) -> None:
         """Invalidate probe results after connection settings change."""
-        for model in provider.models + provider.extra_models:
-            model.availability_status = "unverified"
-            model.availability_message = None
-            model.availability_http_status = None
-            model.availability_retryable = True
-            model.availability_checked_at = None
-            model.availability_verification = "unverified"
-        for model in provider.discovered_models:
-            model.availability_status = "unverified"
-            model.availability_message = None
-            model.availability_http_status = None
-            model.availability_retryable = True
-            model.availability_checked_at = None
-            model.availability_verification = "unverified"
+        for model in chain(
+            provider.models,
+            provider.extra_models,
+            provider.discovered_models,
+        ):
+            model.reset_availability()
 
     def _resolve_custom_provider_id(self, provider_id: str) -> str:
         """Resolve provider ID conflicts for a custom provider."""
@@ -725,6 +718,8 @@ class ProviderManager(
         provider = self._provider_from_data(
             provider_payload,
         )  # Validate provider data
+        for model in provider.models + provider.extra_models:
+            provider.validate_model_type(model.model_type)
         # For custom providers, we assume they don't support connection check
         # without model config, to avoid false negatives in the UI.
         provider.support_connection_check = False
@@ -921,6 +916,7 @@ class ProviderManager(
                     payload[field] = getattr(requested_model, field)
                 requested_model = ModelInfo.model_validate(payload)
 
+            candidate.validate_model_type(requested_model.model_type)
             added, error_message = await candidate.add_model(requested_model)
             if not added:
                 raise ModelAdditionError(
@@ -1184,6 +1180,8 @@ class ProviderManager(
         config_snapshot = dict(config)
 
         async def update_model(candidate: Provider) -> None:
+            if config_snapshot.get("model_type"):
+                candidate.validate_model_type(config_snapshot["model_type"])
             if (
                 candidate.get_model_info(model_id) is None
                 and candidate.get_discovered_model_info(model_id) is None

@@ -88,6 +88,7 @@ describe("AgentModelCard", () => {
         id: "openai",
         name: "OpenAI",
         api_key: "sk-x",
+        decision_protocol: "systemone",
         models: [
           { id: "gpt-4", name: "GPT-4" },
           {

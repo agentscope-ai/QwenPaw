@@ -3273,6 +3273,8 @@
     "memoryAutoRecordTitle": "Bật bộ nhớ hội thoại"
   },
   "models": {
+    "systemOneHint": "Hệ thống thêm /v1/systemone vào URL cơ sở. Sau khi lưu, hãy thêm và kiểm tra mô hình quyết định theo cách thủ công.",
+    "systemOneRequired": "Nhà cung cấp này không hỗ trợ mô hình quyết định. Hãy tạo nhà cung cấp SystemOne.",
     "primaryModel": "Mô hình chính",
     "connect": "Xác thực OAuth",
     "settings": "Cài đặt",

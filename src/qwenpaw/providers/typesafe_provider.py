@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, ClassVar, List, Mapping
 
 from agentscope.classifier import (
+    BinaryAnswer,
     BinaryQuestion,
     ClassifierQuestion,
     ClassifierResponse,
@@ -95,7 +96,7 @@ class SystemOneDecisionProviderMixin:
 
     def _decision_model_base_url(self) -> str | None:
         """Return the base URL consumed by the SystemOne SDK."""
-        return self.base_url.strip() or None
+        return self.base_url.strip().rstrip("/").removesuffix("/v1") or None
 
     def as_decision_model(
         self,
@@ -204,6 +205,35 @@ class SystemOneDecisionProviderMixin:
         async with self._classifier(model, timeout) as classifier:
             return await classifier(state, questions)
 
+    async def check_decision_connection(
+        self,
+        model_id: str,
+        timeout: float = 5,
+    ) -> ModelConnectionResult:
+        try:
+            response = await self.evaluate(
+                state="Hello",
+                questions={
+                    "greeting": BinaryQuestion(
+                        instructions="Is the state a greeting?",
+                    ),
+                },
+                model=model_id,
+                timeout=timeout,
+            )
+        except TypeSafeEvaluationError as exc:
+            return ModelConnectionResult(
+                success=False,
+                message=self.connection_error_message(exc),
+                http_status=exc.status_code,
+            )
+        if not isinstance(response.content.get("greeting"), BinaryAnswer):
+            return ModelConnectionResult(
+                success=False,
+                message="Invalid SystemOne greeting answer",
+            )
+        return ModelConnectionResult(success=True)
+
 
 class TypeSafeProvider(SystemOneDecisionProviderMixin, Provider):
     """Manage TypeSafe models using the standard provider lifecycle."""
@@ -236,21 +266,4 @@ class TypeSafeProvider(SystemOneDecisionProviderMixin, Provider):
         model_id: str,
         timeout: float = 5,
     ) -> ModelConnectionResult:
-        try:
-            await self.evaluate(
-                state="Hello",
-                questions={
-                    "greeting": BinaryQuestion(
-                        instructions="Is the state a greeting?",
-                    ),
-                },
-                model=model_id,
-                timeout=timeout,
-            )
-        except TypeSafeEvaluationError as exc:
-            return ModelConnectionResult(
-                success=False,
-                message=self.connection_error_message(exc),
-                http_status=exc.status_code,
-            )
-        return ModelConnectionResult(success=True)
+        return await self.check_decision_connection(model_id, timeout)

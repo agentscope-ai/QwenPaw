@@ -2653,6 +2653,8 @@
     "searchCandidates": "搜索候选模型..."
   },
   "models": {
+    "systemOneHint": "填写决策服务的基础地址，系统会追加 /v1/systemone。保存后请手动添加并测试决策模型。",
+    "systemOneRequired": "此提供商不支持决策模型。请新建 SystemOne 提供商。",
     "modelType": "模型类型",
     "modelTypeChat": "聊天",
     "modelTypeDecision": "决策",

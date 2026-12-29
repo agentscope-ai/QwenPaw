@@ -318,11 +318,12 @@ class OpenAIProvider(Provider):
         if model is None:
             model = self.get_discovered_model_info(model_id)
         if model is not None and model.model_type == "decision":
-            success, message = await self.check_connection(timeout=timeout)
+            if self.supports_decision:
+                return await self.check_decision_connection(model_id, timeout)
             return ModelConnectionResult(
-                success=success,
-                message=message or "Only provider connectivity was checked",
-                verification="provider_only",
+                success=False,
+                message="Decision models require a SystemOne provider",
+                verification="unverified",
             )
         if _is_non_chat_model(model_id):
             return await self._check_non_chat_model_connection(

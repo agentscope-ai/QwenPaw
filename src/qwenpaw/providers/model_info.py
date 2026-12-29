@@ -180,6 +180,15 @@ class ModelInfo(BaseModel):
         "reasoning_content from assistant wire messages.",
     )
 
+    def reset_availability(self) -> None:
+        """Discard probe evidence after a protocol or endpoint change."""
+        self.availability_status = "unverified"
+        self.availability_message = None
+        self.availability_http_status = None
+        self.availability_retryable = True
+        self.availability_checked_at = None
+        self.availability_verification = "unverified"
+
     @model_validator(mode="before")
     @classmethod
     def _compat_preserve_thinking(cls, data: Any) -> Any:

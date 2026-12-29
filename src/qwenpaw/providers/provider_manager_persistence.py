@@ -10,6 +10,7 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterator, Literal
+from urllib.parse import urlsplit
 
 from ..config.config import ModelSlotConfig, ModelType
 from ..exceptions import ProviderError
@@ -31,6 +32,7 @@ from .ollama_provider import OllamaProvider
 from .openai_provider import OpenAIProvider
 from .openai_response_provider import OpenAIResponseProvider
 from .openrouter_provider import OpenRouterProvider
+from .typesafe_provider import TypeSafeProvider
 from .model_sync import invalidate_api_metadata
 from .provider import ModelInfo, Provider, ProviderInfo
 from .provider_manager_host import ProviderManagerHost
@@ -1060,7 +1062,16 @@ class ProviderManagerPersistenceMixin(
         ):
             return type(builtin).model_validate(data)
 
-        if provider_id == "openrouter":
+        if (
+            data.get("is_custom")
+            and data.get("decision_protocol") == "systemone"
+        ):
+            url = urlsplit(str(data.get("base_url") or "").strip())
+            if url.scheme not in {"http", "https"} or not url.hostname:
+                raise ValueError("SystemOne requires a base URL")
+            data = {**data, "chat_model": "", "require_api_key": True}
+            provider_type = TypeSafeProvider
+        elif provider_id == "openrouter":
             provider_type = OpenRouterProvider
         elif provider_id == "anthropic" or chat_model == "AnthropicChatModel":
             provider_type = AnthropicProvider

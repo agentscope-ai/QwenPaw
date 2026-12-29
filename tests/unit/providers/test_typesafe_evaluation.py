@@ -193,6 +193,34 @@ async def test_unsupported_answer_type_is_evaluation_error(
 
 
 @pytest.mark.asyncio
+async def test_decision_probe_rejects_missing_answer(provider, mock_typesafe):
+    mock_typesafe(
+        lambda _request: httpx2.Response(
+            200,
+            json={
+                "model": "judge",
+                "answers": {},
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        ),
+    )
+    result = await provider.check_model_connection("judge")
+    assert not result.success
+    assert result.message
+
+
+@pytest.mark.asyncio
+async def test_decision_probe_timeout(provider, mock_typesafe):
+    def handler(request):
+        raise httpx2.ReadTimeout("timed out", request=request)
+
+    mock_typesafe(handler)
+    result = await provider.check_model_connection("judge", timeout=0.5)
+    assert not result.success
+    assert result.message and "provider-key" not in result.message
+
+
+@pytest.mark.asyncio
 async def test_fetch_models_uses_sdk_listing(provider, mock_typesafe):
     def handler(request):
         assert request.url.path == "/v1/models"

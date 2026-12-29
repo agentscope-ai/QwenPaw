@@ -42,6 +42,7 @@ export function ModelConfigEditor({
   reasoningEffortOptions,
   thinkingBudgetRange = [1, 81920],
   chatModel,
+  supportsDecision = false,
 }: {
   providerId: string;
   model: ModelInfo;
@@ -52,6 +53,7 @@ export function ModelConfigEditor({
   reasoningEffortOptions?: string[];
   thinkingBudgetRange?: [number, number];
   chatModel?: string;
+  supportsDecision?: boolean;
 }) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
@@ -399,8 +401,16 @@ export function ModelConfigEditor({
           aria-label={t("models.modelType")}
           value={modelType ?? model.model_type ?? "chat"}
           options={[
-            { value: "chat", label: t("models.modelTypeChat") },
-            { value: "decision", label: t("models.modelTypeDecision") },
+            {
+              value: "chat",
+              label: t("models.modelTypeChat"),
+              disabled: supportsDecision && !chatModel,
+            },
+            {
+              value: "decision",
+              label: t("models.modelTypeDecision"),
+              disabled: !supportsDecision,
+            },
           ]}
           onChange={(value) => {
             setModelType(value);
@@ -408,6 +418,9 @@ export function ModelConfigEditor({
           }}
         />
       </Space>
+      {isDecision && !supportsDecision && (
+        <p>{t("models.systemOneRequired")}</p>
+      )}
       {chatFields}
       <div className={styles.actions}>
         <Button
