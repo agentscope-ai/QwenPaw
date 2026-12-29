@@ -210,6 +210,7 @@
   ],
   "capabilities": [
     "approval_card",
+    "channel.generic.prepare.v1",
     "channel.generic.v1",
     "channel.management.qrcode.v1",
     "media",

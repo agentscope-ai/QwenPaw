@@ -36,7 +36,8 @@ _BEARER = re.compile(r"\b(Bearer|Basic)\s+[^\s,;\"'<>]+", re.I)
 _TELEGRAM = re.compile(r"(/bot)\d+:[A-Za-z0-9_-]+", re.I)
 _KEY = re.compile(r"[\w.-]+")
 _CREDENTIAL = re.compile(
-    rf"token|secret|password|passwd|api[_-]?key|^authorization$|^cookie$"
+    rf"token|secret|password|passwd|api[_-]?key|private[_-]?key"
+    rf"|qr[_-]?url|scan[_-]?url|qrcode|^authorization$|^cookie$"
     rf"|^(?:ticket|typing[_-]?ticket|qr[_-]?code|aes[_-]?key|file[_-]?key"
     rf"|(?:x-)?encrypt(?:ed)?[_-]?(?:query[_-]?)?param)$",
     re.I,
@@ -44,7 +45,7 @@ _CREDENTIAL = re.compile(
 _VALUE = re.compile(
     r"[\"']?\s*[:=]\s*(\"[^\"]*(?:\"|$)|'[^']*(?:'|$)|[^\s&,;}]+)",
 )
-_URL_AUTH = re.compile(r"(https?://)[^/\s@]+@", re.I)
+_URL_AUTH = re.compile(r"((?:https?|wss?)://)[^/\s@]+@", re.I)
 _CHANNEL_RECORD = re.compile(rb"^channel_log (\d{1,3}) (\S{1,256}) ")
 _LARK_RECORD = re.compile(rb"^\[Lark\] \[[^\]]{1,64}\] \[([A-Z]{1,12})\] ")
 _LEVELS = logging.getLevelNamesMapping()

@@ -309,6 +309,80 @@ def _attach_config_apply_statuses(result: dict, manager: Any) -> None:
         row["config_apply"] = get_status(key)
 
 
+def _attach_channel_runtime(row, channel, target):
+    """Combine manager startup state with the current worker snapshot."""
+    process = getattr(channel, f"channel_process", None)
+    health = process.health_snapshot() if process is not None else {}
+    worker = target.get(f"worker_state")
+    platform = health.get(f"platform_state")
+    starting = worker in {f"pending", f"starting", f"prepared"}
+    failed = worker in {f"failed", f"residual"}
+    row[f"platform_connected"] = False
+    if not target and not health:
+        return
+
+    state = worker if starting or failed else health.get(f"state", worker)
+    row[f"worker_state"] = state
+    row[f"runtime_state"] = platform
+    details = target if failed else health
+    for field in (
+        f"stage",
+        f"startup_elapsed_ms",
+        f"failure_stage",
+        f"reason_code",
+    ):
+        value = details.get(field)
+        if value is None:
+            value = target.get(field)
+        if value is not None:
+            row[field] = value
+
+    if failed:
+        row.update(
+            availability=f"failed",
+            runtime_state=f"failed",
+            diagnostic=(
+                target.get(f"error")
+                or target.get(f"reason_code")
+                or f"Channel startup failed"
+            ),
+        )
+    elif health.get(f"state") == f"ready" and platform == f"connected":
+        row.update(availability=f"running", platform_connected=True)
+        for field in (f"diagnostic", f"failure_stage", f"reason_code"):
+            row.pop(field, None)
+    elif (
+        health.get(f"state") == f"ready"
+        and platform in {f"connecting", f"failed"}
+        and getattr(channel, f"_last_diagnostic", None) == f"AUTH_REQUIRED"
+    ):
+        expired = platform == f"failed"
+        row.update(
+            availability=f"failed" if expired else f"starting",
+            reason_code=f"AUTH_EXPIRED" if expired else f"AUTH_REQUIRED",
+            diagnostic=(
+                f"QR expired. Disable the channel to sign in again."
+                if expired
+                else f"Disable the channel to sign in via QR code."
+            ),
+        )
+    elif starting or state == f"starting":
+        row.update(
+            availability=f"starting",
+            runtime_state=platform or f"connecting",
+        )
+    elif health.get(f"last_error") or platform == f"failed":
+        row.update(
+            availability=f"failed",
+            diagnostic=(
+                health.get(f"failure_detail")
+                or health.get(f"last_error")
+                or health.get(f"reason_code")
+                or f"Channel platform connection failed"
+            ),
+        )
+
+
 @router.get("/channels/schemas", summary="Get editable channel schemas")
 async def list_channel_schemas(request: Request) -> dict:
     from ...channel_protocol.management import MANAGEMENT_CAPABILITIES
@@ -319,9 +393,15 @@ async def list_channel_schemas(request: Request) -> dict:
     result = await get_configurable_channel_catalog_async(saved)
     loader = getattr(request.app.state, "plugin_loader", None)
     ready = set()
+    active_records = {}
     if loader is not None:
         for key, row in result.items():
             record = loader.get_loaded_plugin(row.get("plugin_id", key))
+            row[f"plugin_loaded"] = bool(
+                record is not None and record.status == f"active",
+            )
+            if record is not None and record.status == f"active":
+                active_records[key] = record
             if record is not None and record.status == "failed":
                 row.update(
                     availability="failed",
@@ -337,25 +417,24 @@ async def list_channel_schemas(request: Request) -> dict:
     manager = getattr(agent, "channel_manager", None)
     if manager is not None:
         _attach_config_apply_statuses(result, manager)
+        get_target = getattr(manager, f"get_channel_target_status", None)
         for key, row in result.items():
             if row.get("process_mode") != "runner_process":
                 continue
+            target = get_target(key) if callable(get_target) else None
             channel = await manager.get_channel(key)
-            process = getattr(channel, "channel_process", None)
-            if process is None:
-                continue
-            health = process.health_snapshot()
-            row["runtime_state"] = health["platform_state"]
+            _attach_channel_runtime(row, channel, target or {})
             if (
-                health["state"] == "ready"
-                and health["platform_state"] == "connected"
+                key in active_records
+                and row.get(f"availability") in {f"starting", f"failed"}
+                and row.get(f"worker_state") != f"residual"
+                and row.get(f"reason_code") != f"AUTH_REQUIRED"
             ):
-                row["availability"] = "running"
-            elif health["last_error"]:
-                row.update(
-                    availability="failed",
-                    diagnostic=health["last_error"],
-                )
+                row[f"repair"] = {
+                    f"action": f"restart",
+                    f"plugin_id": row.get(f"plugin_id", key),
+                    f"channel_key": key,
+                }
     registry = getattr(loader, "registry", None)
     workspace_dir = getattr(agent, "workspace_dir", None)
     if workspace_dir is not None:

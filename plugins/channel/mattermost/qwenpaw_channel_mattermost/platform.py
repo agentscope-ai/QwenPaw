@@ -105,51 +105,64 @@ class MattermostPlatform:
         while len(store) > max_items:
             store.popitem(last=False)
 
-    async def start(self):
+    def prepare_local(self):
+        """Validate Mattermost URL and token without network I/O."""
         if not self._url or not self._bot_token:
             logger.warning(
                 f"Mattermost credentials incomplete: "
                 f"has_url={bool(self._url)} has_token={bool(self._bot_token)}",
             )
             raise ValueError("MATTERMOST_URL_AND_TOKEN_REQUIRED")
-        self._http = httpx.AsyncClient(
-            headers={"Authorization": "Bearer " + self._bot_token},
-            timeout=30,
-            follow_redirects=True,
-        )
-        try:
-            response = await self._http.get(self._url + "/api/v4/users/me")
-        except httpx.RequestError as exc:
-            logger.warning(
-                f"Mattermost bot lookup unavailable ({type(exc).__name__})",
+
+    async def _verify_bot_identity(self):
+        """Fetch bot identity; distinguish 401/403 from transient errors."""
+        response = await self._http.get(self._url + f"/api/v4/users/me")
+        if response.status_code in {401, 403}:
+            logger.error(
+                f"Mattermost authentication rejected: "
+                f"HTTP {response.status_code}",
             )
-            raise
+            raise ValueError(f"MATTERMOST_AUTHENTICATION_REJECTED")
         if response.is_error:
             logger.warning(
                 f"Mattermost bot lookup failed: HTTP {response.status_code}",
             )
-        response.raise_for_status()
+            response.raise_for_status()
         identity = response.json()
-        self._bot_id, self._bot_username = identity.get(
-            "id",
-            "",
-        ), identity.get("username", "")
+        self._bot_id = identity.get(f"id", f"")
+        self._bot_username = identity.get(f"username", f"")
         if not self._bot_id:
             logger.warning(f"Mattermost bot lookup returned no bot identity")
             raise ValueError("MATTERMOST_BOT_IDENTITY_INVALID")
         logger.info(f"Mattermost bot identity verified")
+
+    async def start(self):
+        self.prepare_local()
+        self._http = httpx.AsyncClient(
+            headers={f"Authorization": f"Bearer " + self._bot_token},
+            timeout=30,
+            follow_redirects=True,
+        )
         self._task = asyncio.create_task(self._websocket_loop())
         logger.debug(f"Mattermost WebSocket task started")
 
     async def _websocket_loop(self):
+        import random
+
         url = (
-            self._url.replace("http://", "ws://").replace("https://", "wss://")
+            self._url.replace(f"http://", f"ws://").replace(
+                f"https://",
+                f"wss://",
+            )
             + "/api/v4/websocket"
         )
-        delay = 1
+        delay = 2.0
         while not self._stopping:
+            permanent_failure = False
             try:
                 await self.on_state("connecting")
+                if not self._bot_id:
+                    await self._verify_bot_identity()
                 async with websockets.connect(
                     url,
                     ping_interval=20,
@@ -162,7 +175,7 @@ class MattermostPlatform:
                             {
                                 "seq": 1,
                                 "action": "authentication_challenge",
-                                "data": {"token": self._bot_token},
+                                f"data": {f"token": self._bot_token},
                             },
                         ),
                     )
@@ -180,7 +193,7 @@ class MattermostPlatform:
                                 logger.info(
                                     f"Mattermost WebSocket authenticated",
                                 )
-                                delay = 1
+                                delay = 2.0
                             continue
                         if event.get("event") == "posted":
                             logger.debug(f"Mattermost WebSocket event posted")
@@ -188,6 +201,19 @@ class MattermostPlatform:
             except asyncio.CancelledError:
                 logger.debug(f"Mattermost WebSocket task cancelled")
                 raise
+            except ValueError as exc:
+                if str(exc) in {
+                    f"MATTERMOST_AUTHENTICATION_REJECTED",
+                    f"MATTERMOST_BOT_IDENTITY_INVALID",
+                }:
+                    permanent_failure = True
+                    logger.error(
+                        f"Mattermost permanent auth failure: {exc}",
+                    )
+                else:
+                    logger.warning(
+                        f"Mattermost listener error ({type(exc).__name__})",
+                    )
             except Exception as exc:
                 if self._stopping:
                     raise
@@ -200,12 +226,21 @@ class MattermostPlatform:
                 self._epoch += 1
                 if not self._stopping:
                     self._ws = None
-                if not self._stopping:
-                    await self.on_state("disconnected")
+                    await self.on_state(
+                        f"failed" if permanent_failure else f"disconnected",
+                    )
+            if permanent_failure:
+                return
             if not self._stopping:
-                logger.info(f"Mattermost WebSocket reconnecting in {delay}s")
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 60)
+                jittered = max(
+                    0.0,
+                    min(delay * (1.0 + random.uniform(-0.15, 0.15)), 60.0),
+                )
+                logger.info(
+                    f"Mattermost WebSocket reconnecting in {jittered:.1f}s",
+                )
+                await asyncio.sleep(jittered)
+                delay = min(delay * 2.0, 60.0)
 
     def _spawn_event(self, event, epoch):
         if self._stopping:

@@ -180,6 +180,7 @@
     "accept_bot_messages"
   ],
   "capabilities": [
+    "channel.generic.prepare.v1",
     "channel.generic.v1",
     "media",
     "send.content_source.v1"

@@ -31,7 +31,12 @@ from qwenpaw.plugins.channel_workers import ChannelDriver, ChannelSendResult, Ch
 class Driver(ChannelDriver):
     response_policy = ResponsePolicy(prepare=True, completion_reaction=True, streaming=True)
 
+    async def prepare(self, ch):
+        self.prepared = ch.generation
+
     async def start(self, ch):
+        if ch.config.get("prepared"):
+            assert self.prepared == ch.generation
         starts = await ch.storage.aread_json("starts.json", [])
         starts.append({"pid": os.getpid(), "generation": ch.generation})
         await ch.storage.awrite_json("starts.json", starts)
@@ -92,10 +97,19 @@ async def no_model(*args, **kwargs):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["normal", "unknown-end", "unknown-send"])
+@pytest.mark.parametrize(
+    ("scenario", "prepared"),
+    [
+        (f"normal", False),
+        (f"normal", True),
+        (f"unknown-end", False),
+        (f"unknown-send", False),
+    ],
+)
 async def test_callbacks_recover_with_durable_host_state_and_no_duplicate_effects(
     tmp_path,
     scenario,
+    prepared,
 ):
     effects = []
 
@@ -113,13 +127,21 @@ async def test_callbacks_recover_with_durable_host_state_and_no_duplicate_effect
     source = tmp_path / "source"
     source.mkdir()
     (source / "driver.py").write_text(SOURCE)
+    capabilities = [
+        f"channel.generic.v1",
+        f"reaction",
+        f"response.prepare",
+        f"streaming",
+    ]
+    if prepared:
+        capabilities.insert(0, f"channel.generic.prepare.v1")
     definition = ChannelDefinition(
         "sdk-recovery",
         {"en": "Recovery", "zh": "恢复"},
         "driver:Driver",
         {"type": "object", "properties": {}},
         (),
-        ("channel.generic.v1", "reaction", "response.prepare", "streaming"),
+        tuple(capabilities),
     )
     (source / "channel.json").write_text(json.dumps(definition.to_dict()))
     (source / "requirements.txt").write_text("")
@@ -139,6 +161,7 @@ async def test_callbacks_recover_with_durable_host_state_and_no_duplicate_effect
         config={
             "platform": f"http://127.0.0.1:{port}/effect",
             "scenario": scenario,
+            f"prepared": prepared,
         },
         restart_limit=2,
         restart_backoff=0.02,
@@ -183,6 +206,10 @@ async def test_callbacks_recover_with_durable_host_state_and_no_duplicate_effect
 
     try:
         await proxy.start()
+        await eventually(
+            lambda: process.health_snapshot()[f"platform_state"]
+            == f"connected",
+        )
         handle = (
             await call(
                 "channel.response.open",

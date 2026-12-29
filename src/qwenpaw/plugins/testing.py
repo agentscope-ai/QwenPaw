@@ -937,16 +937,13 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
         if registration is None:
             raise SDKError("Channel has no active plugin registration")
         try:
-            await self._loader.registry.projector.project_one(
-                workspace,
-                "channel",
+            # Explicit starts own preparation and publish their binding.
+            # Projecting first would schedule an independent cold start.
+            await manager.start_one(
                 name,
-                registration.plugin_id,
+                workspace._config,
+                expected_registration=registration,
             )
-            # A deliberate manager stop retains the projector's declaration.
-            # Re-enter the real idempotent start primitive with current config;
-            # an old projection binding must not suppress the next start.
-            await manager.start_one(name, workspace._config)
         except SDKError:
             raise
         except Exception as exc:

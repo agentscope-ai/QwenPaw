@@ -182,6 +182,7 @@
     "thread_follow_without_mention"
   ],
   "capabilities": [
+    "channel.generic.prepare.v1",
     "channel.generic.v1",
     "media",
     "response.prepare"

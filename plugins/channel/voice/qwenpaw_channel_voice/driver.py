@@ -40,21 +40,34 @@ class VoiceDriver(SharedResponseDriver):
             extra_rpc_pressure_reasons=("TEMPORARY_UNAVAILABLE",),
         )
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate Twilio locally. Open tunnels only after activation."""
         if self._platform is not None:
             raise RuntimeError("VOICE_RESOURCES_ALREADY_OWNED")
         self._config = dict(config)
         token = self._config.pop("twilio_auth_token", "")
         self._stopping = False
-        await self._restore_responses()
-        if not config.get("enabled", False):
+        await self._restore_responses_readonly()
+        if config.get(f"enabled", False):
+            platform = VoicePlatform()
+            await platform.prepare_local(
+                self._config,
+                {f"twilio_auth_token": token},
+            )
+            self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
+        if self._platform is None:
             await self._state_changed("disconnected")
             return
-        platform = VoicePlatform()
-        self._platform = platform
+        platform = self._platform
         await self._state_changed("connecting")
         try:
-            await platform.prepare(self._config, {"twilio_auth_token": token})
+            await platform.verify_remote()
             await platform.start(
                 self._handle_native_event,
                 self._endpoint,
@@ -132,6 +145,7 @@ class VoiceDriver(SharedResponseDriver):
     async def stop(self):
         self._stopping = True
         self._connected = False
+        self._prepared = False
         self._connection_generation += 1
         platform = self._platform
         if platform is not None:
@@ -139,7 +153,8 @@ class VoiceDriver(SharedResponseDriver):
             if not platform.cleanup_complete:
                 raise VoicePlatformError("VOICE_STOP_INCOMPLETE")
             self._platform = None
-        await self._context.set_platform_state("disconnected")
+        if self._context is not None and self._activated:
+            await self._context.set_platform_state(f"disconnected")
 
     def response_policy(self, response_handle):
         # VoiceConfig has no token-delta streaming switch. Completed messages

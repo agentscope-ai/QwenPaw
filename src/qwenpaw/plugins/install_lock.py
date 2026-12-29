@@ -37,11 +37,21 @@ logger = logging.getLogger(__name__)
 _environment_locks: WeakKeyDictionary = WeakKeyDictionary()
 _observations: WeakKeyDictionary = WeakKeyDictionary()
 _observation_inputs: WeakKeyDictionary = WeakKeyDictionary()
+_observation_leases: WeakKeyDictionary = WeakKeyDictionary()
+_read_observations: WeakKeyDictionary = WeakKeyDictionary()
 
 
 def observation_inputs():
     """Only the task holding exclusion may lend its raw input store."""
     return _observation_inputs.get(asyncio.current_task())
+
+
+def current_observation_leases() -> frozenset[str]:
+    """Return reader lease filenames owned by the current task's write lock."""
+    task = asyncio.current_task()
+    if task is None:
+        return frozenset()
+    return frozenset(_observation_leases.get(task, ()))
 
 
 @contextlib.contextmanager
@@ -175,14 +185,62 @@ async def environment_observation(targets, *, timeout=None):
         await run_sync_io(validate)
         from .dependency_maintenance import observation_readers
 
-        await stack.enter_async_context(async_lock(observation_readers(keys)))
+        lease_names = await stack.enter_async_context(
+            async_lock(observation_readers(keys)),
+        )
         _observations[task] = keys
         _observation_inputs[task] = {}
+        _observation_leases[task] = frozenset(lease_names or ())
         try:
             yield
         finally:
-            del _observations[task]
-            del _observation_inputs[task]
+            _observations.pop(task, None)
+            _observation_inputs.pop(task, None)
+            _observation_leases.pop(task, None)
+
+
+@contextlib.asynccontextmanager
+async def environment_read_observation(targets, *, timeout=None):
+    """Hold concurrent OS reader leases without taking the writer gate.
+
+    Read-only probe and audit paths share dependency roots concurrently.
+    Writers still exclude new readers via the admission gate and wait for
+    in-flight reader leases to finish before mutating the environment.
+    """
+    from ..utils.io_utils import run_sync_io
+    from .dependency_maintenance import scoped_read_leases
+    from .dependency_process import install_timeout
+
+    targets = tuple(targets)
+    keys = frozenset(
+        await run_sync_io(
+            lambda: {str(canonical_environment_path(p)) for p in targets},
+        ),
+    )
+    task = asyncio.current_task()
+    held_write = _observations.get(task)
+    if held_write is not None and keys <= held_write:
+        yield
+        return
+    held_read = _read_observations.get(task)
+    if held_read is not None and keys <= held_read:
+        yield
+        return
+    wait_budget = install_timeout.get() if timeout is None else timeout
+    async with async_lock(
+        scoped_read_leases(sorted(keys), timeout=wait_budget),
+    ):
+        previous = _read_observations.get(task)
+        _read_observations[task] = (
+            keys if previous is None else (previous | keys)
+        )
+        try:
+            yield
+        finally:
+            if previous is None:
+                _read_observations.pop(task, None)
+            else:
+                _read_observations[task] = previous
 
 
 # Poll interval while waiting for a contended lock.

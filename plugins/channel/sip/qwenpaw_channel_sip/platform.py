@@ -59,6 +59,23 @@ class SIPPlatform:
         self._accepting = False
         self._on_transcript = self._state_changed = self._diagnostic = None
 
+    def prepare_local(self, config):
+        """Validate SIP backend configuration without sockets or network."""
+        cfg = SimpleNamespace(**config)
+        mode = getattr(cfg, f"sip_mode", f"")
+        if mode == f"livekit":
+            if (
+                not getattr(cfg, f"livekit_url", f"")
+                or not getattr(cfg, f"livekit_api_key", f"")
+                or not getattr(cfg, f"livekit_api_secret", f"")
+            ):
+                raise ValueError(f"LIVEKIT_CONNECTION_CONFIG_REQUIRED")
+        else:
+            from ._audioop_compat import audioop
+
+            if audioop is None:
+                raise RuntimeError(f"SIP_AUDIOOP_UNAVAILABLE")
+
     async def start(self, config, on_transcript, state_changed, diagnostic):
         from .helpers import _create_backend, _create_backend_for_builtin
 

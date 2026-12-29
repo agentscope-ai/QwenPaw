@@ -13,7 +13,7 @@ import logging
 import math
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from ...process_ownership import managed_launch
 from ...utils.io_utils import run_async_to_completion, run_sync_io
@@ -32,7 +32,7 @@ from .models import PluginIdentity
 from .process_tree import ProcessTree
 from .rpc import RpcCallNotSent, RpcPeer
 from .runtime import validate_hello, _requirements
-from .worker_logs import WorkerLogs, _submit
+from .worker_logs import WorkerLogs, _clean, _submit
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,7 @@ class PluginLaunchSpec:
     restart_limit: int = 0
     restart_backoff: float = 0.1
     private_env: Mapping[str, str] = field(default_factory=dict, repr=False)
+    enforce_startup_timeout: bool = True
 
     def __post_init__(self):
         object.__setattr__(
@@ -93,9 +94,22 @@ class InspectionResult:
 class ProcessError(RuntimeError):
     """Expose a safe reason code without launch data or SDK exceptions."""
 
-    def __init__(self, reason_code: str) -> None:
+    def __init__(
+        self,
+        reason_code: str,
+        *,
+        stage: str | None = None,
+        detail: str | None = None,
+    ) -> None:
         self.reason_code = reason_code
-        super().__init__(reason_code)
+        self.stage = stage
+        self.detail = detail
+        message = (
+            f"{reason_code}: {detail}"
+            if detail and detail != reason_code
+            else reason_code
+        )
+        super().__init__(message)
 
 
 class CallUnknown(ProcessError):
@@ -120,7 +134,10 @@ async def _settle(task: asyncio.Task[Any]) -> Any:
     return task.result()
 
 
-class PluginProcess:
+_Launch = TypeVar("_Launch")
+
+
+class PluginProcess(Generic[_Launch]):
     """Own one generation and its process tree until confirmed exit."""
 
     identity_type = PluginIdentity
@@ -175,6 +192,16 @@ class PluginProcess:
         self._log_task: asyncio.Task[Any] | None = None
         self._closed_task: asyncio.Task[Any] | None = None
         self._ready: asyncio.Future[Any] | None = None
+        self._prepared: asyncio.Future[Any] | None = None
+        self._prepare_state: str | None = None
+        self._activated = False
+        self._failure_stage: str | None = None
+        self._failure_detail: str | None = None
+        self._last_fault_signature: tuple[Any, ...] | None = None
+        self._last_fault_logged_at: float = 0.0
+        self._suppressed_faults: int = 0
+        self._startup_stage = f"idle"
+        self._startup_started_at: float | None = None
         self._methods: dict[str, Any] = {}
         self._notifications: dict[str, Any] = {}
         self._unknown: deque[dict[str, Any]] = deque(maxlen=128)
@@ -199,11 +226,11 @@ class PluginProcess:
         self.observed_hello: Mapping[str, Any] | None = None
         self.last_cleanup: StopResult | None = None
 
-    async def audit(self, spec: PluginLaunchSpec) -> InspectionResult:
+    async def audit(self, spec: _Launch) -> InspectionResult:
         """Read real child metadata without importing candidate code."""
         return await self._inspect(spec, "audit")
 
-    async def probe(self, spec: PluginLaunchSpec) -> InspectionResult:
+    async def probe(self, spec: _Launch) -> InspectionResult:
         """Check Driver import/interface without creating a consumer."""
         return await self._inspect(spec, "probe")
 
@@ -333,6 +360,22 @@ class PluginProcess:
 
     def health_snapshot(self) -> dict[str, Any]:
         """Return bounded safe diagnostics without starting any work."""
+        elapsed_ms = None
+        if self._startup_started_at is not None and self._state in {
+            f"starting",
+            f"ready",
+        }:
+            elapsed_ms = (
+                round(
+                    (
+                        asyncio.get_running_loop().time()
+                        - self._startup_started_at
+                    )
+                    * 1000,
+                )
+                if self._has_running_loop()
+                else None
+            )
         return {
             "state": self._state,
             self.state_key: self._platform,
@@ -343,10 +386,38 @@ class PluginProcess:
             "last_error": self._last_error,
             "log_bytes": self._log_bytes,
             "unknown_outcomes": [dict(item) for item in self._unknown],
+            f"stage": self._startup_stage,
+            f"prepare_state": self._prepare_state,
+            f"activated": self._activated,
+            f"failure_stage": self._failure_stage,
+            f"failure_detail": self._failure_detail,
+            f"startup_elapsed_ms": elapsed_ms,
         }
+
+    def _sanitize_detail(self, detail: Any, fallback: str) -> str:
+        """Sanitize an error detail string and guarantee a non-empty value."""
+        text = str(detail).strip() if detail is not None else f""
+        if not text:
+            text = fallback
+        if self._diagnostics is not None:
+            return self._diagnostics.clean_log(text)
+        return _clean(text)
+
+    @staticmethod
+    def _has_running_loop() -> bool:
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    def _supports_prepare_spec(self, spec: Any) -> bool:
+        del spec
+        return False
 
     def log_startup(self, event, *, error=None, **fields):
         """Observe a launch without altering health, protocol or exceptions."""
+        self._startup_stage = str(event)
         if self._diagnostics is None:
             return
         try:
@@ -375,7 +446,7 @@ class PluginProcess:
         except Exception:
             pass
 
-    async def start(self, spec: PluginLaunchSpec) -> dict[str, Any]:
+    async def start(self, spec: _Launch) -> dict[str, Any]:
         """Handshake and bind a component before awaiting its external work."""
         return await self._start(spec, mode="run")
 
@@ -598,11 +669,25 @@ class PluginProcess:
     async def _launch(self, spec: PluginLaunchSpec) -> None:
         self._state, self._platform = "starting", self.initial_state
         self._last_error = None
+        self._failure_stage = None
+        self._failure_detail = None
+        self._last_fault_signature = None
+        self._last_fault_logged_at = 0.0
+        self._suppressed_faults = 0
+        self._prepare_state = (
+            f"pending"
+            if self._mode == f"run" and self._supports_prepare_spec(spec)
+            else None
+        )
+        self._activated = False
+        self._startup_stage = f"launch"
+        self._startup_started_at = asyncio.get_running_loop().time()
         self._forced = False
         self._stop_acknowledged = None
         self._stop_requested_while_live = False
         self._cleanup_task = None
         self._ready = None
+        self._prepared = None
         self.observed_hello = None
         channel_key = getattr(spec, f"channel_key", None)
         startup_logger = logging.getLogger(f"qwenpaw.plugins.startup")
@@ -655,26 +740,70 @@ class PluginProcess:
                 self.log_startup("open_transport")
                 await self._open(prepared)
 
-            await asyncio.wait_for(prepare_and_open(), spec.startup_timeout)
+            if self._diagnostics is not None:
+                self._diagnostics.watch(
+                    asyncio.current_task(),
+                    spec.startup_timeout,
+                )
+            try:
+                if getattr(spec, f"enforce_startup_timeout", True):
+                    await asyncio.wait_for(
+                        prepare_and_open(),
+                        spec.startup_timeout,
+                    )
+                else:
+                    await prepare_and_open()
+            finally:
+                if self._diagnostics is not None:
+                    self._diagnostics.cancel_watch()
             self._state = "ready"
-            self.log_startup("process_ready", platform_state=self._platform)
+            self.log_startup(
+                "process_ready",
+                platform_state=self._platform,
+                total_elapsed_ms=round(
+                    (
+                        asyncio.get_running_loop().time()
+                        - (self._startup_started_at or 0.0)
+                    )
+                    * 1000,
+                ),
+            )
+            if self._restart_count and self._prepare_state is not None:
+                await self.wait_prepared()
+                await self.activate()
         except BaseException as exc:
             self._last_error = (
                 "STARTUP_TIMEOUT"
                 if isinstance(exc, asyncio.TimeoutError)
                 else getattr(exc, "reason_code", "STARTUP_FAILED")
             )
+            self._failure_stage = getattr(exc, f"stage", None) or (
+                self._startup_stage
+            )
+            self._failure_detail = self._sanitize_detail(
+                getattr(exc, f"detail", None) or str(exc),
+                type(exc).__name__,
+            )
             self.log_startup(
                 "launch_failed",
                 error=exc,
                 reason=self._last_error,
+                stage=self._failure_stage,
             )
             await self._cleanup(graceful=False)
             if self._state != "residual":
                 self._state = "failed"
             if isinstance(exc, asyncio.CancelledError):
                 raise
-            raise self.error_type(self._last_error) from None
+            raise self.error_type(
+                self._last_error,
+                stage=self._failure_stage,
+                detail=(
+                    self._failure_detail
+                    if self._failure_detail != self._last_error
+                    else None
+                ),
+            ) from None
 
     def _launch_environment(self) -> dict[str, str]:
         """Build the trusted environment shared by ordinary plugin workers."""
@@ -736,7 +865,13 @@ class PluginProcess:
         await run_async_to_completion(create_payloads())
         packet = self._packet(spec)
         worker = self._worker_path(spec)
-        self._ready = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        self._ready = loop.create_future()
+        self._prepared = (
+            loop.create_future()
+            if self._mode == f"run" and self._supports_prepare_spec(spec)
+            else None
+        )
         environment = self._launch_environment()
         options: dict[str, Any] = (
             {"start_new_session": True} if os.name != "nt" else {}
@@ -788,7 +923,14 @@ class PluginProcess:
         self._peer.register_method("execution.dependencies", self._evidence)
         for name in (
             self.control_prefix + suffix
-            for suffix in ("ready", "inspected", "state", "error")
+            for suffix in (
+                "ready",
+                "inspected",
+                "state",
+                "error",
+                f"driver_prepared",
+                f"driver_failed",
+            )
         ):
             self._peer.register_notification(name, self._control)
         if self._mode != "manage":
@@ -855,6 +997,8 @@ class PluginProcess:
 
     async def _control(self, params: Any, notification: Any) -> None:
         assert self._spec is not None
+        if hasattr(params, f"to_mapping"):
+            params = params.to_mapping()
         try:
             expected = self._identity(self._spec).to_mapping()
             received = self.identity_type.from_mapping(
@@ -879,11 +1023,41 @@ class PluginProcess:
                         self.error_type("DEPENDENCY_METADATA_INVALID"),
                     )
                     return
-                if self._mode == "run":
+                if self._prepared is not None:
+                    self._prepare_state = f"preparing"
+                elif self._mode == f"run":
                     self._platform = self.connecting_state
                 if self._mode in {"run", "manage"}:
                     self._stop_acknowledged = False
                 self._ready.set_result(None)
+        elif (
+            self._mode == f"run"
+            and notification.method == self.control_prefix + f"driver_prepared"
+        ):
+            self._prepare_state = f"prepared"
+            if self._prepared is not None and not self._prepared.done():
+                self._prepared.set_result(None)
+        elif (
+            self._mode == f"run"
+            and notification.method == self.control_prefix + f"driver_failed"
+        ):
+            stage = str(params.get(f"stage") or f"prepare")
+            reason = str(
+                params.get(f"reason_code") or self.failed_reason,
+            )
+            detail_str = self._sanitize_detail(params.get(f"detail"), reason)
+            self._prepare_state = f"failed"
+            self._last_error = reason
+            self._failure_stage = stage
+            self._failure_detail = detail_str
+            if self._prepared is not None and not self._prepared.done():
+                self._prepared.set_exception(
+                    self.error_type(
+                        reason,
+                        stage=stage,
+                        detail=detail_str,
+                    ),
+                )
         elif (
             self._mode != "manage"
             and notification.method == self.control_prefix + "state"
@@ -891,8 +1065,13 @@ class PluginProcess:
             state = params.get(self.state_key)
             if state in self.component_states:
                 self._platform = state
-                if state == "failed":
+                if state == f"connected":
+                    self._last_error = None
+                    self._failure_stage = None
+                    self._failure_detail = None
+                elif state == "failed":
                     self._last_error = self.failed_reason
+                    self._failure_stage = f"platform"
         elif self._ready is not None and not self._ready.done():
             reason = params.get("reason_code")
             self._ready.set_exception(
@@ -904,18 +1083,171 @@ class PluginProcess:
                     ),
                 ),
             )
-        if previous != self._platform or notification.method.endswith(
-            ("ready", "inspected", "error"),
-        ):
-            self.log_startup(
-                "control",
-                method=notification.method,
-                previous_platform_state=previous,
-                platform_state=self._platform,
-                reported_state=params.get(self.state_key),
-                state=self._state,
-                reason_code=params.get("reason_code"),
+        important = notification.method.endswith(
+            (
+                "ready",
+                "inspected",
+                "error",
+                f"driver_prepared",
+                f"driver_failed",
+            ),
+        )
+        if previous != self._platform or important:
+            sig = (
+                notification.method,
+                self._platform,
+                params.get(f"reason_code"),
             )
+            now = (
+                asyncio.get_running_loop().time()
+                if self._has_running_loop()
+                else 0.0
+            )
+            is_recovery = self._platform == f"connected"
+            is_change = sig != self._last_fault_signature
+            is_fault = self._platform in {
+                f"failed",
+                f"disconnected",
+                f"reconnecting",
+            } or notification.method.endswith((f"error", f"driver_failed"))
+            should_log = (
+                is_recovery
+                or is_change
+                or not is_fault
+                or (now - self._last_fault_logged_at) >= 30.0
+            )
+            if should_log:
+                suppressed = self._suppressed_faults
+                self._suppressed_faults = 0
+                if is_recovery:
+                    self._last_fault_signature = None
+                    self._last_fault_logged_at = 0.0
+                elif is_fault:
+                    self._last_fault_signature = sig
+                    self._last_fault_logged_at = now
+                self.log_startup(
+                    f"control",
+                    method=notification.method,
+                    previous_platform_state=previous,
+                    platform_state=self._platform,
+                    reported_state=params.get(self.state_key),
+                    state=self._state,
+                    prepare_state=self._prepare_state,
+                    reason_code=params.get(f"reason_code"),
+                    restart_count=self._restart_count,
+                    suppressed_duplicates=suppressed,
+                )
+            else:
+                self._suppressed_faults += 1
+
+    async def wait_prepared(self, *, timeout: float | None = None) -> None:
+        """Wait for local driver preparation, ending on exit or failure."""
+        prepared = self._prepared
+        if prepared is None:
+            return
+        closed = self._closed_task
+        if self._state != f"ready" or closed is None:
+            raise self.error_type(f"NOT_READY", stage=f"prepare")
+        self.log_startup(f"await_driver_prepare")
+
+        async def _await() -> None:
+            waiters = (prepared, closed)
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            if prepared.done():
+                prepared.result()
+                return
+            self._prepare_state = f"failed"
+            self._last_error = f"WORKER_EXITED"
+            self._failure_stage = f"prepare"
+            self._failure_detail = f"Worker exited before driver_prepared"
+            raise self.error_type(
+                f"WORKER_EXITED",
+                stage=f"prepare",
+                detail=self._failure_detail,
+            )
+
+        try:
+            if timeout is not None:
+                await asyncio.wait_for(_await(), timeout)
+            else:
+                await _await()
+        except asyncio.TimeoutError:
+            self._prepare_state = f"failed"
+            self._last_error = f"PREPARE_TIMEOUT"
+            self._failure_stage = f"prepare"
+            self._failure_detail = (
+                f"Driver local preparation exceeded {timeout:.1f}s budget"
+            )
+            raise self.error_type(
+                f"PREPARE_TIMEOUT",
+                stage=f"prepare",
+                detail=self._failure_detail,
+            ) from None
+        finally:
+            if prepared.done() and not prepared.cancelled():
+                prepared.exception()
+
+    async def activate(self, *, timeout: float = 5.0) -> None:
+        """Release a prepared worker once; safe to retry on reply loss."""
+        if self._activated:
+            return
+        spec = self._spec
+        if self._state != f"ready" or self._peer is None or spec is None:
+            raise self.error_type(f"NOT_READY", stage=f"activate")
+        if not self._supports_prepare_spec(spec):
+            self._activated = True
+            return
+        if self._prepare_state != f"prepared":
+            raise self.error_type(f"DRIVER_NOT_PREPARED", stage=f"activate")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(f"timeout must be positive")
+        payload = self._identity(spec).to_mapping()
+        self._platform = self.connecting_state
+        for attempt in range(2):
+            if (
+                self._peer is None
+                or self._peer.is_closed
+                or self._worker_exited()
+            ):
+                raise self.error_type(f"WORKER_EXITED", stage=f"activate")
+            try:
+                result = await asyncio.wait_for(
+                    self._peer.call(
+                        self.control_prefix + f"activate",
+                        payload,
+                        timeout=timeout,
+                    ),
+                    timeout,
+                )
+            except (asyncio.TimeoutError, RpcTimeoutError) as exc:
+                if attempt == 0 and (
+                    self._peer is not None
+                    and not self._peer.is_closed
+                    and not self._worker_exited()
+                ):
+                    self.log_startup(f"activate_retry", attempt=attempt + 1)
+                    continue
+                raise self.error_type(
+                    f"ACTIVATE_TIMEOUT",
+                    stage=f"activate",
+                    detail=f"Worker did not confirm activation",
+                ) from exc
+            except (RpcCallNotSent, RpcClosedError) as exc:
+                raise self.error_type(
+                    f"WORKER_EXITED",
+                    stage=f"activate",
+                ) from exc
+            if (
+                not isinstance(result, dict)
+                or result.get(f"activated") is not True
+            ):
+                raise self.error_type(f"ACTIVATE_REJECTED", stage=f"activate")
+            self._activated = True
+            self.log_startup(
+                f"driver_activated",
+                platform_state=self._platform,
+            )
+            return
 
     async def _drain_logs(
         self,
@@ -1333,6 +1665,9 @@ class PluginProcess:
             if (
                 not self._restart_enabled
                 or self._restart_count >= spec.restart_limit
+                # Only an activated generation can transfer permission
+                # to a replacement. Candidates belong to their transaction.
+                or (self._prepare_state is not None and not self._activated)
             ):
                 if self._restart_enabled:
                     self._state, self._last_error = "failed", "WORKER_EXITED"

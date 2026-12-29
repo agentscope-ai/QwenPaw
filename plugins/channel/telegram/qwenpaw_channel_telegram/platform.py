@@ -4,10 +4,12 @@
 from __future__ import annotations
 import asyncio
 from collections import OrderedDict
+from datetime import timedelta
 import html
 import json
 import logging
 from pathlib import Path
+import random
 import re
 import time
 from typing import Any, Optional
@@ -653,11 +655,11 @@ class TelegramPlatform:
             self._polling_conflict_count += 1
             self._polling_network_error_count = 0
             attempt = self._polling_conflict_count
-            return attempt, min(5 * 1.8 ** (attempt - 1), 31.0)
+            return attempt, min(5 * 1.8 ** min(attempt - 1, 4), 31.0)
         self._polling_network_error_count += 1
         self._polling_conflict_count = 0
         attempt = self._polling_network_error_count
-        return attempt, min(5 * 2 ** (attempt - 1), 60.0)
+        return attempt, min(5 * 2 ** min(attempt - 1, 4), 60.0)
 
     def _own_task(self, task):
         self._tasks.add(task)
@@ -877,9 +879,18 @@ class TelegramPlatform:
         self._application = None
         self._requests = []
 
+    def prepare_local(self):
+        """Validate local credentials, proxy settings, and SDK imports."""
+        if not self._bot_token:
+            logger.warning(f"Telegram bot token is missing")
+            raise TelegramDeliveryError(f"BOT_TOKEN_MISSING")
+        _telegram_base_urls(self._base_url)
+        if Application is None:
+            raise TelegramDeliveryError(f"TELEGRAM_SDK_UNAVAILABLE")
+
     async def _run_polling(self):
-        delay = 2.0
         while not self._stopping:
+            retry_after = 0.0
             try:
                 app = self._build_application()
             except Exception as exc:
@@ -887,6 +898,7 @@ class TelegramPlatform:
                     f"Telegram application initialization failed "
                     f"({type(exc).__name__})",
                 )
+                await self.on_state(f"failed")
                 raise
             self._application = app
             try:
@@ -901,6 +913,10 @@ class TelegramPlatform:
                 raise
             except Exception as exc:
                 await self.on_state("disconnected")
+                _, delay = self._plan_polling_reconnect(f"network")
+                retry_after = getattr(exc, f"retry_after", None) or 0.0
+                if isinstance(retry_after, timedelta):
+                    retry_after = retry_after.total_seconds()
                 logger.warning(
                     f"Telegram polling connection failed "
                     f"({type(exc).__name__})",
@@ -909,14 +925,18 @@ class TelegramPlatform:
                 await self._teardown(app)
             if not self._stopping:
                 await self.on_state("connecting")
-                logger.info(f"Telegram reconnecting in {delay:g}s")
-                await asyncio.sleep(delay)
-                delay = min(delay * 1.8, 30.0)
+                jittered = max(
+                    retry_after,
+                    min(
+                        delay * (1.0 + random.uniform(-0.15, 0.15)),
+                        60.0,
+                    ),
+                )
+                logger.info(f"Telegram reconnecting in {jittered:.1f}s")
+                await asyncio.sleep(jittered)
 
     async def start(self):
-        if not self._bot_token:
-            logger.warning(f"Telegram bot token is missing")
-            raise TelegramDeliveryError("BOT_TOKEN_MISSING")
+        self.prepare_local()
         self._stopping = False
         self._task = asyncio.create_task(self._run_polling())
         logger.debug(f"Telegram polling task created")

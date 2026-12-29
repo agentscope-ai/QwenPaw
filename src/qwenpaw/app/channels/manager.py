@@ -50,6 +50,7 @@ from ...runtime.session_input import InputReceipt
 from ...tool_calls import CancelReason
 
 if TYPE_CHECKING:
+    from ...plugins.workspace_projector import ChannelStartupBatch
     from ...config.config import Config
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,51 @@ class OwnedQueuePayload:
     instance_id: str
     generation: int
     payload: Any
+
+
+@dataclass
+class _ChannelTargetState:
+    """Single-owner lifecycle record for one workspace channel target."""
+
+    key: str
+    status: str = f"pending"
+    stage: str = f"registered"
+    handle: ChannelHandle | None = None
+    task: asyncio.Task[ChannelHandle] | None = None
+    error: str | None = None
+    reason_code: str | None = None
+    failure_stage: str | None = None
+    generation: int | None = None
+    started_at: float | None = None
+    cold_start: bool = False
+    config_snapshot: dict[str, Any] | None = None
+    deadline: float | None = None
+    prepare_only: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return safe observable status for diagnostics and APIs."""
+        elapsed_ms = None
+        if self.started_at is not None and self.status in {
+            f"pending",
+            f"starting",
+        }:
+            try:
+                elapsed_ms = round(
+                    (asyncio.get_running_loop().time() - self.started_at)
+                    * 1000,
+                )
+            except RuntimeError:
+                elapsed_ms = None
+        return {
+            f"channel": self.key,
+            f"worker_state": self.status,
+            f"stage": self.stage,
+            f"generation": self.generation,
+            f"error": self.error,
+            f"reason_code": self.reason_code,
+            f"failure_stage": self.failure_stage,
+            f"startup_elapsed_ms": elapsed_ms,
+        }
 
 
 @dataclass
@@ -248,6 +294,7 @@ class _ChannelStartContext:
     environment: dict
     manager_config: Any
     manager_dir: Any
+    batch: ChannelStartupBatch | None = None
     workspace_binding: tuple | None = None
     prepared: Any = None
     candidate: Any = None
@@ -256,7 +303,7 @@ class _ChannelStartContext:
     owner: Any = None
 
     @classmethod
-    def capture(cls, manager, key, config, source="config"):
+    def capture(cls, manager, key, config, source="config", *, batch=None):
         from ... import constant
         from ...plugins.registry import PluginRegistry
 
@@ -281,6 +328,7 @@ class _ChannelStartContext:
             dict(os.environ),
             manager._workspace_config,
             manager._workspace_dir,
+            batch=batch,
         )
         context.validate(manager, initial=True)
         return context
@@ -384,6 +432,7 @@ class _ChannelStartContext:
                 self.key,
                 row.plugin_id,
                 manager._workspace,
+                batch=self.batch,
             )
         ):
             raise RuntimeError("CHANNEL_PREPARATION_STALE")
@@ -470,18 +519,6 @@ def instantiate_channel(
         settings = row.runtime_settings
         runtime_config = ch_cfg
         connection_timeout = settings.connection_timeout
-        if (
-            connection_timeout is None
-            and row.plugin_id == key
-            and key in {"wechat", "feishu"}
-        ):
-            from ...plugins.official_channel_catalog import (
-                official_channel_for_plugin,
-            )
-
-            official = official_channel_for_plugin(row.plugin_id)
-            if official is not None and official["channel_key"] == key:
-                connection_timeout = 330.0 if key == "wechat" else 60.0
         try:
             if row.plugin_id == key == "wechat":
                 runtime_config = prepared_config.config
@@ -732,6 +769,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._start_contexts: dict[Any, _ChannelStartContext] = {}
         self._lock = asyncio.Lock()
         self._channel_lifecycle_locks: dict[str, asyncio.Lock] = {}
+        self._channel_switch_locks: dict[str, asyncio.Lock] = {}
         self._failed_channels: set[str] = set()
         self._prepared_stop_channels: set[str] = set()
         self._stopping = False
@@ -764,10 +802,10 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._config_apply_targets: dict[str, _PendingChannelTarget] = {}
         self._config_apply_statuses: dict[str, ChannelApplyStatus] = {}
         self._failed_target_configs: dict[str, dict[str, Any]] = {}
+        self._channel_targets: dict[str, _ChannelTargetState] = {}
+        self._active_switch_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._active_restart_tasks: dict[str, asyncio.Task[Any]] = {}
 
-        # Track channel-start tasks for graceful shutdown
-        self._start_tasks: set[asyncio.Task] = set()
-        self._start_task_channels: dict[asyncio.Task, BaseChannel] = {}
         for channel in channels:
             self._attach_runtime(channel)
 
@@ -779,7 +817,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             tasks.update(bucket)
         return tasks
 
-    def _channel_handle(self, channel):
+    def _channel_handle(self, channel) -> ChannelHandle:
         handle = channel.__dict__.get("_manager_handle")
         if not isinstance(handle, ChannelHandle) or handle.manager is not self:
             handle = ChannelHandle(channel.channel, channel, self)
@@ -1405,7 +1443,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 batch.clear()
 
     async def start_all(self) -> None:
-        """Prepare queues, then connect owned channels in background."""
+        """Prepare queues and schedule each owned channel."""
         self._loop = asyncio.get_running_loop()
         if self._queue_manager is None:
             self._queue_manager = UnifiedQueueManager(
@@ -1418,16 +1456,28 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             return
         logger.debug(f"Checking startup tasks: channels={len(self.channels)}")
         for channel in list(self.channels):
-            if id(
-                channel,
-            ) in self._started_channels or self._pending_channel_starts(
-                channel,
+            handle = self._channel_handle(channel)
+            target = self._channel_targets.get(channel.channel)
+            if id(channel) in self._started_channels or (
+                target is not None and target.handle is handle
             ):
                 continue
-            task = asyncio.create_task(self._start_existing(channel))
-            self._start_tasks.add(task)
-            self._start_task_channels[task] = channel
-            task.add_done_callback(self._forget_start_task)
+            generation = (
+                channel._identity().generation
+                if isinstance(channel, IsolatedChannelProxy)
+                else None
+            )
+            target = _ChannelTargetState(
+                key=channel.channel,
+                status=f"pending",
+                stage=f"registered",
+                handle=handle,
+                generation=generation,
+                started_at=self._loop.time(),
+                cold_start=True,
+            )
+            self._channel_targets[channel.channel] = target
+            self._spawn_channel_start_task(target, bind_existing=True)
 
     def _reserve_channel_auth(self, channel):
         """Acquire claims before publishing or starting an isolated proxy."""
@@ -1446,61 +1496,309 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             config=context.execution.config,
         )
 
-    async def _start_existing(self, channel):
-        lock = self._channel_lifecycle_locks.setdefault(
-            channel.channel,
-            asyncio.Lock(),
+    def _record_target_failure(
+        self,
+        key: str,
+        exc: BaseException,
+        *,
+        stage: str,
+        status: str = f"failed",
+        handle: ChannelHandle | None = None,
+        generation: int | None = None,
+    ) -> None:
+        """Persist non-empty target diagnostics even when no proxy exists."""
+        detail = str(exc) or type(exc).__name__
+        reason_code = getattr(exc, f"reason_code", None) or type(exc).__name__
+        failure_stage = getattr(exc, f"stage", None) or stage
+        self._channel_targets[key] = _ChannelTargetState(
+            key=key,
+            status=status,
+            stage=failure_stage,
+            handle=handle,
+            error=detail,
+            reason_code=str(reason_code),
+            failure_stage=str(failure_stage),
+            generation=generation,
         )
-        async with lock:
+
+    def get_channel_target_status(self, key: str) -> dict[str, Any] | None:
+        """Return workspace target state, including pre-proxy failures."""
+        target = self._channel_targets.get(key)
+        if target is None:
+            return None
+        return target.to_dict()
+
+    def schedule_registered_start(
+        self,
+        key: str,
+        handle: ChannelHandle,
+    ) -> asyncio.Task[ChannelHandle] | None:
+        """Schedule a cold-start target that was registered before commit."""
+        target = self._channel_targets.get(key)
+        if (
+            self._stopping
+            or target is None
+            or target.handle is not handle
+            or target.status != f"pending"
+            or self._find_channel(key) is not handle.channel
+        ):
+            return None
+        return self._spawn_channel_start_task(target)
+
+    def _spawn_channel_start_task(
+        self,
+        target: _ChannelTargetState,
+        *,
+        bind_existing: bool = False,
+    ) -> asyncio.Task[ChannelHandle]:
+        """Track startup on the generation that owns the task."""
+        target.status = f"starting"
+        target.stage = f"launch"
+        target.started_at = asyncio.get_running_loop().time()
+        task = asyncio.create_task(
+            self._run_channel_start_task(target, bind_existing=bind_existing),
+        )
+        target.task = task
+
+        def finished(done):
+            target.task = None
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+        return task
+
+    async def _start_owned(self, channel: BaseChannel) -> None:
+        """Execute probe and local preparation (or legacy start) off-lock."""
+        key = channel.channel
+        target = self._channel_targets[key]
+        cold_start = target.cold_start
+        if isinstance(channel, IsolatedChannelProxy):
+            row = getattr(channel, f"_registration", None)
+            ensure_probed = (
+                getattr(row, f"ensure_probed", None)
+                if row is not None
+                else None
+            )
+            if callable(ensure_probed):
+                target.stage = f"probe"
+                await ensure_probed(cold_start=cold_start)
             if (
                 self._stopping
-                or channel.channel in self._failed_channels
-                or channel.channel in self._prepared_stop_channels
-                or self._find_channel(channel.channel) is not channel
-                or id(channel) in self._started_channels
+                or key in self._prepared_stop_channels
+                or self._find_channel(key) is not channel
             ):
-                return
-            try:
-                self._bind_enqueue(channel)
-                self._reserve_channel_auth(channel)
-                await channel.start()
-                self._started_channels.add(id(channel))
-                self._start_contexts.pop(channel, None)
-            except BaseException as exc:
-                from ...utils.io_utils import run_async_to_completion
+                raise RuntimeError(f"CHANNEL_STOPPING")
+            context = self._start_contexts.get(channel)
+            if context is not None:
+                context.validate(self, channel)
+            target.stage = f"prepare"
+            remaining = None
+            if target.deadline is not None:
+                remaining = target.deadline - asyncio.get_running_loop().time()
+            await channel.start_prepare(
+                cold_start=cold_start,
+                prepare_timeout=remaining,
+            )
+            return
 
-                self._forget_start_task(asyncio.current_task())
-                await run_async_to_completion(
-                    self._stop_one_unlocked(channel.channel),
-                )
-                if not isinstance(exc, asyncio.CancelledError):
-                    logger.exception(
-                        "Failed to start channel '%s'",
-                        channel.channel,
-                    )
+        target.stage = f"start"
+        await channel.start()
 
-    async def _start_owned(self, channel):
-        task = asyncio.create_task(channel.start())
-        self._start_tasks.add(task)
-        self._start_task_channels[task] = channel
-        task.add_done_callback(self._forget_start_task)
-        await task
-        self._started_channels.add(id(channel))
-        self._start_contexts.pop(channel, None)
-
-    def _forget_start_task(self, task: asyncio.Task) -> None:
-        self._start_tasks.discard(task)
-        self._start_task_channels.pop(task, None)
-
-    def _pending_channel_starts(
+    async def _run_channel_start_task(
         self,
-        channel: BaseChannel,
-    ) -> set[asyncio.Task]:
-        return {
-            task
-            for task, owner in self._start_task_channels.items()
-            if owner is channel and not task.done()
-        }
+        target: _ChannelTargetState,
+        *,
+        bind_existing: bool,
+    ) -> ChannelHandle:
+        """Probe and prepare outside the lock, then publish this generation."""
+        handle = target.handle
+        assert handle is not None
+        key = target.key
+        channel = handle.channel
+        cold_start = target.cold_start
+
+        def _still_current() -> bool:
+            return (
+                not self._stopping
+                and target.status == f"starting"
+                and key not in self._prepared_stop_channels
+                and self._find_channel(key) is channel
+            )
+
+        lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
+        try:
+            if bind_existing:
+                async with lock:
+                    if (
+                        not _still_current()
+                        or id(channel) in self._started_channels
+                    ):
+                        return handle
+                    self._bind_enqueue(channel)
+                    self._reserve_channel_auth(channel)
+
+            if not _still_current():
+                raise RuntimeError(f"CHANNEL_STOPPING")
+
+            async with asyncio.timeout_at(target.deadline):
+                await self._start_owned(channel)
+            async with lock:
+                if not _still_current():
+                    raise RuntimeError(f"CHANNEL_STOPPING")
+                context = self._start_contexts.get(channel)
+                if context is not None:
+                    context.validate(self, channel)
+                self._started_channels.add(id(channel))
+                if target.prepare_only:
+                    target.status = f"prepared"
+                    target.stage = f"driver_prepared"
+                    return handle
+
+            if (
+                isinstance(channel, IsolatedChannelProxy)
+                and channel._prepare_completed
+            ):
+                target.stage = f"activate"
+                await channel.activate()
+
+            async with lock:
+                if not _still_current():
+                    raise RuntimeError(f"CHANNEL_STOPPING")
+                self._mark_running(key, handle)
+            return handle
+        except BaseException as exc:
+            # When stop cancels us it owns the lock and cleanup.
+            if target.status in {f"stopping", f"residual"}:
+                raise
+            stage = target.stage
+            deliberate = isinstance(exc, asyncio.CancelledError) or (
+                self._stopping
+                or key in self._prepared_stop_channels
+                or self._find_channel(key) is not channel
+            )
+            try:
+                receipt = await self._discard_start(target)
+            except BaseException as cleanup_exc:
+                exc.binding = handle
+                self._record_target_failure(
+                    key,
+                    exc,
+                    stage=stage,
+                    generation=target.generation,
+                    status=f"residual",
+                    handle=handle,
+                )
+                if not cold_start:
+                    raise exc from cleanup_exc
+                logger.error(
+                    f"Background start cleanup failed for channel '{key}': "
+                    f"{cleanup_exc}",
+                )
+                return handle
+            if receipt is not None and not receipt.stopped:
+                exc.binding = handle
+                self._record_target_failure(
+                    key,
+                    exc,
+                    stage=stage,
+                    generation=target.generation,
+                    status=f"residual",
+                    handle=handle,
+                )
+            elif receipt is not None and not deliberate:
+                self._record_target_failure(
+                    key,
+                    exc,
+                    stage=stage,
+                    generation=target.generation,
+                )
+            if cold_start:
+                if not deliberate:
+                    detail = str(exc) or type(exc).__name__
+                    logger.error(
+                        f"Background channel startup failed: "
+                        f"channel={key} stage={stage} error={detail}",
+                    )
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                return handle
+            raise
+
+    def _mark_running(self, key: str, handle: ChannelHandle) -> None:
+        self._start_contexts.pop(handle.channel, None)
+        self._failed_channels.discard(key)
+        target = self._channel_targets[key]
+        target.status = target.stage = f"running"
+        if target.config_snapshot is not None:
+            self._applied_channel_configs[key] = target.config_snapshot
+
+    def verify_prepared_channel(
+        self,
+        key: str,
+        handle: ChannelHandle,
+    ) -> None:
+        """Re-check a prepared candidate right before business commit."""
+        if self._stopping:
+            raise RuntimeError(f"CHANNEL_STOPPING")
+        channel = self._find_channel(key)
+        if channel is not handle.channel:
+            raise RuntimeError(f"CHANNEL_PREPARATION_STALE")
+        context = self._start_contexts.get(channel)
+        if context is not None:
+            context.validate(self, channel)
+        if isinstance(channel, IsolatedChannelProxy):
+            health = channel.channel_process.health_snapshot()
+            if (
+                health[f"state"] != f"ready"
+                or channel.channel_process.exited_before_stop
+            ):
+                raise RuntimeError(
+                    health.get(f"last_error") or f"WORKER_EXITED",
+                )
+            if (
+                channel.supports_prepare
+                and health.get(f"prepare_state") != f"prepared"
+            ):
+                raise RuntimeError(f"DRIVER_NOT_PREPARED")
+
+    async def activate_prepared_channel(
+        self,
+        key: str,
+        handle: ChannelHandle,
+    ) -> None:
+        """Release a prepared candidate after its outer transaction commits."""
+        channel = self._find_channel(key)
+        if channel is not handle.channel:
+            raise RuntimeError(f"CHANNEL_PREPARATION_STALE")
+        target = self._channel_targets.get(key)
+        try:
+            self.verify_prepared_channel(key, handle)
+            if isinstance(channel, IsolatedChannelProxy):
+                if target is not None and target.handle is handle:
+                    target.stage = f"activate"
+                await channel.activate()
+            lock = self._channel_lifecycle_locks.setdefault(
+                key,
+                asyncio.Lock(),
+            )
+            async with lock:
+                if self._find_channel(key) is not channel:
+                    return
+                self._mark_running(key, handle)
+        except BaseException as exc:
+            # A lost activation reply can leave a live consumer.
+            receipt = await self.stop_one(key, expected=handle)
+            if self._find_channel(key) in (None, channel):
+                self._record_target_failure(
+                    key,
+                    exc,
+                    stage=f"activate",
+                    generation=target.generation if target else None,
+                    status=f"failed" if receipt.stopped else f"residual",
+                    handle=None if receipt.stopped else handle,
+                )
+            raise
 
     def _log_drain_timeout(self, key, stage, pending=None):
         channel = self._find_channel(key)
@@ -1597,6 +1895,20 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             if channel.channel not in self._failed_channels:
                 self._bind_enqueue(channel)
 
+    def _retain_stop_failure(self, channel, detail: str) -> StopReceipt:
+        """Keep ownership and report incomplete cleanup until a retry."""
+        key = channel.channel
+        self._failed_channels.add(key)
+        target = self._channel_targets.get(key)
+        if target is not None and target.handle is self._channel_handle(
+            channel,
+        ):
+            target.status = f"residual"
+            target.stage = target.failure_stage = f"stop"
+            target.reason_code = f"CHANNEL_STOP_INCOMPLETE"
+            target.error = detail
+        return self._stop_receipt(channel, False, detail)
+
     async def _prepare_channel_stop(self, channel):
         """Retain owners whose preparation failed or cannot be resumed."""
         key = channel.channel
@@ -1613,14 +1925,16 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 self._prepared_stop_channels.add(key)
         except asyncio.CancelledError:
             if self._find_channel(key) is channel:
-                self._failed_channels.add(key)
+                self._retain_stop_failure(channel, f"CHANNEL_STOP_CANCELLED")
             raise
         except Exception as exc:  # noqa: BLE001
             if self._find_channel(key) is not channel:
                 return None
             logger.exception("Failed to prepare channel '%s'", key)
-            self._failed_channels.add(key)
-            return self._stop_receipt(channel, False, str(exc))
+            return self._retain_stop_failure(
+                channel,
+                str(exc) or type(exc).__name__,
+            )
         return None
 
     async def quiesce(
@@ -1680,20 +1994,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
 
         self._stopping = True
         await self.cancel_pending_config_applies()
-        unowned: set[asyncio.Task] = (
-            self._start_tasks - self._start_task_channels.keys()
-        )
-        for task in unowned:
-            task.cancel()
-        pending: set[asyncio.Task] = set()
-        done: set[asyncio.Task]
-        if unowned:
-            logger.debug(f"Cancelling {len(unowned)} channel startup tasks")
-            done, pending = await asyncio.wait(
-                unowned,
-                timeout=_CHANNEL_START_STOP_TIMEOUT,
-            )
-            self._start_tasks.difference_update(done)
         if not await self.quiesce(
             for_stop=True,
             channel_handoff=channel_handoff,
@@ -1722,11 +2022,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 "Channel cleanup incomplete",
                 receipt=failures[0],
             )
-        if pending:
-            logger.warning(
-                f"Channel startup tasks pending: count={len(pending)}",
-            )
-            raise QuiescenceError("Channel startup tasks are still pending")
         if self._queue_manager is not None:
             await self._queue_manager.stop_all()
             self._queue_manager = None
@@ -1742,153 +2037,228 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         workspace_config: Any,
         *,
         expected_registration=None,
-    ) -> ChannelHandle:
-        """Start one channel on this manager. Idempotent if already running.
-
-        The returned handle is not guaranteed to be a local
-        ``BaseChannel`` — callers must treat it as opaque.
-        """
-        existing = self._find_channel(key)
-        if (
-            existing is not None
-            and not isinstance(existing, IsolatedChannelProxy)
-            and self._pending_channel_starts(existing)
-            and not self._stopping
-            and key not in self._failed_channels
-            and key not in self._prepared_stop_channels
-        ):
-            # Boot already owns this instance. Publish its token so unload can
-            # cancel its tracked startup instead of waiting for SDK readiness.
-            from ...plugins.registry import PluginRegistry
-
-            if expected_registration is not None and (
-                PluginRegistry().get_channel_registration(key)
-                is not expected_registration
-            ):
-                raise RuntimeError("stale channel registration")
-            return self._channel_handle(existing)
-        lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            if self._stopping or self._defer_channel_start:
-                raise RuntimeError("CHANNEL_STOPPING")
-            if expected_registration is not None:
-                from ...plugins.registry import PluginRegistry
-
-                if (
-                    PluginRegistry().get_channel_registration(key)
-                    is not expected_registration
-                ):
-                    raise RuntimeError("stale channel registration")
-            return await self._start_one_unlocked(key, workspace_config)
-
-    async def _start_one_unlocked(
-        self,
-        key: str,
-        workspace_config: Any,
-        *,
+        cold_start: bool = False,
+        batch: ChannelStartupBatch | None = None,
         replace_from=None,
     ) -> ChannelHandle:
+        """Register one target and start it outside the lifecycle lock."""
+        from ...plugins.lifecycle import REGISTER_WALL_CLOCK_SECONDS
         from ...plugins.registry import PluginRegistry
-
-        registry = PluginRegistry()
-        row = registry.get_channel_registration(key)
-        if not registry.projector.start_allowed(
-            "channel",
-            key,
-            row.plugin_id if row is not None else key,
-            self._workspace,
-        ):
-            raise RuntimeError("CHANNEL_STOPPING")
-        existing = self._find_channel(key)
+        from ...utils.io_utils import run_sync_io
         from .registry import selected_process_channels
 
-        if existing is not None:
-            if key in selected_process_channels() and getattr(
-                existing,
-                "_registration",
-                None,
-            ) is not PluginRegistry().get_channel_registration(key):
+        registry = PluginRegistry()
+        lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
+        effective_config = workspace_config or self._workspace_config
+
+        defer_schedule = batch is not None and batch.background
+        prepare_only = batch is not None and not batch.background
+        cold_start = defer_schedule or (batch is None and cold_start)
+        deadline = batch.deadline if batch else None
+        if not cold_start and deadline is None:
+            deadline = (
+                asyncio.get_running_loop().time() + REGISTER_WALL_CLOCK_SECONDS
+            )
+
+        def current_owner():
+            if self._stopping or self._defer_channel_start:
+                raise RuntimeError("CHANNEL_STOPPING")
+            row = registry.get_channel_registration(key)
+            if expected_registration is not None and row is not (
+                expected_registration
+            ):
+                raise RuntimeError("stale channel registration")
+            if not registry.projector.start_allowed(
+                "channel",
+                key,
+                row.plugin_id if row is not None else key,
+                self._workspace,
+                batch=batch,
+            ):
+                raise RuntimeError("CHANNEL_STOPPING")
+            existing = self._find_channel(key)
+            if existing is None:
+                return row, None
+            if (
+                key in selected_process_channels()
+                and getattr(existing, f"_registration", None) is not row
+            ):
                 raise RuntimeError("CHANNEL_ALREADY_OWNED")
             if (
                 key in self._failed_channels
                 or key in self._prepared_stop_channels
             ):
-                exc = RuntimeError(f"Channel '{key}' has not stopped")
-                exc.binding = self._channel_handle(existing)
-                raise exc
-            return self._channel_handle(existing)
+                error = RuntimeError(f"Channel '{key}' has not stopped")
+                error.binding = self._channel_handle(existing)
+                raise error
+            return row, self._channel_handle(existing)
+
+        async def join(handle: ChannelHandle) -> ChannelHandle:
+            target = self._channel_targets.get(key)
+            if (
+                not cold_start
+                and isinstance(handle.channel, IsolatedChannelProxy)
+                and target is not None
+                and target.handle is handle
+                and target.task is not None
+            ):
+                async with asyncio.timeout_at(deadline):
+                    await asyncio.shield(target.task)
+                if self._find_channel(key) is not handle.channel:
+                    failed = self._channel_targets.get(key)
+                    raise RuntimeError(
+                        (failed.error if failed else None)
+                        or f"Startup failed: {key}",
+                    )
+            return handle
+
+        async with lock:
+            row, existing = current_owner()
+        if existing is not None:
+            return await join(existing)
 
         process = self._process
         if process is None and self._workspace is not None:
             process = getattr(self._workspace, "stream_query", None)
         if process is None:
-            raise RuntimeError(
+            exc = RuntimeError(
                 f"Cannot start channel '{key}': no process handler",
             )
+            self._record_target_failure(key, exc, stage=f"register")
+            raise exc
         workspace_dir = self._workspace_dir
         if workspace_dir is None and self._workspace is not None:
             workspace_dir = getattr(self._workspace, "workspace_dir", None)
-        effective_config = workspace_config or self._workspace_config
         context = None
         if key in selected_process_channels():
-            from ...utils.io_utils import run_sync_io
-
-            context = _ChannelStartContext.capture(self, key, effective_config)
-            context.bind(self)
-            context.prepared = await run_sync_io(context.prepare)
-            context.validate(self)
-        channel = instantiate_channel(
-            key,
-            effective_config,
-            process=process,
-            on_last_dispatch=self._on_last_dispatch,
-            workspace_dir=workspace_dir,
-            context=context,
-            manager=self,
-        )
-        channel._language = self._resolve_agent_language(effective_config)
-        registered = False
-        try:
-            self._reserve_channel_auth(channel)
-            self._attach_runtime(channel)
-            if self._workspace is not None:
-                channel.set_workspace(self._workspace, self._command_registry)
-            self._bind_enqueue(channel)
-            # Bind before starting; cancellation while waiting for the lock
-            # must also release the unstarted process reservation.
-            async with self._lock:
-                if context is not None:
-                    context.validate(self, channel)
-                self.channels.append(channel)
-                registered = True
-                self._sync_projector_binding(key, replace_from, channel)
-            self._failed_channels.add(key)
-            await self._start_owned(channel)
-        except BaseException as exc:
-            if not registered:
-                self._release_unstarted(channel)
-                raise
-            from ...utils.io_utils import run_async_to_completion
-
             try:
-                receipt = await run_async_to_completion(
-                    self._stop_one_unlocked(key),
+                context = _ChannelStartContext.capture(
+                    self,
+                    key,
+                    effective_config,
+                    batch=batch,
                 )
-            except BaseException as cleanup_exc:
-                exc.binding = self._channel_handle(channel)
-                raise exc from cleanup_exc
-            if not receipt.stopped:
-                exc.binding = self._channel_handle(channel)
-            else:
-                self._sync_projector_binding(key, channel, None)
-            raise
-        self._failed_channels.discard(key)
-        started_cfg = channel_cfg_for_key(effective_config, key)
-        if started_cfg is not None:
-            self._applied_channel_configs[key] = canonicalize_channel_config(
-                started_cfg,
+                context.bind(self)
+                context.prepared = await run_sync_io(context.prepare)
+            except Exception as error:
+                # A sibling may already own the target after config I/O.
+                if self._find_channel(key) is None:
+                    self._record_target_failure(key, error, stage=f"config")
+                raise
+
+        async def register(row) -> _ChannelTargetState:
+            registered = False
+            channel = None
+            started_cfg = channel_cfg_for_key(effective_config, key)
+            cfg_snapshot = (
+                canonicalize_channel_config(started_cfg)
+                if started_cfg is not None
+                else None
             )
-        return self._channel_handle(channel)
+            try:
+                if context is not None:
+                    context.validate(self)
+                channel = instantiate_channel(
+                    key,
+                    effective_config,
+                    process=process,
+                    on_last_dispatch=self._on_last_dispatch,
+                    workspace_dir=workspace_dir,
+                    context=context,
+                    manager=self,
+                )
+                channel._language = self._resolve_agent_language(
+                    effective_config,
+                )
+                self._reserve_channel_auth(channel)
+                self._attach_runtime(channel)
+                if self._workspace is not None:
+                    channel.set_workspace(
+                        self._workspace,
+                        self._command_registry,
+                    )
+                self._bind_enqueue(channel)
+                async with self._lock:
+                    if context is not None:
+                        context.validate(self, channel)
+                    self.channels.append(channel)
+                    registered = True
+                    self._sync_projector_binding(key, replace_from, channel)
+                handle = self._channel_handle(channel)
+                generation = (
+                    channel._identity().generation
+                    if isinstance(channel, IsolatedChannelProxy)
+                    else None
+                )
+                target = _ChannelTargetState(
+                    key=key,
+                    status=f"pending",
+                    stage=f"registered",
+                    handle=handle,
+                    generation=generation,
+                    started_at=asyncio.get_running_loop().time(),
+                    cold_start=cold_start,
+                    deadline=deadline,
+                    prepare_only=prepare_only,
+                    config_snapshot=cfg_snapshot,
+                )
+                self._channel_targets[key] = target
+                return target
+            except BaseException as exc:
+                if channel is not None and not registered:
+                    self._release_unstarted(channel)
+                if not isinstance(exc, asyncio.CancelledError):
+                    self._record_target_failure(
+                        key,
+                        exc,
+                        stage=f"construct",
+                    )
+                raise
+
+        # A sibling may have published the target during config I/O.
+        async with lock:
+            row, existing = current_owner()
+            if existing is None:
+                target = await register(row)
+                if cold_start and not defer_schedule:
+                    self._spawn_channel_start_task(target)
+        if existing is not None:
+            return await join(existing)
+        if cold_start:
+            assert target.handle is not None
+            return target.handle
+        return await self._start_registered(target)
+
+    async def _start_registered(
+        self,
+        target: _ChannelTargetState,
+    ) -> ChannelHandle:
+        """Own foreground startup even if cancelled before its first step."""
+        try:
+            return await self._spawn_channel_start_task(target)
+        except asyncio.CancelledError:
+            # A task cancelled before its first step cannot clean itself up.
+            if target.status == f"starting":
+                await self._discard_start(target)
+            raise
+
+    async def _discard_start(self, target: _ChannelTargetState):
+        """Retire only this generation without cancelling its caller."""
+        from ...utils.io_utils import run_async_to_completion
+
+        key = target.key
+        handle = target.handle
+        assert handle is not None
+        target.task = None
+        async with self._channel_lifecycle_locks[key]:
+            if self._find_channel(key) is not handle.channel:
+                return None
+            receipt = await run_async_to_completion(
+                self._stop_one_unlocked(key, expected_channel=handle.channel),
+            )
+            if receipt.stopped:
+                self._sync_projector_binding(key, handle.channel, None)
+            return receipt
 
     async def stop_one(
         self,
@@ -1914,26 +2284,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 apply_task.cancel()
                 await asyncio.gather(apply_task, return_exceptions=True)
             self._close_ingress(channel)
-            for task in self._pending_channel_starts(channel):
-                if task is not asyncio.current_task():
-                    task.cancel()
-            tasks = self._pending_channel_starts(channel)
-            if tasks:
-                _, pending = await asyncio.wait(
-                    tasks,
-                    timeout=_CHANNEL_START_STOP_TIMEOUT,
-                )
-                if pending:
-                    logger.warning(
-                        f"Channel {key} startup still pending during stop",
-                    )
-                    return self._stop_receipt(
-                        channel,
-                        False,
-                        "channel startup is still pending",
-                    )
-            if self._find_channel(key) is None:
-                return self._stop_receipt(channel, True)
         lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
         async with lock:
             if channel is not None and self._find_channel(key) is None:
@@ -1965,31 +2315,31 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         *,
         channel_handoff: bool = False,
         allow_rebind: bool = True,
+        expected_channel: BaseChannel | None = None,
     ) -> StopReceipt:
         async with self._lock:
             channel = self._find_channel(key)
         if channel is None:
             return StopReceipt(key=key, stopped=False, detail="not running")
-        tasks = self._pending_channel_starts(channel) - {
-            asyncio.current_task(),
-        }
-        if tasks:
-            self._failed_channels.add(key)
-            for task in tasks:
+        if expected_channel is not None and channel is not expected_channel:
+            return StopReceipt(key=key, stopped=True, detail=f"stale binding")
+        target = self._channel_targets.get(key)
+        if target is not None and target.handle is self._channel_handle(
+            channel,
+        ):
+            target.status = f"stopping"
+            task = target.task
+            if task is not None and not task.done():
                 task.cancel()
-            _, pending = await asyncio.wait(
-                tasks,
-                timeout=_CHANNEL_START_STOP_TIMEOUT,
-            )
-            if pending:
-                logger.warning(
-                    f"Channel {key} startup still pending during stop",
+                _, pending = await asyncio.wait(
+                    {task},
+                    timeout=_CHANNEL_START_STOP_TIMEOUT,
                 )
-                return StopReceipt(
-                    key=key,
-                    stopped=False,
-                    detail="channel startup is still pending",
-                )
+                if pending:
+                    return self._retain_stop_failure(
+                        channel,
+                        f"channel startup is still pending",
+                    )
         self._close_ingress(channel)
         receipt = await self._prepare_channel_stop(channel)
         if receipt is not None:
@@ -1999,33 +2349,42 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             _CHANNEL_DRAIN_TIMEOUT,
             channel_handoff=channel_handoff,
         ):
-            if allow_rebind and not self._stopping:
+            if (
+                allow_rebind
+                and not self._stopping
+                and key not in self._prepared_stop_channels
+            ):
                 self._bind_enqueue(channel)
-            return self._stop_receipt(channel, False, "CHANNEL_DRAIN_TIMEOUT")
+                if target is not None:
+                    target.status = f"running"
+                return self._stop_receipt(
+                    channel,
+                    False,
+                    f"CHANNEL_DRAIN_TIMEOUT",
+                )
+            return self._retain_stop_failure(channel, f"CHANNEL_DRAIN_TIMEOUT")
         if isinstance(channel, IsolatedChannelProxy):
             channel.last_stop_result = None
         try:
             await channel.stop()
         except asyncio.CancelledError:
-            self._failed_channels.add(key)
+            self._retain_stop_failure(channel, f"CHANNEL_STOP_CANCELLED")
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error(
                 f"Failed to stop channel {key} ({type(exc).__name__})",
             )
-            self._failed_channels.add(key)
-            return self._stop_receipt(
+            return self._retain_stop_failure(
                 channel,
-                False,
-                str(exc),
+                str(exc) or type(exc).__name__,
             )
         receipt = self._stop_receipt(channel, True)
         evidence = runtime_stop_receipt(receipt, self._channel_handle(channel))
         if not evidence.stopped:
-            self._failed_channels.add(key)
-            receipt.stopped = False
-            receipt.detail = receipt.detail or "CHANNEL_STOP_INCOMPLETE"
-            return receipt
+            return self._retain_stop_failure(
+                channel,
+                receipt.detail or f"CHANNEL_STOP_INCOMPLETE",
+            )
         async with self._lock:
             self._forget_channel(channel)
         if (
@@ -2050,6 +2409,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._prepared_stop_channels.discard(channel.channel)
         self._started_channels.discard(id(channel))
         self._start_contexts.pop(channel, None)
+        target = self._channel_targets.get(channel.channel)
+        if target is not None and (
+            target.handle is None or target.handle.channel is channel
+        ):
+            self._channel_targets.pop(channel.channel, None)
 
     async def _retire_reaped_channel(self, channel, receipt):
         if receipt.detail != "CHANNEL_STOP_INCOMPLETE" or not isinstance(
@@ -2127,16 +2491,38 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             channel_name: Channel identifier (e.g. "dingtalk", "telegram")
 
         Returns:
-            Health status dict from the channel's health_check() method.
+            Health status dict from the channel's health_check() method or
+            retained target state when startup is in progress or failed.
 
         Raises:
             KeyError: If channel is not found in this manager.
         """
         channel_instance = await self.get_channel(channel_name)
+        target = self._channel_targets.get(channel_name)
         if channel_instance is None:
+            if target is not None and target.status in {
+                f"pending",
+                f"starting",
+                f"failed",
+                f"residual",
+            }:
+                return {
+                    f"channel": channel_name,
+                    f"status": f"unhealthy",
+                    f"state": target.status,
+                    f"platform_state": f"disconnected",
+                    **target.to_dict(),
+                }
             raise KeyError(f"Channel not found: {channel_name}")
         try:
-            return await channel_instance.health_check()
+            health = await channel_instance.health_check()
+            if target is not None:
+                if target.status == f"residual":
+                    health.update(target.to_dict(), status=f"unhealthy")
+                else:
+                    health.setdefault(f"worker_state", target.status)
+                    health.setdefault(f"stage", target.stage)
+            return health
         except Exception as exc:
             logger.error(
                 f"Channel {channel_name} health check failed "
@@ -2149,18 +2535,48 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             }
 
     async def wait_for_channel_switch(self, key: str) -> None:
-        """Wait until the current replacement or rollback releases its lock."""
-        lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            pass
+        """Await the active switch/rollback task without polling the lock."""
+        current = asyncio.current_task()
+        while True:
+            task = self._active_switch_tasks.get(key)
+            if task is None or task.done() or task is current:
+                apply_task = self._config_apply_tasks.get(key)
+                pending = self._config_apply_targets.get(key)
+                if (
+                    apply_task is not None
+                    and not apply_task.done()
+                    and apply_task is not current
+                    and pending is not None
+                    and pending.phase == f"switching"
+                ):
+                    task = apply_task
+                else:
+                    return
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            await asyncio.sleep(0)
 
     def switching_channels(self) -> set[str]:
-        """Return channels whose coordinator has entered a replacement."""
+        """Return channels whose config-apply coordinator is switching."""
         return {
             key
             for key, target in self._config_apply_targets.items()
             if target.phase == "switching"
         }
+
+    def active_switch_channels(self) -> set[str]:
+        """Return all channels currently undergoing any switch or restart."""
+        active = self.switching_channels()
+        active.update(
+            key
+            for key, task in self._active_switch_tasks.items()
+            if not task.done()
+        )
+        return active
 
     def failed_channel_target(self, key: str, workspace_config: Any) -> bool:
         """Check whether the candidate would retry a failed channel target."""
@@ -2216,13 +2632,45 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             await asyncio.sleep(min(0.05, remaining))
 
     async def restart_channel(self, channel_name: str) -> Dict[str, Any]:
-        """Replace the current generation through the workspace factory."""
+        """Replace or rebuild the current channel generation cleanly."""
+        from ...plugins.registry import PluginRegistry
+
+        # Repair can already own the plugin lock. Check it in the caller,
+        # before handing the restart to a separate task.
+        registry = PluginRegistry()
+        row = registry.get_channel_registration(channel_name)
+        if row is not None:
+            await registry.wait_plugin_lifecycle(row.plugin_id)
+
+        existing_restart = self._active_restart_tasks.get(channel_name)
+        if existing_restart is not None and not existing_restart.done():
+            return await asyncio.shield(existing_restart)
+
+        task = asyncio.create_task(self._restart_channel_owned(channel_name))
+        self._active_restart_tasks[channel_name] = task
+
+        def release(done):
+            if self._active_restart_tasks.get(channel_name) is done:
+                self._active_restart_tasks.pop(channel_name, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(release)
+        return await asyncio.shield(task)
+
+    async def _restart_channel_owned(
+        self,
+        channel_name: str,
+    ) -> Dict[str, Any]:
+        from ...config.config import load_agent_config
+        from ...plugins.lifecycle import QuiescenceError
+        from ...plugins.registry import PluginRegistry
+        from ...utils.io_utils import run_sync_io
+
+        registry = PluginRegistry()
         waited_for_switch = (
             await self._settle_pending_config_apply_for_restart(channel_name)
         )
-        from ...config.config import load_agent_config
-        from ...utils.io_utils import run_sync_io
-
         workspace = self._workspace
         if waited_for_switch and (
             workspace is not None or self._workspace_config is not None
@@ -2260,10 +2708,46 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     "detail": "Channel restarted",
                 }
         self._failed_target_configs.pop(channel_name, None)
-        if self._find_channel(channel_name) is None:
-            raise KeyError(f"Channel not found: {channel_name}")
         if workspace is None and self._workspace_config is None:
             raise RuntimeError("Cannot restart channel: workspace not set")
+
+        target_state = self._channel_targets.get(channel_name)
+        if (
+            channel_name in self._failed_channels
+            or (
+                target_state is not None and target_state.status == f"residual"
+            )
+        ) and self._find_channel(channel_name) is None:
+            raise QuiescenceError(
+                f"Channel '{channel_name}' has incomplete cleanup",
+            )
+
+        effective_cfg = (
+            await run_sync_io(load_agent_config, workspace.agent_id)
+            if workspace is not None
+            else self._workspace_config
+        )
+        ch_cfg = channel_cfg_for_key(effective_cfg, channel_name)
+        if self._find_channel(channel_name) is None:
+            if ch_cfg is not None and not channel_enabled(ch_cfg):
+                raise RuntimeError(f"Channel '{channel_name}' is disabled")
+            row = registry.get_channel_registration(channel_name)
+            builtin = get_channel_registry().get(channel_name)
+            can_rebuild = (
+                (
+                    (row is not None and row.global_enabled)
+                    or builtin is not None
+                )
+                and ch_cfg is not None
+                and channel_enabled(ch_cfg)
+            )
+            if not can_rebuild:
+                if row is not None and not row.global_enabled:
+                    raise RuntimeError(
+                        f"Channel '{channel_name}' is disabled",
+                    )
+                raise KeyError(f"Channel not found: {channel_name}")
+
         config_loader = (
             (lambda: load_agent_config(workspace.agent_id))
             if workspace is not None
@@ -2272,7 +2756,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         logger.info(f"Restarting channel {channel_name}")
         await self.replace_channel(
             channel_name,
-            self._workspace_config,
+            effective_cfg,
             recover_reaped=True,
             config_loader=config_loader,
             mark_applied=True,
@@ -2347,100 +2831,142 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 raise RuntimeError("CHANNEL_PREPARATION_STALE")
             context.bind(self)
             context.validate(self, new_channel)
-        # Reject pending boot starts before waiting on their lifecycle lock.
-        old = self._find_channel(key)
-        if old is not None and self._pending_channel_starts(old):
-            raise RuntimeError(f"Channel '{key}' is still starting")
-        lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
-        reconcile_cfg: Any = None
-        async with lock:
-            if self._stopping:
-                raise RuntimeError("CHANNEL_STOPPING")
-            old = self._find_channel(key)
-            if old is not None and self._pending_channel_starts(old):
-                raise RuntimeError(f"Channel '{key}' is still starting")
-            config = (
-                await run_sync_io(config_loader)
-                if config_loader is not None
-                else (workspace_config or self._workspace_config)
+
+        async def _do_replace() -> Any:
+            switch_lock = self._channel_switch_locks.setdefault(
+                key,
+                asyncio.Lock(),
             )
-            if old is not None:
-                receipt = await run_async_to_completion(
-                    self._stop_one_unlocked(key),
-                )
-                if not receipt.stopped and not (
-                    recover_reaped
-                    and await self._retire_reaped_channel(old, receipt)
-                ):
-                    raise QuiescenceError(receipt.detail, receipt=receipt)
-            if isinstance(new_channel, str):
-                # A save during drain can supersede the pre-stop snapshot.
-                pending = self._config_apply_targets.get(key)
-                if config_loader is not None and pending is not None:
-                    config = pending.workspace_config
-                cfg = channel_cfg_for_key(config, key)
-                applied: dict[str, Any] | None = None
-                if cfg is None or not channel_enabled(cfg):
-                    self._sync_projector_binding(key, old, None)
-                    applied = canonicalize_channel_config(cfg)
-                    self._applied_channel_configs[key] = applied
-                else:
-                    try:
-                        await self._start_one_unlocked(
-                            key,
-                            config,
-                            replace_from=old,
+            lifecycle_lock = self._channel_lifecycle_locks.setdefault(
+                key,
+                asyncio.Lock(),
+            )
+            reconcile_local: Any = None
+            async with switch_lock:
+                if self._stopping:
+                    raise RuntimeError("CHANNEL_STOPPING")
+                async with lifecycle_lock:
+                    old = self._find_channel(key)
+                    config = (
+                        await run_sync_io(config_loader)
+                        if config_loader is not None
+                        else (workspace_config or self._workspace_config)
+                    )
+                    if old is not None:
+                        receipt = await run_async_to_completion(
+                            self._stop_one_unlocked(key),
                         )
-                    except Exception as exc:
-                        if mark_applied and self._workspace_is_active():
-                            await self._rollback_failed_channel_start(
-                                key,
-                                old,
-                                self._applied_channel_configs.get(key, {}),
-                                canonicalize_channel_config(cfg),
-                                workspace_config=config,
-                                show_tool_details=(
-                                    pending.show_tool_details
-                                    if pending is not None
-                                    else None
-                                ),
-                                forced=False,
-                                interrupted_count=0,
-                                error=exc,
+                        if not receipt.stopped and not (
+                            recover_reaped
+                            and await self._retire_reaped_channel(old, receipt)
+                        ):
+                            raise QuiescenceError(
+                                receipt.detail,
+                                receipt=receipt,
                             )
-                        raise
-                    applied = self._applied_channel_configs.get(key)
-                if applied is not None:
-                    self._sync_workspace_channel_config(key, applied)
-                if config_loader is not None:
-                    latest_cfg = await run_sync_io(config_loader)
-                    latest_target = canonicalize_channel_config(
-                        channel_cfg_for_key(latest_cfg, key),
-                    )
-                    if latest_target != applied:
-                        reconcile_cfg = latest_cfg
-                if mark_applied and reconcile_cfg is None:
-                    self._config_apply_statuses[key] = ChannelApplyStatus(
-                        state="applied",
-                        mode="graceful_replace",
-                    )
-            else:
-                # Legacy object callers still use the identical owner lock.
-                self.channels.append(new_channel)
-                self._attach_runtime(new_channel)
-                if self._workspace is not None:
-                    new_channel.set_workspace(
-                        self._workspace,
-                        self._command_registry,
-                    )
-                self._bind_enqueue(new_channel)
-                try:
-                    self._reserve_channel_auth(new_channel)
-                    self._sync_projector_binding(key, old, new_channel)
-                    await self._start_owned(new_channel)
-                except BaseException:
-                    await run_async_to_completion(self._stop_one_unlocked(key))
-                    raise
+                if isinstance(new_channel, str):
+                    # A save during drain can supersede the pre-stop snapshot.
+                    pending = self._config_apply_targets.get(key)
+                    if config_loader is not None and pending is not None:
+                        config = pending.workspace_config
+                    cfg = channel_cfg_for_key(config, key)
+                    applied: dict[str, Any] | None = None
+                    if cfg is None or not channel_enabled(cfg):
+                        self._sync_projector_binding(key, old, None)
+                        applied = canonicalize_channel_config(cfg)
+                        self._applied_channel_configs[key] = applied
+                    else:
+                        try:
+                            await self.start_one(
+                                key,
+                                config,
+                                replace_from=old,
+                            )
+                        except Exception as exc:
+                            if mark_applied and self._workspace_is_active():
+                                await self._rollback_failed_channel_start(
+                                    key,
+                                    old,
+                                    self._applied_channel_configs.get(key, {}),
+                                    canonicalize_channel_config(cfg),
+                                    workspace_config=config,
+                                    show_tool_details=(
+                                        pending.show_tool_details
+                                        if pending is not None
+                                        else None
+                                    ),
+                                    forced=False,
+                                    interrupted_count=0,
+                                    error=exc,
+                                )
+                            raise
+                        applied = self._applied_channel_configs.get(key)
+                    if applied is not None:
+                        self._sync_workspace_channel_config(key, applied)
+                    if config_loader is not None:
+                        latest_cfg = await run_sync_io(config_loader)
+                        latest_target = canonicalize_channel_config(
+                            channel_cfg_for_key(latest_cfg, key),
+                        )
+                        if latest_target != applied:
+                            reconcile_local = latest_cfg
+                    if mark_applied and reconcile_local is None:
+                        self._config_apply_statuses[key] = ChannelApplyStatus(
+                            state="applied",
+                            mode="graceful_replace",
+                        )
+                else:
+                    # Legacy object callers register under lifecycle_lock,
+                    # then await startup off-lock so stop/unload never block.
+                    async with lifecycle_lock:
+                        self.channels.append(new_channel)
+                        self._attach_runtime(new_channel)
+                        if self._workspace is not None:
+                            new_channel.set_workspace(
+                                self._workspace,
+                                self._command_registry,
+                            )
+                        self._bind_enqueue(new_channel)
+                        try:
+                            self._reserve_channel_auth(new_channel)
+                            self._sync_projector_binding(key, old, new_channel)
+                            handle = self._channel_handle(new_channel)
+                            self._channel_targets[key] = _ChannelTargetState(
+                                key=key,
+                                status=f"pending",
+                                stage=f"registered",
+                                handle=handle,
+                                config_snapshot=canonicalize_channel_config(
+                                    channel_cfg_for_key(
+                                        workspace_config
+                                        or self._workspace_config,
+                                        key,
+                                    ),
+                                ),
+                                started_at=asyncio.get_running_loop().time(),
+                            )
+                        except BaseException:
+                            await run_async_to_completion(
+                                self._stop_one_unlocked(
+                                    key,
+                                    expected_channel=new_channel,
+                                ),
+                            )
+                            raise
+                    await self._start_registered(self._channel_targets[key])
+            return reconcile_local
+
+        switch_task = asyncio.create_task(_do_replace())
+        previous_switch = self._active_switch_tasks.get(key)
+        self._active_switch_tasks[key] = switch_task
+        try:
+            reconcile_cfg = await switch_task
+        finally:
+            if self._active_switch_tasks.get(key) is switch_task:
+                if previous_switch is not None and not previous_switch.done():
+                    self._active_switch_tasks[key] = previous_switch
+                else:
+                    self._active_switch_tasks.pop(key, None)
         if reconcile_cfg is not None:
             await self.apply_channel_config(
                 key,
@@ -2729,33 +3255,38 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         instance. Returns ``"hot_apply"`` or ``"noop"`` when resolved, or
         ``None`` when a Layer B replace is now required.
         """
+        switch_lock = self._channel_switch_locks.setdefault(
+            key,
+            asyncio.Lock(),
+        )
         lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            if self._stopping:
-                return "noop"
-            channel = self._find_channel(key)
-            applied_cfg = self._applied_channel_configs.get(
-                key,
-                canonicalize_channel_config(None),
-            )
-            action = classify_channel_change(
-                key,
-                applied_cfg=applied_cfg,
-                target_cfg=target_cfg,
-                is_running=channel is not None,
-            )
-            if action == "noop":
-                return "noop"
-            if action == "hot_apply" and channel is not None:
-                await self._apply_host_config_to_channel(
-                    channel,
-                    target_cfg,
-                    show_tool_details=show_tool_details,
+        async with switch_lock:
+            async with lock:
+                if self._stopping:
+                    return f"noop"
+                channel = self._find_channel(key)
+                applied_cfg = self._applied_channel_configs.get(
+                    key,
+                    canonicalize_channel_config(None),
                 )
-                logger.info(
-                    f"Applied host-only config in place for channel={key}",
+                action = classify_channel_change(
+                    key,
+                    applied_cfg=applied_cfg,
+                    target_cfg=target_cfg,
+                    is_running=channel is not None,
                 )
-                return "hot_apply"
+                if action == f"noop":
+                    return f"noop"
+                if action == f"hot_apply" and channel is not None:
+                    await self._apply_host_config_to_channel(
+                        channel,
+                        target_cfg,
+                        show_tool_details=show_tool_details,
+                    )
+                    logger.info(
+                        f"Applied host-only config in place for channel={key}",
+                    )
+                    return f"hot_apply"
         return None
 
     async def _coalesce_pending_channel_config(
@@ -3183,7 +3714,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 show_tool_details=show_tool_details,
             )
             try:
-                await self._start_one_unlocked(
+                await self.start_one(
                     key,
                     rollback_config,
                     replace_from=old,
@@ -3218,22 +3749,23 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         target_cfg = deepcopy(pending.target_cfg)
         workspace_config = pending.workspace_config
         show_tool_details = pending.show_tool_details
-        lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
+        switch_lock = self._channel_switch_locks.setdefault(
+            key,
+            asyncio.Lock(),
+        )
+        lifecycle_lock = self._channel_lifecycle_locks.setdefault(
+            key,
+            asyncio.Lock(),
+        )
         interrupted_count = 0
 
-        async with lock:
+        async with switch_lock:
             if not self._workspace_is_active():
                 return "done"
             # A manual restart may have tried this save while we waited.
             if self._failed_target_configs.get(key) == target_cfg:
                 return "done"
             old = self._find_channel(key)
-            if old is not None and self._pending_channel_starts(old):
-                if time.monotonic() < pending.deadline:
-                    await asyncio.sleep(CHANNEL_DRAIN_POLL_INTERVAL)
-                    return "retry_wait"
-                forced = True
-
             previous_applied = deepcopy(
                 self._applied_channel_configs.get(
                     key,
@@ -3258,17 +3790,18 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             )
 
             if old is not None:
-                (
-                    stop_state,
-                    forced,
-                    interrupted_count,
-                ) = await self._stop_old_for_config_replace(
-                    key,
-                    old,
-                    pending,
-                    target_cfg,
-                    forced,
-                )
+                async with lifecycle_lock:
+                    (
+                        stop_state,
+                        forced,
+                        interrupted_count,
+                    ) = await self._stop_old_for_config_replace(
+                        key,
+                        old,
+                        pending,
+                        target_cfg,
+                        forced,
+                    )
                 if stop_state == "retry_wait":
                     return "retry_wait"
 
@@ -3292,7 +3825,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 show_tool_details=show_tool_details,
             )
             try:
-                await self._start_one_unlocked(
+                await self.start_one(
                     key,
                     effective_config,
                     replace_from=old,

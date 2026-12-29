@@ -25,7 +25,7 @@ from .constants import (
     FEISHU_WS_INITIAL_RETRY_DELAY,
     FEISHU_WS_MAX_RETRY_DELAY,
 )
-from .errors import FeishuDeliveryError
+from .errors import FeishuDeliveryError, is_permanent_auth_error
 from .utils import short_session_id_from_full_id
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,8 @@ class FeishuDriver(SharedResponseDriver):
         self._receive_ids = OrderedDict()
         self._supervisor = None
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate local config and restore routes without network I/O."""
         self._config = dict(config)
         self._stopping = False
         secret = {
@@ -59,7 +60,7 @@ class FeishuDriver(SharedResponseDriver):
         try:
             from .platform import LarkOapiPlatform
 
-            self._platform = LarkOapiPlatform()
+            platform = LarkOapiPlatform()
             media = self._config.get("media_dir")
             if not media:
                 workspace = self._config.get("workspace_dir")
@@ -69,18 +70,30 @@ class FeishuDriver(SharedResponseDriver):
                     from qwenpaw.constant import DEFAULT_MEDIA_DIR
 
                     media = str(DEFAULT_MEDIA_DIR)
-            await self._platform.prepare(
-                {**self._config, "bot_prefix": ""},
+            platform.prepare_local(
+                {**self._config, f"bot_prefix": f""},
                 secret,
                 Path(media).expanduser(),
             )
-            await self._restore_responses()
-            targets = (await self._state("get", _RECEIVE_KEY))["value"] or {}
+            await self._restore_responses_readonly()
+            targets = (await self._state(f"get", _RECEIVE_KEY))[f"value"] or {}
             if not isinstance(targets, dict) or len(targets) > 256:
                 raise ValueError("RECEIVE_STATE_INVALID")
+            self._receive_ids.clear()
             self._receive_ids.update(targets)
             self._load_legacy_targets()
-            await self._connect_with_retry()
+            self._platform = platform
+            self._prepared = True
+        finally:
+            secret.clear()
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        try:
+            await self._flush_restored_responses()
+            self._platform.activate_resources()
+            await self._connect_with_retry(probe_credentials=True)
             for snapshot in self._routes.pending_cleanups():
                 async with self._lock(snapshot.response_handle):
                     try:
@@ -92,8 +105,6 @@ class FeishuDriver(SharedResponseDriver):
             self._connected = False
             await self._context.set_platform_state(f"failed")
             raise
-        finally:
-            secret.clear()
 
     async def _connect(self):
         self._connection_generation += 1
@@ -121,8 +132,14 @@ class FeishuDriver(SharedResponseDriver):
             raise
         logger.info(f"Feishu WebSocket connected")
 
-    async def _connect_with_retry(self, delay=0.0, *, disconnect_first=False):
-        """Retry connection attempts until one succeeds or is cancelled."""
+    async def _connect_with_retry(
+        self,
+        delay=0.0,
+        *,
+        disconnect_first=False,
+        probe_credentials=False,
+    ):
+        """Retry connection attempts until one succeeds or auth fails."""
         while True:
             if delay:
                 logger.info(f"Feishu WebSocket reconnecting in {delay:g}s")
@@ -131,8 +148,15 @@ class FeishuDriver(SharedResponseDriver):
                 if disconnect_first:
                     # Keep the previous socket and thread owned until joined.
                     await self._platform.disconnect()
+                if probe_credentials:
+                    await self._platform._probe_credentials()
+                    probe_credentials = False
                 await self._connect()
-            except Exception:
+            except Exception as exc:
+                if is_permanent_auth_error(exc):
+                    self._connected = False
+                    await self._context.set_platform_state(f"failed")
+                    raise
                 disconnect_first = True
                 logger.warning(
                     f"Feishu reconnect cleanup or connection failed; "
@@ -165,14 +189,20 @@ class FeishuDriver(SharedResponseDriver):
                     f"Feishu disconnection notification failed",
                     exc_info=True,
                 )
-            await self._connect_with_retry(
-                FEISHU_WS_INITIAL_RETRY_DELAY,
-                disconnect_first=True,
-            )
+            try:
+                await self._connect_with_retry(
+                    FEISHU_WS_INITIAL_RETRY_DELAY,
+                    disconnect_first=True,
+                )
+            except Exception as exc:
+                if is_permanent_auth_error(exc):
+                    return
+                raise
 
     async def stop(self):
         self._stopping = True
         self._connected = False
+        self._prepared = False
         self._connection_generation += 1
         if self._supervisor is not None:
             self._supervisor.cancel()
@@ -181,7 +211,8 @@ class FeishuDriver(SharedResponseDriver):
         if self._platform is not None:
             await self._platform.close()
             self._platform = None
-        await self._context.set_platform_state("disconnected")
+        if self._context is not None and self._activated:
+            await self._context.set_platform_state(f"disconnected")
         logger.info(f"Feishu channel stopped")
 
     def _require_connected(self):

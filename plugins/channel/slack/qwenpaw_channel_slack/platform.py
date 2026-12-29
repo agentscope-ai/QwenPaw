@@ -153,6 +153,21 @@ class SlackPlatform:
             await self._build_app()
         return self._client
 
+    def prepare_local(self):
+        """Validate Slack credentials and proxy settings without I/O."""
+        if not self.bot_token or not self.app_token:
+            raise ValueError(f"SLACK_TOKENS_REQUIRED")
+        self._proxy_url, _ = _resolve_slack_proxy_url(
+            self.config.get(f"proxy"),
+        )
+
+    async def _fetch_bot_user_id_once(self):
+        client = await self.get_client()
+        self._bot_user_id = (await client.auth_test()).get(f"user_id", f"")
+        logger.debug(
+            f"Slack bot identity available={bool(self._bot_user_id)}",
+        )
+
     async def _fetch_bot_user_id(self):
         client = await self.get_client()
         last = None
@@ -167,6 +182,8 @@ class SlackPlatform:
                 )
                 return
             except Exception as exc:
+                if _is_non_recoverable_slack_error(exc):
+                    raise
                 last = exc
                 logger.warning(
                     f"Slack auth.test failed: "
@@ -189,7 +206,6 @@ class SlackPlatform:
                 f"reason={reason}",
             )
         _apply_slack_proxy(self._client, self._proxy_url)
-        await self._fetch_bot_user_id()
         self._event_handler = SlackEventHandler(
             self,
             self.on_event,
@@ -201,7 +217,7 @@ class SlackPlatform:
         @self._app.command(re.compile(r"^/.+"))
         async def slash(ack, command):
             name = (command.get("command") or "").lstrip("/")
-            await ack(response_type="ephemeral", text=f"Running `/{name}`…")
+            await ack(response_type=f"ephemeral", text=f"Running `/{name}`…")
             await self.dispatch(
                 self._event_handler.handle_slash_command,
                 command,
@@ -213,9 +229,44 @@ class SlackPlatform:
     async def start(self):
         if self._stopping:
             raise RuntimeError("SLACK_STOP_INCOMPLETE")
+        self.prepare_local()
         await self._on_init()
         self._running = True
-        await self._start()
+        try:
+            await self._fetch_bot_user_id_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if _is_non_recoverable_slack_error(exc):
+                logger.error(f"Slack authentication failed")
+                self._running = False
+                await self._state(f"failed")
+                return
+            logger.warning(
+                f"Slack initial auth.test failed ({type(exc).__name__}); "
+                f"scheduling recovery",
+            )
+            self._schedule_background(
+                self._restart_socket_mode(f"initial auth failed"),
+            )
+            return
+        try:
+            await self._start()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if _is_non_recoverable_slack_error(exc):
+                logger.error(f"Slack Socket Mode authentication failed")
+                self._running = False
+                await self._state(f"failed")
+                return
+            logger.warning(
+                f"Slack initial connect failed ({type(exc).__name__}); "
+                f"scheduling recovery",
+            )
+            self._schedule_background(
+                self._restart_socket_mode(f"initial connect failed"),
+            )
 
     def _release_sdk_task(self, task):
         if task.cancelled() or task.exception() is None:
@@ -274,6 +325,7 @@ class SlackPlatform:
         )
 
     async def _watch_connection(self, handler):
+        connected_since = None
         while self._running and handler is self._handler:
             try:
                 connected = await handler.client.is_connected()
@@ -282,8 +334,18 @@ class SlackPlatform:
             except Exception:
                 connected = False
             if connected != self.connected:
-                await self._state("connected" if connected else "disconnected")
+                connected_since = time.monotonic() if connected else None
+                await self._state(
+                    f"connected" if connected else f"disconnected",
+                )
                 logger.info(f"Slack Socket Mode connected={connected}")
+            elif (
+                connected
+                and connected_since is not None
+                and self._socket_reconnect_attempt > 0
+                and time.monotonic() - connected_since >= 5.0
+            ):
+                self._socket_reconnect_attempt = 0
             await asyncio.sleep(0.05)
 
     def _schedule_background(self, coro):
@@ -320,43 +382,61 @@ class SlackPlatform:
 
     async def _restart_socket_mode(self, reason):
         async with self._socket_reconnect_lock:
-            if not self._running:
-                return
-            if self._socket_reconnect_attempt >= SLACK_RECONNECT_MAX_ATTEMPTS:
-                logger.error(f"Slack Socket Mode reconnect attempts exhausted")
-                self._running = False
-                await self._state("failed")
-                return
-            delay = min(
-                (self._socket_reconnect_attempt + 1)
-                * SLACK_RECONNECT_FACTOR
-                * SLACK_RECONNECT_INITIAL_S,
-                SLACK_RECONNECT_MAX_S,
-            )
-            delay = max(
-                0,
-                delay
-                + delay * SLACK_RECONNECT_JITTER * (2 * random.random() - 1),
-            )
-            logger.info(
-                f"Slack Socket Mode reconnecting in {delay:.1f}s "
-                f"attempt={self._socket_reconnect_attempt + 1} "
-                f"reason={reason}",
-            )
-            await asyncio.sleep(delay)
-            if not self._running:
-                return
-            self._socket_reconnect_attempt += 1
-            try:
-                await self._start()
-                self._socket_reconnect_attempt = 0
-            except Exception as exc:
-                if _is_non_recoverable_slack_error(exc):
-                    logger.error(f"Slack reconnect authentication failed")
+            while self._running:
+                max_attempts = self.config.get(f"max_reconnect_attempts")
+                if (
+                    isinstance(max_attempts, int)
+                    and max_attempts >= 0
+                    and self._socket_reconnect_attempt >= max_attempts
+                ):
+                    logger.error(
+                        f"Slack Socket Mode reconnect attempts exhausted",
+                    )
                     self._running = False
                     await self._state("failed")
                     return
-                raise
+                base_delay = min(
+                    2.0 * (2 ** min(self._socket_reconnect_attempt, 5)),
+                    60.0,
+                )
+                delay = max(
+                    0.0,
+                    min(
+                        base_delay
+                        + base_delay
+                        * SLACK_RECONNECT_JITTER
+                        * (2 * random.random() - 1),
+                        60.0,
+                    ),
+                )
+                self._socket_reconnect_attempt += 1
+                logger.info(
+                    f"Slack Socket Mode reconnecting in {delay:.1f}s "
+                    f"attempt={self._socket_reconnect_attempt} "
+                    f"reason={reason}",
+                )
+                await asyncio.sleep(delay)
+                if not self._running:
+                    return
+                await self._state(f"connecting")
+                try:
+                    if not self._bot_user_id:
+                        await self._fetch_bot_user_id_once()
+                    await self._start()
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if _is_non_recoverable_slack_error(exc):
+                        logger.error(f"Slack reconnect authentication failed")
+                        self._running = False
+                        await self._state(f"failed")
+                        return
+                    logger.warning(
+                        f"Slack reconnect attempt failed "
+                        f"({type(exc).__name__})",
+                    )
+                    reason = type(exc).__name__
 
     async def dispatch(self, callback, *args, **kwargs):
         if self._stopping or not self._running or not self.connected:

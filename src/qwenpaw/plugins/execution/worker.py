@@ -146,6 +146,7 @@ def _configure(
             else None
         ),
         timeout=packet["startup_timeout"],
+        observation=packet.get("mode") in {"audit", "probe"},
     )
     package = types.ModuleType("qwenpaw")
     package.__package__ = "qwenpaw"
@@ -209,10 +210,37 @@ async def run(
     management_stop = None
     start_task = None
     stopped = asyncio.Event()
+    activated = asyncio.Event()
+    prepared = False
+    stopping = False
+    supports_prepare = False
+
+    def _matches_identity(params: Any) -> bool:
+        if isinstance(params, type(identity)):
+            return params == identity
+        return type(identity).from_mapping(params) == identity
+
+    async def activate(params: Any, _request: Any) -> Any:
+        if not _matches_identity(params):
+            raise ProtocolValidationError(f"identity mismatch")
+        if stopping:
+            raise ProtocolValidationError(
+                f"worker is stopping",
+                reason_code=f"CHANNEL_STOPPING",
+            )
+        if not prepared:
+            raise ProtocolValidationError(
+                f"driver not prepared",
+                reason_code=f"DRIVER_NOT_PREPARED",
+            )
+        activated.set()
+        return {f"activated": True}
 
     async def stop(params: Any, _request: Any) -> Any:
-        if type(identity).from_mapping(params) != identity:
+        nonlocal stopping
+        if not _matches_identity(params):
             raise ProtocolValidationError("identity mismatch")
+        stopping = True
         if start_task is not None:
             start_task.cancel()
             await asyncio.gather(start_task, return_exceptions=True)
@@ -225,18 +253,65 @@ async def run(
             diagnostics.failure(exc, event="component_stop_failed")
             raise
         return RpcResponsePublication(
-            result={"stopped": True},
-            on_prepare=lambda: {"stopped": True},
+            result={f"stopped": True},
+            on_prepare=lambda: {f"stopped": True},
             on_published=stopped.set,
             on_write_failed=stopped.set,
             on_write_deferred=stopped.set,
             on_aborted=lambda _reason: stopped.set(),
         )
 
-    async def connect() -> None:
-        diagnostics.mark("component_start")
+    async def prepare_driver() -> bool:
+        nonlocal prepared
+        diagnostics.mark(f"driver_prepare")
         diagnostics.watch(asyncio.current_task(), packet["startup_timeout"])
         try:
+            await component.prepare(packet[f"config"])
+        except (Exception, asyncio.CancelledError) as exc:
+            if stopping:
+                return False
+            # A driver can cancel its own preparation. The host still
+            # needs a terminal result when it did not request a stop.
+            diagnostics.failure(exc, event=f"driver_prepare_failed")
+            reason = getattr(exc, f"reason_code", None) or type(exc).__name__
+            detail = diagnostics.clean_log(str(exc) or type(exc).__name__)[
+                :512
+            ]
+            await peer.notify(
+                runtime.control_prefix + f"driver_failed",
+                {
+                    **identity.to_mapping(),
+                    f"stage": f"prepare",
+                    f"reason_code": str(reason),
+                    f"detail": detail,
+                },
+            )
+            return False
+        finally:
+            diagnostics.cancel_watch()
+        if stopping:
+            return False
+        prepared = True
+        diagnostics.mark(f"driver_prepared")
+        await peer.notify(
+            runtime.control_prefix + f"driver_prepared",
+            identity.to_mapping(),
+        )
+        await activated.wait()
+        return not stopping
+
+    async def start_component() -> None:
+        if supports_prepare and not await prepare_driver():
+            return
+        diagnostics.mark(f"component_start")
+        if not supports_prepare:
+            diagnostics.watch(
+                asyncio.current_task(),
+                packet[f"startup_timeout"],
+            )
+        try:
+            if supports_prepare:
+                await runtime.state(context, runtime.initial_state)
             await component.start(packet["config"])
             diagnostics.mark("component_started")
         except asyncio.CancelledError as exc:
@@ -288,22 +363,40 @@ async def run(
                 )
             management_stop = bind(packet, component_class, peer, identity)
         else:
+            supports_prepare = bool(
+                getattr(runtime, f"supports_prepare", lambda: False)(),
+            )
+            if supports_prepare:
+                peer.register_method(
+                    runtime.control_prefix + f"activate",
+                    activate,
+                )
             diagnostics.mark(
                 "component_bind",
-                initial_state=runtime.initial_state,
+                initial_state=(
+                    f"prepared_pending"
+                    if supports_prepare
+                    else runtime.initial_state
+                ),
             )
             context = runtime.context(peer, identity)
             component = component_class()
+            required_methods = (
+                (f"bind", f"prepare", f"start", f"stop")
+                if supports_prepare
+                else (f"bind", f"start", f"stop")
+            )
             if any(
                 not callable(getattr(component, name, None))
-                for name in ("bind", "start", "stop")
+                for name in required_methods
             ):
                 raise boot.BootstrapError(
                     "ENTRYPOINT_INVALID",
                     "invalid component",
                 )
             component.bind(context)
-            await runtime.state(context, runtime.initial_state)
+            if not supports_prepare:
+                await runtime.state(context, runtime.initial_state)
         diagnostics.mark("ready_notify")
         await peer.notify(
             runtime.control_prefix + "ready",
@@ -311,7 +404,7 @@ async def run(
         )
         diagnostics.cancel_watch()
         if mode == "run":
-            start_task = asyncio.create_task(connect())
+            start_task = asyncio.create_task(start_component())
         closed_task = asyncio.create_task(peer.wait_closed())
         stop_task = asyncio.create_task(stopped.wait())
         await asyncio.wait(
@@ -402,8 +495,11 @@ async def _prepare_component(
     prepare = getattr(runtime, "prepare_component", None)
     if prepare is not None:
         component_class = prepare(component_class, packet)
-    if mode == "probe":
-        validate_driver(component_class)
+    if mode in {f"probe", f"run"}:
+        require_prepare = bool(
+            getattr(runtime, f"supports_prepare", lambda: False)(),
+        )
+        validate_driver(component_class, require_prepare=require_prepare)
     return component_class
 
 

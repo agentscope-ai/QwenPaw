@@ -63,6 +63,7 @@ class DingTalkDriver(SharedResponseDriver):
         )
         self._supervisor = None
         self._ingress = set()
+        self._legacy_cards_recovered = False
 
     async def _store_ref(self, snapshot, ref, *, previous=None, route=False):
         field = "route_refs" if route else "resource_refs"
@@ -294,33 +295,42 @@ class DingTalkDriver(SharedResponseDriver):
         )
         return meta
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate config, SDK availability, and routes without I/O."""
         self._config = dict(config)
         self._stopping = False
+        self._legacy_cards_recovered = False
         self._connection_generation += 1
-        self._platform = DingTalkTransport()
-        self._platform.initialize(config)
+        platform = DingTalkTransport()
+        platform.initialize(config)
+        platform.prepare_local()
+        platform._journal_owner = True
+        platform._admit_callback = self._message
+        await self._restore_responses_readonly()
+        self._platform = platform
+        self._config.pop(f"client_secret", None)
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
         logger.info(
             f"DingTalk driver configured: "
-            f"streaming={bool(config.get('streaming_enabled'))} "
+            f"streaming={bool(self._config.get('streaming_enabled'))} "
             f"cards={self._platform._ai_card_enabled()}",
         )
-        self._platform._journal_owner = True
-        self._platform._admit_callback = self._message
         try:
-            await self._restore_responses()
+            await self._flush_restored_responses()
             await self._context.set_platform_state("connecting")
             await self._platform.start()
             self._supervisor = asyncio.create_task(self._supervise())
         except BaseException:
             await self._context.set_platform_state("failed")
             raise
-        finally:
-            self._config.pop("client_secret", None)
 
     async def _supervise(self):
+        delay = 2.0
         try:
-            recovering = True
             while not self._stopping:
                 self._platform._update_connection_state()
                 connected = self._platform._state == "running"
@@ -328,10 +338,12 @@ class DingTalkDriver(SharedResponseDriver):
                     self._connected = connected
                     if not connected:
                         await self._context.set_platform_state("disconnected")
-                    elif not recovering:
+                    elif self._legacy_cards_recovered:
                         await self._context.set_platform_state("connected")
-                if connected and recovering:
-                    recovering = False
+                if connected:
+                    delay = 2.0
+                if connected and not self._legacy_cards_recovered:
+                    self._legacy_cards_recovered = True
                     await self._recover_legacy_cards()
                     for snapshot in self._routes.pending_cleanups():
                         async with self._lock(snapshot.response_handle):
@@ -342,13 +354,41 @@ class DingTalkDriver(SharedResponseDriver):
                                     "RESPONSE_FINISH_FAILED",
                                 )
                     await self._context.set_platform_state("connected")
+                if (
+                    self._platform.enabled
+                    and not self._platform.is_stream_alive()
+                    and not self._stopping
+                ):
+                    if self._connected:
+                        self._connected = False
+                        await self._context.set_platform_state(f"disconnected")
+                    logger.warning(
+                        f"DingTalk stream task exited; restarting in "
+                        f"{delay:g}s",
+                    )
+                    await self._platform.stop()
+                    await asyncio.sleep(delay)
+                    if self._stopping:
+                        return
+                    await self._context.set_platform_state(f"connecting")
+                    try:
+                        await self._platform.start()
+                    except Exception as exc:
+                        logger.warning(
+                            f"DingTalk stream restart failed "
+                            f"({type(exc).__name__})",
+                        )
+                    delay = min(delay * 2.0, 60.0)
                 await asyncio.sleep(0.1)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             self._connected = False
             await self._context.set_platform_state("failed")
 
     async def stop(self):
         self._stopping = True
+        self._prepared = False
         self._connection_generation += 1
         if self._supervisor is not None:
             self._supervisor.cancel()
@@ -359,12 +399,14 @@ class DingTalkDriver(SharedResponseDriver):
         if self._ingress:
             await asyncio.gather(*self._ingress, return_exceptions=True)
         # Active journals and original card IDs survive process restart.
-        await self._checkpoint()
+        if self._activated:
+            await self._checkpoint()
         self._connected = False
         if self._platform is not None:
             await self._platform.stop()
             self._platform = None
-        await self._context.set_platform_state("disconnected")
+        if self._context is not None and self._activated:
+            await self._context.set_platform_state(f"disconnected")
 
     def _require_connected(self):
         if not self._connected or self._platform is None:

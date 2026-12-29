@@ -191,6 +191,7 @@
     "welcome_greeting"
   ],
   "capabilities": [
+    "channel.generic.prepare.v1",
     "channel.generic.v1",
     "event.unknown_actor.v1",
     "ingress_endpoint",

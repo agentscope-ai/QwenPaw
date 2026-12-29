@@ -134,7 +134,7 @@
         "type": "boolean"
       },
       "max_reconnect_attempts": {
-        "default": 100,
+        "default": -1,
         "title": "Max Reconnect Attempts",
         "type": "integer"
       },
@@ -174,6 +174,7 @@
   ],
   "capabilities": [
     "approval_card",
+    "channel.generic.prepare.v1",
     "channel.generic.v1",
     "channel.management.qrcode.v1",
     "media",

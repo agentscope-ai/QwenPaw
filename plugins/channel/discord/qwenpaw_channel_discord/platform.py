@@ -64,10 +64,15 @@ class DiscordPlatform:
         self._message_locks = {}
         self._epoch, self._stopping, self.connected = 0, False, False
 
-    async def start(self):
+    def prepare_local(self):
+        """Validate token and proxy auth without network or disk I/O."""
         if not self.config.get("bot_token"):
             raise ValueError("DISCORD_TOKEN_REQUIRED")
-        self._media_dir.mkdir(parents=True, exist_ok=True)
+        proxy_auth = self.config.get(f"http_proxy_auth")
+        if proxy_auth and f":" not in str(proxy_auth):
+            raise ValueError(f"DISCORD_PROXY_AUTH_INVALID")
+
+    def _build_client(self):
         intents = discord.Intents.default()
         intents.message_content = True
         intents.dm_messages = True
@@ -77,58 +82,125 @@ class DiscordPlatform:
         if self.config.get("http_proxy_auth"):
             user, password = self.config["http_proxy_auth"].split(":", 1)
             auth = aiohttp.BasicAuth(user, password)
-        self._client = discord.Client(
+        client = discord.Client(
             intents=intents,
             proxy=self.config.get("http_proxy") or None,
             proxy_auth=auth,
         )
 
         async def mark_connected(event):
-            if not self._stopping:
-                self.connected = True
-                await self.on_state("connected")
-                logger.info(f"Discord Gateway {event}")
+            if client is not self._client or self._stopping:
+                return
+            self.connected = True
+            await self.on_state(f"connected")
+            logger.info(f"Discord Gateway {event}")
 
-        @self._client.event
+        @client.event
         async def on_ready():
             await mark_connected(f"ready")
 
-        @self._client.event
+        @client.event
         async def on_resumed():
             await mark_connected(f"session resumed")
 
-        @self._client.event
+        @client.event
         async def on_disconnect():
+            if client is not self._client:
+                return
             self.connected = False
             self._epoch += 1
             if not self._stopping:
                 logger.warning(f"Discord Gateway disconnected")
                 await self.on_state("disconnected")
 
-        @self._client.event
+        @client.event
         async def on_message(message):
+            if client is not self._client:
+                return
             await self._callback(self._on_message, message)
 
-        @self._client.event
+        @client.event
         async def on_thread_create(thread):
+            if client is not self._client:
+                return
             await self._callback(self._on_thread_create, thread)
 
+        return client
+
+    async def start(self):
+        self.prepare_local()
+        self._media_dir.mkdir(parents=True, exist_ok=True)
+        self._stopping = False
+        self._client = self._build_client()
         self._task = asyncio.create_task(
             self._gateway(),
             name="discord_gateway",
         )
 
     async def _gateway(self):
-        try:
-            await self._client.start(self.config["bot_token"], reconnect=True)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Discord Gateway failed")
+        import random
+
+        delay = 2.0
+        permanent = tuple(
+            cls
+            for cls in (
+                getattr(discord, f"LoginFailure", None),
+                getattr(discord, f"PrivilegedIntentsRequired", None),
+            )
+            if isinstance(cls, type)
+        )
+        while not self._stopping:
+            client = self._client
+            if client is None:
+                client = self._build_client()
+                self._client = client
+            try:
+                await client.start(self.config[f"bot_token"], reconnect=True)
+                if self._stopping:
+                    return
+                logger.warning(f"Discord Gateway task exited; rebuilding")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if permanent and isinstance(exc, permanent):
+                    logger.error(
+                        f"Discord Gateway authentication failed "
+                        f"({type(exc).__name__})",
+                    )
+                    if not self._stopping:
+                        self.connected = False
+                        self._epoch += 1
+                        await self.on_state(f"failed")
+                    return
+                logger.warning(
+                    f"Discord Gateway exited ({type(exc).__name__}); "
+                    f"reconnecting",
+                )
+            if self._stopping:
+                return
+            if self.connected:
+                delay = 2.0
+            self.connected = False
+            self._epoch += 1
+            await self.on_state(f"disconnected")
+            try:
+                await client.close()
+            except Exception as exc:
+                logger.warning(
+                    f"Discord client close failed ({type(exc).__name__})",
+                )
+            if self._client is client:
+                self._client = None
+            jittered = max(
+                0.0,
+                min(delay * (1.0 + random.uniform(-0.15, 0.15)), 60.0),
+            )
+            logger.info(f"Discord Gateway reconnecting in {jittered:.1f}s")
+            await asyncio.sleep(jittered)
+            delay = min(delay * 2.0, 60.0)
             if not self._stopping:
-                self.connected = False
-                self._epoch += 1
-                await self.on_state("failed")
+                self._client = self._build_client()
+                await self.on_state(f"connecting")
 
     async def _callback(self, handler, value):
         if (

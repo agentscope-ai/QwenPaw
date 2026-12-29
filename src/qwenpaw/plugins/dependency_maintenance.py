@@ -476,10 +476,35 @@ def prepare_reader_scope(sites, scope):
     return directories
 
 
-def lease_environment(sites, parent_pid=None, timeout=5):
+def lease_environment(
+    sites,
+    parent_pid=None,
+    timeout=5,
+    *,
+    observation=False,
+):
     """Serialize process-owned reader publication, including worker callers."""
     with _READERS_LOCK:
-        _lease_environment(sites, _READERS, parent_pid, timeout)
+        _lease_environment(
+            sites,
+            _READERS,
+            parent_pid,
+            timeout,
+            observation=observation,
+        )
+
+
+def host_process_lease_names(sites=None):
+    """Return lease filenames held by this process's lifetime reader table."""
+    with _READERS_LOCK:
+        if sites is None:
+            return frozenset(path.name for _fd, path in _READERS.values())
+        wanted = {str(canonical(site)) for site in sites}
+        return frozenset(
+            path.name
+            for identity, (_fd, path) in _READERS.items()
+            if identity in wanted
+        )
 
 
 @contextmanager
@@ -494,7 +519,49 @@ def scoped_environment_readers(sites):
         _close_reader_leases(readers.values())
 
 
-def _lease_environment(sites, readers, parent_pid=None, timeout=5):
+@contextmanager
+def scoped_read_leases(sites, *, timeout=5):
+    """Admit concurrent readers and retain their leases."""
+    targets = [
+        Path(key) for key in sorted({str(canonical(site)) for site in sites})
+    ]
+    readers = []
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    try:
+        with ExitStack() as admission:
+            for root in targets:
+                if not root.is_dir():
+                    raise RuntimeError(
+                        f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
+                    )
+                check_admission(root, check_repair=False)
+                if not authorized(root):
+                    admission.enter_context(
+                        file_lock(
+                            _admission_gate(root),
+                            timeout=max(0.0, deadline - time.monotonic()),
+                            reader_site=root,
+                        ),
+                    )
+                if str(canonical(root)) != str(root) or not root.is_dir():
+                    raise RuntimeError(
+                        f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
+                    )
+                check_admission(root)
+                readers.append(_publish_reader(root, observation=True))
+        yield tuple(path.name for _fd, path in readers)
+    finally:
+        _close_reader_leases(readers)
+
+
+def _lease_environment(
+    sites,
+    readers,
+    parent_pid=None,
+    timeout=5,
+    *,
+    observation=False,
+):
     """Apply the same admission checks to process and scoped leases."""
     deadline = time.monotonic() + timeout
     for identity in sorted({str(canonical(site)) for site in sites}):
@@ -530,15 +597,19 @@ def _lease_environment(sites, readers, parent_pid=None, timeout=5):
             if identity in readers:
                 continue
             check_admission(root)
-            readers[identity] = _publish_reader(root)
+            readers[identity] = _publish_reader(
+                root,
+                observation=observation,
+            )
 
 
-def _publish_reader(root):
+def _publish_reader(root, *, observation=False):
     """Publish one OS-owned reader; caller holds gate or parent custody."""
     directory = _readers_dir(root)
     if scope := reader_scope():
         directory /= scope
-    path = directory / (str(os.getpid()) + "-" + uuid4().hex + ".lease")
+    tag = f"obs-{uuid4().hex}" if observation else uuid4().hex
+    path = directory / f"{os.getpid()}-{tag}.lease"
     descriptor = _open_lock(path)
     try:
         if not _try_lock(descriptor):
@@ -546,7 +617,13 @@ def _publish_reader(root):
         os.lseek(descriptor, 1, os.SEEK_SET)
         os.write(
             descriptor,
-            json.dumps({"pid": os.getpid(), "site": str(root)}).encode(),
+            json.dumps(
+                {
+                    f"pid": os.getpid(),
+                    f"site": str(root),
+                    f"kind": f"observation" if observation else f"process",
+                },
+            ).encode(),
         )
         check_admission(root)
         return descriptor, path
@@ -566,8 +643,8 @@ def observation_readers(sites):
     readers = []
     try:
         for site in sites:
-            readers.append(_publish_reader(Path(site)))
-        yield
+            readers.append(_publish_reader(Path(site), observation=True))
+        yield tuple(path.name for _fd, path in readers)
     finally:
         _close_reader_leases(readers)
 
@@ -600,8 +677,15 @@ def host_sites():
     )
 
 
-def live_readers(sites, ignore_pid=None):
+def live_readers(
+    sites,
+    ignore_pid=None,
+    *,
+    ignore_leases=None,
+    kind=None,
+):
     readers = []
+    ignored_names = frozenset(ignore_leases or ())
     for root in sites:
         directory = _readers_dir(root)
         if not directory.is_dir():
@@ -630,17 +714,38 @@ def live_readers(sites, ignore_pid=None):
                     raise RuntimeError("DEPENDENCY_LEASE_INVALID")
                 stale = _try_lock(descriptor)
                 if not stale:
+                    parts = path.name.split("-", 2)
+                    lease_kind = (
+                        f"observation"
+                        if len(parts) >= 3 and parts[1] == f"obs"
+                        else f"process"
+                    )
                     try:
                         # Filename identity avoids reading a Windows-locked
                         # byte range; the OS lock supplies liveness evidence.
                         value = {
-                            "pid": int(path.name.split("-", 1)[0]),
+                            "pid": int(parts[0]),
                             "site": str(root),
+                            f"lease": path.name,
+                            f"kind": lease_kind,
                         }
                     except (OSError, ValueError):
-                        value = {"pid": None, "site": str(root)}
-                    if value.get("pid") != ignore_pid:
-                        readers.append(value)
+                        value = {
+                            "pid": None,
+                            "site": str(root),
+                            f"lease": path.name,
+                            f"kind": lease_kind,
+                        }
+                    if kind is not None and lease_kind != kind:
+                        continue
+                    if path.name in ignored_names:
+                        continue
+                    if (
+                        ignore_pid is not None
+                        and value.get("pid") == ignore_pid
+                    ):
+                        continue
+                    readers.append(value)
             finally:
                 os.close(descriptor)
             if stale and (not scope or path.parent == directory / scope):
@@ -653,8 +758,48 @@ def live_readers(sites, ignore_pid=None):
     return readers
 
 
+def wait_for_readers_clear(
+    sites,
+    *,
+    ignore_pid=None,
+    ignore_leases=None,
+    kind=None,
+    timeout=0,
+):
+    """Wait up to *timeout* seconds for conflicting readers to release."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        active = live_readers(
+            sites,
+            ignore_pid=ignore_pid,
+            ignore_leases=ignore_leases,
+            kind=kind,
+        )
+        if not active:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            pids = sorted(
+                {str(row[f"pid"]) for row in active if row.get(f"pid")},
+            )
+            detail = f" (pids={','.join(pids)})" if pids else f""
+            raise RuntimeError(
+                f"DEPENDENCY_ENVIRONMENT_BUSY: "
+                f"another backend or child still uses the environment"
+                f"{detail}.",
+            )
+        time.sleep(min(0.1, remaining))
+
+
 @contextmanager
-def maintenance(sites, operation_id, capability, *, ignore_pid=None):
+def maintenance(
+    sites,
+    operation_id,
+    capability,
+    *,
+    ignore_pid=None,
+    ignore_leases=None,
+):
     """Keep the admission barrier after writer locks are released."""
     sites = [
         Path(key) for key in sorted({str(canonical(site)) for site in sites})
@@ -672,6 +817,7 @@ def maintenance(sites, operation_id, capability, *, ignore_pid=None):
             operation_id,
             capability,
             ignore_pid=ignore_pid,
+            ignore_leases=ignore_leases,
         ):
             yield
 
@@ -683,6 +829,7 @@ def maintenance_barrier(
     capability,
     *,
     ignore_pid=None,
+    ignore_leases=None,
     reader_timeout=0,
 ):
     """Create maintenance markers; caller must hold every site's gate."""
@@ -705,15 +852,12 @@ def maintenance_barrier(
                     json.dump(value, stream)
                     stream.flush()
                     os.fsync(stream.fileno())
-            deadline = time.monotonic() + reader_timeout
-            while live_readers(sites, ignore_pid):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeError(
-                        "DEPENDENCY_ENVIRONMENT_BUSY: "
-                        "another backend or child still uses the environment.",
-                    )
-                time.sleep(min(0.1, remaining))
+            wait_for_readers_clear(
+                sites,
+                ignore_pid=ignore_pid,
+                ignore_leases=ignore_leases,
+                timeout=reader_timeout,
+            )
         except BaseException:
             # No mutation has started; all gates still exclude other writers.
             for path in created:

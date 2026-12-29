@@ -376,12 +376,12 @@ class VoicePlatform:  # pylint: disable=too-many-instance-attributes
         """Return whether all local ingress resources were released."""
         return self._cleanup_complete
 
-    async def prepare(
+    async def prepare_local(
         self,
         config: Mapping[str, Any],
         secret: Mapping[str, str],
     ) -> None:
-        """Validate config and consume the Twilio auth token."""
+        """Validate config and build local Twilio helpers without network."""
         if "twilio_auth_token" in config:
             raise ValueError(
                 "Voice config snapshot contains twilio_auth_token",
@@ -413,18 +413,32 @@ class VoicePlatform:  # pylint: disable=too-many-instance-attributes
         self._configured_port = port
         self._config = dict(config)
         self._validator = self._validator_factory(auth_token)
-        manager = self._twilio_manager_factory(
+        self._twilio_manager = self._twilio_manager_factory(
             account_sid,
             auth_token,
         )
-        self._twilio_manager = manager
         self._initialize_startup_transaction()
+
+    async def verify_remote(self) -> None:
+        """Verify Twilio remote phone-number webhook access post-activate."""
+        if self._twilio_manager is None:
+            raise RuntimeError(f"Voice platform is not prepared")
+        phone_number_sid = str(self._config[f"phone_number_sid"])
         try:
-            await manager.fetch_voice_webhook(phone_number_sid)
+            await self._twilio_manager.fetch_voice_webhook(phone_number_sid)
         except TwilioAuthenticationError as exc:
             raise PlatformAuthenticationError(
                 "Twilio authentication failed",
             ) from exc
+
+    async def prepare(
+        self,
+        config: Mapping[str, Any],
+        secret: Mapping[str, str],
+    ) -> None:
+        """Validate config, consume the auth token, and verify Twilio."""
+        await self.prepare_local(config, secret)
+        await self.verify_remote()
 
     async def start(
         self,

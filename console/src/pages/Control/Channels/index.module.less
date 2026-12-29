@@ -581,6 +581,29 @@
   }
 }
 
+.runtimeAlerts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-space-2);
+  margin-bottom: var(--app-space-4);
+  overflow-wrap: anywhere;
+
+  > [role="alert"] {
+    padding: var(--app-space-3);
+  }
+
+  svg {
+    flex-shrink: 0;
+  }
+}
+
+.runtimeTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-2);
+}
+
 .channelEnabled {
   :global(.qwenpaw-form-item-row) {
     flex-direction: row;

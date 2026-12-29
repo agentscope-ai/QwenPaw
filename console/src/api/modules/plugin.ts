@@ -45,14 +45,20 @@ export interface PluginInfo {
 }
 
 export interface InstallPluginResult {
+  operation_id?: string;
   id: string;
   name: string;
   version: string;
+  effective_version?: string;
   description: string;
   author?: string;
   loaded: boolean;
   enabled?: boolean;
   status?: string;
+  committed?: boolean;
+  rolled_back?: boolean;
+  needs_restart?: boolean;
+  diagnostics: string[];
   message: string;
 }
 
@@ -95,7 +101,7 @@ export interface DependencyUpgradeOperation {
   instructions?: string[];
 }
 
-interface PluginErrorDetail {
+interface PluginErrorDetail extends Partial<InstallPluginResult> {
   code?: string;
   operation?: DependencyUpgradeOperation;
   instructions?: string[];
@@ -106,6 +112,7 @@ export class PluginApiError extends Error {
   readonly code?: string;
   readonly operation?: DependencyUpgradeOperation;
   readonly instructions: string[];
+  readonly installResult?: Partial<InstallPluginResult>;
 
   constructor(message: string, status: number, detail: PluginErrorDetail = {}) {
     const instructions = Array.isArray(detail.instructions)
@@ -122,6 +129,7 @@ export class PluginApiError extends Error {
     this.status = status;
     this.code = detail.code;
     this.operation = detail.operation;
+    if (detail.code === "PLUGIN_RELOAD_FAILED") this.installResult = detail;
     this.instructions = instructions;
   }
 }
@@ -280,8 +288,9 @@ export async function fetchPluginCatalog(): Promise<OfficialPluginCatalog> {
 
 export async function installPlugin(
   source: string,
-  options?: { force?: boolean },
+  options?: { force?: boolean; operationId?: string },
 ): Promise<InstallPluginResult> {
+  const operationId = options?.operationId?.trim() || undefined;
   const response = await requestWithPluginBusyConfirmation(
     (interruptTasks) =>
       fetch(getApiUrl("/plugins/install"), {
@@ -293,6 +302,11 @@ export async function installPlugin(
         body: JSON.stringify({
           source,
           force: options?.force ?? false,
+          // Confirming interruption changes the request fingerprint.
+          operation_id:
+            interruptTasks && operationId
+              ? `${operationId}-interrupt`
+              : operationId,
           ...(interruptTasks ? { interrupt_tasks: true } : {}),
         }),
       }),

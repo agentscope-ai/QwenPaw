@@ -11,6 +11,7 @@ lifecycle tests rather than removed router bookkeeping helpers.
 from __future__ import annotations
 
 import asyncio
+import gc
 import http.client
 import io
 import json
@@ -18,6 +19,7 @@ import shutil
 import ssl
 import tempfile
 import urllib.error
+import weakref
 import zipfile
 from email.message import Message
 from pathlib import Path
@@ -26,7 +28,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, UploadFile
 
 from qwenpaw.app.routers import plugins as plugins_module
 from qwenpaw.app.routers.plugins import (
@@ -880,6 +882,19 @@ def test_dependency_upgrade_apply_response(monkeypatch, background):
 
 
 class TestInstallPluginRoute:
+    def test_operation_limit_preserves_running_installs(self, monkeypatch):
+        monkeypatch.setattr(plugins_module, f"_MAX_CORRELATED_OPERATIONS", 1)
+        app = SimpleNamespace(state=SimpleNamespace())
+        store = plugins_module._install_operation_store(app)
+        store[f"first"] = {f"status": f"running"}
+        store[f"second"] = {f"status": f"running"}
+        plugins_module._trim_operation_store(store)
+        assert list(store) == [f"first", f"second"]
+
+        store[f"second"][f"status"] = f"failed"
+        plugins_module._trim_operation_store(store)
+        assert list(store) == [f"first"]
+
     @pytest.mark.parametrize(
         "stage,error,status",
         [
@@ -956,6 +971,10 @@ class TestInstallPluginRoute:
             "id": "plug",
             "name": "plug display name",
             "version": "1.2.3",
+            f"effective_version": f"1.2.3",
+            f"committed": True,
+            f"rolled_back": False,
+            f"needs_restart": False,
             "description": "desc",
             "author": "auth",
             "loaded": True,
@@ -1323,6 +1342,37 @@ class TestUninstallPluginRoute:
 
 
 class TestUploadPluginRoute:
+    @pytest.mark.parametrize(f"operation_id", [None, f"upload-1"])
+    async def test_failed_upload_releases_request(self, operation_id):
+        loader = _loader_stub([])
+        app = SimpleNamespace(state=SimpleNamespace(plugin_loader=loader))
+        archive = _zip_bytes({f"missing.txt": f"x" * (1024 * 1024)})
+
+        async def upload():
+            request = Request({f"type": f"http", f"app": app})
+            file = UploadFile(io.BytesIO(archive), filename=f"demo.zip")
+            with pytest.raises(HTTPException) as error:
+                await upload_plugin(request, file, operation_id=operation_id)
+            assert error.value.status_code == 409
+            assert f"no plugin.json found" in error.value.detail
+            return weakref.ref(request)
+
+        ref = await upload()
+        await asyncio.sleep(0)
+        gc.collect()
+        assert ref() is None
+        if operation_id is None:
+            assert not plugins_module._install_operation_store(app)
+        else:
+            status = await plugins_module.get_plugin_operation(
+                operation_id,
+                _request(app),
+            )
+            assert status[f"status"] == f"failed"
+            assert status[f"http_status"] == 409
+            await upload()
+            loader.cleanup_preparation_source.assert_awaited_once()
+
     @pytest.mark.parametrize(
         "diagnostics",
         [[], ["Existing files preserved at: /plugins/.plug.bak"]],
@@ -1342,6 +1392,7 @@ class TestUploadPluginRoute:
                 files={"file": ("plug.zip", payload, "application/zip")},
             )
         assert response.status_code == 200
+        assert f"operation_id" not in response.json()
         assert response.json()["id"] == "plug"
         assert response.json()["loaded"] is True
         assert response.json()["diagnostics"] == diagnostics

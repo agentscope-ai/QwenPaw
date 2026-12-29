@@ -29,7 +29,7 @@ import httpx
 
 from qwenpaw.app.channels.utils import file_url_to_local_path
 from qwenpaw.utils.media_paths import media_basename
-from .errors import FeishuDeliveryError
+from .errors import FeishuAuthError, FeishuDeliveryError
 from .card_templates import (
     build_tool_guard_approval_card,
     parse_tool_guard_action_value,
@@ -194,13 +194,13 @@ class LarkOapiPlatform:
         self._inbound_lock = asyncio.Lock()
         self._nickname_cache: OrderedDict[str, str] = OrderedDict()
 
-    async def prepare(
+    def prepare_local(
         self,
         config: dict[str, Any],
         secret: dict[str, str],
         media_work_dir: Path,
     ) -> None:
-        """Build the production SDK client from validated Runner inputs."""
+        """Validate credentials and build the local SDK client without I/O."""
         app_id = str(config.get("app_id") or "")
         app_secret = str(secret.get("app_secret") or "")
         if not app_id or not app_secret:
@@ -214,8 +214,6 @@ class LarkOapiPlatform:
             ),
         }
         self._media_work_dir = media_work_dir
-        self._media_work_dir.mkdir(parents=True, exist_ok=True)
-        self._http_client = httpx.AsyncClient(timeout=30.0)
         self._client = (
             lark.Client.builder()
             .app_id(app_id)
@@ -224,6 +222,23 @@ class LarkOapiPlatform:
             .log_level(lark.LogLevel.INFO)
             .build()
         )
+
+    def activate_resources(self) -> None:
+        """Create local media directory and HTTP client after activation."""
+        if self._media_work_dir is not None:
+            self._media_work_dir.mkdir(parents=True, exist_ok=True)
+        if self._http_client is None:
+            self._http_client = httpx.AsyncClient(timeout=30.0)
+
+    async def prepare(
+        self,
+        config: dict[str, Any],
+        secret: dict[str, str],
+        media_work_dir: Path,
+    ) -> None:
+        """Build the production SDK client from validated Runner inputs."""
+        self.prepare_local(config, secret, media_work_dir)
+        self.activate_resources()
         try:
             await self._probe_credentials()
         except Exception:
@@ -239,7 +254,7 @@ class LarkOapiPlatform:
             self._client._config,
         )
         if not token:
-            raise RuntimeError("Feishu credentials were rejected")
+            raise FeishuAuthError(f"Feishu credentials were rejected")
 
     async def _discard_prepared_resources(self) -> None:
         """Release partially prepared clients after authentication failure."""

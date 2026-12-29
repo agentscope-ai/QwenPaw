@@ -25,7 +25,6 @@ import { getChannelLabel, isLoopbackHost, type ChannelKey } from "./constants";
 import { QrcodeAuthBlock } from "./QrcodeAuthBlock";
 import type { ChannelQrcodeCustody } from "./useChannelQrcode";
 import {
-  channelApi,
   type ChannelSchema,
   type ChannelAuthProvenance,
   type ChannelSaveJob,
@@ -33,16 +32,13 @@ import {
 import styles from "../index.module.less";
 import { useAgentStore } from "../../../../stores/agentStore";
 import { openExternalLink } from "../../../../utils/openExternalLink";
-import { pluginErrorMessage } from "@/utils/pluginError";
+import { ChannelRuntimeAlerts } from "./ChannelRuntimeAlerts";
 import { useSettingsSearchSurface } from "@/pages/SettingsCenter/SettingsSearchRequest";
 import {
   captureChannelSaveJob,
   normalizeChannelSubmitValues,
 } from "./channelConfig";
-import {
-  resumePendingPluginInstalls,
-  runPluginInstall,
-} from "@/pages/Settings/PluginManager/dependencyUpgrade";
+import { resumePendingPluginInstalls } from "@/pages/Settings/PluginManager/dependencyUpgrade";
 
 const CHANNELS_WITH_ACCESS_CONTROL: ChannelKey[] = [
   "telegram",
@@ -197,8 +193,6 @@ export function ChannelDrawer({
 }: ChannelDrawerProps) {
   const { t, i18n } = useTranslation();
   const searchRequest = useSettingsSearchSurface("channels", open);
-  const [repairing, setRepairing] = useState(false);
-  const [updating, setUpdating] = useState(false);
   const [expandedSections, setExpandedSections] = useState<string[]>([]);
   useEffect(() => {
     if (open)
@@ -2185,90 +2179,11 @@ export function ChannelDrawer({
       footer={null}
       key={activeKey} // Force remount when switching channels
     >
-      {channelSchema?.update && (
-        <Alert
-          type="info"
-          showIcon
-          message={t("channels.update.available", {
-            version: channelSchema.update.version,
-          })}
-          action={
-            <Button
-              loading={updating}
-              disabled={repairing}
-              onClick={async () => {
-                setUpdating(true);
-                try {
-                  const result = await runPluginInstall(
-                    () => channelApi.updateChannelPlugin(channelSchema.update!),
-                    t,
-                  );
-                  if (result === null) return;
-                  await onRuntimeChange?.();
-                } catch (error) {
-                  message.error(
-                    error instanceof Error ? error.message : String(error),
-                  );
-                } finally {
-                  setUpdating(false);
-                }
-              }}
-            >
-              {t("channels.update.action")}
-            </Button>
-          }
-        />
-      )}
-      {channelSchema?.availability && (
-        <Alert
-          type="info"
-          showIcon
-          message={t(
-            `channels.runtime.${channelSchema.availability}`,
-            channelSchema.availability.replace(/_/g, " "),
-          )}
-          description={
-            channelSchema.diagnostic &&
-            pluginErrorMessage(
-              channelSchema.diagnostic,
-              t("pluginManager.installFailed"),
-              t,
-            )
-          }
-          action={
-            channelSchema.repair && (
-              <Button
-                loading={repairing}
-                disabled={updating}
-                onClick={async () => {
-                  setRepairing(true);
-                  try {
-                    const result = await runPluginInstall(
-                      () => channelApi.repairChannel(channelSchema.repair!),
-                      t,
-                    );
-                    if (result === null) return;
-                    await onRuntimeChange?.();
-                  } catch (error) {
-                    message.error(
-                      pluginErrorMessage(
-                        error,
-                        t("pluginManager.installFailed"),
-                        t,
-                      ),
-                    );
-                  } finally {
-                    setRepairing(false);
-                  }
-                }}
-              >
-                {t(
-                  `channels.runtime.${channelSchema.repair.action}`,
-                  channelSchema.repair.action,
-                )}
-              </Button>
-            )
-          }
+      {channelSchema && (
+        <ChannelRuntimeAlerts
+          schema={channelSchema}
+          agentId={agentId}
+          onRuntimeChange={onRuntimeChange}
         />
       )}
       {activeKey && (

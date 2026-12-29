@@ -55,6 +55,14 @@ export interface ChannelSchema {
   form_kind?: string;
   process_mode?: string;
   availability?: string;
+  runtime_state?: string;
+  worker_state?: string;
+  stage?: string;
+  failure_stage?: string;
+  reason_code?: string;
+  startup_elapsed_ms?: number;
+  plugin_loaded?: boolean;
+  platform_connected?: boolean;
   qrcode_available?: boolean;
   global_enabled?: boolean;
   diagnostic?: string;
@@ -64,9 +72,10 @@ export interface ChannelSchema {
     source: string;
   };
   repair?: {
-    action: "install" | "enable" | "repair";
+    action: "install" | "enable" | "repair" | "restart";
     plugin_id: string;
     source?: string;
+    channel_key?: string;
   };
 }
 
@@ -83,8 +92,25 @@ export interface ChannelConflictResponse {
 export const channelApi = {
   updateChannelPlugin: (update: NonNullable<ChannelSchema["update"]>) =>
     installPlugin(update.source, { force: true }),
-  repairChannel: (repair: NonNullable<ChannelSchema["repair"]>) => {
+  restartChannel: (channelName: string, scope?: ChannelRequestScope | string) =>
+    request<{ channel: string; status: string; detail: string }>(
+      `/config/channels/${encodeURIComponent(channelName)}/restart`,
+      {
+        method: "POST",
+        ...requestScope(scope),
+      },
+    ),
+  repairChannel: (
+    repair: NonNullable<ChannelSchema["repair"]>,
+    scope?: ChannelRequestScope | string,
+  ) => {
     const id = encodeURIComponent(repair.plugin_id);
+    if (repair.action === "restart") {
+      return channelApi.restartChannel(
+        repair.channel_key || repair.plugin_id,
+        scope,
+      );
+    }
     if (repair.action === "install") {
       if (!repair.source)
         return Promise.reject(new Error("Plugin install source is missing"));

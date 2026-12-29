@@ -464,7 +464,7 @@ class QQConfig(BaseChannelConfig):
     client_secret: str = ""
     markdown_enabled: bool = True
     streaming_enabled: bool = False
-    max_reconnect_attempts: int = 100
+    max_reconnect_attempts: int = -1
     ack_message: str = ""
 
 

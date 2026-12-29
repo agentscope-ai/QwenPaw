@@ -160,7 +160,8 @@ class XiaoYiPlatform:
                 await self.on_state(state)
                 self._last_state = state
 
-    async def start(self):
+    def prepare_local(self):
+        """Validate XiaoYi credentials without disk or network I/O."""
         for name, label in (
             ("ak", "AK"),
             ("sk", "SK"),
@@ -169,6 +170,9 @@ class XiaoYiPlatform:
             if not getattr(self, name):
                 logger.error(f"XiaoYi required configuration missing: {name}")
                 raise ValueError(f"XiaoYi {label} is required")
+
+    async def start(self):
+        self.prepare_local()
         async with self._effect():
             await make_dirs_async(self._media_dir)
             urls = {f"primary": self.ws_url or DEFAULT_WS_URL}
@@ -209,22 +213,44 @@ class XiaoYiPlatform:
             raise RuntimeError(f"XIAOYI_CONNECTIONS_REMAIN") from failures[0]
 
     async def _supervise_connection(self, conn, first_attempt):
+        import random
+
         name = conn.server_name
         attempt = 0
         try:
-            while not self._stopping and attempt <= MAX_RECONNECT_ATTEMPTS:
+            while not self._stopping:
+                max_attempts = self.config.get(
+                    f"max_reconnect_attempts",
+                    MAX_RECONNECT_ATTEMPTS,
+                )
+                if (
+                    isinstance(max_attempts, int)
+                    and max_attempts >= 0
+                    and attempt > max_attempts
+                ):
+                    break
                 if attempt:
-                    delay = RECONNECT_DELAYS[
-                        min(attempt - 1, len(RECONNECT_DELAYS) - 1)
-                    ]
+                    base_delay = float(
+                        RECONNECT_DELAYS[
+                            min(attempt - 1, len(RECONNECT_DELAYS) - 1)
+                        ],
+                    )
+                    delay = max(
+                        0.0,
+                        min(
+                            base_delay * (1.0 + random.uniform(-0.15, 0.15)),
+                            60.0,
+                        ),
+                    )
                     logger.info(
-                        f"XiaoYi {name} reconnecting in {delay}s: "
+                        f"XiaoYi {name} reconnecting in {delay:.1f}s: "
                         f"attempt={attempt}",
                     )
                     await asyncio.sleep(delay)
                 try:
                     if await conn.connect():
                         logger.info(f"XiaoYi {name} ready")
+                        self._exhausted.discard(name)
                         await self._publish_state()
                         first_attempt.set()
                         if not await conn.wait_disconnected(
@@ -240,6 +266,8 @@ class XiaoYiPlatform:
                                 self._session_server_map.pop(session, None)
                         await self._publish_state()
                         await conn.disconnect()
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         f"XiaoYi {name} connection supervisor failed "

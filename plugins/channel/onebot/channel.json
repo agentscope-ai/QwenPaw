@@ -194,6 +194,7 @@
     "media_download_max_mb"
   ],
   "capabilities": [
+    "channel.generic.prepare.v1",
     "channel.generic.v1",
     "ingress_endpoint",
     "media",

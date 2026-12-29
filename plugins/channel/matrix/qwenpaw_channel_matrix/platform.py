@@ -321,6 +321,13 @@ class MatrixPlatform:
                 f"({type(task.exception()).__name__})",
             )
 
+    def prepare_local(self):
+        """Validate Matrix locally. Defer disk writes until activation."""
+        if self.enabled and self.homeserver:
+            parsed = urllib.parse.urlparse(self.homeserver)
+            if parsed.scheme not in {f"http", f"https"} or not parsed.netloc:
+                raise ValueError(f"MATRIX_HOMESERVER_INVALID")
+
     async def start(self):
         if self._client is not None or self._start_task is not None:
             raise RuntimeError("MATRIX_RESOURCES_ALREADY_OWNED")
@@ -792,7 +799,16 @@ class MatrixPlatform:
                 return False
             resp, last_exc = await self._try_password_login_variants(attempts)
             if last_exc is not None:
-                raise last_exc
+                if isinstance(last_exc, asyncio.CancelledError):
+                    raise last_exc
+                logger.warning(
+                    f"Matrix password login network failure "
+                    f"({type(last_exc).__name__}); retrying in {delay:.1f}s",
+                )
+                if await self._wait_backoff_or_stop(delay):
+                    return False
+                delay = min(delay * 2, _LOGIN_RETRY_MAX_DELAY)
+                continue
             if isinstance(resp, LoginResponse):
                 if self._is_stopping():
                     return False
@@ -818,7 +834,19 @@ class MatrixPlatform:
         while True:
             if self._is_stopping():
                 return False
-            whoami = await self._client.whoami()
+            try:
+                whoami = await self._client.whoami()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    f"Matrix token login network failure "
+                    f"({type(exc).__name__}); retrying in {delay:.1f}s",
+                )
+                if await self._wait_backoff_or_stop(delay):
+                    return False
+                delay = min(delay * 2, _LOGIN_RETRY_MAX_DELAY)
+                continue
             if isinstance(whoami, WhoamiResponse):
                 if self._is_stopping():
                     return False
@@ -1564,6 +1592,7 @@ class MatrixPlatform:
                     f"Matrix full-state sync failed "
                     f"({type(exc).__name__})",
                 )
+        sync_delay = 2.0
         while not self._is_stopping():
             try:
                 resp = await self._client.sync(
@@ -1574,6 +1603,7 @@ class MatrixPlatform:
                 if not await self._sync_valid(resp):
                     return
                 if isinstance(resp, SyncResponse):
+                    sync_delay = 2.0
                     next_batch = resp.next_batch
                     if next_batch is not None:
                         self._save_sync_token(next_batch)
@@ -1584,18 +1614,22 @@ class MatrixPlatform:
                 else:
                     logger.warning(
                         f"Matrix sync failed: {_response_summary(resp)}; "
-                        f"retrying in 5s",
+                        f"retrying in {sync_delay:.1f}s",
                     )
-                    await asyncio.sleep(5)
+                    if await self._wait_backoff_or_stop(sync_delay):
+                        return
+                    sync_delay = min(sync_delay * 2.0, 60.0)
             except asyncio.CancelledError:
                 logger.debug("MatrixChannel: sync loop cancelled")
                 raise
             except Exception as exc:
                 logger.warning(
                     f"Matrix sync failed ({type(exc).__name__}), "
-                    f"retrying in 5s",
+                    f"retrying in {sync_delay:.1f}s",
                 )
-                await asyncio.sleep(5)
+                if await self._wait_backoff_or_stop(sync_delay):
+                    return
+                sync_delay = min(sync_delay * 2.0, 60.0)
 
     def _is_channel_disabled(
         self,

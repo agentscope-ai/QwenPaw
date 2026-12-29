@@ -178,13 +178,35 @@ class YuanbaoPlatform:
         finally:
             self._operations.discard(owner)
 
+    def prepare_local(self):
+        """Validate Yuanbao app credentials without disk or network I/O."""
+        if not self.enabled:
+            return
+        if not self.app_id or not self.app_secret:
+            logger.error(f"Yuanbao missing required app credentials")
+            raise ValueError(f"Yuanbao app_id and app_secret are required")
+
+    @staticmethod
+    def _is_permanent_auth_error(exc: BaseException) -> bool:
+        if getattr(exc, f"status", None) in {401, 403}:
+            return True
+        text = str(exc).lower()
+        return any(
+            marker in text
+            for marker in (
+                f"auth_permanent_rejected",
+                f"invalid app_id",
+                f"invalid app_secret",
+                f"account ban",
+                f"version ban",
+            )
+        )
+
     async def start(self):
         if not self.enabled:
             await self.on_state("disconnected")
             return
-        if not self.app_id or not self.app_secret:
-            logger.error(f"Yuanbao missing required app credentials")
-            raise ValueError("Yuanbao app_id and app_secret are required")
+        self.prepare_local()
         logger.info(f"Yuanbao starting channel")
         self._media_dir.mkdir(parents=True, exist_ok=True)
         self._token_manager = TokenManager(
@@ -198,11 +220,18 @@ class YuanbaoPlatform:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.error(
-                    f"Yuanbao initial connection failed "
-                    f"({type(exc).__name__})",
-                )
                 await self._close_connection()
+                if self._is_permanent_auth_error(exc):
+                    logger.error(
+                        f"Yuanbao credentials permanently rejected "
+                        f"({type(exc).__name__})",
+                    )
+                    await self.on_state(f"failed")
+                    return
+                logger.warning(
+                    f"Yuanbao initial connection failed "
+                    f"({type(exc).__name__}); scheduling recovery",
+                )
                 self._schedule_reconnect()
 
     async def _connect(self):
@@ -1300,16 +1329,35 @@ class YuanbaoPlatform:
             return
 
         async def reconnect():
-            while (
-                not self._stopping
-                and self._reconnect_attempts < MAX_RECONNECT_ATTEMPTS
+            import random
+
+            max_attempts = self.config.get(
+                f"max_reconnect_attempts",
+                MAX_RECONNECT_ATTEMPTS,
+            )
+            while not self._stopping and (
+                not isinstance(max_attempts, int)
+                or max_attempts < 0
+                or self._reconnect_attempts < max_attempts
             ):
-                delay = RECONNECT_DELAYS[
-                    min(self._reconnect_attempts, len(RECONNECT_DELAYS) - 1)
-                ]
+                base_delay = float(
+                    RECONNECT_DELAYS[
+                        min(
+                            self._reconnect_attempts,
+                            len(RECONNECT_DELAYS) - 1,
+                        )
+                    ],
+                )
+                delay = max(
+                    0.0,
+                    min(
+                        base_delay * (1.0 + random.uniform(-0.15, 0.15)),
+                        60.0,
+                    ),
+                )
                 self._reconnect_attempts += 1
                 logger.info(
-                    f"Yuanbao reconnecting in {delay}s, "
+                    f"Yuanbao reconnecting in {delay:.1f}s, "
                     f"attempt {self._reconnect_attempts}",
                 )
                 await asyncio.sleep(delay)
@@ -1322,10 +1370,17 @@ class YuanbaoPlatform:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    await self._close_connection()
+                    if self._is_permanent_auth_error(exc):
+                        logger.error(
+                            f"Yuanbao reconnect permanently rejected "
+                            f"({type(exc).__name__})",
+                        )
+                        await self.on_state(f"failed")
+                        return
                     logger.warning(
                         f"Yuanbao reconnect failed ({type(exc).__name__})",
                     )
-                    await self._close_connection()
             if not self._stopping:
                 logger.error(f"Yuanbao reconnect attempts exhausted")
                 await self.on_state("failed")

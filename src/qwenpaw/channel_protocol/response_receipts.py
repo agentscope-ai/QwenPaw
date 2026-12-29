@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sqlite3
 import time
 
 from .response_lifecycle import ResponseCleanupState, ResponseRouteSnapshot
@@ -100,8 +101,6 @@ class ResponseReceiptStore:
         self.path = Path(path)
 
     def _connect(self):
-        import sqlite3
-
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=30)
         try:
@@ -125,7 +124,12 @@ class ResponseReceiptStore:
         _namespace(key)
         if not self.path.exists():
             return None
-        with closing(self._connect()) as connection:
+        uri = f"{self.path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=30)) as connection:
+            if not connection.execute(
+                f"SELECT 1 FROM sqlite_master WHERE name='receipts'",
+            ).fetchone():
+                return None
             row = connection.execute(
                 "SELECT value FROM receipts WHERE key=?",
                 (key,),

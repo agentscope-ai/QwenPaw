@@ -516,10 +516,13 @@ def _hash_code_root(code_root: Path) -> str:
         if path.is_file()
         and "__pycache__" not in path.parts
         and path.suffix != ".pyc"
-        # Match channel_protocol.artifacts: the host publishes this receipt
-        # after activation, without changing the executable artifact.
+        # Match channel_protocol.artifacts: the host publishes these receipts
+        # around activation, without changing the executable artifact.
         and path.relative_to(code_root).as_posix()
-        != ".plugin-install-commit.json"
+        not in {
+            f".plugin-install-commit.json",
+            f".plugin-install-pending.json",
+        }
     ]
     for path in sorted(
         files,

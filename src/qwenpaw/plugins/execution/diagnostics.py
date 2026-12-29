@@ -15,7 +15,8 @@ import types
 
 _URL = re.compile(r"(?:https?|wss?)://[^\s\"'<>]+", re.I)
 _SECRET = re.compile(
-    r"secret|token|password|passwd|api[_-]?key|credential|authorization|cookie|encrypt|private_key",
+    r"secret|token|password|passwd|api[_-]?key|credential|authorization"
+    r"|cookie|encrypt|private[_-]?key|qr[_-]?url|scan[_-]?url|qrcode",
     re.I,
 )
 ERROR_PREFIX = "startup_diagnostic_error "
@@ -75,8 +76,12 @@ class StartupDiagnostics:
         self.started = time.monotonic()
         self.identity["pid"] = os.getpid()
         self.phase = "bootstrap"
+        self._phase_started = self.started
         self._timer = None
         self._task = None
+        self._watch_base = None
+        self._watch_phase = None
+        self._watch_alerts = 0
         self._records = self._errors = 0
 
     @contextmanager
@@ -176,8 +181,18 @@ class StartupDiagnostics:
             pass
 
     def mark(self, phase, **fields):
+        previous = self.phase
         self.phase = phase
+        self._phase_started = time.monotonic()
         self.emit("phase", **fields)
+        if (
+            previous != phase
+            and self._task is not None
+            and self._watch_base is not None
+        ):
+            self._watch_phase = phase
+            self._watch_alerts = 0
+            self._schedule_watch(self._task, self._watch_base)
 
     def _frame(self, frame, line=None):
         code = frame.f_code
@@ -227,25 +242,44 @@ class StartupDiagnostics:
         self.cancel_watch()
         try:
             self._task = task
-            self._timer = threading.Timer(
-                max(0.05, timeout * 0.8),
-                self._slow,
-                args=(task,),
-            )
-            self._timer.daemon = True
-            self._timer.start()
+            self._watch_base = max(0.05, float(timeout) * 0.8)
+            self._watch_phase = self.phase
+            self._watch_alerts = 0
+            self._schedule_watch(task, self._watch_base)
         except Exception:
             self.cancel_watch()
+
+    def _schedule_watch(self, task, delay):
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = threading.Timer(
+            delay,
+            self._slow,
+            args=(task, self.phase),
+        )
+        self._timer.daemon = True
+        self._timer.start()
 
     def cancel_watch(self):
         if self._timer is not None:
             self._timer.cancel()
         self._timer = self._task = None
+        self._watch_base = self._watch_phase = None
+        self._watch_alerts = 0
 
-    def _slow(self, task):
+    def _slow(self, task, watched_phase):
         try:
-            if task is None or task is not self._task or task.done():
+            if (
+                task is None
+                or task is not self._task
+                or task.done()
+                or watched_phase != self.phase
+            ):
                 return
+            self._watch_alerts += 1
+            phase_elapsed_ms = round(
+                (time.monotonic() - self._phase_started) * 1000,
+            )
             awaited, frames = task.get_coro(), []
             while isinstance(
                 awaited,
@@ -263,7 +297,13 @@ class StartupDiagnostics:
                     "gi_yieldfrom",
                     None,
                 )
-            self.emit("startup_slow", critical=True, await_frames=frames[-8:])
+            self.emit(
+                f"startup_slow",
+                critical=True,
+                slow_count=self._watch_alerts,
+                phase_elapsed_ms=phase_elapsed_ms,
+                await_frames=frames[-8:],
+            )
             current = sys._current_frames()
             for thread in threading.enumerate()[:8]:
                 if thread.ident == threading.get_ident():
@@ -278,5 +318,11 @@ class StartupDiagnostics:
                     thread=thread.name,
                     frames=frames[:6],
                 )
+            if self._watch_base is not None and self._watch_alerts < 4:
+                next_delay = min(
+                    60.0,
+                    self._watch_base * (2**self._watch_alerts),
+                )
+                self._schedule_watch(task, next_delay)
         except Exception:
             pass

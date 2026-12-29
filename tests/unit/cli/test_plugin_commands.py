@@ -178,10 +178,11 @@ class TestApiInstallPlugin:
         )
         assert pc._api_install_plugin("https://x/p.zip", force=True) is True
         assert captured["url"].endswith("/plugins/install")
-        assert json.loads(captured["body"]) == {
-            "source": "https://x/p.zip",
-            "force": True,
-        }
+        payload = json.loads(captured["body"])
+        assert payload["source"] == "https://x/p.zip"
+        assert payload["force"] is True
+        assert isinstance(payload.get("operation_id"), str)
+        assert payload["operation_id"]
 
     def test_http_error_with_json_detail(self, monkeypatch, capsys):
         _patch_base(monkeypatch)

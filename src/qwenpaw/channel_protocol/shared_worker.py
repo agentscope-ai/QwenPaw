@@ -64,6 +64,13 @@ class ChannelRuntime:
 
     def __init__(self) -> None:
         self._verified_contract: tuple[Any, ...] | None = None
+        self._capabilities: tuple[str, ...] = ()
+
+    def supports_prepare(self) -> bool:
+        """Whether the verified descriptor uses prepare-then-activate."""
+        from .models import PREPARE_LIFECYCLE_CAPABILITY
+
+        return PREPARE_LIFECYCLE_CAPABILITY in self._capabilities
 
     def _load_and_verify_contract(self, boot, packet):
         """Load and validate descriptor and requirements once per runtime."""

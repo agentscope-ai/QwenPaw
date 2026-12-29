@@ -1070,6 +1070,9 @@ async def test_channel_worker_checks_declared_dependency_closure(
             await start(spec)
             assert process.observed_hello is not None
             if mode == "run":
+                if process.supports_prepare:
+                    await process.wait_prepared()
+                    await process.activate()
                 await eventually(lambda: bool(rows(host.ledger, "connected")))
                 value = await process.call("sample.identity", {})
                 assert value["sdk"] == "offline-sdk"
@@ -2172,11 +2175,12 @@ async def test_application_shutdown_reaps_workers_and_preserves_installed_code(
     "failure",
     ["failed", "disconnected", "exited", "timeout"],
 )
-async def test_connection_failure_logs_actual_state_without_changing_refusal(
+async def test_legacy_connection_failure_logs_state_and_refuses(
     host,
     caplog,
     failure,
 ):
+    """Legacy packages still fail explicit install on connection errors."""
     import logging
 
     caplog.set_level(logging.INFO, logger="qwenpaw.plugins.startup")
@@ -2185,11 +2189,13 @@ async def test_connection_failure_logs_actual_state_without_changing_refusal(
         connection_timeout=0.2 if failure == "timeout" else None,
     )
     ws = await host.workspace("diagnostic")
-    source = host.artifact(fail_start=failure == "failed")
+    source = host.artifact(fail_start=failure == f"failed", legacy=True)
     if failure != "failed":
         code = source / "sample.py"
         injected = {
-            "disconnected": 'await self._context.set_platform_state("disconnected")',
+            f"disconnected": (
+                f'await self._context.set_platform_state("disconnected")'
+            ),
             "exited": "os._exit(23)",
             "timeout": "pass",
         }[failure]
@@ -2215,7 +2221,9 @@ async def test_connection_failure_logs_actual_state_without_changing_refusal(
         ]
 
     await eventually(
-        lambda: any(row["event"] == "connection_failed" for row in observed()),
+        lambda: any(
+            row[f"event"] == f"connection_failed" for row in observed()
+        ),
     )
     assert any(
         record.name == f"qwenpaw.plugins.startup"
@@ -2225,13 +2233,17 @@ async def test_connection_failure_logs_actual_state_without_changing_refusal(
     )
     if failure == "exited":
         await eventually(
-            lambda: any(row["event"] == "worker_exited" for row in observed()),
+            lambda: any(
+                row[f"event"] == f"worker_exited" for row in observed()
+            ),
         )
     events = observed()
-    event = next(row for row in events if row["event"] == "connection_failed")
+    event = next(
+        row for row in events if row[f"event"] == f"connection_failed"
+    )
     assert event["plugin_id"] == KEY and event["instance_id"]
     assert event["generation"] >= 1 and event["elapsed_ms"] >= 0
-    if failure in {"failed", "disconnected"}:
+    if failure in {f"failed", f"disconnected"}:
         assert event["health"]["platform_state"] == failure
     elif failure == "timeout":
         assert event["reason"] == "timeout"
@@ -2250,6 +2262,101 @@ async def test_connection_failure_logs_actual_state_without_changing_refusal(
             channel._runtime_lease,
         )
         host.expected_unacknowledged_channel = channel
+
+
+@pytest.mark.asyncio
+async def test_new_protocol_local_prepare_failure_rejected_before_commit(
+    host,
+):
+    """New-protocol local prepare failures reject install before commit."""
+    ws = await host.workspace(f"local-prepare-fail")
+    source = host.artifact(fail_start=True)
+    with pytest.raises(Exception) as refused:
+        await host.loader.load_plugin_from_path(source)
+    assert refused.value is not None
+    assert host.loader.get_loaded_plugin(KEY) is None
+    assert await ws.channel_manager.get_channel(KEY) is None
+    failed = rows(host.ledger, f"start_failed")
+    assert failed and not alive(failed[0][f"pid"])
+    assert not host.registry.runtime_owners.leases(KEY)
+
+
+@pytest.mark.asyncio
+async def test_post_commit_platform_failure_keeps_committed_version(
+    host,
+):
+    """Post-commit platform connect failure preserves committed version."""
+    ws = await host.workspace(f"post-commit-platform-fail")
+    source = host.artifact(f"1.0.0", fail_connect=True)
+    record = await host.loader.load_plugin_from_path(source)
+    assert record.status == f"active"
+    assert record.manifest.version == f"1.0.0"
+    channel = await ws.channel_manager.get_channel(KEY)
+    assert channel is not None
+    await eventually(
+        lambda: channel.channel_process.health_snapshot()[f"platform_state"]
+        == f"failed",
+    )
+    snap = channel.channel_process.health_snapshot()
+    assert snap[f"state"] == f"ready"
+    assert snap[f"platform_state"] == f"failed"
+    assert snap[f"failure_stage"] == f"platform"
+    assert host.loader.get_loaded_plugin(KEY) is not None
+
+
+@pytest.mark.asyncio
+async def test_cold_start_connection_offline_stays_alive_and_recovers(host):
+    """Cold start keeps an offline worker alive until platform recovers."""
+    ws = await host.workspace(f"cold-start-offline")
+    gate = host.root / f"platform-online.flag"
+    source = host.artifact(f"1.0.0")
+    code = source / f"sample.py"
+    code.write_text(
+        code.read_text().replace(
+            f'        if globals().get(f"FAIL_CONNECT"):\n',
+            f"        import asyncio as _asyncio\n"
+            f"        from pathlib import Path as _Path\n"
+            f"        _gate = _Path({str(gate)!r})\n"
+            f"        if not _gate.exists():\n"
+            f"            await self._context."
+            f"set_platform_state('connecting')\n"
+            f"            while not _gate.exists() and not self._stopping:\n"
+            f"                await _asyncio.sleep(0.05)\n"
+            f"            if self._stopping:\n"
+            f"                return\n"
+            f'        if globals().get(f"FAIL_CONNECT"):\n',
+        ),
+        encoding=f"utf-8",
+    )
+    # Install files first, then run cold-start discover + activate_all_loaded.
+    await host.loader.install_plugin_files(source, force=True)
+    host.registry.channel_runtime = replace(
+        host.registry.channel_runtime,
+        connection_timeout=0.1,
+    )
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    channel = await host.activated_channel(ws)
+    pid_before = channel.channel_process.health_snapshot()[f"pid"]
+    assert pid_before is not None and alive(pid_before)
+    # Stay offline past the old connection_timeout without killing the worker.
+    await asyncio.sleep(0.35)
+    assert alive(pid_before)
+    assert (
+        channel.channel_process.health_snapshot()[f"platform_state"]
+        != f"connected"
+    )
+    # Bring platform online; same worker PID connects and processes messages.
+    gate.write_text(f"online", encoding=f"utf-8")
+    await eventually(
+        lambda: channel.channel_process.health_snapshot()[f"platform_state"]
+        == f"connected",
+        timeout=10,
+    )
+    assert channel.channel_process.health_snapshot()[f"pid"] == pid_before
+    await host.emit(ws, room=f"recovered")
+    await eventually(lambda: bool(rows(host.ledger, f"sent")), timeout=10)
+    assert rows(host.ledger, f"sent")[-1][f"room"] == f"recovered"
 
 
 @pytest.mark.asyncio
@@ -2706,7 +2813,7 @@ async def test_legacy_start_preparation_yields_and_keeps_authorization(
 
     monkeypatch.setattr(case.reader, case.reader_name, slow)
     task = asyncio.create_task(
-        case.manager._start_one_unlocked(
+        case.manager.start_one(
             case.key,
             case.manager._workspace_config,
         ),
@@ -2778,7 +2885,7 @@ async def test_legacy_preparation_does_not_publish_stale_start(
 
     monkeypatch.setattr(case.registry.runtime_owners, "reserve", reserve)
     task = asyncio.create_task(
-        case.manager._start_one_unlocked(
+        case.manager.start_one(
             case.key,
             case.manager._workspace_config,
         ),

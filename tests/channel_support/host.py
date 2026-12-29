@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Minimal loader and workspace wiring for a synthetic platform."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -115,7 +116,15 @@ class Host:
         )
         return self
 
-    def artifact(self, version="1.0.0", *, sdk=False, fail_start=False):
+    def artifact(
+        self,
+        version="1.0.0",
+        *,
+        sdk=False,
+        fail_start=False,
+        legacy=False,
+        fail_connect=False,
+    ):
         source = self.root / ("incoming-" + version) / KEY
         source.mkdir(parents=True)
         manifest = {
@@ -136,6 +145,12 @@ class Host:
         )
         # Keep file-based dependency coverage alongside manifest-based drivers.
         descriptor.pop("requires")
+        if legacy:
+            descriptor["capabilities"] = [
+                item
+                for item in descriptor.get("capabilities", [])
+                if item != "channel.generic.prepare.v1"
+            ]
         descriptor.update(
             schema_version=2,
             requirements_file="requirements.txt",
@@ -153,14 +168,20 @@ class Host:
             "sample-shared-sdk==1.0\n" if sdk else "",
         )
         prefix = f"LEDGER={str(self.ledger)!r}\nVERSION={version!r}\n"
+        body = (
+            Path(__file__)
+            .with_name("sample_channel.py")
+            .read_text(encoding="utf-8")
+        )
+        if legacy:
+            body = body.replace(
+                "    async def prepare(self, config):\n",
+                "    async def _legacy_prepare(self, config):\n",
+            )
         (source / "sample.py").write_text(
             f"FAIL_START={fail_start!r}\n"
-            + prefix
-            + Path(__file__)
-            .with_name("sample_channel.py")
-            .read_text(
-                encoding="utf-8",
-            ),
+            f"FAIL_CONNECT={fail_connect!r}\n"
+            f"LEGACY_MODE={legacy!r}\n" + prefix + body,
             encoding="utf-8",
         )
         return source
@@ -241,6 +262,19 @@ class Host:
         self.workspaces.append(ws)
         await ws.channel_manager.start_all()
         return ws
+
+    @staticmethod
+    async def activated_channel(ws):
+        """Wait for local startup without waiting for the platform."""
+        manager = ws.channel_manager
+        target = manager._channel_targets[KEY]
+        if target.task is not None:
+            await asyncio.wait_for(asyncio.shield(target.task), timeout=60)
+        state = manager.get_channel_target_status(KEY)
+        assert state[f"worker_state"] == f"running", state
+        channel = await manager.get_channel(KEY)
+        assert channel.channel_process.health_snapshot()[f"activated"]
+        return channel
 
     async def identity(self, ws):
         channel = await ws.channel_manager.get_channel(KEY)

@@ -146,7 +146,6 @@ class WeComPlatform(InboundDecoder):
         self._loop = None
         self._connected = self._stopping = False
         self._epoch = 0
-        self._ready = None
         self._ws_stop_event = None
         self._thread_error = None
         self._sdk_initialized = threading.Event()
@@ -211,13 +210,19 @@ class WeComPlatform(InboundDecoder):
             return "NATIVE_ROUTE_EXPIRED"
         return None
 
+    def prepare_local(self):
+        """Validate WeCom credentials and SDK import without network I/O."""
+        if not self.config.get(f"bot_id") or not self.config.get(f"secret"):
+            raise WeComDeliveryError(f"CREDENTIALS_REQUIRED")
+        from aibot import WSClient, WSClientOptions
+
+        del WSClient, WSClientOptions
+
     async def start(self):
         if self._ws_thread is not None:
             raise RuntimeError("PLATFORM_ALREADY_STARTED")
-        if not self.config.get("bot_id") or not self.config.get("secret"):
-            raise WeComDeliveryError("CREDENTIALS_REQUIRED")
+        self.prepare_local()
         self._loop = asyncio.get_running_loop()
-        self._ready = self._loop.create_future()
         self._native_worker = asyncio.create_task(self._consume_native())
         self._ws_thread = threading.Thread(
             target=self._run_ws,
@@ -225,12 +230,6 @@ class WeComPlatform(InboundDecoder):
             name="wecom-ws",
         )
         self._ws_thread.start()
-        try:
-            async with asyncio.timeout(30):
-                await asyncio.shield(self._ready)
-        except BaseException:
-            await self.stop()
-            raise
         logger.info(f"WeCom channel started")
 
     def _post(self, callback, *args):
@@ -242,10 +241,7 @@ class WeComPlatform(InboundDecoder):
     def _schedule_state(self, state, epoch):
         if len(self._callbacks) >= _MAX_ROUTES:
             self._connected = False
-            if self._ready is not None and not self._ready.done():
-                self._ready.set_exception(
-                    WeComDeliveryError("CALLBACK_CAPACITY"),
-                )
+            logger.warning(f"WeCom state callback capacity exceeded")
             return
         task = asyncio.create_task(self._state_changed(state, epoch))
         self._callbacks.add(task)
@@ -275,12 +271,6 @@ class WeComPlatform(InboundDecoder):
                         ),
                     )
         await self.on_state(state)
-        if self._stopping or epoch != self._epoch:
-            return
-        if state == "connected" and not self._ready.done():
-            self._ready.set_result(None)
-        elif state == "failed" and not self._ready.done():
-            self._ready.set_exception(WeComDeliveryError("CONNECTION_FAILED"))
 
     def _native(self, kind, frame, epoch):
         if self._stopping or epoch != self._epoch:
@@ -409,32 +399,60 @@ class WeComPlatform(InboundDecoder):
         ):
             setattr(manager, name, self._track_sdk(getattr(manager, name)))
 
+        client = self._client
+
+        def _is_current_client():
+            return not self._stopping and self._client is client
+
+        def _is_permanent_wecom_error(args):
+            text = f" ".join(str(item) for item in args).lower()
+            return any(
+                marker in text
+                for marker in (
+                    f"invalid_auth",
+                    f"invalid secret",
+                    f"unauthorized",
+                    f"forbidden",
+                    f"40001",
+                    f"40014",
+                    f"41001",
+                )
+            )
+
         def authenticated():
-            if not self._stopping:
+            if _is_current_client():
                 self._epoch += 1
                 logger.info(f"WeCom WebSocket authenticated")
                 self._post(self._schedule_state, "connected", self._epoch)
 
         def disconnected(*_):
+            if self._client is not client:
+                return
             self._epoch += 1
             if not self._stopping:
                 logger.info(f"WeCom WebSocket disconnected")
             self._post(self._schedule_state, "disconnected", self._epoch)
 
+        def reconnecting(*_):
+            if _is_current_client():
+                self._post(self._schedule_state, f"connecting", self._epoch)
+
+        def on_error(*args):
+            if not _is_current_client():
+                return
+            if _is_permanent_wecom_error(args):
+                logger.error(f"WeCom WebSocket authentication rejected")
+                self._post(self._schedule_state, f"failed", self._epoch)
+            else:
+                logger.warning(
+                    f"WeCom WebSocket transient error; awaiting SDK recovery",
+                )
+                self._post(self._schedule_state, f"connecting", self._epoch)
+
         self._client.on("authenticated", authenticated)
         self._client.on("disconnected", disconnected)
-        self._client.on(
-            "reconnecting",
-            lambda *_: self._post(
-                self._schedule_state,
-                "connecting",
-                self._epoch,
-            ),
-        )
-        self._client.on(
-            "error",
-            lambda *_: self._post(self._schedule_state, "failed", self._epoch),
-        )
+        self._client.on(f"reconnecting", reconnecting)
+        self._client.on(f"error", on_error)
         for event, kind in (
             ("message", "message"),
             ("event.enter_chat", "welcome"),
@@ -442,11 +460,10 @@ class WeComPlatform(InboundDecoder):
         ):
             self._client.on(
                 event,
-                lambda frame, kind=kind: self._post(
-                    self._native,
-                    kind,
-                    frame,
-                    self._epoch,
+                lambda frame, kind=kind, own=client: (
+                    self._post(self._native, kind, frame, self._epoch)
+                    if not self._stopping and self._client is own
+                    else None
                 ),
             )
         self._sdk_initialized.set()

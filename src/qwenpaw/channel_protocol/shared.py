@@ -533,6 +533,7 @@ class SharedHelloParams(IdentityParams):
 def validate_channel_contract(channel_key: str, capabilities) -> None:
     """Reject unimplemented contracts before candidate activation."""
     from .models import (
+        PREPARE_LIFECYCLE_CAPABILITY,
         CONTENT_SOURCE_CAPABILITY,
         SEMANTIC_PARTS_CAPABILITY,
         STRUCTURED_PARTS_CAPABILITY,
@@ -559,7 +560,7 @@ def validate_channel_contract(channel_key: str, capabilities) -> None:
         prefix = supported.rsplit(".", 1)[0] + "."
         claimed = {item for item in tags if item.startswith(prefix)}
         if claimed and (
-            claimed != {supported} or "channel.generic.v1" not in tags
+            claimed != {supported} or f"channel.generic.v1" not in tags
         ):
             raise ProtocolValidationError(
                 "Unsupported send capability contract",
@@ -568,14 +569,17 @@ def validate_channel_contract(channel_key: str, capabilities) -> None:
     contracts = {
         item for item in capabilities if item.startswith("channel.generic.")
     }
-    if contracts and contracts != {"channel.generic.v1"}:
-        raise ProtocolValidationError(
-            "Unsupported channel contract",
-            reason_code="CHANNEL_CONTRACT_UNSUPPORTED",
-        )
     if not contracts:
         raise ProtocolValidationError(
-            "Channel contract required",
+            f"channel.generic.v1 contract required",
+            reason_code=f"CHANNEL_CONTRACT_UNSUPPORTED",
+        )
+    allowed_contracts = {f"channel.generic.v1", PREPARE_LIFECYCLE_CAPABILITY}
+    if f"channel.generic.v1" not in contracts or not (
+        contracts <= allowed_contracts
+    ):
+        raise ProtocolValidationError(
+            "Unsupported channel contract",
             reason_code="CHANNEL_CONTRACT_UNSUPPORTED",
         )
 

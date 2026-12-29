@@ -481,11 +481,20 @@ async def _usage_observation_roots(usage, token, sites, install_target=None):
 
 
 @asynccontextmanager
-async def _shared_observation(targets, *, timeout=None):
-    from .install_lock import environment_observation, ObservationRootsChanged
+async def _shared_observation(targets, *, timeout=None, read_only=False):
+    from .install_lock import (
+        ObservationRootsChanged,
+        environment_observation,
+        environment_read_observation,
+    )
 
+    context = (
+        environment_read_observation(targets, timeout=timeout)
+        if read_only
+        else environment_observation(targets, timeout=timeout)
+    )
     try:
-        async with environment_observation(targets, timeout=timeout):
+        async with context:
             yield
     except ObservationRootsChanged:
         raise
@@ -516,6 +525,7 @@ async def admit_shared_dependencies(
     snapshot=None,
     targets=(),
     validate=None,
+    read_only=False,
 ):
     """Audit and admit the exact consumer under environment exclusion."""
     from .execution.dependencies import (
@@ -531,7 +541,7 @@ async def admit_shared_dependencies(
             snapshot.dependency_sites or (),
         )
     for _attempt in range(2):
-        async with _shared_observation(roots):
+        async with _shared_observation(roots, read_only=read_only):
             if validate is not None:
                 validate()
             observed = await audit()
@@ -1025,8 +1035,17 @@ async def _publish_additions(audit, evaluate, target, files, *, recovery=None):
     """Keep exclusion through exact-byte publication and child verification."""
     import asyncio
     from .execution.dependencies import repair_marker
-    from .dependency_maintenance import _admission_gate, file_lock
-    from .install_lock import async_lock, observation_write
+    from .dependency_maintenance import (
+        _admission_gate,
+        file_lock,
+        host_process_lease_names,
+        wait_for_readers_clear,
+    )
+    from .install_lock import (
+        async_lock,
+        current_observation_leases,
+        observation_write,
+    )
     from ..utils.io_utils import run_sync_io
     from .dependency_recovery import begin_additions, record_phase
 
@@ -1061,7 +1080,17 @@ async def _publish_additions(audit, evaluate, target, files, *, recovery=None):
         )
 
     admission = await run_sync_io(_admission_gate, target)
+    owned_leases = current_observation_leases() | host_process_lease_names(
+        (target,),
+    )
     async with async_lock(file_lock(admission, timeout=5)):
+        await run_sync_io(
+            wait_for_readers_clear,
+            (target,),
+            ignore_leases=owned_leases,
+            kind=f"observation",
+            timeout=5,
+        )
         try:
             with observation_write():
                 record = await run_sync_io(publish)
