@@ -31,6 +31,7 @@ import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
 import { getDraftStorageKey } from "./chatInputDraft";
 import { wrapChatResponseUsageStream } from "./turnUsage";
+import { clearPendingModel } from "../../features/session-settings/sessionModel";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
@@ -223,6 +224,7 @@ vi.mock(
 
 vi.mock("../../features/session-settings/sessionModel", () => ({
   loadSessionModel: (...args: unknown[]) => mockGetActiveModels(...args),
+  clearPendingModel: vi.fn(),
   readPendingModel: () => null,
   migratePendingModel: vi.fn(),
   withPendingModel: (body: unknown) => body,
@@ -2468,6 +2470,7 @@ describe("ChatPage coverage", () => {
         mockGetActiveModels.mockClear();
         vi.mocked(wrapChatResponseUsageStream).mockClear();
         await capturedOptions.api.fetch({
+          chatSessionId: "test-session",
           input: [{ role: "user", content: [{ type: "text", text: command }] }],
           signal: undefined,
         });
@@ -2479,10 +2482,22 @@ describe("ChatPage coverage", () => {
         const onComplete = vi.mocked(wrapChatResponseUsageStream).mock
           .calls[0]?.[3];
         expect(typeof onComplete).toBe("function");
+        expect(clearPendingModel).not.toHaveBeenCalled();
+        if (command === "/model reset") {
+          vi.mocked(sessionApi.getEffectiveSessionId).mockReturnValueOnce(
+            "resolved-session",
+          );
+        }
         onComplete?.();
         if (command === "/model list") {
+          expect(clearPendingModel).not.toHaveBeenCalled();
           expect(onModelChanged).not.toHaveBeenCalled();
         } else {
+          expect(clearPendingModel).toHaveBeenCalledWith(
+            "default",
+            command === "/model reset" ? "resolved-session" : "test-session",
+          );
+          expect(clearPendingModel).toHaveBeenCalledBefore(onModelChanged);
           expect(onModelChanged).toHaveBeenCalledTimes(1);
         }
       } finally {

@@ -19,7 +19,10 @@ import {
 import { ChatWelcome } from "./components/ChatWelcome";
 import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
 import { useAdvisorDecisionAvailability } from "./hooks/useAdvisorDecisionAvailability";
-import { loadSessionModel } from "../../features/session-settings/sessionModel";
+import {
+  clearPendingModel,
+  loadSessionModel,
+} from "../../features/session-settings/sessionModel";
 import {
   dispatchSessionModelChanged,
   isModelSlashCommand,
@@ -4486,7 +4489,11 @@ export default function ChatPage() {
         usesQwenPawBackend
           ? () => {
               document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
-              if (shouldRefreshSessionModel) {
+              if (shouldRefreshSessionModel && projectSessionId) {
+                clearPendingModel(
+                  requestSnapshot.agentId,
+                  sessionApi.getEffectiveSessionId(projectSessionId),
+                );
                 dispatchSessionModelChanged();
               }
             }

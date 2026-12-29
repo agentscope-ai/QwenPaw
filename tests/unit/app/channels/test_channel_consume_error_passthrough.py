@@ -81,8 +81,18 @@ def _make_request() -> AgentRequest:
             f"Error: Model 'openai/removed-model' not found",
         ),
         (
-            ConfigurationException(f"No active model configured"),
+            ConfigurationException(
+                f"No active model configured",
+                error_code=f"MODEL_NOT_CONFIGURED",
+            ),
             f"Error: No active model configured",
+        ),
+        (
+            ConfigurationException(
+                f"Invalid JSON. Path: /home/user/private/agent.json",
+                config_key=f"agent",
+            ),
+            f"Internal error",
         ),
         (
             RuntimeError(f"secret /home/user/.env path leaked"),

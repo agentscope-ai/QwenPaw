@@ -2630,9 +2630,9 @@ class BaseChannel(ABC):
         fallback: str,
     ) -> str:
         """Surface actionable configuration/provider errors to IM channels."""
-        if isinstance(
-            exc,
-            (ProviderError, ModelNotFoundException, ConfigurationException),
+        if isinstance(exc, (ProviderError, ModelNotFoundException)) or (
+            isinstance(exc, ConfigurationException)
+            and exc.error_code == f"MODEL_NOT_CONFIGURED"
         ):
             detail = (getattr(exc, f"message", None) or str(exc)).strip()
             if detail:
