@@ -79,6 +79,9 @@ export function createConversationActivation(
   };
   let submitting = false;
   let admitting = false;
+  // Keep ambiguous submissions scoped to this activation, including edits
+  // followed by a retry of the original draft.
+  const unconfirmedInputs = new Map<string, string>();
   let error: unknown;
   const inputBlocked = () => {
     const current = runtime?.read.getSnapshot();
@@ -246,6 +249,7 @@ export function createConversationActivation(
         text: string;
         prepare?: SubmissionPreparation;
         requireIdle?: boolean;
+        approvalLevel?: string;
       },
     ): Promise<{ outcome: SubmissionOutcome; steered: boolean }> {
       if (inputBlocked()) return { outcome: "rejected", steered: false };
@@ -291,7 +295,10 @@ export function createConversationActivation(
         lease.release();
         const result =
           steered && runtime
-            ? await runtime.steer(body(text), before?.steer.status)
+            ? await runtime.steer(body(text), before?.steer.status, {
+                intent: "auto",
+                approvalLevel: prepared.approvalLevel,
+              })
             : await submit(
                 { input: [{ role: "user", content: body(prepared.text) }] },
                 prepared.text,
@@ -300,6 +307,8 @@ export function createConversationActivation(
         attachments.settle(ids, result.outcome);
         if (
           steered &&
+          runtime?.read.getSnapshot().steer.queuedId ===
+            before?.steer.queuedId &&
           result.outcome === "accepted" &&
           !disposed &&
           runtime?.read.getSnapshot().execution.connection === "disconnected"
@@ -319,7 +328,7 @@ export function createConversationActivation(
       text: string,
       attachmentIds: readonly string[],
       approvalLevel?: string,
-    ): Promise<{ outcome: SubmissionOutcome }> {
+    ): Promise<{ outcome: SubmissionOutcome; queuedId?: string }> {
       if (!session || session.channel !== "console" || inputBlocked())
         return { outcome: "rejected" };
       const owner = session;
@@ -332,23 +341,56 @@ export function createConversationActivation(
           ...(text.trim() ? [{ type: "text", text }] : []),
           ...attachments.capture(attachmentIds),
         ];
-        const receipt = await chatApi.submitChatInput(
-          owner.chatId,
-          createClientMessageId(),
-          content,
+        const key = JSON.stringify([
           owner.agentId,
-          { intent: "follow_up", approvalLevel },
-        );
+          owner.chatId,
+          content,
+          approvalLevel,
+        ]);
+        const previous = unconfirmedInputs.get(key);
+        const inputId = previous ?? createClientMessageId();
+        const known = previous
+          ? (
+              await chatApi.getInputReceipts(
+                owner.chatId,
+                [previous],
+                owner.agentId,
+              )
+            )[0]
+          : null;
+        if (disposed) return { outcome: "rejected" };
+        unconfirmedInputs.set(key, inputId);
+        const receipt =
+          known ??
+          (await chatApi.submitChatInput(
+            owner.chatId,
+            inputId,
+            content,
+            owner.agentId,
+            { intent: "follow_up", approvalLevel },
+          ));
+        if (receipt.disposition === "accepted_pending")
+          throw new Error(receipt.reason || "Queue submission is unconfirmed");
+        unconfirmedInputs.delete(key);
         if (
-          receipt.disposition !== "followup_queued" &&
-          receipt.disposition !== "started"
+          (receipt.disposition !== "followup_queued" &&
+            receipt.disposition !== "started") ||
+          !["pending", "paused", "claimed", "applied", "completed"].includes(
+            receipt.status,
+          )
         )
           throw new Error(receipt.reason || "Queue submission was rejected");
         if (!disposed) {
           attachments.settle(attachmentIds, "accepted");
-          if (receipt.disposition === "started") void runtime?.resume();
+          if (
+            receipt.disposition === "started" &&
+            runtime?.read.getSnapshot().execution.connection === "disconnected"
+          ) {
+            void runtime.resume();
+            return { outcome: "accepted" };
+          }
         }
-        return { outcome: "accepted" };
+        return { outcome: "accepted", queuedId: inputId };
       } finally {
         lease.release();
         admitting = false;

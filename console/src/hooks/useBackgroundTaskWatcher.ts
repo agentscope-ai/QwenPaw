@@ -119,8 +119,17 @@ async function finishBackgroundTask(
 
 function startPolling(call: BackgroundTaskRef): AbortFn {
   const { sessionId, toolCallId, runId } = call;
+  const key = backgroundTaskKey(call);
   let stopped = false;
   let inFlight = false;
+  const updateObservation = (observationFailed: boolean) => {
+    const task = stopped ? undefined : runningTask(key);
+    if (!task) return false;
+    if (Boolean(task.observationFailed) !== observationFailed) {
+      useBackgroundTasksStore.getState().updateTask(key, { observationFailed });
+    }
+    return true;
+  };
   const timer = setInterval(async () => {
     if (stopped || inFlight) return;
     inFlight = true;
@@ -130,6 +139,7 @@ function startPolling(call: BackgroundTaskRef): AbortFn {
     };
     try {
       const info = await toolCallsApi.getInfo(sessionId, toolCallId, runId);
+      if (!updateObservation(false)) return;
       if (info.status === "running" || info.status === "offloaded") {
         return;
       }
@@ -137,14 +147,11 @@ function startPolling(call: BackgroundTaskRef): AbortFn {
         info.end_state === "interrupted" || !!info.force_cancelled;
       await finishPoll(cancelled);
     } catch {
-      // A transient getInfo failure must not orphan a running task. Confirm
-      // absence through the session list before treating it as completed.
+      // Confirm absence through the session list before treating the task as completed.
+      if (stopped || !runningTask(key)) return;
       try {
         const { items } = await toolCallsApi.list(sessionId);
-        if (stopped) return;
-        useBackgroundTasksStore
-          .getState()
-          .updateTask(backgroundTaskKey(call), { observationFailed: false });
+        if (!updateObservation(false)) return;
         const stillActive = items.some(
           (item) =>
             item.tool_call_id === toolCallId &&
@@ -154,11 +161,7 @@ function startPolling(call: BackgroundTaskRef): AbortFn {
           await finishPoll(false);
         }
       } catch {
-        // Keep polling while the backend is temporarily unavailable.
-        if (!stopped)
-          useBackgroundTasksStore
-            .getState()
-            .updateTask(backgroundTaskKey(call), { observationFailed: true });
+        updateObservation(true);
       }
     } finally {
       inFlight = false;

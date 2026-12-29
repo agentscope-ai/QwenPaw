@@ -122,7 +122,7 @@ export async function restoreHostQueue(
   const store = useMessageQueueStore.getState();
   const before = store.getQueue(queueKey);
   const rows = await chatApi.getChatQueue(chatId, agentId, signal);
-  if (signal?.aborted || !rows.length) return;
+  if (signal?.aborted || !rows.length) return rows;
   store.restoreHostInputs(
     queueKey,
     before,
@@ -147,6 +147,7 @@ export async function restoreHostQueue(
       createdAt: Date.parse(row.received_at),
     })),
   );
+  return rows;
 }
 
 export const submittingHostInputs = new Set<string>();

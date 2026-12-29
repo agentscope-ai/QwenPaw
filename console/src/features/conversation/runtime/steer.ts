@@ -33,6 +33,7 @@ function isServerReceipt(receipt: SteerReceipt) {
   );
 }
 export interface SteerSnapshot {
+  queuedId?: string;
   receipts: readonly SteerReceipt[];
   status?: SteerStatus;
   pending?: PendingSteer;
@@ -111,8 +112,18 @@ export function createConversationSteer(
     const values = new Map(
       retained.map((receipt) => [receiptKey(receipt), receipt]),
     );
+    let queuedId = snapshot.queuedId;
     for (const receipt of incoming) {
       const id = receiptKey(receipt);
+      if (
+        receipt.status !== "failed" &&
+        (receipt.disposition === "followup_queued" ||
+          receipt.disposition === "started")
+      ) {
+        values.delete(id);
+        queuedId = receipt.client_message_id;
+        continue;
+      }
       const previous = values.get(id);
       if (previous && previous.revision > receipt.revision) continue;
       values.set(id, {
@@ -121,7 +132,7 @@ export function createConversationSteer(
         created_at: receipt.created_at ?? previous?.created_at,
       });
     }
-    publish({ receipts: [...values.values()], status });
+    publish({ receipts: [...values.values()], status, queuedId });
   };
   const refresh = async (): Promise<SteerStatus | undefined> => {
     if (disposed || snapshot.submitting) return;
@@ -249,6 +260,7 @@ export function createConversationSteer(
     async submit(
       content: SteerContent,
       expected = snapshot.status,
+      admission?: { intent: "auto" | "steer"; approvalLevel?: string },
     ): Promise<{ outcome: SubmissionOutcome }> {
       if (
         disposed ||
@@ -322,6 +334,7 @@ export function createConversationSteer(
         const submission = transport.submit(
           target,
           {
+            ...admission,
             turn_id: pending.receipt.turn_id,
             client_message_id: pending.receipt.client_message_id,
             content: input,

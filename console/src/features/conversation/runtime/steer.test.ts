@@ -45,6 +45,31 @@ function setup(target = scope) {
 beforeEach(() => sessionStorage.clear());
 
 describe("canonical steer ownership", () => {
+  it.each(["started", "followup_queued"])(
+    "hands %s to the queue without showing a failed steer",
+    async (disposition) => {
+      const { transport, owner } = setup();
+      transport.submit.mockImplementationOnce(async (_scope, body) => ({
+        ...body,
+        disposition,
+        status: "accepted",
+        user_message_id: "",
+        append_seq: 1,
+        revision: 1,
+      }));
+      const result = await owner.submit(input, idleStatus, {
+        intent: "auto",
+        approvalLevel: "AUTO",
+      });
+      expect(result.outcome).toBe("accepted");
+      expect(owner.getSnapshot().queuedId).toBe(
+        transport.submit.mock.calls[0][1].client_message_id,
+      );
+      expect(owner.getSnapshot().receipts).toEqual([]);
+      expect(owner.getSnapshot().pending).toBeUndefined();
+      owner.dispose();
+    },
+  );
   it.each([
     { turn_id: "next" },
     { scope: "different" },

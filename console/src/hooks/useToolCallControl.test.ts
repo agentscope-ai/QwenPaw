@@ -156,6 +156,83 @@ describe("useToolCallControl", () => {
     expect(result.current.killRemaining).toBe(40);
   });
 
+  it("does not overlap row status reads during startup, polling or completion", async () => {
+    const running = { status: "running", kill_remaining: 120 };
+    let finishInitial!: () => void;
+    let finishPoll!: () => void;
+    getInfo
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishInitial = () => resolve(running);
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishPoll = () => resolve(running);
+        }),
+      )
+      .mockResolvedValue({ status: "offloaded", run_id: "run-A" });
+    const { result, rerender } = renderHook(
+      ({ calling }) =>
+        useToolCallControl(
+          "backend-sid",
+          "tc-row",
+          calling,
+          "shell",
+          "run-A",
+          "row",
+        ),
+      { initialProps: { calling: true } },
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(getInfo).toHaveBeenCalledExactlyOnceWith(
+      "backend-sid",
+      "tc-row",
+      "run-A",
+    );
+    await act(async () => finishInitial());
+    expect(result.current.coordinatorRunning).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(getInfo).toHaveBeenCalledTimes(2);
+
+    rerender({ calling: false });
+    expect(getInfo).toHaveBeenCalledTimes(2);
+    await act(async () => finishPoll());
+    expect(getInfo).toHaveBeenCalledTimes(3);
+    expect(getInfo).toHaveBeenLastCalledWith("backend-sid", "tc-row", "run-A");
+    expect(registerBackgroundTask).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ toolCallId: "tc-row", runId: "run-A" }),
+    );
+  });
+
+  it("does not restore a deadline removed while a row status read is pending", async () => {
+    const running = {
+      status: "running",
+      offload_remaining: 25,
+      kill_remaining: 100,
+    };
+    let finishPoll!: () => void;
+    getInfo.mockResolvedValueOnce(running).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishPoll = () => resolve(running);
+      }),
+    );
+    const { result } = renderHook(() =>
+      useToolCallControl(
+        "backend-sid",
+        "tc-row",
+        true,
+        "shell",
+        undefined,
+        "row",
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    act(() => result.current.updateRemaining(null, 100));
+    await act(async () => finishPoll());
+    expect(result.current.offloadRemaining).toBeNull();
+  });
+
   it("does not register foreground completions into the bg task panel", async () => {
     getInfo.mockResolvedValue({
       status: "completed",

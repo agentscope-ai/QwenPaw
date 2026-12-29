@@ -4,7 +4,6 @@ import {
   ArrowUp,
   ChevronDown,
   CircleAlert,
-  ListPlus,
   SlidersHorizontal,
   Square,
   Upload,
@@ -988,7 +987,11 @@ export const ConversationComposer = forwardRef<
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void submit();
+      void submit(
+        (event.ctrlKey || event.metaKey) && !event.altKey && onQueue
+          ? onQueue
+          : onSubmit,
+      );
     }
   };
 
@@ -1393,20 +1396,7 @@ export const ConversationComposer = forwardRef<
               }}
             />
           )}
-          {onQueue && (
-            <Button
-              type="text"
-              title={t("chat.queue.add")}
-              aria-label={t("chat.queue.add")}
-              disabled={sendDisabled || stopping}
-              icon={<ListPlus size={16} aria-hidden="true" />}
-              onClick={() => {
-                editor.current?.focus();
-                void submit(onQueue);
-              }}
-            />
-          )}
-          {showStop && onStop ? (
+          {onStop && (
             <ConversationComposerControl
               key="stop"
               target="stop"
@@ -1416,6 +1406,7 @@ export const ConversationComposer = forwardRef<
               onActivate={onStop}
             >
               <Button
+                type={showStop ? "default" : "text"}
                 className={styles.send}
                 shape="circle"
                 htmlType="button"
@@ -1428,7 +1419,8 @@ export const ConversationComposer = forwardRef<
                 onClick={() => void onStop()}
               />
             </ConversationComposerControl>
-          ) : (
+          )}
+          {!showStop && (
             <ConversationComposerControl
               key="send"
               target="send"

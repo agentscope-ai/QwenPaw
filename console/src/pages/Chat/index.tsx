@@ -131,6 +131,13 @@ import {
   prepareLoopModeMessage,
   useLoopStore,
 } from "../../stores/loopStore";
+import {
+  submitQueueItem,
+  changeHostInput,
+  sendHostNow,
+  controlQueue,
+  useQueueDraftActions,
+} from "./queueControls";
 import type { SessionCommand } from "../../api/modules/chat";
 import {
   sessionCommands,
@@ -210,8 +217,6 @@ import {
   recoverSendingQueueHead,
   refreshHostInputs,
   restoreHostQueue,
-  pauseChatQueue,
-  resumeChatQueue,
   submittingHostInputs,
   reconcileChatHistory,
   waitForChatIdle,
@@ -400,7 +405,6 @@ import {
   MAX_QUEUE_SIZE,
   findQueueItemSessionId,
   withSendLock,
-  withQueueControlLock,
   trackQueueHandoff,
   syncQueueHandoff,
   holdOwnershipLock,
@@ -2801,50 +2805,22 @@ export default function ChatPage() {
       duringRunId?: string,
       intent: "auto" | "follow_up" | "steer" | "interrupt" = "auto",
     ) => {
-      const store = useMessageQueueStore.getState();
-      const inputId = item.clientMessageId ?? item.id;
-      const agentId = item.agentId || selectedAgent;
-      const approvalLevel = item.requestContext?.approval_level;
-      submittingHostInputs.add(item.id);
-      // Another tab can read this shared row before the POST reaches the host.
-      await withSendLock(
-        inputId,
-        async () => {
-          try {
-            const receipt = await chatApi.submitChatInput(
-              chatId,
-              inputId,
-              queuedContent(item),
-              agentId,
-              {
-                intent,
-                approvalLevel:
-                  typeof approvalLevel === "string" ? approvalLevel : undefined,
-                duringRunId,
-              },
-            );
-            if (
-              receipt.disposition !== "rejected" &&
-              activeRunSyncRef.current.key === `${agentId}:${queueSessionId}`
-            ) {
-              activeRunSyncRef.current.sawRunning = true;
-            }
-            applyHostInputReceipt(
-              queueKey,
-              item.id,
-              receipt,
-              t("chat.queue.sendFailed"),
-            );
-          } catch (error) {
-            // If the response was lost, look up this same input before allowing a retry.
-            if (error instanceof ApiError && error.status < 500) {
-              store.setItemStatus(queueKey, item.id, "failed", error.message);
-            }
-          }
+      await submitQueueItem(
+        queueKey,
+        chatId,
+        selectedAgent,
+        item,
+        duringRunId,
+        intent,
+        t("chat.queue.sendFailed"),
+        () => {
+          if (
+            activeRunSyncRef.current.key ===
+            `${selectedAgent}:${queueSessionId}`
+          )
+            activeRunSyncRef.current.sawRunning = true;
         },
-        { ifAvailable: false },
       );
-      submittingHostInputs.delete(item.id);
     },
     [queueKey, queueSessionId, selectedAgent, t],
   );
@@ -3084,18 +3060,12 @@ export default function ChatPage() {
         } else {
           if (!backendChatId || !["pending", "paused"].includes(item.hostInput))
             return;
-          const remove = discard
-            ? chatApi.deleteChatInput
-            : chatApi.withdrawChatInput;
-          const receipt = await remove(
-            backendChatId,
-            item.clientMessageId ?? id,
-            item.agentId || selectedAgent,
-          );
-          applyHostInputReceipt(
+          await changeHostInput(
             queueKey,
-            id,
-            receipt,
+            backendChatId,
+            selectedAgent,
+            item,
+            discard,
             t("chat.queue.sendFailed"),
           );
         }
@@ -3169,24 +3139,6 @@ export default function ChatPage() {
       return drafts.find((draft) => !textarea || !isComposerTextDraft(draft));
     },
     [queueKey, queueVisit, updateWaitingInput],
-  );
-
-  const handleQueueEdit = useCallback(
-    (draft: QueueItem, text: string) => {
-      useMessageQueueStore
-        .getState()
-        .editDraft(queueKey, draft.id, (current) =>
-          current.text === draft.text ? { text } : undefined,
-        );
-    },
-    [queueKey],
-  );
-
-  const handleQueueReorder = useCallback(
-    (reordered: QueueItem[]) => {
-      useMessageQueueStore.getState().reorder(queueKey, reordered);
-    },
-    [queueKey],
   );
 
   const sendLocalQueueItem = useCallback(
@@ -3353,8 +3305,6 @@ export default function ChatPage() {
   const sendHostInputNow = useCallback(
     async (item: QueueItem, target: string) => {
       if (!backendChatId || submittingHostInputs.has(item.id)) return;
-      const inputId = item.clientMessageId ?? item.id;
-      const store = useMessageQueueStore.getState();
       submittingHostInputs.add(item.id);
       const preview = previewQueuedInput(
         chatRef.current?.messages,
@@ -3362,34 +3312,15 @@ export default function ChatPage() {
         item,
       );
       try {
-        const receipt = await chatApi.resumeChatQueue(
+        const { receipt, started } = await sendHostNow(
+          queueKey,
           backendChatId,
-          inputId,
-          item.agentId || selectedAgent,
-          "input",
-          undefined,
+          selectedAgent,
+          item,
           target,
+          t("chat.queue.sendFailed"),
         );
-        const started =
-          receipt.disposition === "started" &&
-          (receipt.status === "claimed" || receipt.status === "completed");
-        if (started) {
-          if (
-            store
-              .getDispatchQueue(queueKey)
-              .some((entry) => entry.id !== item.id)
-          )
-            store.setRunState(queueKey, "paused");
-          store.remove(queueKey, item.id);
-        } else {
-          preview.clear();
-          applyHostInputReceipt(
-            queueKey,
-            item.id,
-            receipt,
-            t("chat.queue.sendFailed"),
-          );
-        }
+        if (!started) preview.clear();
         if (
           activeRunSyncRef.current.key === `${selectedAgent}:${queueSessionId}`
         ) {
@@ -3517,24 +3448,15 @@ export default function ChatPage() {
       const switchVersion = useSessionSwitchStore.getState().version;
       if (!sessionSwitch.canSubmit(switchVersion)) return;
       const errorMessage = t("chat.queue.sendFailed");
-      const visible = useMessageQueueStore
-        .getState()
-        .getDispatchQueue(queueKey);
       try {
-        const receipt = await withQueueControlLock(queueKey, async () => {
-          if (!sessionSwitch.canSubmit(switchVersion)) return;
-          if (action === "pause") {
-            await pauseChatQueue(queueKey, backendChatId, selectedAgent);
-            return;
-          }
-          return resumeChatQueue(
-            queueKey,
-            backendChatId,
-            selectedAgent,
-            errorMessage,
-            visible,
-          );
-        });
+        const receipt = await controlQueue(
+          queueKey,
+          backendChatId,
+          selectedAgent,
+          action,
+          errorMessage,
+          () => sessionSwitch.canSubmit(switchVersion),
+        );
         if (receipt && queueVisitRef.current === queueVisit) {
           activeRunSyncRef.current.sawRunning = true;
           recheckActiveRunRef.current?.();
@@ -4609,59 +4531,12 @@ export default function ChatPage() {
     [uploadAttachment, legacyComposer, selectedAgent, backendChatId],
   );
 
-  const uploadDraftFiles = useCallback(
-    async (id: string, files: File[]) => {
-      const store = useMessageQueueStore.getState();
-      const draft = store
-        .getQueue(queueKey)
-        .find((item) => item.id === id && item.status === "draft");
-      if (!draft) return;
-      // A concurrent Send sees the draft before or after this selection, never half of it.
-      await withSendLock(
-        draft.clientMessageId ?? id,
-        async () => {
-          const uploaded: QueueAttachment[] = [];
-          for (const file of files) {
-            store.loadFromStorage(queueKey);
-            if (
-              !store
-                .getQueue(queueKey)
-                .some((entry) => entry.id === id && entry.status === "draft")
-            )
-              return;
-            try {
-              uploaded.push(
-                await uploadAttachment(file, draft.agentId || selectedAgent),
-              );
-            } catch {
-              // uploadAttachment reports this file's error. The remaining files still belong to the draft.
-            }
-          }
-          if (uploaded.length)
-            store.editDraft(queueKey, id, (current) => ({
-              attachments: [...(current.attachments ?? []), ...uploaded],
-            }));
-        },
-        { ifAvailable: false },
-      );
-    },
-    [queueKey, selectedAgent, uploadAttachment],
-  );
-
-  const removeDraftFile = useCallback(
-    (id: string, file: QueueAttachment) => {
-      useMessageQueueStore
-        .getState()
-        .editDraft(queueKey, id, ({ attachments = [] }) => {
-          const index = attachments.findIndex(
-            (entry) => entry.url === file.url && entry.name === file.name,
-          );
-          if (index < 0) return;
-          return { attachments: attachments.filter((_, i) => i !== index) };
-        });
-    },
-    [queueKey],
-  );
+  const {
+    handleQueueEdit,
+    handleQueueReorder,
+    uploadDraftFiles,
+    removeDraftFile,
+  } = useQueueDraftActions(queueKey, selectedAgent, uploadAttachment);
 
   const chatMessagesAreaRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -6523,24 +6398,6 @@ export default function ChatPage() {
               loading={loading}
             />
             <ComposerToolsMenu className={styles.composerToolsToggle} />
-            {((showDetachedRunStop && !loading) ||
-              (loading && !sendDisabled)) && (
-              <Tooltip title={t("chat.composer.stop")}>
-                <Button
-                  className={styles.detachedRunStop}
-                  aria-label={t("chat.composer.stop")}
-                  icon={<Square size="1em" />}
-                  loading={stoppingDetachedRun}
-                  onClick={() =>
-                    backendChatId
-                      ? void stopBackendRun(Boolean(loading))
-                      : void chatRef.current?.execution.cancel({
-                          sessionId: queueSessionId,
-                        })
-                  }
-                />
-              </Tooltip>
-            )}
             <span className={styles.senderActionAffix} data-composer-actions>
               {(usesQwenPawBackend || backendCapabilities?.context_usage) && (
                 <span
@@ -6593,6 +6450,23 @@ export default function ChatPage() {
                 </ComposerResponsiveItem>
               ) : null}
             </span>
+            {((showDetachedRunStop && !loading) ||
+              (loading && !sendDisabled)) && (
+              <Button
+                className={styles.runActions}
+                aria-label={t("chat.composer.stop")}
+                title={t("chat.composer.stop")}
+                icon={<Square size="1em" aria-hidden="true" />}
+                loading={stoppingDetachedRun}
+                onClick={() =>
+                  backendChatId
+                    ? void stopBackendRun(Boolean(loading))
+                    : void chatRef.current?.execution.cancel({
+                        sessionId: queueSessionId,
+                      })
+                }
+              />
+            )}
           </>
         ),
         ...(supportsAttachments

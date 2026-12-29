@@ -14,6 +14,8 @@ export interface SteerStatus {
   receipts: SteerReceipt[];
 }
 export interface SteerSubmission {
+  intent?: "auto" | "steer";
+  approvalLevel?: string;
   turn_id: string;
   client_message_id: string;
   content: SteerContent;
@@ -43,10 +45,13 @@ function toSteerReceipt(
   const failed =
     receipt.disposition === "rejected" ||
     ["failed", "cancelled", "unconsumed"].includes(receipt.status) ||
-    (receipt.run_id != null && receipt.run_id !== input.turn_id);
+    (receipt.disposition === "steer_accepted" &&
+      receipt.run_id != null &&
+      receipt.run_id !== input.turn_id);
   const applied = ["applied", "completed"].includes(receipt.status);
   return {
     ...input,
+    disposition: receipt.disposition,
     user_message_id: "",
     append_seq: receipt.sequence ?? Number.MAX_SAFE_INTEGER,
     revision: failed || applied ? 2 : 1,
@@ -76,7 +81,12 @@ export const steerTransport: SteerTransport = {
       input.client_message_id,
       input.content,
       scope.agentId,
-      { intent: "steer", duringRunId: input.turn_id, signal },
+      {
+        intent: input.intent ?? "steer",
+        approvalLevel: input.approvalLevel,
+        duringRunId: input.turn_id,
+        signal,
+      },
     );
     return toSteerReceipt(input, receipt);
   },

@@ -51,6 +51,7 @@ export default function ConversationToolRowControls({
     id,
     running && !task,
     name,
+    undefined,
     "row",
   );
   const trigger = useRef<HTMLButtonElement>(null);

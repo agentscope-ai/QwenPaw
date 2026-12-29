@@ -201,7 +201,7 @@
     justify-self: start;
   }
 
-  .detachedRunStop {
+  .runActions {
     grid-row: 1;
     grid-column: 2;
     justify-self: end;
@@ -214,7 +214,7 @@
     justify-self: end;
   }
 
-  &:has(.detachedRunStop) {
+  &:has(.runActions) {
     grid-template-columns: minmax(0, 1fr) auto auto;
 
     :global([class~="qwenpaw-sender-actions-list-presets"]) {

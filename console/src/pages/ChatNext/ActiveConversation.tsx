@@ -13,7 +13,8 @@ import type { FilePreviewReadResult } from "../../features/conversation/componen
 import { createToolCardOwner } from "../../features/conversation/components/plugins/toolControlOwner";
 import { ToolCallControlContext } from "../../components/Chat/ToolCards/shared/ToolCallControlContext";
 import { Button } from "antd";
-import { chatApi, type ConsoleQueueInput } from "../../api/modules/chat";
+import { chatApi } from "../../api/modules/chat";
+import { ConversationQueue } from "./ConversationQueue";
 import { loadSessionModel } from "../../features/session-settings/sessionModel";
 import { QuoteSelection } from "../Chat/QuoteSelection";
 import {
@@ -82,6 +83,7 @@ import { ConversationTimeline } from "../../features/conversation/components/Con
 import type {
   ConversationComposerHandle,
   ComposerActivity,
+  ConversationComposerProps,
 } from "../../features/conversation/components/composer/ConversationComposer";
 import styles from "./index.module.less";
 import recoveryStyles from "../../features/conversation/components/ConversationErrorNotice.module.less";
@@ -100,6 +102,7 @@ import {
 } from "../../features/files-workspace/filesWorkspaceScope";
 
 const INLINE_HEADER_WIDTH = 560;
+const QUEUE_COMMAND = /^\/queue\s+\S/i;
 const noSubscription = () => () => {};
 const ConversationAttachmentWarning = lazyWithRetry(() =>
   import(
@@ -353,71 +356,31 @@ export default function ActiveConversation({
     agent?.backend === "qwenpaw" && state.session?.channel === "console"
       ? state.session.chatId
       : undefined;
-  const [queueOpen, setQueueOpen] = useState(false);
-  const [queueItems, setQueueItems] = useState<ConsoleQueueInput[]>([]);
-  const [queueError, setQueueError] = useState(false);
-  const [queueLoading, setQueueLoading] = useState(true);
-  const [queueRevision, refreshQueue] = useState(0);
-  const [queueMutating, setQueueMutating] = useState(false);
-  const queuePanelId = useId();
-  useEffect(() => {
-    if (!queueChatId || !queueOpen) return;
-    const abort = new AbortController();
-    let reading = false;
-    let needsSync = false;
-    let previousIds: string[] | undefined;
-    const refresh = async () => {
-      if (reading || document.hidden) return;
-      reading = true;
-      try {
-        const items = await chatApi.getChatQueue(
-          queueChatId,
-          agentId,
-          abort.signal,
-        );
-        if (abort.signal.aborted) return;
-        const ids = items.map((item) => item.input_id);
-        needsSync ||= previousIds?.some((id) => !ids.includes(id)) ?? false;
-        const run = activation.getSnapshot().conversation?.execution;
-        if (needsSync && run?.connection === "disconnected" && !run.stopping) {
-          needsSync = false;
-          void activation.resume();
+  const [queuedId, setQueuedId] = useState<string>();
+  const queueComposerInput: ConversationComposerProps["onQueue"] = queueChatId
+    ? async ({ text, attachmentIds }) => {
+        if (attachmentIds.length && !attachmentsSupported)
+          return { outcome: "rejected" };
+        let content = text;
+        if (QUEUE_COMMAND.test(text.trim())) {
+          const command = await chatApi.parseSessionCommand(
+            text,
+            attachmentIds.length > 0,
+          );
+          if (command?.action !== "follow_up")
+            throw new Error(t("chat.queue.sendFailed"));
+          content = command.text;
         }
-        previousIds = ids;
-        setQueueItems(items);
-        setQueueError(false);
-      } catch {
-        if (!abort.signal.aborted) setQueueError(true);
-      } finally {
-        reading = false;
-        if (!abort.signal.aborted) setQueueLoading(false);
+        const approval = controls?.approval_level;
+        const result = await activation.enqueueInput(
+          content,
+          attachmentIds,
+          typeof approval === "string" ? approval : undefined,
+        );
+        if (result.queuedId) setQueuedId(result.queuedId);
+        return result;
       }
-    };
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 2500);
-    return () => {
-      abort.abort();
-      window.clearInterval(timer);
-    };
-  }, [activation, agentId, queueChatId, queueOpen, queueRevision]);
-  const mutateQueue = async (operation: () => Promise<unknown>) => {
-    if (queueMutating || !queueChatId) return;
-    const lease = conversationActivity.begin(
-      { agentId, chatId: queueChatId },
-      "prepare",
-    );
-    if (!lease) return;
-    setQueueMutating(true);
-    try {
-      await operation();
-      refreshQueue((current) => current + 1);
-    } catch {
-      setQueueError(true);
-    } finally {
-      lease.release();
-      setQueueMutating(false);
-    }
-  };
+    : undefined;
   // Invalidate stale abandonment prompts when a task settles, without
   // rerendering the page for every output chunk or list poll.
   useSyncExternalStore(
@@ -678,6 +641,10 @@ export default function ActiveConversation({
         }
       };
       return {
+        approvalLevel:
+          typeof controls?.approval_level === "string"
+            ? controls.approval_level
+            : undefined,
         prepare: settings.prepare,
         text: mode?.text ?? text,
         settle(outcome: "accepted" | "rejected" | "unknown", steered = false) {
@@ -1434,85 +1401,20 @@ export default function ActiveConversation({
             }
           >
             {queueChatId && (
-              <section
-                className={styles.messageQueue}
-                aria-label={t("chat.queue.title")}
-              >
-                <Button
-                  type="text"
-                  size="small"
-                  aria-expanded={queueOpen}
-                  aria-controls={queuePanelId}
-                  onClick={() => setQueueOpen(!queueOpen)}
-                >
-                  {t("chat.queue.title")}
-                </Button>
-                {queueOpen && (
-                  <div id={queuePanelId}>
-                    {queueError ? (
-                      <p role="alert">{t("chat.queue.readFailed")}</p>
-                    ) : queueLoading ? (
-                      <p role="status">{t("common.loading")}</p>
-                    ) : queueItems.length === 0 ? (
-                      <p>{t("chat.queue.emptyWaiting")}</p>
-                    ) : null}
-                    {queueItems.length > 0 && (
-                      <ol aria-label={t("chat.queue.waitingList")}>
-                        {queueItems.map((item) => (
-                          <li key={item.input_id}>
-                            <span dir="auto">
-                              {item.text ||
-                                item.attachments
-                                  .map(
-                                    (file) => file.name || t("chat.queue.file"),
-                                  )
-                                  .join(", ")}
-                            </span>
-                            {item.status === "paused" && (
-                              <span>{t("chat.queue.paused")}</span>
-                            )}
-                            <Button
-                              size="small"
-                              type="text"
-                              disabled={queueMutating}
-                              onClick={() =>
-                                void mutateQueue(() =>
-                                  chatApi.deleteChatInput(
-                                    queueChatId,
-                                    item.input_id,
-                                    agentId,
-                                  ),
-                                )
-                              }
-                            >
-                              {t("chat.queue.delete")}
-                            </Button>
-                          </li>
-                        ))}
-                      </ol>
-                    )}
-                    {queueItems[0]?.status === "paused" && (
-                      <Button
-                        size="small"
-                        disabled={queueMutating}
-                        onClick={() =>
-                          void mutateQueue(() =>
-                            chatApi.resumeChatQueue(
-                              queueChatId,
-                              queueItems[0].input_id,
-                              agentId,
-                              "queue",
-                              queueItems.map((item) => item.input_id),
-                            ),
-                          )
-                        }
-                      >
-                        {t("chat.queue.resume")}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </section>
+              <ConversationQueue
+                key={JSON.stringify([agentId, queueChatId])}
+                agentId={agentId}
+                chatId={queueChatId}
+                activation={activation}
+                explicitId={queuedId}
+                automaticId={snapshot?.steer.queuedId}
+                runId={busy ? run?.runId : undefined}
+                busy={busy}
+                attachmentsSupported={attachmentsSupported}
+                restore={(text) =>
+                  composerHandle.current?.appendQuote(text) ?? false
+                }
+              />
             )}
             <ConversationComposer
               editorCopyScope={editorCopyScopeKey(workspaceScope)}
@@ -1723,26 +1625,11 @@ export default function ActiveConversation({
                   previewPath(reference.path, trigger, onReadResult, signal))
               }
               disabled={unresolved || state.creation?.outcome === "unknown"}
-              onQueue={
-                queueChatId
-                  ? async ({ text, attachmentIds }) => {
-                      if (attachmentIds.length && !attachmentsSupported)
-                        return { outcome: "rejected" };
-                      const approval = controls?.approval_level;
-                      const result = await activation.enqueueInput(
-                        text,
-                        attachmentIds,
-                        typeof approval === "string" ? approval : undefined,
-                      );
-                      if (result.outcome === "accepted") {
-                        setQueueOpen(true);
-                        refreshQueue((current) => current + 1);
-                      }
-                      return result;
-                    }
-                  : undefined
-              }
-              onSubmit={async ({ text, attachmentIds }) => {
+              onQueue={queueComposerInput}
+              onSubmit={async (input) => {
+                const { text, attachmentIds } = input;
+                if (queueComposerInput && QUEUE_COMMAND.test(text.trim()))
+                  return queueComposerInput(input);
                 if (attachmentIds.length && !attachmentsSupported)
                   return Promise.reject(
                     new Error(

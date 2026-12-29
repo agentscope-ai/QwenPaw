@@ -16,6 +16,7 @@ import {
 } from "../transport/execution";
 
 export interface ExecutionSnapshot {
+  runId?: string;
   submission?: {
     requestId: string;
     message: Message;
@@ -227,6 +228,7 @@ export function createExecutionRuntime(
         publish({
           submission: { ...submission, outcome: "submitting" },
           tracking: "none",
+          runId: undefined,
         });
       }
       // A refresh started before reconnect cannot describe the new stream.
@@ -266,7 +268,11 @@ export function createExecutionRuntime(
         publish({
           submission: { ...snapshot.submission, outcome: "accepted" },
         });
-      publish({ connection: "connected", tracking: "active" });
+      publish({
+        connection: "connected",
+        tracking: "active",
+        runId: attachedRunId,
+      });
       // Either publication can synchronously detach the page before a reader
       // takes ownership of the response.
       if (controller.signal.aborted) {

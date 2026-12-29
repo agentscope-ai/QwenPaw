@@ -1,6 +1,7 @@
 export type SteerContent = Array<{ type: string; [key: string]: unknown }>;
 
 export interface SteerReceipt {
+  disposition?: string;
   turn_id: string;
   client_message_id: string;
   user_message_id: string;

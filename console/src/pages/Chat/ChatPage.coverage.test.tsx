@@ -215,7 +215,7 @@ vi.mock("@agentscope-ai/chat", () => ({
         {renderQueuePanel && props.options?.sender?.beforeUI}
         {props.options?.sender?.prefix}
         {typeof actionAffix === "function"
-          ? actionAffix({ loading: false, sendDisabled: false, value: "" })
+          ? actionAffix({ loading: false, sendDisabled: true, value: "" })
           : actionAffix}
       </div>
     );

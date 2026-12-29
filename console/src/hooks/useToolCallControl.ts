@@ -63,15 +63,18 @@ export function useToolCallControl(
   );
   const getInfo = useCallback(
     (sid: string, id: string) => {
-      if (!row) return toolCallsApi.getInfo(sid, id);
-      const request = toolCallsApi.getInfo(sid, id).finally(() => {
+      const info = owner
+        ? owner.api.getInfo(sid, id)
+        : legacyToolCallsApi.getInfo(sid, id, runId);
+      if (!row) return info;
+      const request = info.finally(() => {
         if (statusRequest.current === request)
           statusRequest.current = undefined;
       });
       statusRequest.current = request;
       return request;
     },
-    [row, toolCallsApi],
+    [owner, row, runId],
   );
   const [state, setState] = useState<ToolCallControlState>({
     bannerVisible: false,
@@ -119,7 +122,7 @@ export function useToolCallControl(
         bannerVisible: false,
       }));
     },
-    [sessionId, toolCallId, runId],
+    [sessionId, toolCallId, runId, registerBackgroundTask, resolveSessionId],
   );
 
   const startLocalCountdown = useCallback(() => {
@@ -260,9 +263,10 @@ export function useToolCallControl(
         return;
 
       const sid = resolveSessionId(sessionId);
+      const revision = deadlineRevision.current;
       let notFound = false;
       const infoPromise = sid
-        ? toolCallsApi.getInfo(sid, toolCallId, runId).catch((err: unknown) => {
+        ? getInfo(sid, toolCallId).catch((err: unknown) => {
             notFound = isNotFound(err);
             return null;
           })
@@ -296,6 +300,7 @@ export function useToolCallControl(
       if (info.status === "offloaded") {
         tryRegisterBackground(info.run_id);
       }
+      if (revision !== deadlineRevision.current) return;
       applyServerValues(
         info.offload_remaining ?? null,
         info.kill_remaining ?? null,
@@ -326,7 +331,6 @@ export function useToolCallControl(
     isCalling,
     sessionId,
     toolCallId,
-    runId,
     applyServerValues,
     tryRegisterBackground,
     row,
@@ -350,7 +354,7 @@ export function useToolCallControl(
       if (!sid) return;
       const revision = deadlineRevision.current;
       try {
-        const info = await toolCallsApi.getInfo(sid, toolCallId, runId);
+        const info = await getInfo(sid, toolCallId);
         if (cancelled) return;
         if (row) setCoordinatorRunning(info.status === "running");
         if (info.status === "offloaded") {
@@ -385,12 +389,10 @@ export function useToolCallControl(
       clearInterval(id);
     };
   }, [
-    toolCallsApi,
     resolveSessionId,
     isCalling,
     sessionId,
     toolCallId,
-    runId,
     tryRegisterBackground,
     applyServerValues,
     row,
@@ -422,10 +424,16 @@ export function useToolCallControl(
     let cancelled = false;
     const sid = resolveSessionId(sessionId);
     if (sid) {
-      void toolCallsApi
-        .getInfo(sid, toolCallId, runId)
+      const pending = statusRequest.current;
+      // The earlier snapshot may predate offload; read again after it settles.
+      const confirmation = pending
+        ? pending
+            .catch(() => undefined)
+            .then(() => (cancelled ? null : getInfo(sid, toolCallId)))
+        : getInfo(sid, toolCallId);
+      void confirmation
         .then((info) => {
-          if (cancelled) return;
+          if (cancelled || !info) return;
           // Only background-queue registrations belong here. Foreground
           // success/cancel must not appear in the bg task panel.
           if (info.status === "offloaded") {
@@ -463,7 +471,16 @@ export function useToolCallControl(
     return () => {
       cancelled = true;
     };
-  }, [isCalling, sessionId, toolCallId, runId, tryRegisterBackground]);
+  }, [
+    isCalling,
+    sessionId,
+    toolCallId,
+    runId,
+    tryRegisterBackground,
+    resolveSessionId,
+    registerBackgroundTask,
+    getInfo,
+  ]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -489,6 +506,14 @@ export function useToolCallControl(
     }));
   }, []);
 
+  const updateRemaining = useCallback(
+    (offload: number | null, kill: number | null) => {
+      deadlineRevision.current += 1;
+      applyServerValues(offload, kill);
+    },
+    [applyServerValues],
+  );
+
   const showOffloadReminder =
     row &&
     state.defaultPolicy === "offload" &&
@@ -508,7 +533,7 @@ export function useToolCallControl(
     coordinatorRunning,
     toggleBanner,
     closeBanner,
-    updateRemaining: applyServerValues,
+    updateRemaining,
     setBackground,
   };
 }

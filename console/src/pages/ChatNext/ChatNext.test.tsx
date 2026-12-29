@@ -110,6 +110,7 @@ import type {
 import { submitForComposer } from "../../features/conversation/runtime/submissionReceipt";
 import { createConversationDraft } from "../../features/conversation/runtime/creation";
 import { useAgentStore } from "../../stores/agentStore";
+import { useMessageQueueStore } from "../../stores/messageQueueStore";
 import { chatApi } from "../../api/modules/chat";
 import { getApiUrl } from "../../api/config";
 import { notifyProjectDirectoryChanged } from "../../features/project-directory/projectDirectoryChangeEvent";
@@ -2917,26 +2918,27 @@ describe("independent next chat page", () => {
       const slot = initialStop.parentElement;
       fireEvent.change(input, { target: { value: "follow up" } });
       expect(send()?.parentElement).toBe(slot);
-      expect(screen.queryByRole("button", stopAction)).toBeNull();
+      expect(screen.getByRole("button", stopAction)).toBeEnabled();
       fireEvent.change(input, { target: { value: " " } });
       expect(send()).toBeNull();
-      const stop = screen.getByRole("button", stopAction);
-      expect(stop.parentElement).toBe(slot);
-      fireEvent.click(stop);
+      expect(screen.getByRole("button", stopAction).parentElement).toBe(slot);
+      fireEvent.change(input, { target: { value: "follow up" } });
+      fireEvent.click(screen.getByRole("button", stopAction));
       const details = await screen.findByText(
         i18n.t("chat.composer.stopDetails"),
       );
       expect(details.closest("details")).not.toHaveAttribute("open");
       fireEvent.click(details);
       expect(screen.getByText("network-probe")).toBeVisible();
-      fireEvent.click(stop);
+      fireEvent.click(screen.getByRole("button", stopAction));
       await waitFor(() => expect(transport.stop).toHaveBeenCalledTimes(2));
       expect(screen.queryByText("network-probe")).toBeNull();
       expect(
         await screen.findByText(i18n.t("chat.composer.toolScopeIncomplete")),
       ).toBeVisible();
       expect(transport.send).toHaveBeenCalledOnce();
-      expect(stop).toBeInTheDocument();
+      expect(input).toHaveValue("follow up");
+      expect(screen.getByRole("button", stopAction)).toBeInTheDocument();
       await act(async () => {
         source.enqueue(
           new TextEncoder().encode(
@@ -2945,7 +2947,9 @@ describe("independent next chat page", () => {
         );
         source.close();
       });
-      await waitFor(() => expect(stop).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(screen.queryByRole("button", stopAction)).toBeNull(),
+      );
     } finally {
       view.unmount();
     }
@@ -3348,31 +3352,209 @@ it("discovers a backend run during admission and resumes its display after an ac
   }
 });
 
+it("reuses the queue id when the receipt lookup returns no admission", async () => {
+  const { factory } = setup();
+  const submit = vi
+    .spyOn(chatApi, "submitChatInput")
+    .mockRejectedValueOnce(new Error("connection interrupted"))
+    .mockResolvedValue({ disposition: "followup_queued", status: "pending" });
+  const receipts = vi
+    .spyOn(chatApi, "getInputReceipts")
+    .mockRejectedValueOnce(new Error("lookup unavailable"))
+    .mockResolvedValueOnce([null])
+    .mockResolvedValue([{ disposition: "followup_queued", status: "pending" }]);
+  const queue = vi.spyOn(chatApi, "getChatQueue").mockImplementation(async () =>
+    submit.mock.calls.slice(1).map(([, id]) => ({
+      input_id: id,
+      status: "pending" as const,
+      text: "Next task",
+      attachments: [],
+      received_at: "2026-12-28T10:00:00Z",
+    })),
+  );
+  const view = await renderWithComposer(
+    <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+  );
+  try {
+    const input = view.container.querySelector("textarea")!;
+    fireEvent.change(input, { target: { value: "Next task" } });
+    const add = () =>
+      fireEvent.keyDown(
+        view.container.querySelector("[data-lexical-editor]")!,
+        { key: "Enter", ctrlKey: true },
+      );
+    for (const message of ["connection interrupted", "lookup unavailable"]) {
+      add();
+      await screen.findByText(message);
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(input).toHaveValue("Next task");
+    }
+    add();
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[1][1]).toBe(submit.mock.calls[0][1]);
+    expect(screen.queryByText("lookup unavailable")).toBeNull();
+    await screen.findByRole("button", {
+      name: i18n.t("chat.queue.title") + " 1",
+    });
+    fireEvent.change(input, { target: { value: "Next task" } });
+    await waitFor(() => expect(input).toHaveValue("Next task"));
+    add();
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(3));
+    expect(submit.mock.calls[2][1]).not.toBe(submit.mock.calls[0][1]);
+  } finally {
+    view.unmount();
+    useMessageQueueStore.getState().clear(session.chatId);
+    submit.mockRestore();
+    receipts.mockRestore();
+    queue.mockRestore();
+  }
+});
+
+it("reconciles a lost queue response before retrying a fast follow-up", async () => {
+  const { factory, transport } = setup();
+  const submit = vi
+    .spyOn(chatApi, "submitChatInput")
+    .mockRejectedValue(new Error("lost response"));
+  const receipts = vi
+    .spyOn(chatApi, "getInputReceipts")
+    .mockResolvedValue([
+      { disposition: "followup_queued", status: "completed" },
+    ]);
+  const queue = vi.spyOn(chatApi, "getChatQueue").mockResolvedValue([]);
+  const view = await renderWithComposer(
+    <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+  );
+  try {
+    const input = view.container.querySelector("textarea")!;
+    fireEvent.change(input, { target: { value: "Next task" } });
+    const add = () =>
+      fireEvent.keyDown(
+        view.container.querySelector("[data-lexical-editor]")!,
+        { key: "Enter", ctrlKey: true },
+      );
+    add();
+    await screen.findByText("lost response");
+    add();
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(receipts).toHaveBeenCalledWith(
+      "chat",
+      [submit.mock.calls[0][1]],
+      "A",
+    );
+    await waitFor(() => expect(transport.resume).toHaveBeenCalled());
+  } finally {
+    view.unmount();
+    submit.mockRestore();
+    receipts.mockRestore();
+    queue.mockRestore();
+  }
+});
+
+it("retains known queue rows on read failure and retries without opening the panel", async () => {
+  const { factory } = setup();
+  const queue = vi.spyOn(chatApi, "getChatQueue").mockResolvedValue([
+    {
+      input_id: "parked",
+      status: "paused",
+      text: "Parked task",
+      attachments: [],
+      received_at: "2026-12-28T10:00:00Z",
+    },
+  ]);
+  const receipts = vi
+    .spyOn(chatApi, "getInputReceipts")
+    .mockResolvedValue([{ disposition: "followup_queued", status: "paused" }]);
+  const view = await renderWithComposer(
+    <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+  );
+  try {
+    await screen.findByText("Parked task");
+    await waitFor(() => expect(receipts).toHaveBeenCalled());
+    const toggle = screen.getByRole("button", {
+      name: i18n.t("chat.queue.title") + " 1",
+    });
+    fireEvent.click(toggle);
+    queue.mockRejectedValueOnce(new Error("offline"));
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText(i18n.t("chat.queue.readFailed"));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText(i18n.t("chat.queue.paused"))).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: i18n.t("common.retry") + " · " + i18n.t("chat.queue.title"),
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(i18n.t("chat.queue.readFailed"))).toBeNull(),
+    );
+    fireEvent.click(toggle);
+    expect(screen.getByText("Parked task")).toBeVisible();
+  } finally {
+    view.unmount();
+    useMessageQueueStore.getState().clear(session.chatId);
+    queue.mockRestore();
+    receipts.mockRestore();
+  }
+});
+
 it("queues a follow-up on the host without steering or starting another stream", async () => {
   const { factory, transport, steer } = setup();
   const submit = vi.spyOn(chatApi, "submitChatInput").mockResolvedValue({
     disposition: "followup_queued",
     status: "pending",
   });
-  const queue = vi.spyOn(chatApi, "getChatQueue").mockResolvedValue([
-    {
-      input_id: "queued-input",
-      status: "pending",
-      text: "Process the next report",
-      attachments: [],
-      received_at: "2026-12-28T10:00:00Z",
-    },
-  ]);
+  const receipts = vi
+    .spyOn(chatApi, "getInputReceipts")
+    .mockResolvedValue([{ disposition: "followup_queued", status: "pending" }]);
+  const queue = vi
+    .spyOn(chatApi, "getChatQueue")
+    .mockImplementation(async () =>
+      submit.mock.calls.length === 0
+        ? []
+        : [
+            {
+              input_id: submit.mock.calls[0][1],
+              status: "pending",
+              text: "Process the next report",
+              attachments: [],
+              received_at: "2026-12-28T10:00:00Z",
+            },
+          ],
+    );
   const view = await renderWithComposer(
     <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
   );
   try {
     const input = view.container.querySelector("textarea")!;
     fireEvent.change(input, { target: { value: "Process the next report" } });
+    expect(
+      screen.queryByRole("button", { name: i18n.t("chat.queue.add") }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("list", { name: i18n.t("chat.queue.waitingList") }),
+    ).toBeNull();
+    fireEvent.keyDown(view.container.querySelector("[data-lexical-editor]")!, {
+      key: "Enter",
+      metaKey: true,
+    });
+    await within(
+      await screen.findByRole("list", {
+        name: i18n.t("chat.queue.waitingList"),
+      }),
+    ).findByText("Process the next report");
+    expect(transport.resume).not.toHaveBeenCalled();
+    queue.mockResolvedValue([]);
+    receipts.mockResolvedValue([
+      { disposition: "followup_queued", status: "completed" },
+    ]);
     fireEvent.click(
-      screen.getByRole("button", { name: /加入队列|add to queue/i }),
+      screen.getByRole("button", { name: i18n.t("chat.queue.title") + " 1" }),
     );
-    await screen.findByText("Process the next report", { selector: "li *" });
+    await waitFor(() => expect(transport.resume).toHaveBeenCalled(), {
+      timeout: 4000,
+    });
     expect(input).toHaveValue("");
     expect(submit).toHaveBeenCalledExactlyOnceWith(
       "chat",
@@ -3383,10 +3565,51 @@ it("queues a follow-up on the host without steering or starting another stream",
     );
     expect(steer.submit).not.toHaveBeenCalled();
     expect(transport.send).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: i18n.t("chat.queue.title") + " 1" }),
+    ).toBeNull();
   } finally {
     view.unmount();
+    receipts.mockRestore();
     submit.mockRestore();
     queue.mockRestore();
+  }
+});
+
+it("sends only the body of /queue as an explicit follow-up", async () => {
+  const { factory, steer, transport } = setup();
+  const parse = vi.spyOn(chatApi, "parseSessionCommand").mockResolvedValue({
+    action: "follow_up",
+    text: "Queue this report",
+  });
+  const submit = vi.spyOn(chatApi, "submitChatInput").mockResolvedValue({
+    disposition: "followup_queued",
+    status: "pending",
+  });
+  const queue = vi.spyOn(chatApi, "getChatQueue").mockResolvedValue([]);
+  const view = await renderWithComposer(
+    <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+  );
+  try {
+    const input = view.container.querySelector("textarea")!;
+    fireEvent.change(input, { target: { value: "/queue Queue this report" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit).toHaveBeenCalledWith(
+      "chat",
+      expect.any(String),
+      [{ type: "text", text: "Queue this report" }],
+      "A",
+      expect.objectContaining({ intent: "follow_up" }),
+    );
+    expect(transport.send).not.toHaveBeenCalled();
+    expect(steer.submit).not.toHaveBeenCalled();
+    await waitFor(() => expect(input).toHaveValue(""));
+  } finally {
+    view.unmount();
+    queue.mockRestore();
+    submit.mockRestore();
+    parse.mockRestore();
   }
 });
 

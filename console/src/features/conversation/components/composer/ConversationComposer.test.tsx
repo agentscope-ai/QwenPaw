@@ -63,7 +63,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-it("uses one action slot for stopping or sending a submittable busy draft", () => {
+it("can directly stop or send a busy draft without a menu", () => {
   const props = {
     onSubmit: vi.fn(),
     onStop: vi.fn(),
@@ -83,8 +83,12 @@ it("uses one action slot for stopping or sending a submittable busy draft", () =
   fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
   expect(props.onSubmit).not.toHaveBeenCalled();
   view.rerender(<ConversationComposer {...props} allowBusySubmit />);
-  expect(stop()).toBeNull();
+  expect(stop()).toBeEnabled();
   expect(send()).toBeEnabled();
+  fireEvent.click(stop()!);
+  expect(props.onStop).toHaveBeenCalledOnce();
+  expect(props.onSubmit).not.toHaveBeenCalled();
+  expect(input).toHaveValue("follow up");
   view.rerender(<ConversationComposer {...props} allowBusySubmit stopping />);
   expect(stop()).toBeDisabled();
   expect(send()).toBeNull();

@@ -363,6 +363,44 @@ describe("background task status and output tracking", () => {
     );
   });
 
+  it("recovers only the matching task and ignores a stopped watcher's reply", async () => {
+    const {
+      registerBackgroundTask,
+      stopBackgroundTaskWatcher,
+      useBackgroundTasksStore,
+    } = await loadModule();
+    let recoverStopped!: () => void;
+    let recovery = false;
+    mocks.list.mockRejectedValue(new Error("list unavailable"));
+    mocks.getInfo.mockImplementation((sid, _id, runId) => {
+      if (!recovery || sid !== "s" || runId === "still-offline")
+        return Promise.reject(new Error("status unavailable"));
+      if (runId === "stopped")
+        return new Promise((resolve) => {
+          recoverStopped = () => resolve({ status: "offloaded" });
+        });
+      return Promise.resolve({ status: "offloaded" });
+    });
+    const call = { sessionId: "s", toolCallId: "shared", toolName: "shell" };
+    for (const runId of ["recovered", "still-offline", "stopped"]) {
+      registerBackgroundTask({ ...call, runId });
+    }
+    registerBackgroundTask({ ...call, sessionId: "other", runId: "recovered" });
+    const observations = () =>
+      useBackgroundTasksStore
+        .getState()
+        .tasks.map(({ observationFailed }) => observationFailed);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(observations()).toEqual([true, true, true, true]);
+
+    recovery = true;
+    await vi.advanceTimersByTimeAsync(3000);
+    stopBackgroundTaskWatcher(backgroundTaskKey({ ...call, runId: "stopped" }));
+    recoverStopped();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observations()).toEqual([false, true, true, true]);
+  });
+
   it("does not overlap slow status polls", async () => {
     let resolveInfo: ((value: { status: string }) => void) | undefined;
     mocks.getInfo.mockImplementation(
