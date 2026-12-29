@@ -63,11 +63,15 @@ The expanded action still follows the target tool's normal invocation path, incl
 
 ## Control flow and limits
 
-- `set_var` creates or updates scalar `${vars.name}` values with `arguments.expr`, such as `i=0` or `i=${vars.i}+1`.
-- `label` defines a jump target; `goto` jumps to it unconditionally or when `arguments.condition` is true. Use these for bounded branches, loops, or retries.
+- `set_var` creates or updates scalar `${vars.name}` values with `arguments.expr`, such as `i=0` or `i=${vars.i}+1`. An exact reference like `id=${steps.0.order_id}` preserves the original type and leading zeros in `"007"`.
+- `label` defines a jump target; `goto` jumps to it unconditionally or when `arguments.condition` is true. Decimals compare numerically. Use one comparison per `goto`. Split compound conditions into separate jumps.
 - Actions run sequentially; Batch is not parallel execution. Keep at most 50 static actions and never call `run_tool_batch` from inside a Batch.
 
 ## Failure and generated Skill contract
+
+Check `ok` before using the result. An interrupted tool stops execution with `ok=false` and `interrupted=true`, even with `stop_on_error=false`. The interrupted step is recorded but does not count toward `completed`. Branches and loops can make `completed` smaller or larger than `total`.
+
+To require a source from action 0, pass `required_results=["${steps.0.source}"]` to `run_tool_batch`. A skipped action, missing field or `null` value fails the check. The check uses each action's latest result and accepts `false`, `0` and empty collections. It runs after execution and cannot undo earlier side effects.
 
 A failed Batch is ordinary actionable feedback. Preserve and report the failing action and tool error. The calling agent may inspect current state, correct the inputs or Skill, and rerun when appropriate. Never convert failure into apparent success or maintain a second step-by-step fallback that silently bypasses the Batch.
 
@@ -83,4 +87,4 @@ run_tool_batch(
 )
 ```
 
-Use an absolute `file_path` and invoke the stored file; do not reconstruct its actions inline. Keep `args` limited to values the real Batch needs. Use `last_only=true` only when the final action preserves the useful result. Testing is a separate plan choice: `batch: true` does not require `smoke` or `eval`.
+Use an absolute `file_path` and invoke the stored file; do not reconstruct its actions inline. Keep `args` limited to values the real Batch needs. With `last_only=true`, `last_step_result` skips trailing successful `label`, `goto` and `set_var` actions to keep the last tool output or error. A control-only batch with no errors returns its final action. Testing is a separate plan choice: `batch: true` does not require `smoke` or `eval`.

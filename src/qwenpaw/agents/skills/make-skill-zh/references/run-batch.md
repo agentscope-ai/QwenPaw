@@ -63,11 +63,15 @@ for action in actions:
 
 ## 控制流与限制
 
-- `set_var` 通过 `arguments.expr` 创建或更新标量 `${vars.name}`，例如 `i=0` 或 `i=${vars.i}+1`。
-- `label` 定义跳转目标；`goto` 无条件跳转，或在 `arguments.condition` 为真时跳转。用它们表达有界分支、循环或重试。
+- `set_var` 通过 `arguments.expr` 创建或更新标量 `${vars.name}`，例如 `i=0` 或 `i=${vars.i}+1`。直接赋值 `id=${steps.0.order_id}` 会保留原类型和 `"007"` 中的前导零。
+- `label` 定义跳转目标；`goto` 无条件跳转，或在 `arguments.condition` 为真时跳转。小数按数值比较。每条 `goto` 只支持一次比较，请将复合条件拆成多条跳转指令。
 - action 顺序执行，Batch 不代表并行。静态 action 最多 50 个，Batch 内不得调用 `run_tool_batch`。
 
 ## 失败与生成 Skill 的契约
+
+使用结果前先检查 `ok`。工具中断时，批次立即停止，返回 `ok=false` 和 `interrupted=true`，即使设置了 `stop_on_error=false` 也一样。中断步骤会被记录，但不计入 `completed`。分支和循环都可能让 `completed` 与 `total` 不相等。
+
+如果第 0 步必须提供来源，调用 `run_tool_batch` 时传入 `required_results=["${steps.0.source}"]`。步骤被跳过、字段缺失或值为 `null` 都会导致校验失败。校验读取每个步骤最近一次的执行结果，允许 `false`、`0` 和空集合。校验在执行后进行，无法撤销已发生的操作。
 
 Batch 失败是普通且可操作的反馈。保留并报告失败 action 与工具错误；调用 agent 可以检查当前状态、修正输入或 Skill，并在适合时重跑。不得把失败包装成成功，也不要维护一套静默绕过 Batch 的逐步 fallback。
 
@@ -83,4 +87,4 @@ run_tool_batch(
 )
 ```
 
-`file_path` 使用绝对路径并调用存储文件，不要 inline 重建 actions。`args` 只包含真实 Batch 所需的值。只有最终 action 保留有用结果时才使用 `last_only=true`。测试是独立的计划选择：`batch: true` 不要求 `smoke` 或 `eval`。
+`file_path` 使用绝对路径并调用存储文件，不要 inline 重建 actions。`args` 只包含真实 Batch 所需的值。启用 `last_only=true` 时，`last_step_result` 会跳过末尾成功的 `label`、`goto` 和 `set_var`，保留最后的工具输出或错误。若整批只有控制步骤且全部成功，则返回最后一步。测试是独立的计划选择：`batch: true` 不要求 `smoke` 或 `eval`。
