@@ -322,6 +322,52 @@ class _DummyMemoryModel:
         return SimpleNamespace(content=[{f"type": f"text", f"text": f"ok"}])
 
 
+@pytest.mark.parametrize(
+    f"old_main_fails",
+    [True, False],
+    ids=[f"stale-failure", f"stale-success"],
+)
+async def test_deduplicated_main_keeps_original_cooldown_epoch(
+    model_setup,
+    old_main_fails: bool,
+) -> None:
+    """Only the newly built memory model can update the new connection."""
+    old_main = _DummyMemoryModel(
+        f"main",
+        f"p",
+        error=ConnectionError() if old_main_fails else None,
+    )
+    main = FallbackChatModel([old_main, _DummyMemoryModel(f"memory", f"p")])
+    memory = _DummyMemoryModel(
+        f"memory",
+        f"p",
+        error=None if old_main_fails else ConnectionError(),
+    )
+
+    async def factory(_agent_id, **kwargs):
+        if kwargs.get(f"model_slot_override") is None:
+            return main, None
+        model_cooldown.clear_provider_cooldowns(f"p")
+        return memory, None
+
+    manager = model_setup(
+        factory=factory,
+        memory_model=ModelSlotConfig(provider_id=f"p", model=f"memory"),
+    )
+    model = await manager._update_qwenpaw_model()
+    # Cool the working candidate so both connections are tried.
+    model_cooldown.record_model_failure(
+        f"p:memory" if old_main_fails else f"p:main",
+        ConnectionError(),
+        CooldownPolicy(),
+    )
+    await model(messages=[])
+
+    assert (old_main.calls, memory.calls) == (1, 1)
+    assert model_cooldown.is_on_cooldown(f"p:main") is not old_main_fails
+    assert model_cooldown.is_on_cooldown(f"p:memory") is not old_main_fails
+
+
 async def test_reme_memory_model_respects_disabled_cooldown(
     monkeypatch,
     make_memory_model_manager,

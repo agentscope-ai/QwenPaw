@@ -686,15 +686,16 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                         if agent_config is not None
                         else getattr(fallback, f"_cooldown", None)
                     )
-                    model = (
-                        FallbackChatModel(
+                    if fallback is None:
+                        model = memory_model
+                    else:
+                        model = FallbackChatModel(
                             [memory_model, fallback],
                             fallback_on_any_error=True,
                             cooldown=cooldown_policy,
                         )
-                        if fallback is not None
-                        else memory_model
-                    )
+                        if isinstance(main_model, FallbackChatModel):
+                            model.inherit_cooldown_epoch(fallback, main_model)
         await self._reme.update_component(
             "as_llm",
             "default",

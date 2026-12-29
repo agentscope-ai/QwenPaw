@@ -133,6 +133,16 @@ class FallbackChatModel(ChatModelBase):
         filtered._cooldown_epochs.update(self._cooldown_epochs)
         return filtered
 
+    def inherit_cooldown_epoch(
+        self,
+        candidate: ChatModelBase,
+        source: FallbackChatModel,
+    ) -> None:
+        """Keep a reused leaf's connection epoch after deduplication."""
+        key = self._key_for(candidate)
+        if key is not None and key in source._cooldown_epochs:
+            self._cooldown_epochs[key] = source._cooldown_epochs[key]
+
     @property
     def _active_model(self) -> ChatModelBase:
         """Return the active request model, or the next planned start model."""
