@@ -321,25 +321,59 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$TRIAL_TARGET" =~ ^[a-f0-9]{40}$ && "$TRIAL_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          hold() {
+            echo "::error::P0 HOLD — $1"
+            echo "### P0 HOLD — $1" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          [[ "$TRIAL_TARGET" =~ ^[a-f0-9]{40}$ && "$TRIAL_HEAD" =~ ^[a-f0-9]{40}$ ]] ||
+            hold "Invalid comparison revisions."
+          test "$(git rev-parse HEAD)" = "$TRIAL_HEAD"
+          test "$(git cat-file -t "$TRIAL_TARGET")" = commit
+          common=$(git merge-base "$TRIAL_TARGET" "$TRIAL_HEAD")
           base="$TRIAL_TARGET"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            base=$(git merge-base "$TRIAL_TARGET" "$TRIAL_HEAD")
+            base="$common"
           fi
+          test "$base" != "$TRIAL_HEAD"
           policy=.github/console/baseline.mjs
-          if ! git cat-file -e "$TRIAL_TARGET:$policy" 2>/dev/null; then
-            echo "::warning::P0 HOLD — target policy unavailable. Maintainer review required."
-            exit 1
+          regular_file='^100(644|755) blob '
+          # An empty tree lookup means absence. A failed lookup must stop the job.
+          target_entry=$(git ls-tree "$TRIAL_TARGET" -- "$policy")
+          if [[ -n "$target_entry" ]]; then
+            [[ "$target_entry" =~ $regular_file ]] || hold "Invalid target policy entry."
+            git cat-file blob "$TRIAL_TARGET:$policy" > "$RUNNER_TEMP/decision.mjs"
+            node "$RUNNER_TEMP/decision.mjs" "$GITHUB_EVENT_NAME" "$TRIAL_TARGET" "$TRIAL_HEAD" "$base" --verdict
+            # A compatible policy emits one decision and exits nonzero on HOLD.
+            case "$(cat "$GITHUB_OUTPUT")" in
+              "decision=REVIEW"|"decision=AUTOMATED CHECKS CLEAR") exit 0 ;;
+            esac
+            hold "Missing or incompatible target decision."
           fi
-          git show "$TRIAL_TARGET:$policy" > "$RUNNER_TEMP/decision.mjs"
-          node "$RUNNER_TEMP/decision.mjs" "$GITHUB_EVENT_NAME" "$TRIAL_TARGET" "$TRIAL_HEAD" "$base" --verdict
-      - name: Mark missing or incompatible target policy
-        if: ${{ always() && !steps.policy.outputs.decision }}
-        shell: bash
-        run: |
-          echo "::warning::P0 HOLD — no independent decision. Inspect checkout, baseline and policy version."
-          echo "### P0 HOLD — no trusted decision (bootstrap or missing evidence)" >> "$GITHUB_STEP_SUMMARY"
-          exit 1
+
+          # Only a first introduction can lack a target policy. Inspect candidate metadata only.
+          prior=$(git ls-tree "$common" -- "$policy")
+          proposed=$(git ls-tree "$TRIAL_HEAD" -- "$policy")
+          [[ -z "$prior" && "$proposed" =~ $regular_file ]] ||
+            hold "Cannot establish first policy introduction."
+          test "$(git cat-file -s "$TRIAL_HEAD:$policy")" -gt 0
+          git cat-file blob "$TRIAL_TARGET:.github/workflows/frontend-tests.yml" |
+            ruby -ryaml -rjson -e '
+              jobs = YAML.safe_load(STDIN.read, aliases: true).fetch("jobs")
+              exit 1 unless jobs.is_a?(Hash) && !jobs.empty?
+              exit 1 if jobs.key?("design-verdict") || jobs.to_s.include?("--verdict")
+              trial = JSON.parse(ENV.fetch("TRIAL_RESULTS"))
+              stages = %w[baseline deps previous candidate types browser matrix cards existing]
+              exit 1 unless stages.all? { |key| trial[key] == "success" }
+              exit 1 unless trial["coverage"] == "bootstrap" && trial["probes"] == "bootstrap"
+            ' || hold "Cannot verify first rollout and complete candidate-only trial."
+          echo "bootstrap=true" >> "$GITHUB_OUTPUT"
+          echo "::warning::BOOTSTRAP — no independent design decision. Maintainer review required."
+          {
+            echo "### BOOTSTRAP — no independent design decision"
+            echo "Target $TRIAL_TARGET · base $base · candidate $TRIAL_HEAD"
+            echo "**Maintainer review required.** Candidate-only checks cannot establish design approval."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   frontend-summary:
     name: Frontend Summary
