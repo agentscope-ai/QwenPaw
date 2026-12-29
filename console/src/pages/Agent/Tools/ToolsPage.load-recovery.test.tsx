@@ -21,6 +21,7 @@ const harness = vi.hoisted(() => ({
     info: vi.fn(),
     destroy: vi.fn(),
   },
+  modal: { confirm: vi.fn() },
   t: (key: string, fallback?: unknown) =>
     typeof fallback === "string" ? fallback : key,
 }));
@@ -47,7 +48,7 @@ vi.mock("../../../stores/agentStore", () => {
 });
 
 vi.mock("../../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({ message: harness.message }),
+  useAppMessage: () => ({ message: harness.message, modal: harness.modal }),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -61,6 +62,23 @@ vi.mock("@agentscope-ai/design", async (importOriginal) => {
 });
 
 import ToolsPage from "./index";
+import { MotionConfig } from "motion/react";
+
+/**
+ * `SharedModal` unmounts the dialog only after its motion exit settles
+ * (`AnimatePresence` -> `onExitComplete` -> `setVisible(false)` -> antd unmount),
+ * and jsdom drives those frames from a `setTimeout` clock: measured here, the
+ * close took ~180ms idle but ~1.6s with the clock stretched to ~0.9s/frame,
+ * past `waitFor`'s 1s default. Render the page without animations so closing is
+ * a state boundary instead of a frame budget; the assertions stay exact.
+ */
+function renderToolsPage() {
+  render(
+    <MotionConfig skipAnimations>
+      <ToolsPage />
+    </MotionConfig>,
+  );
+}
 
 const POPULATED: ToolInfo[] = [
   {
@@ -82,7 +100,7 @@ const configurableTool: ToolInfo = {
 };
 
 async function openPluginConfig() {
-  render(<ToolsPage />);
+  renderToolsPage();
   const configure = await screen.findByRole("button", {
     name: "tools.configure plugin_tool",
   });
@@ -219,6 +237,11 @@ describe("ToolsPage load recovery", () => {
       "agent-a",
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Ordering: the dialog is gone while the refreshed list this save started
+    // is still unapplied, and the close took the plain close path rather than
+    // the discard-confirm one.
+    expect(screen.getByText("tools.requiresConfig")).toBeInTheDocument();
+    expect(harness.modal.confirm).not.toHaveBeenCalled();
 
     await act(async () => {
       finishRefresh([
