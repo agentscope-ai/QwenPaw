@@ -15,6 +15,16 @@ from tests.channel_support.driver import bind, module
 from tests.channel_support.protocol import open_route, send
 
 
+def test_link_label_preserves_code_text_without_nesting_entities():
+    render = module("telegram", "format_html").markdown_to_telegram_html
+    assert render(
+        "[See `foo` & `a<b`](https://example.com) and `bar`",
+    ) == (
+        '<a href="https://example.com">See foo &amp; a&lt;b</a>'
+        " and <code>bar</code>"
+    )
+
+
 class Bot:
     id, username = 99, "testbot"
 

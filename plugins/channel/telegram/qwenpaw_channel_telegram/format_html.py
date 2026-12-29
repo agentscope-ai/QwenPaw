@@ -39,11 +39,14 @@ def markdown_to_telegram_html(text: str) -> str:
         return text
 
     placeholders: list[str] = []
+    code_text: dict[str, str] = {}
 
-    def _ph(html_fragment: str) -> str:
-        idx = len(placeholders)
+    def _ph(html_fragment: str, code: str | None = None) -> str:
+        token = f"\x00PH{len(placeholders)}\x00"
         placeholders.append(html_fragment)
-        return f"\x00PH{idx}\x00"
+        if code is not None:
+            code_text[token] = code
+        return token
 
     # ── Phase 1: extract protected regions ──────────────────────────────
 
@@ -55,8 +58,9 @@ def markdown_to_telegram_html(text: str) -> str:
             return _ph(
                 f'<pre><code class="language-{_escape_html(lang)}">'
                 f"{code}</code></pre>",
+                code,
             )
-        return _ph(f"<pre>{code}</pre>")
+        return _ph(f"<pre>{code}</pre>", code)
 
     text = re.sub(
         r"```(\w*)\n?(.*?)```",
@@ -67,13 +71,19 @@ def markdown_to_telegram_html(text: str) -> str:
 
     # Inline code `…`
     def _inline_code(m: re.Match) -> str:
-        return _ph(f"<code>{_escape_html(m.group(1))}</code>")
+        code = _escape_html(m.group(1))
+        return _ph(f"<code>{code}</code>", code)
 
     text = re.sub(r"`([^`\n]+)`", _inline_code, text)
 
     # Links [text](url) — protect URLs from escaping
     def _link(m: re.Match) -> str:
-        link_text = _escape_html(m.group(1))
+        # Telegram disallows code/pre inside links. Keep the escaped text.
+        link_text = re.sub(
+            r"\x00PH\d+\x00",
+            lambda token: code_text.get(token[0], token[0]),
+            _escape_html(m.group(1)),
+        )
         url = m.group(2)  # URL should not have its & double-escaped
         # Only escape < and > in URL, keep & as-is for query params
         url = url.replace("<", "%3C").replace(">", "%3E")
