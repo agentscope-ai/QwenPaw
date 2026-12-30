@@ -421,6 +421,35 @@ async def test_list_notifiable_returns_unclaimed_terminal_records(
     limited = await task_store.list_notifiable(limit=1)
     assert [item["task_id"] for item in limited] == ["other"]
 
+    unlimited = await task_store.list_notifiable(limit=None)
+    assert [item["task_id"] for item in unlimited] == [
+        "other",
+        "failed",
+        "done",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_notifiable_limit_none_returns_all_retained_records(
+    store_path: Path,
+):
+    records = []
+    for index in range(505):
+        record = _record(f"done-{index}", state=task_store.STATE_COMPLETED)
+        record["created_at"] = float(index)
+        records.append(record)
+    store_path.write_text(json.dumps(records), encoding="utf-8")
+
+    # The default 500-record window hides the oldest pending records, and
+    # limit=None is how the delivery sweep asks for every retained record.
+    default_window = await task_store.list_notifiable()
+    assert len(default_window) == 500
+    assert "done-0" not in {item["task_id"] for item in default_window}
+
+    unlimited = await task_store.list_notifiable(limit=None)
+    assert len(unlimited) == 505
+    assert unlimited[-1]["task_id"] == "done-0"
+
 
 @pytest.mark.asyncio
 async def test_list_notifiable_skips_none_and_legacy_records(

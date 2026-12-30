@@ -201,7 +201,7 @@ def claimed(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
                 or record.get("caller_session_id") == caller_session_id
             )
         ]
-        return pending[:limit]
+        return pending if limit is None else pending[:limit]
 
     async def _mark_notified(task_id: str) -> bool:
         record = records.get(task_id)
@@ -1166,6 +1166,74 @@ async def test_missing_caller_chats_do_not_starve_later_valid_caller(
     assert pushed == [("valid-session", "doc_003 完成，12 条发现")]
     for index in range(4):
         assert claimed[f"missing-{index}"]["notified_at"] is None
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_missing_caller_chats_past_old_window_do_not_hide_valid_caller(
+    claimed,
+    pushed,
+):
+    """Missing-chat backlogs beyond the former 500-record window (#9554)."""
+    workspaces = {}
+    for index in range(4):
+        agent_id = f"missing-agent-{index}"
+        for task_index in range(125):
+            task_id = f"missing-{index}-{task_index}"
+            claimed[task_id] = _record(
+                task_id,
+                caller_agent_id=agent_id,
+                caller_session_id=f"missing-session-{index}",
+            )
+        workspaces[agent_id] = _FakeWorkspace(
+            tracker=_FakeTracker(),
+            channel=_FakeChannel(),
+            chat_manager=_FakeChatManager(chat_exists=False),
+        )
+
+    valid_tracker = _FakeTracker()
+    claimed["valid"] = _record(
+        "valid",
+        caller_agent_id="valid-agent",
+        caller_session_id="valid-session",
+    )
+    workspaces["valid-agent"] = _FakeWorkspace(
+        tracker=valid_tracker,
+        channel=_FakeChannel(),
+        chat_manager=_FakeChatManager(),
+    )
+
+    class _PerCallerManager:
+        async def get_agent(self, agent_id: str):
+            return workspaces[agent_id]
+
+    manager = _PerCallerManager()
+
+    # Four deleted caller chats fill the first pass; their 500 records are
+    # newer than the valid caller's single record.
+    assert await delivery.sweep_once(manager) == 4
+    await _drain_scheduled()
+    for agent_index in range(4):
+        for task_index in range(125):
+            assert (
+                claimed[f"missing-{agent_index}-{task_index}"]["notified_at"]
+                is None
+            )
+    assert claimed["valid"]["notified_at"] is None
+    assert valid_tracker.attached is None
+
+    # The valid caller still gets its single notification on the next pass.
+    assert await delivery.sweep_once(manager) >= 1
+    await _drain_scheduled()
+    assert claimed["valid"]["notified_at"] is not None
+    assert valid_tracker.attached is not None
+    assert pushed == [("valid-session", "doc_003 完成，12 条发现")]
+    for agent_index in range(4):
+        for task_index in range(125):
+            assert (
+                claimed[f"missing-{agent_index}-{task_index}"]["notified_at"]
+                is None
+            )
     _assert_no_in_flight()
 
 
