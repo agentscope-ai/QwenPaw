@@ -4,6 +4,8 @@ import { buildAuthHeaders } from "../authHeaders";
 
 export interface ToolCallInfo {
   run_id?: string | null;
+  instance_id?: string;
+  chat_id?: string;
   tool_call_id: string;
   tool_name: string;
   session_id?: string;

@@ -669,6 +669,16 @@
     justify-content: flex-end;
   }
 
+  .toolbarRight,
+  .documentActions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .documentActions {
+    max-width: 100%;
+  }
+
   .tabBar {
     min-height: var(--app-hit-touch);
   }
@@ -679,6 +689,16 @@
   .modeSwitch button {
     min-width: var(--app-hit-touch);
     min-height: var(--app-hit-touch);
+  }
+}
+
+@container (max-width: 380px) {
+  .modeSwitch button {
+    padding-inline: 5px;
+
+    svg {
+      display: none;
+    }
   }
 }
 

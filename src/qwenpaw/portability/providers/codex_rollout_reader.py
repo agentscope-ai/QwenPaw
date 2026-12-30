@@ -485,7 +485,14 @@ def _history_item(
                 kind=HarnessHistoryKind.TOOL_OUTPUT,
                 text=_visible_text(payload),
                 item_id=item_id,
-                data={"provider_type": payload_type},
+                data={
+                    "provider_type": payload_type,
+                    "status": payload.get("status"),
+                    "duration_ms": payload.get(
+                        "duration_ms",
+                        payload.get("durationMs"),
+                    ),
+                },
             ),
         ]
     return []

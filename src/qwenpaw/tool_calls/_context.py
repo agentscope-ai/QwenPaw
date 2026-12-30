@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from enum import StrEnum
+from secrets import token_hex
 from uuid import uuid4
 from typing import Any
 
@@ -117,6 +118,9 @@ class ToolCallContext:
     root_agent_id: str = ""
     run_id: str | None = None
     foreground_chats: dict[str, ForegroundChat] = field(default_factory=dict)
+    chat_id: str = ""
+    root_chat: tuple[str, str] | None = None
+    child_token: str = field(default_factory=token_hex, repr=False)
 
     @property
     def is_cancelled(self) -> bool:

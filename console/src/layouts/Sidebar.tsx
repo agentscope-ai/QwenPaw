@@ -1,3 +1,4 @@
+import { getConversationNavigationVersion } from "../features/conversation-host/versionChoice";
 import { NotificationBell } from "@/components/interaction/NotificationBell";
 import {
   Layout,
@@ -11,6 +12,7 @@ import {
   Divider,
 } from "antd";
 import {
+  Suspense,
   useState,
   useEffect,
   useLayoutEffect,
@@ -51,7 +53,8 @@ import { DEFAULT_AVATAR, useLocalAvatar } from "../stores/localAvatarStore";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { InteractiveCard } from "../components/interaction/InteractiveCard";
 import { RunningGlow } from "../components/interaction/RunningGlow";
-import SidebarSettingsPanel from "./SidebarSettingsPanel";
+import { ConversationPageBoundary } from "../features/conversation-host/ConversationPageBoundary";
+import { lazyWithRetry } from "../utils/lazyWithRetry";
 import { clearAuthToken, getApiToken } from "../api/config";
 import { authApi } from "../api/modules/auth";
 import api from "../api";
@@ -96,6 +99,9 @@ import { isAgentAvailableInChat } from "../utils/agentVisibility";
 // ── Layout ────────────────────────────────────────────────────────────────
 
 const { Sider } = Layout;
+const SidebarSettingsPanel = lazyWithRetry(
+  () => import("./SidebarSettingsPanel"),
+);
 const MOBILE_SIDEBAR_QUERY = "(max-width: 768px)";
 
 function isMobileSidebarViewport() {
@@ -500,15 +506,14 @@ export default function Sidebar({
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
-  /**
-   * Explicit user toggle: the only path that persists the collapsed state.
-   * Viewport-driven collapsing stays transient so a narrow window does not
-   * permanently pin the desktop sidebar.
-   */
-  const handleSetCollapsed = useCallback((nextCollapsed: boolean) => {
-    setCollapsed(nextCollapsed);
-    setSidebarCollapsedPreference(nextCollapsed);
-  }, []);
+  // Opening or dismissing the mobile drawer must not change desktop layout.
+  const handleSetCollapsed = useCallback(
+    (nextCollapsed: boolean) => {
+      setCollapsed(nextCollapsed);
+      if (!isMobile) setSidebarCollapsedPreference(nextCollapsed);
+    },
+    [isMobile],
+  );
 
   /**
    * New chat: if we're already on the chat page, dispatch the event so
@@ -555,7 +560,7 @@ export default function Sidebar({
     );
   }, []);
 
-  /** Preload the selected session while sidebar polling is paused. */
+  /** Legacy preloads into its SDK; next owns history after route resolution. */
   const handleSidebarSessionClick = useCallback(
     (sessionId: string) => {
       const targetId = sessionApi.getEffectiveSessionId(sessionId);
@@ -565,6 +570,11 @@ export default function Sidebar({
         sessionApi.getEffectiveSessionId(currentId) === targetId
       ) {
         cancelSidebarSwitch();
+        return;
+      }
+      if (getConversationNavigationVersion() === "next") {
+        cancelSidebarSwitch();
+        navigate(buildChatPath(targetId));
         return;
       }
       const pending = useSessionSwitchStore.getState().intent;
@@ -1166,15 +1176,26 @@ export default function Sidebar({
                   settingsTriggerRef.current?.focus();
                 }}
               >
-                <SidebarSettingsPanel
-                  version={version}
-                  onClose={() => setSettingsOpen(false)}
-                  onOpenDesktopMode={handleOpenDesktopMode}
-                  onOpenSettings={handleOpenSettings}
-                  authEnabled={authEnabled}
-                  onOpenAccount={handleOpenAccount}
-                  onLogout={handleLogout}
-                />
+                <ConversationPageBoundary
+                  identity="sidebar-settings"
+                  fallback={(retry) => (
+                    <Button onClick={retry}>{t("common.retry")}</Button>
+                  )}
+                >
+                  <Suspense
+                    fallback={<span role="status">{t("common.loading")}</span>}
+                  >
+                    <SidebarSettingsPanel
+                      version={version}
+                      onClose={() => setSettingsOpen(false)}
+                      onOpenDesktopMode={handleOpenDesktopMode}
+                      onOpenSettings={handleOpenSettings}
+                      authEnabled={authEnabled}
+                      onOpenAccount={handleOpenAccount}
+                      onLogout={handleLogout}
+                    />
+                  </Suspense>
+                </ConversationPageBoundary>
               </div>
             }
           >

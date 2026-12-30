@@ -6,8 +6,12 @@ import type { Plugin } from "vite";
 
 /** Inline a dependency-free monitor before Vite's entry module executes. */
 export function startupMonitorPlugin(apiBaseUrl = ""): Plugin {
+  let buildBase = "/";
   return {
     name: "console-startup-monitor",
+    configResolved(config) {
+      buildBase = config.base;
+    },
     transformIndexHtml: {
       order: "pre",
       async handler(_html, context) {
@@ -65,6 +69,7 @@ export function startupMonitorPlugin(apiBaseUrl = ""): Plugin {
             loader: "ts",
           },
           define: {
+            "import.meta.env.BASE_URL": JSON.stringify(buildBase),
             VITE_API_BASE_URL: JSON.stringify(apiBaseUrl),
           },
           bundle: true,

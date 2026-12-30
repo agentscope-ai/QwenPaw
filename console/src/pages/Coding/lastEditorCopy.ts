@@ -10,6 +10,8 @@
  * but Chat-bound pastes carry editor context.
  */
 export interface LastEditorCopy {
+  // Only the matching workspace may enrich plain text in the new composer.
+  scope?: string;
   text: string;
   formatted: string;
   // Wall-clock ms; consumers may ignore stale entries.

@@ -1205,6 +1205,8 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     const items = current.filter(
       (item) =>
         item.status === "draft" ||
+        // Host inputs need a receipt or terminal turn, not just a user echo.
+        item.hostInput ||
         (item.agentId || "default") !== agentId ||
         !item.clientMessageId ||
         !received.has(item.clientMessageId),

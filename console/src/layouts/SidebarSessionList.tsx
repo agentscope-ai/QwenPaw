@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -63,6 +64,7 @@ import { useAppMessage } from "../hooks/useAppMessage";
 import { useSessionAttention } from "../hooks/useSessionAttention";
 import { useAgentStore } from "../stores/agentStore";
 import sessionApi from "../pages/Chat/sessionApi";
+import { SubagentHistoryPreview } from "../features/conversation/components/SubagentHistoryPreview";
 import styles from "./sidebarSessionList.module.less";
 
 /**
@@ -77,6 +79,16 @@ const GROUP_HEADER_HEIGHT = 36;
 // Source chips have 8px top / 2px bottom margins around their 32px height.
 const SOURCE_GROUP_HEADER_HEIGHT = 42;
 const DATE_HEADER_HEIGHT = 36;
+
+// Keep freshly revealed conversations clickable during react-window's scroll debounce.
+const SessionListInner = React.forwardRef<
+  HTMLDivElement,
+  React.ComponentPropsWithoutRef<"div">
+>(function SessionListInner({ style, ...props }, ref) {
+  return (
+    <div {...props} ref={ref} style={{ ...style, pointerEvents: "auto" }} />
+  );
+});
 
 /** A flattened row rendered by the virtualized session list. */
 type FlatRow =
@@ -120,6 +132,10 @@ interface VirtualRowData {
   editValue: string;
   t: ReturnType<typeof useTranslation>["t"];
   handleSessionClick: (sessionId: string) => void;
+  handleViewExecution: (
+    chatId: string,
+    trigger: HTMLButtonElement | null,
+  ) => void;
   handleEditStart: (sessionId: string, currentName: string) => void;
   handleDelete: (sessionId: string) => void;
   handleArchiveToggle: (sessionId: string) => void;
@@ -135,6 +151,19 @@ interface VirtualRowData {
   pinGroup: (groupId: string, pinned: boolean) => void;
   deleteGroup: (groupId: string) => void;
   moveGroup: (groupId: string, offset: number) => void;
+}
+
+// Keep the preview launcher mounted when a background update reorders rows.
+function virtualRowKey(index: number, data: VirtualRowData) {
+  const row = data.flatRows[index];
+  switch (row.kind) {
+    case "session":
+      return "session:" + (getBackendId(row.session) ?? row.session.id);
+    case "groupHeader":
+      return "group:" + row.group.id;
+    case "dateHeader":
+      return "date:" + row.dateGroup;
+  }
 }
 
 type GroupHeaderRow = Extract<FlatRow, { kind: "groupHeader" }>;
@@ -215,6 +244,8 @@ const VirtualRow = React.memo(function VirtualRow({
     ? getChannelLabel(channelKey, data.t)
     : undefined;
   const isEditing = data.editingSessionId === session.id;
+  const previewChatId =
+    session.source === "subagent" ? getBackendId(session) : null;
 
   return (
     <SessionDropZone
@@ -254,6 +285,11 @@ const VirtualRow = React.memo(function VirtualRow({
           editing={isEditing}
           editValue={isEditing ? data.editValue : undefined}
           onClick={data.handleSessionClick}
+          onViewExecution={
+            previewChatId
+              ? (trigger) => data.handleViewExecution(previewChatId, trigger)
+              : undefined
+          }
           onEdit={data.handleEditStart}
           onDelete={data.handleDelete}
           onArchive={data.handleArchiveToggle}
@@ -286,6 +322,42 @@ export default function SidebarSessionList({
   const { t } = useTranslation();
   const { message, modal } = useAppMessage();
   const selectedAgent = useAgentStore((state) => state.selectedAgent);
+  const [preview, setPreview] = useState<{
+    origin: string;
+    chatId: string;
+    trigger: HTMLButtonElement | null;
+  }>();
+  // The sidebar can survive an agent change. Drop the previous visit before
+  // rendering its drawer again, even if the new list has an identical row.
+  if (preview && preview.origin !== selectedAgent) setPreview(undefined);
+  const previewChatId = preview?.chatId;
+  const historyHeader = useRef<HTMLButtonElement>(null);
+  const listViewport = useRef<HTMLDivElement>(null);
+  const stickyHeader = useRef<HTMLDivElement>(null);
+  const returnTarget = useRef<HTMLButtonElement | null>(null);
+  const closePreview = () => {
+    returnTarget.current =
+      preview?.origin === selectedAgent ? preview.trigger : null;
+    setPreview(undefined);
+  };
+  useLayoutEffect(() => {
+    const trigger = returnTarget.current;
+    returnTarget.current = null;
+    if (preview || !trigger || document.activeElement !== document.body) return;
+    // Overscan keeps clipped rows mounted. Avoid focusing an invisible action
+    // or scrolling away from the user's current list position.
+    const viewport = listViewport.current?.getBoundingClientRect();
+    const row = trigger.isConnected ? trigger.getBoundingClientRect() : null;
+    const top =
+      stickyHeader.current?.getBoundingClientRect().bottom ?? viewport?.top;
+    const visible =
+      row &&
+      viewport &&
+      top !== undefined &&
+      row.top >= top &&
+      row.bottom <= viewport.bottom;
+    (visible ? trigger : historyHeader.current)?.focus({ preventScroll: true });
+  }, [preview]);
   const location = useLocation();
   const currentSessionId = getSessionIdFromPath(location.pathname) ?? undefined;
 
@@ -546,11 +618,13 @@ export default function SidebarSessionList({
     );
   }, [sortedSessions, searchQuery]);
 
-  const groups = useMemo(
-    () =>
-      searchQuery.trim() ? null : groupChats(sortedSessions, visibleChatGroups),
-    [sortedSessions, searchQuery, visibleChatGroups],
-  );
+  const groups = useMemo(() => {
+    if (searchQuery.trim()) return null;
+    const grouped = groupChats(sortedSessions, visibleChatGroups);
+    // A missing or incomplete source catalogue must not hide loaded chats.
+    const count = grouped.reduce((sum, row) => sum + row.sessions.length, 0);
+    return count === sortedSessions.length ? grouped : null;
+  }, [sortedSessions, searchQuery, visibleChatGroups]);
 
   /**
    * Sections drive the virtual list: one per date bucket (date mode),
@@ -603,7 +677,7 @@ export default function SidebarSessionList({
         })
         .filter((section): section is ListSection => section !== null);
     }
-    if (groupMode === "none") {
+    if (groupMode === "none" || !groups) {
       const ordered = groupChatsByDate(sortedSessions).flatMap(
         (dateGroup) => dateGroup.sessions,
       );
@@ -617,7 +691,6 @@ export default function SidebarSessionList({
         },
       ];
     }
-    if (!groups) return [];
     // Source mode lists every group, empty ones included: an empty
     // group is still a drop target and a place to move conversations.
     return groups.map(({ group, sessions }) => {
@@ -782,18 +855,32 @@ export default function SidebarSessionList({
     listRef.current?.resetAfterIndex(0);
   }, [flatRows]);
 
-  // Bring the active conversation into view once its row is visible
-  // (group expanded + list measured). Guarded by the last-scrolled id so
-  // background polling doesn't keep yanking the scroll position.
-  const lastScrolledSessionRef = useRef<string | null>(null);
+  // Source groups may arrive after the flat fallback. Reveal once per
+  // layout and conversation, without pulling users back on every poll.
+  const layout = groupMode === "source" && !groups ? "none" : groupMode;
+  const lastReveal = useRef<{ id: string; layout: SessionGroupMode } | null>(
+    null,
+  );
   useEffect(() => {
-    if (!currentSessionId) return;
-    if (lastScrolledSessionRef.current === currentSessionId) return;
+    const list = listRef.current;
+    if (!currentSessionId || !list || historyCollapsed || searchQuery.trim()) {
+      lastReveal.current = null;
+      return;
+    }
+    const previous = lastReveal.current;
+    if (previous?.id === currentSessionId && previous.layout === layout) return;
     const index = findSessionRowIndex(flatRows, currentSessionId);
     if (index < 0) return;
-    lastScrolledSessionRef.current = currentSessionId;
-    listRef.current?.scrollToItem(index, "smart");
-  }, [currentSessionId, flatRows, listHeight]);
+    list.scrollToItem(index, "smart");
+    lastReveal.current = { id: currentSessionId, layout };
+  }, [
+    currentSessionId,
+    flatRows,
+    historyCollapsed,
+    layout,
+    listHeight,
+    searchQuery,
+  ]);
 
   /** Callback ref: attach a ResizeObserver to measure list container height */
   const listWrapperRef = useCallback((node: HTMLDivElement | null) => {
@@ -825,6 +912,10 @@ export default function SidebarSessionList({
       editValue,
       t,
       handleSessionClick,
+      handleViewExecution: (
+        chatId: string,
+        trigger: HTMLButtonElement | null,
+      ) => setPreview({ origin: selectedAgent, chatId, trigger }),
       handleEditStart,
       handleDelete: confirmDeleteSession,
       handleArchiveToggle,
@@ -842,6 +933,7 @@ export default function SidebarSessionList({
       moveGroup: handleMoveGroup,
     }),
     [
+      selectedAgent,
       flatRows,
       unseenSessionIds,
       currentSessionId,
@@ -859,6 +951,7 @@ export default function SidebarSessionList({
       handleEditSubmit,
       handleEditCancel,
       toggleGroup,
+      toggleDateGroup,
       visibleChatGroups,
       renameGroup,
       pinGroup,
@@ -880,9 +973,17 @@ export default function SidebarSessionList({
       }`}
     >
       {/* Sticky history header and compact actions. */}
+      {previewChatId && (
+        <SubagentHistoryPreview
+          key={previewChatId}
+          chatId={previewChatId}
+          onClose={closePreview}
+        />
+      )}
       <div className={styles.sessionListHeader}>
         <div className={styles.historyHeaderRow}>
           <button
+            ref={historyHeader}
             className={styles.historyHeader}
             type="button"
             aria-expanded={!historyCollapsed}
@@ -1047,7 +1148,7 @@ export default function SidebarSessionList({
               onDragStateChange={setIsSessionDragging}
             >
               {stickyGroupRow && (
-                <div className={styles.stickyGroupHeader}>
+                <div ref={stickyHeader} className={styles.stickyGroupHeader}>
                   <GroupHeaderContent
                     row={stickyGroupRow}
                     data={virtualListData}
@@ -1056,11 +1157,14 @@ export default function SidebarSessionList({
               )}
               <VariableSizeList
                 ref={listRef}
+                outerRef={listViewport}
+                innerElementType={SessionListInner}
                 height={listHeight}
                 width="100%"
                 itemCount={flatRows.length}
                 itemSize={getRowHeight}
                 itemData={virtualListData}
+                itemKey={virtualRowKey}
                 overscanCount={10}
                 onItemsRendered={({ visibleStartIndex: nextIndex }) =>
                   setVisibleStartIndex(nextIndex)

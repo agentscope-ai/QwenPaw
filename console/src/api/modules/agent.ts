@@ -174,10 +174,14 @@ export const agentApi = {
       body: JSON.stringify({ enabled: true }),
     }),
 
-  transcribeAudio: async (file: File | Blob): Promise<{ text: string }> => {
+  transcribeAudio: async (
+    file: File | Blob,
+    signal?: AbortSignal,
+  ): Promise<{ text: string }> => {
     const formData = new FormData();
     formData.append("file", file);
     const response = await fetch(getApiUrl("/workspace/transcribe"), {
+      ...(signal ? { signal } : {}),
       method: "POST",
       headers: buildAuthHeaders(),
       body: formData,

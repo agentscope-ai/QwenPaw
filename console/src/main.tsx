@@ -45,6 +45,31 @@ if (typeof window !== "undefined") {
 }
 
 void initializeConsoleHost().then(async () => {
+  // Warm only the user's selected chat surface after host routing is ready.
+  void Promise.all([
+    import("./features/conversation-host/versionChoice"),
+    import("./utils/navigationMode"),
+  ])
+    .then(([{ readConversationVersion }, { stripRouterBasename }]) => {
+      const pathname = stripRouterBasename(window.location.pathname);
+      if (
+        readConversationVersion() === "next" &&
+        (pathname === "/chat" || pathname.startsWith("/chat/"))
+      ) {
+        void import("./pages/ChatNext/index").catch(() => undefined);
+        void import("./pages/ChatNext/ActiveConversation").catch(
+          () => undefined,
+        );
+      }
+    })
+    .catch(() => undefined);
+  // Begin detection after host/API configuration is established, alongside
+  // the application import rather than after the full UI graph has loaded.
+  const initialBackendInfo = import("./auth/gate").then(
+    ({ resolveBackendInfo }) => resolveBackendInfo(),
+  );
+  // App owns the error/retry UI; avoid an unhandled rejection while it loads.
+  void initialBackendInfo.catch(() => undefined);
   const [{ default: App }, { ThemeProvider }, { i18nReady }] =
     await Promise.all([
       import("./ConsoleApp"),
@@ -61,7 +86,7 @@ void initializeConsoleHost().then(async () => {
   ]);
   createRoot(document.getElementById("root")!).render(
     <ThemeProvider>
-      <App />
+      <App initialBackendInfo={initialBackendInfo} />
     </ThemeProvider>,
   );
 });

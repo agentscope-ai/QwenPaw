@@ -13,7 +13,9 @@
  * guard at the top of getCurrentSessionId cannot be taken under jsdom, so no
  * test here pretends otherwise.
  */
-import { renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { createContext } from "use-context-selector";
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const themeMock = vi.hoisted(() => ({ isDark: false }));
@@ -45,11 +47,12 @@ vi.mock("../../stores/agentStore", () => {
   return { useAgentStore };
 });
 
-vi.mock("@agentscope-ai/chat", () => ({
-  useChatAnywhereSessionsState: () => chatMock.state,
-}));
-
 vi.mock("../../pages/Chat/sessionApi", () => ({ default: sessionApiMock }));
+
+import {
+  bindConversationSession,
+  LegacySessionSource,
+} from "./conversationSession";
 
 import {
   getCurrentSessionId,
@@ -59,6 +62,20 @@ import {
   useHostSelectedAgent,
   useHostTheme,
 } from "./hooks";
+
+const source = createContext<{ currentSessionId?: string }>({});
+function legacySession({ children }: { children: ReactNode }) {
+  return createElement(
+    LegacySessionSource,
+    { value: source },
+    createElement(source.Provider, {
+      value: {
+        currentSessionId: chatMock.state?.currentSessionId ?? undefined,
+      },
+      children,
+    }),
+  );
+}
 
 describe("hostSdk/hooks", () => {
   beforeEach(() => {
@@ -116,7 +133,10 @@ describe("hostSdk/hooks", () => {
     it("reports the dialogue the host chat is on", () => {
       chatMock.state = { currentSessionId: "session-1" };
 
-      expect(renderHook(() => useHostCurrentSession()).result.current).toEqual({
+      expect(
+        renderHook(useHostCurrentSession, { wrapper: legacySession }).result
+          .current,
+      ).toEqual({
         id: "session-1",
       });
     });
@@ -125,7 +145,8 @@ describe("hostSdk/hooks", () => {
       chatMock.state = null;
 
       expect(
-        renderHook(() => useHostCurrentSession()).result.current,
+        renderHook(useHostCurrentSession, { wrapper: legacySession }).result
+          .current,
       ).toBeNull();
     });
 
@@ -133,7 +154,8 @@ describe("hostSdk/hooks", () => {
       chatMock.state = { currentSessionId: "" };
 
       expect(
-        renderHook(() => useHostCurrentSession()).result.current,
+        renderHook(useHostCurrentSession, { wrapper: legacySession }).result
+          .current,
       ).toBeNull();
     });
   });
@@ -191,4 +213,42 @@ describe("hostSdk/hooks", () => {
       expect(getCurrentSessionId()).toBe("pawapp:office");
     });
   });
+});
+
+it("uses next canonical identity for the hook and runtime identity for the getter without old cache", () => {
+  window.history.replaceState({}, "", "/chat/alias");
+  chatMock.state = { currentSessionId: "stale-sdk" };
+  const hook = renderHook(useHostCurrentSession, { wrapper: legacySession });
+  let dispose!: () => void;
+  act(() => {
+    dispose = bindConversationSession({
+      pathname: "/chat/alias",
+      chatId: "canonical",
+      runtimeSessionId: "shared-runtime",
+    });
+  });
+  try {
+    expect(hook.result.current).toEqual({ id: "canonical" });
+    expect(getCurrentSessionId()).toBe("shared-runtime");
+    window.history.replaceState({}, "", "/chat/other");
+    hook.rerender();
+    expect(hook.result.current).toBeNull();
+    expect(getCurrentSessionId()).toBeNull();
+    let disposeDraft!: () => void;
+    act(() => {
+      disposeDraft = bindConversationSession({
+        pathname: "/chat/other",
+        chatId: null,
+        runtimeSessionId: null,
+      });
+    });
+    act(dispose);
+    expect(hook.result.current).toBeNull();
+    expect(getCurrentSessionId()).toBeNull();
+    act(disposeDraft);
+    expect(hook.result.current).toEqual({ id: "stale-sdk" });
+  } finally {
+    act(dispose);
+    hook.unmount();
+  }
 });

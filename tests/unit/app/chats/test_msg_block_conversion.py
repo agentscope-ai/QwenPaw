@@ -914,3 +914,28 @@ def test_tool_result_url_source_kept_byte_identical_when_truncated() -> None:
     assert capped_out == default_out
     parsed = json.loads(capped_out)
     assert parsed[1]["source"]["url"] == "file:///tmp/x.pptx"
+
+
+@pytest.mark.parametrize("backend", [None, "codex"])
+def test_only_third_party_tool_timing_is_forwarded(backend):
+    metadata = {"third_party_backend": backend} if backend else {}
+    block = {
+        "type": "tool_result",
+        "id": "c",
+        "name": "f",
+        "output": "ok",
+        "metadata": {
+            "provider_type": "commandExecution",
+            "duration_ms": 0,
+            "unrelated": "private",
+        },
+    }
+    message = _msg([block], metadata=metadata)
+    data = _contents(_convert(message, truncate=True)[0])[0]["data"]
+    assert "unrelated" not in data
+    if backend:
+        assert data["duration_ms"] == 0
+        assert data["provider_type"] == "commandExecution"
+    else:
+        assert "duration_ms" not in data
+        assert "provider_type" not in data

@@ -89,6 +89,16 @@ describe("consoleApi", () => {
     expect(result).toEqual(resp);
   });
 
+  it("binds trace reads to the requested agent and detail lifetime", async () => {
+    const { signal } = new AbortController();
+    await consoleApi.getInboxTrace("r/1", { agentId: "A", signal });
+    expect(request).toHaveBeenCalledWith("/console/inbox/traces/r%2F1", {
+      headers: { "X-Agent-Id": "A" },
+      cache: "no-store",
+      signal,
+    });
+  });
+
   it("getInboxTrace URL-encodes runId", async () => {
     const trace = {
       run_id: "r/1",

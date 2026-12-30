@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from qwenpaw.app.routers import console as console_mod
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.exceptions import ChatIdentityConflictError
 from qwenpaw.tool_calls import CancelReason
 
 
@@ -46,6 +47,7 @@ async def fixture_stop_workspace(workspace_mock):
 def fixture_coordinator() -> MagicMock:
     value = MagicMock()
     value.cancel_running_for_session = AsyncMock(return_value=1)
+    value.cancel_running_for_chat = AsyncMock(return_value=(1, False))
     return value
 
 
@@ -161,6 +163,7 @@ async def test_stop_runtime_session_resolves_uuid_and_reports_tool_stop(
     resolve_session.assert_awaited_once_with(
         session_id="runtime-session",
         channel="console",
+        require_unique=True,
     )
     coordinator.cancel_running_for_session.assert_awaited_once_with(
         "runtime-session",
@@ -283,3 +286,55 @@ async def test_stop_audit_log_defaults_without_initiator(
     assert len(audit) == 1, capture.messages
     assert "reason=user" in audit[0]
     assert "initiator=-" in audit[0]
+
+
+@pytest.mark.asyncio
+async def test_stop_ambiguous_session_or_partial_scope(
+    app,
+    stop_workspace,
+    coordinator,
+):
+    manager = stop_workspace.chat_manager
+    manager.get_chat = AsyncMock(return_value=None)
+    manager.get_chat_id_by_session = AsyncMock(
+        side_effect=ChatIdentityConflictError(),
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        url = "/api/console/chat/stop?chat_id=shared"
+        assert (await client.post(url)).status_code == 409
+        coordinator.cancel_running_for_chat.assert_not_awaited()
+        assert stop_workspace.sessions.active_run("chat-uuid") is not None
+        manager.get_chat.return_value = SimpleNamespace(session_id="s")
+        coordinator.cancel_running_for_chat.return_value = (0, True)
+        assert (await client.post(url)).json() == {
+            "stopped": False,
+            "tool_scope_incomplete": True,
+        }
+
+
+@pytest.mark.asyncio
+async def test_pre_header_stop_cannot_cancel_successor(app, stop_workspace):
+    chat = SimpleNamespace(id="chat-uuid", session_id="runtime-session")
+    stop_workspace.chat_manager.get_chat = AsyncMock(return_value=chat)
+    run = stop_workspace.sessions.active_run(chat.id)
+    run.request.channel_id = "console"
+    run.request.envelope = SimpleNamespace(correlation_id="current")
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        for expected in ("previous", "current"):
+            response = await client.post(
+                "/api/console/chat/stop",
+                params={
+                    "chat_id": chat.id,
+                    "expected_client_message_id": expected,
+                },
+            )
+            assert response.json()["stopped"] == (expected == "current")
+            if expected == "previous":
+                assert stop_workspace.sessions.active_run(chat.id) is run
+    assert run.outcome == "cancelled"

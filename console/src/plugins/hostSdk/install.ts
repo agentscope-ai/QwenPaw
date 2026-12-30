@@ -13,7 +13,6 @@ import type React from "react";
 import { chatExtensions } from "../registry/chatExtensions";
 import { harnessNamespace } from "../harnesses";
 import { auditStore } from "../registry/audit";
-import { pluginSystem } from "../hostExternals";
 import { combineDisposables } from "../registry/types";
 import {
   ChatScalar,
@@ -22,7 +21,11 @@ import {
 } from "../registry/slotKeys";
 import { getPluginSdkDeclaration } from "../registry/pluginSdk";
 import type {
+  ChatInputTrigger,
+  ChatComposerControlTarget,
+  ChatComposerControlRenderer,
   ChatActionSpec,
+  ChatActionTarget,
   ChatApprovalRendererItem,
   ChatNodeItem,
   ChatRequestPayloadTransform,
@@ -193,6 +196,12 @@ export interface QwenPawChatNamespace {
     ): Disposable;
   };
   sender: {
+    renderControl(
+      pluginId: string,
+      target: ChatComposerControlTarget,
+      renderer: ChatComposerControlRenderer | null,
+    ): Disposable;
+    addTrigger(pluginId: string, trigger: ChatInputTrigger): Disposable;
     set(pluginId: string, partial: SenderPartial): Disposable;
     addPrefix(
       pluginId: string,
@@ -204,8 +213,22 @@ export interface QwenPawChatNamespace {
       item: { id?: string; items: ChatSuggestionsItem["items"] },
     ): Disposable;
   };
-  actions: { add(pluginId: string, spec: ChatActionSpec): Disposable };
-  requestActions: { add(pluginId: string, spec: ChatActionSpec): Disposable };
+  actions: {
+    add(pluginId: string, spec: ChatActionSpec): Disposable;
+    override(
+      pluginId: string,
+      target: ChatActionTarget,
+      replacement: ChatActionSpec | null,
+    ): Disposable;
+  };
+  requestActions: {
+    add(pluginId: string, spec: ChatActionSpec): Disposable;
+    override(
+      pluginId: string,
+      target: ChatActionTarget,
+      replacement: ChatActionSpec | null,
+    ): Disposable;
+  };
   requestPayload: {
     add(
       pluginId: string,
@@ -247,11 +270,7 @@ export interface QwenPawChatNamespace {
       opts?: { id?: string; order?: number },
     ): Disposable;
   };
-  toolRender(
-    pluginId: string,
-    toolName: string,
-    render: React.FC<Record<string, unknown>>,
-  ): Disposable;
+  toolRender: import("../types/qwenpaw").QwenPawChatNamespace["toolRender"];
   approval: {
     render(
       pluginId: string,
@@ -383,6 +402,10 @@ function makeChatNamespace(): QwenPawChatNamespace {
       },
     },
     sender: {
+      renderControl: (pid, target, renderer) =>
+        chatExtensions.renderComposerControl(pid, target, renderer),
+      addTrigger: (pid, trigger) =>
+        chatExtensions.addSenderTrigger(pid, trigger),
       set: (pid, partial) => applyPartial(pid, partial, senderFieldMap),
       addPrefix: (pid, node, opts) => {
         const item: ChatNodeItem = {
@@ -400,9 +423,15 @@ function makeChatNamespace(): QwenPawChatNamespace {
         return chatExtensions.addSenderSuggestions(pid, sug);
       },
     },
-    actions: { add: (pid, action) => chatExtensions.addAction(pid, action) },
+    actions: {
+      add: (pid, action) => chatExtensions.addAction(pid, action),
+      override: (pid, target, replacement) =>
+        chatExtensions.overrideAction(pid, "response", target, replacement),
+    },
     requestActions: {
       add: (pid, action) => chatExtensions.addRequestAction(pid, action),
+      override: (pid, target, replacement) =>
+        chatExtensions.overrideAction(pid, "request", target, replacement),
     },
     requestPayload: {
       add: (pid, fn, opts) => {
@@ -459,12 +488,8 @@ function makeChatNamespace(): QwenPawChatNamespace {
       chatExtensions.addCodeBlock(pid, language, component),
     submit: submitChat,
     composer,
-    toolRender: (pid, toolName, render) => {
-      // Mirror to existing pluginSystem.toolRenderers so the old
-      // `usePlugins().toolRenderConfig` path keeps producing the same map.
-      pluginSystem.addToolRenderers(pid, { [toolName]: render });
-      return chatExtensions.addToolRender(pid, toolName, render);
-    },
+    toolRender: (pid, toolName, render, options) =>
+      chatExtensions.addToolRender(pid, toolName, render, options),
     approval: {
       render: (pid, sourceType, render) =>
         chatExtensions.addApprovalRenderer(pid, sourceType, render),

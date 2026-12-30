@@ -12,9 +12,30 @@ vi.mock("../authHeaders", () => ({
 }));
 
 import { projectDirectoryApi } from "./projectDirectory";
+import { chatProjectDirectoryApi } from "./chatProjectDirectory";
 import { request } from "../request";
 
 describe("projectDirectoryApi", () => {
+  it("binds picker reads and writes to the supplied Agent", async () => {
+    const dirs = [{ path: "/project", label: null }];
+    await projectDirectoryApi.get("owner");
+    await projectDirectoryApi.getDirs("owner");
+    await projectDirectoryApi.browseDirs("/project", true, "owner");
+    await projectDirectoryApi.createDirectory("/project", "child", "owner");
+    await projectDirectoryApi.set("/project", "owner");
+    await projectDirectoryApi.setDirs(dirs, "owner");
+    await projectDirectoryApi.clearDirs("owner");
+    await chatProjectDirectoryApi.setProjectDirs("chat/a", dirs, "owner");
+    await chatProjectDirectoryApi.clearProjectDirs("chat/a", "owner");
+    expect(request).toHaveBeenCalledTimes(9);
+    for (const [, options] of vi.mocked(request).mock.calls)
+      expect(options?.headers).toEqual({ "X-Agent-Id": "owner" });
+    expect(request).toHaveBeenCalledWith("/chats/chat%2Fa/project-dirs", {
+      method: "PUT",
+      headers: { "X-Agent-Id": "owner" },
+      body: JSON.stringify({ project_dirs: dirs }),
+    });
+  });
   beforeEach(() => {
     vi.mocked(request).mockResolvedValue(undefined);
   });
@@ -28,7 +49,10 @@ describe("projectDirectoryApi", () => {
     const info = { path: "/p", name: "p", is_workspace_default: false };
     vi.mocked(request).mockResolvedValue(info);
     const result = await projectDirectoryApi.get();
-    expect(request).toHaveBeenCalledWith("/workspace/project-directory");
+    expect(request).toHaveBeenCalledWith(
+      "/workspace/project-directory",
+      undefined,
+    );
     expect(result).toEqual(info);
   });
 
@@ -100,6 +124,7 @@ describe("projectDirectoryApi", () => {
       `/workspace/project-directory/browse-dirs?path=${encodeURIComponent(
         "/ho me",
       )}&show_hidden=true`,
+      undefined,
     );
   });
 
@@ -109,6 +134,7 @@ describe("projectDirectoryApi", () => {
       `/workspace/project-directory/browse-dirs?path=${encodeURIComponent(
         "~",
       )}`,
+      undefined,
     );
   });
 

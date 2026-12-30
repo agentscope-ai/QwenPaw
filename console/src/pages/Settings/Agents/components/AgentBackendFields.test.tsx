@@ -21,6 +21,8 @@ import {
 import { renderWithProviders } from "@/test/common_setup";
 import { AgentBackendFields } from "./AgentBackendFields";
 
+vi.mock("@agentscope-ai/design", async () => import("antd"));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -179,6 +181,47 @@ describe("AgentBackendFields", () => {
       expect(currentForm.getFieldValue("backend_settings")).toEqual(settings);
     },
   );
+
+  it("loads schema settings on demand and preserves saved values while editing", async () => {
+    rows = [
+      {
+        ...descriptor("schema", "first-owner"),
+        config_fields: [
+          { name: "model", label: "Model", type: "text", required: false },
+        ],
+      },
+    ];
+    harnessRegistry.syncCatalog(rows);
+    renderWithProviders(
+      <BackendForm
+        backend="schema"
+        settings={{ model: "saved-model", preserved: true }}
+      />,
+    );
+    const model = await screen.findByDisplayValue("saved-model");
+    fireEvent.change(model, { target: { value: "next-model" } });
+    await waitFor(() =>
+      expect(currentForm.getFieldValue("backend_settings")).toEqual({
+        model: "next-model",
+        preserved: true,
+      }),
+    );
+    act(() =>
+      currentForm.setFieldsValue({
+        backend_settings: { model: "restored-model", preserved: true },
+      }),
+    );
+    await screen.findByDisplayValue("restored-model");
+    act(() => {
+      rows = [{ ...rows[0], status: "disabled" }];
+      harnessRegistry.syncCatalog(rows);
+    });
+    expect(screen.queryByDisplayValue("restored-model")).toBeNull();
+    expect(currentForm.getFieldValue("backend_settings")).toEqual({
+      model: "restored-model",
+      preserved: true,
+    });
+  });
 
   it("renders and writes settings only for the selected active owner", async () => {
     rows = [

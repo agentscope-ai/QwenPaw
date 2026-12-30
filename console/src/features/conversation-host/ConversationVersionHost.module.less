@@ -1,0 +1,53 @@
+.host {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.switchButton[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.65;
+}
+.toolbar {
+  display: flex;
+  color: var(--app-text);
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  &:empty {
+    display: none;
+  }
+}
+.content {
+  flex: 1;
+  min-height: 0;
+}
+.toolbar > [role="status"],
+.toolbar > [role="alert"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--app-font-secondary);
+  color: var(--app-text-secondary);
+}
+.toolbar > [role="alert"] {
+  color: var(--app-error-text);
+}
+.toolbar > .abandon {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  padding-block: var(--app-space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.failure {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 24px;
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+}

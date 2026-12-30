@@ -1,3 +1,19 @@
+export type SteerContent = Array<{ type: string; [key: string]: unknown }>;
+
+export interface SteerReceipt {
+  disposition?: string;
+  turn_id: string;
+  client_message_id: string;
+  user_message_id: string;
+  content: SteerContent;
+  append_seq: number;
+  revision: number;
+  status: string;
+  created_at?: number;
+  reason?: string;
+  message?: TimelineMessage;
+}
+
 export interface TimelineMessage {
   id: string;
   role?: string;

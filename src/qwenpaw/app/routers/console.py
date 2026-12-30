@@ -42,6 +42,7 @@ from qwenpaw.runtime.console_turn_state import CLIENT_ID
 from qwenpaw.runtime.session_commands import parse_session_command, queue_label
 from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
+from ...exceptions import ChatIdentityConflictError
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
     decision_model_configured,
@@ -1481,10 +1482,14 @@ async def post_console_chat_stop(
                 if not candidate:
                     return {"stopped": False}
             else:
-                candidate = await chat_manager.get_chat_id_by_session(
-                    session_id=chat_id,
-                    channel="console",
-                )
+                try:
+                    candidate = await chat_manager.get_chat_id_by_session(
+                        session_id=chat_id,
+                        channel="console",
+                        require_unique=True,
+                    )
+                except ChatIdentityConflictError as exc:
+                    raise HTTPException(409, "Ambiguous stop target") from exc
             if candidate:
                 resolved_chat_id = candidate
                 chat = await chat_manager.get_chat(candidate)
@@ -1518,13 +1523,29 @@ async def post_console_chat_stop(
     )
     if expected_run_id is not None and target is None:
         return {"stopped": False}
-    tool_cancelled, _ = await _stop_console_run(
-        request,
-        workspace,
-        runtime_session_id,
-        cancel_reason,
-        target,
-    )
+    incomplete = False
+    if target is None and runtime_session_id:
+        services = getattr(request.app.state, "app_services", None)
+        coordinator = getattr(services, "tool_coordinator", None)
+        tool_cancelled = 0
+        if coordinator is not None:
+            (
+                tool_cancelled,
+                incomplete,
+            ) = await coordinator.cancel_running_for_chat(
+                runtime_session_id,
+                agent_id=workspace.agent_id,
+                chat_id=resolved_chat_id,
+                reason=cancel_reason,
+            )
+    else:
+        tool_cancelled, _ = await _stop_console_run(
+            request,
+            workspace,
+            runtime_session_id,
+            cancel_reason,
+            target,
+        )
     run_stopped = target is not None
     stopped = run_stopped or tool_cancelled > 0
 
@@ -1541,7 +1562,10 @@ async def post_console_chat_stop(
         run_stopped,
         tool_cancelled,
     )
-    return {"stopped": stopped}
+    result = {"stopped": stopped}
+    if incomplete:
+        result["tool_scope_incomplete"] = True
+    return result
 
 
 async def _stop_console_run(
@@ -2124,6 +2148,10 @@ async def post_console_chat_task(
         chat,
         native_payload,
     )
+
+    # A detached task owns its tools independently of the submitting chat.
+    native_payload["tool_chat_id"] = chat.id
+    native_payload["tool_root_chat"] = (workspace.agent_id, chat.id)
 
     # Expose the task id to the turn itself: tools called inside it use it
     # as the parent of any nested background submission.

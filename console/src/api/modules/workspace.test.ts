@@ -210,13 +210,25 @@ describe("workspaceApi.saveFileContent", () => {
       } as unknown as Response),
     );
 
-    await workspaceApi.saveFileContent("notes.md", "after", "v1");
+    await workspaceApi.saveFileContent(
+      "notes.md",
+      "after",
+      "v1",
+      "chat-a",
+      "project",
+      undefined,
+      "agent-a",
+    );
 
     expect(fetch).toHaveBeenCalledWith(
       "/api/workspace/file-content?path=notes.md&root=project",
       expect.objectContaining({
         method: "PUT",
-        headers: expect.objectContaining({ "If-Match": "v1" }),
+        headers: expect.objectContaining({
+          "If-Match": "v1",
+          "X-Agent-Id": "agent-a",
+          "X-Chat-Id": "chat-a",
+        }),
       }),
     );
   });
@@ -349,10 +361,16 @@ describe("workspaceApi sectioned memory files", () => {
 
   it("saves a nested file to the selected memory section", async () => {
     vi.mocked(request).mockResolvedValue({});
-    await workspaceApi.saveMemoryFile("2026/08/05.md", "today", "daily");
+    await workspaceApi.saveMemoryFile(
+      "2026/08/05.md",
+      "today",
+      "daily",
+      "agent-a",
+    );
     expect(request).toHaveBeenCalledWith(
       "/workspace/memory/2026/08/05.md?section=daily",
       {
+        headers: { "X-Agent-Id": "agent-a" },
         method: "PUT",
         body: JSON.stringify({ content: "today" }),
       },
@@ -377,10 +395,15 @@ describe("workspaceApi.saveDailyMemory", () => {
 
   it("sends PUT to /workspace/memory/<memory-path> with content", async () => {
     vi.mocked(request).mockResolvedValue({});
-    await workspaceApi.saveDailyMemory("digest/wiki/topic.md", "today");
+    await workspaceApi.saveDailyMemory(
+      "digest/wiki/topic.md",
+      "today",
+      "agent-a",
+    );
     expect(request).toHaveBeenCalledWith(
       "/workspace/memory/digest/wiki/topic.md",
       {
+        headers: { "X-Agent-Id": "agent-a" },
         method: "PUT",
         body: JSON.stringify({ content: "today" }),
       },

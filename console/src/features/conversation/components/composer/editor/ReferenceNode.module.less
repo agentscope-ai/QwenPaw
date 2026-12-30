@@ -1,0 +1,80 @@
+.reference {
+  display: inline;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+  box-sizing: border-box;
+  max-width: calc(100% - 6px);
+  svg {
+    flex-shrink: 0;
+  }
+  span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  color: var(--app-info-text);
+  background: var(--app-info-bg);
+  border: 1px solid var(--app-info-border);
+  border-radius: 8px;
+  padding: 2px 8px;
+  margin: 0 3px;
+  font: inherit;
+  cursor: pointer;
+}
+.details {
+  color: var(--app-text);
+  label,
+  small {
+    display: block;
+  }
+  textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: min(120px, 25vh);
+    max-height: 40vh;
+    margin-block: 6px 8px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid var(--app-border-strong);
+    background: var(--app-surface-subtle);
+    color: inherit;
+    font: inherit;
+    resize: vertical;
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    }
+  }
+  small {
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-secondary);
+  }
+  [role="alert"] {
+    color: var(--app-error);
+  }
+}
+.actions {
+  margin-block-start: 18px;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  > button:first-child {
+    margin-inline-end: auto;
+  }
+  @media (max-width: 480px) {
+    > button {
+      padding-inline: 10px;
+    }
+  }
+}
+
+.chip[data-preview-result="failed"] {
+  color: var(--app-warning-text);
+  background: var(--app-warning-bg);
+  border-color: var(--app-warning-border);
+}

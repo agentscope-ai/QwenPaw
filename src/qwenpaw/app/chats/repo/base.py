@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Chat repository for storing chat/session specs."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -8,6 +9,27 @@ from typing import Optional
 
 from ..models import ChatSpec, ChatsFile
 from ...channels.schema import DEFAULT_CHANNEL
+from ....exceptions import ChatIdentityConflictError
+
+
+def unique_session_chat(
+    chats: list[ChatSpec],
+    session_id: str,
+    user_id: str,
+    channel: str,
+) -> Optional[ChatSpec]:
+    """Resolve one runtime identity without relying on record order."""
+    match = None
+    for chat in chats:
+        if (
+            chat.session_id == session_id
+            and chat.user_id == user_id
+            and chat.channel == channel
+        ):
+            if match is not None and match.id != chat.id:
+                raise ChatIdentityConflictError()
+            match = chat
+    return match
 
 
 class BaseChatRepository(ABC):
@@ -42,6 +64,12 @@ class BaseChatRepository(ABC):
         cf = await self.load()
         for chat in cf.chats:
             if chat.id == chat_id:
+                unique_session_chat(
+                    cf.chats,
+                    chat.session_id,
+                    chat.user_id,
+                    chat.channel,
+                )
                 return chat
         return None
 
@@ -61,29 +89,8 @@ class BaseChatRepository(ABC):
         Returns:
             ChatSpec or None if not found
         """
-        import logging
-
-        logger = logging.getLogger(__name__)
-
         cf = await self.load()
-
-        logger.debug(
-            f"get_chat_by_id: Searching in {len(cf.chats)} chats for "
-            f"session_id={session_id}, user_id={user_id}, "
-            f"channel={channel}",
-        )
-
-        for chat in cf.chats:
-            if (
-                chat.session_id == session_id
-                and chat.user_id == user_id
-                and chat.channel == channel
-            ):
-                logger.debug(f"get_chat_by_id: Found match: {chat.id}")
-                return chat
-
-        logger.debug("get_chat_by_id: No match found")
-        return None
+        return unique_session_chat(cf.chats, session_id, user_id, channel)
 
     async def upsert_chat(self, spec: ChatSpec) -> None:
         """Insert or update a chat spec.
@@ -128,6 +135,7 @@ class BaseChatRepository(ABC):
             matching,
             key=lambda item: item[1].updated_at,
         )
+        unique_session_chat(cf.chats, session_id, existing.user_id, channel)
         touched = existing.model_copy(
             update={"updated_at": datetime.now(timezone.utc)},
         )

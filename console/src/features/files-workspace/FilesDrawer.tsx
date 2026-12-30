@@ -28,7 +28,12 @@ import { setTextareaValue } from "../../pages/Chat/utils";
 import { downloadFileFromUrl } from "../../utils/downloadFileFromUrl";
 import { copyText } from "../../utils/clipboard";
 import { useAppMessage } from "../../hooks/useAppMessage";
-import type { FileMetadata, FilesDrawerEvent, FilesDrawerState } from "./types";
+import type {
+  FileMetadata,
+  FileTarget,
+  FilesDrawerEvent,
+  FilesDrawerState,
+} from "./types";
 import type { FilesWorkspaceScope } from "./filesWorkspaceScope";
 import { useMemoryTagSupport } from "./useMemoryTagSupport";
 import styles from "./FilesWorkspace.module.less";
@@ -49,6 +54,8 @@ interface FilesDrawerProps {
   state: Exclude<FilesDrawerState, { kind: "closed" }>;
   dispatch: (event: FilesDrawerEvent) => void;
   scope: Extract<FilesWorkspaceScope, { kind: "session" }>;
+  onMention?(target: FileTarget): Promise<boolean>;
+  beginWorkspaceMutation?: () => (() => void) | null;
 }
 
 function insertFileReference(path: string): void {
@@ -75,6 +82,8 @@ export default function FilesDrawer({
   state,
   dispatch,
   scope,
+  onMention,
+  beginWorkspaceMutation,
 }: FilesDrawerProps) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
@@ -345,6 +354,16 @@ export default function FilesDrawer({
     window.addEventListener("pointercancel", up);
   };
 
+  const mentionFile = onMention
+    ? async (file: FileTarget) => {
+        if (!(await onMention(file))) return;
+        if (isFullscreen || window.matchMedia("(max-width: 1024px)").matches) {
+          setIsFullscreen(false);
+          dispatch({ type: "CLOSE" });
+        }
+      }
+    : undefined;
+
   const drawerStyle =
     !isFullscreen && width > 0 ? { width: `${width}px` } : undefined;
   const filename = target?.path.split("/").pop() ?? t("files.title");
@@ -551,6 +570,8 @@ export default function FilesDrawer({
             >
               <ConfigProvider getPopupContainer={getPopupContainer}>
                 <FilesWorkspace
+                  onMention={mentionFile}
+                  beginWorkspaceMutation={beginWorkspaceMutation}
                   initialTarget={target}
                   initialMemoryTag={memoryTagToBrowse}
                   scope={scope}
@@ -615,7 +636,8 @@ export default function FilesDrawer({
                   <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => {
+                    onClick={async () => {
+                      if (mentionFile) return mentionFile(target);
                       if (
                         isFullscreen ||
                         window.matchMedia("(max-width: 1024px)").matches

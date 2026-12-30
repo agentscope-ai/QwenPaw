@@ -31,6 +31,8 @@ from ...config.context import (
 from ...runtime.tool_registry import tool_descriptor
 from ...sandbox import ExecutionResult
 from ...sandbox.config import SandboxConfig
+from ...tool_calls import get_call_context
+from ...tool_calls._context import CancelReason
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...utils.shell_resources import (
     SHELL_GUARD,
@@ -995,6 +997,15 @@ def _execute_subprocess_sync(
 _SANDBOX_SETUP_DEADLINE_EXTENSION = 180.0
 
 
+def _shell_result_state(exit_code: int) -> ToolResultState:
+    if exit_code == 0:
+        return ToolResultState.SUCCESS
+    ctx = get_call_context()
+    if ctx and ctx.is_cancelled and ctx.cancel_reason == CancelReason.USER:
+        return ToolResultState.INTERRUPTED
+    return ToolResultState.ERROR
+
+
 def _cancel_stderr_message(timeout: float) -> str:
     """Stderr suffix for CancelledError from cancellable_wait.
 
@@ -1002,9 +1013,6 @@ def _cancel_stderr_message(timeout: float) -> str:
     task timeout sets ``CancelReason.TASK_TIMEOUT``; user/API cancel sets
     ``CancelReason.USER``. Distinguish them for LLM-facing text.
     """
-    from ...tool_calls import get_call_context
-    from ...tool_calls._context import CancelReason
-
     ctx = get_call_context()
     if ctx is not None and ctx.cancel_reason == CancelReason.TIMEOUT:
         return (
@@ -1044,7 +1052,7 @@ async def _execute_windows_host(
     lifetime follows ``kill_deadline`` (extend / ``no_deadline`` / cancel)
     rather than a frozen copy of the original command timeout.
     """
-    from ...tool_calls import arm_kill_deadline, get_call_context
+    from ...tool_calls import arm_kill_deadline
 
     stop_event = threading.Event()
     ctx = get_call_context()
@@ -1109,7 +1117,6 @@ async def _execute_in_sandbox(
     from ...tool_calls import (
         COORDINATOR_OWNED_EXEC_TIMEOUT_SECS,
         cancellable_wait,
-        get_call_context,
     )
 
     # Sandbox backends rebuild their environment from os.environ. Carry over
@@ -1399,8 +1406,6 @@ async def _execute_posix_host(
             stdout_str, stderr_str = await _drain_output_snapshot(
                 snapshot_task,
             )
-            from ...tool_calls import get_call_context
-
             ctx = get_call_context()
             if ctx is None or not ctx.cancel_event.is_set():
                 raise
@@ -1593,7 +1598,7 @@ async def execute_shell_command(
             stderr_msg = _cancel_stderr_message(timeout)
             return ToolChunk(
                 is_last=True,
-                state=ToolResultState.SUCCESS,
+                state=_shell_result_state(-1),
                 content=[
                     TextBlock(
                         type="text",
@@ -1632,7 +1637,7 @@ async def execute_shell_command(
             response_text = "".join(parts)
         return ToolChunk(
             is_last=True,
-            state=ToolResultState.SUCCESS,
+            state=_shell_result_state(result.exit_code),
             content=[
                 TextBlock(
                     type="text",
@@ -1688,7 +1693,7 @@ async def execute_shell_command(
 
         return ToolChunk(
             is_last=True,
-            state=ToolResultState.SUCCESS,
+            state=_shell_result_state(returncode),
             content=[
                 TextBlock(
                     type="text",

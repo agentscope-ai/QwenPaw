@@ -15,7 +15,7 @@ import { Suspense } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import i18next from "../../i18n";
 import { lazyImportWithRetry } from "../../utils/lazyWithRetry";
-import ChatPage from "../../pages/Chat/ChatRouteGate";
+import { ChatPage } from "../../pages/ChatNext/ConversationRoute";
 import { routeRegistry } from "../../plugins/registry/store";
 import type {
   Route,

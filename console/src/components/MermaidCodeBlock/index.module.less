@@ -26,7 +26,7 @@
 }
 
 .content {
-  min-width: max-content;
+  min-width: var(--mermaid-preview-min-width, max-content);
   padding: 24px;
   display: flex;
   justify-content: center;
@@ -80,6 +80,6 @@
 
 @media (max-width: 600px) {
   .content {
-    padding: 18px;
+    padding: 18px var(--mermaid-preview-padding-inline, 18px);
   }
 }

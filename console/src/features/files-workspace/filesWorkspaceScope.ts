@@ -32,3 +32,18 @@ export function sessionFilesScopeKey(
     sessionId,
   });
 }
+
+/** Clipboard enrichment requires the same workspace, including draft ownership. */
+export function editorCopyScopeKey(scope: FilesWorkspaceScope): string {
+  return JSON.stringify(
+    scope.kind === "agent"
+      ? [scope.kind, scope.agentId]
+      : [
+          scope.kind,
+          scope.agentId,
+          scope.sessionId,
+          scope.chatId,
+          scope.projectDirOverride,
+        ],
+  );
+}

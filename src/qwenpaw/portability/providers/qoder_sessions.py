@@ -521,7 +521,11 @@ def _raw_history_items(raw: dict[str, Any]) -> list[HarnessHistoryItem]:
                     kind=HarnessHistoryKind.TOOL_OUTPUT,
                     item_id=item_id,
                     text=_content_text(block.get("content")),
-                    data={"is_error": bool(block.get("is_error"))},
+                    data=(
+                        {"is_error": block["is_error"]}
+                        if isinstance(block.get("is_error"), bool)
+                        else {}
+                    ),
                 ),
             )
     return history

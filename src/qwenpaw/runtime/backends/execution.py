@@ -501,7 +501,7 @@ class BackendExecution:
                 output=[],
                 status=RunStatus.Created,
                 created_at=datetime.now(timezone.utc).isoformat(
-                    timespec="seconds",
+                    timespec="milliseconds",
                 ),
             )
             response.object, response.session_id = "response", session_id
@@ -691,7 +691,7 @@ class BackendExecution:
                         "message": error_text,
                     }
                 response.completed_at = datetime.now(timezone.utc).isoformat(
-                    timespec="seconds",
+                    timespec="milliseconds",
                 )
                 reset_context = command in {"new", "clear"}
                 if (

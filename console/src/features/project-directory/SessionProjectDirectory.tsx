@@ -133,6 +133,8 @@ interface SessionProjectDirectoryProps {
    * by the time `onChanged` fires the server has already moved.
    */
   beforeChange?: (next?: ProjectDirEntry[]) => boolean | Promise<boolean>;
+  /** Acquire before mutation; null rejects it. Release only after it settles. */
+  beginMutation?: () => (() => void) | null;
   onChanged?: () => void;
   /** Drive the panel from outside. Omit to keep the built-in open state. */
   open?: boolean;
@@ -153,6 +155,7 @@ export default function SessionProjectDirectory({
   className,
   showFullPath = false,
   beforeChange,
+  beginMutation,
   onChanged,
   open: controlledOpen,
   onOpenChange,
@@ -232,6 +235,23 @@ export default function SessionProjectDirectory({
   const [pendingPath, setPendingPath] = useState("");
   const listRef = useRef<HTMLUListElement>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const mutate = async (action: () => Promise<void>) => {
+    const release = beginMutation?.();
+    if (beginMutation && !release) {
+      setListError(
+        t(
+          "projectDirectory.changeBusy",
+          "当前操作尚未结束，请稍后再修改目录。",
+        ),
+      );
+      return;
+    }
+    try {
+      await action();
+    } finally {
+      release?.();
+    }
+  };
   const [syncAsAgentDefault, setSyncAsAgentDefault] = useState(false);
   const syncAsAgentDefaultRef = useRef(false);
   const updateSyncAsAgentDefault = useCallback((next: boolean) => {
@@ -287,7 +307,7 @@ export default function SessionProjectDirectory({
     async (preserveEdits = false) => {
       const seq = ++refreshSeq.current;
       if (multiAgentDefault) {
-        const next = await projectDirectoryApi.getDirs();
+        const next = await projectDirectoryApi.getDirs(selectedAgent);
         if (seq !== refreshSeq.current) return;
         applyList(
           next.project_dirs.length
@@ -310,7 +330,7 @@ export default function SessionProjectDirectory({
         return;
       }
       if (isAgentScope) {
-        const next = await projectDirectoryApi.get();
+        const next = await projectDirectoryApi.get(selectedAgent);
         if (seq !== refreshSeq.current) return;
         const fallback: EffectiveProjectDirectory = {
           project_dir: next.path,
@@ -407,6 +427,7 @@ export default function SessionProjectDirectory({
         const next = await projectDirectoryApi.browseDirs(
           path,
           showHiddenRef.current,
+          selectedAgent,
         );
         if (seq !== browseSeq.current) return;
         setBrowser(next);
@@ -422,7 +443,7 @@ export default function SessionProjectDirectory({
         if (seq === browseSeq.current) setBrowseLoading(false);
       }
     },
-    [updateDraft],
+    [selectedAgent, updateDraft],
   );
 
   useEffect(() => {
@@ -579,35 +600,37 @@ export default function SessionProjectDirectory({
     setCreateDirectoryError("");
   };
 
-  const createDirectory = async () => {
-    const name = newDirectoryName.trim();
-    if (!browser || !name) return;
-    setCreateDirectoryLoading(true);
-    setCreateDirectoryError("");
-    try {
-      const created = await projectDirectoryApi.createDirectory(
-        browser.current,
-        name,
-      );
-      // Agent scope types a single path, so the new folder becomes the
-      // draft; session scope queues it as the next directory to bind.
-      if (!isListScope) {
-        selectCustomPath(created.path);
-      } else {
-        selectPending(created.path);
+  const createDirectory = async () =>
+    mutate(async () => {
+      const name = newDirectoryName.trim();
+      if (!browser || !name) return;
+      setCreateDirectoryLoading(true);
+      setCreateDirectoryError("");
+      try {
+        const created = await projectDirectoryApi.createDirectory(
+          browser.current,
+          name,
+          selectedAgent,
+        );
+        // Agent scope types a single path, so the new folder becomes the
+        // draft; session scope queues it as the next directory to bind.
+        if (!isListScope) {
+          selectCustomPath(created.path);
+        } else {
+          selectPending(created.path);
+        }
+        await browse(browser.current);
+        cancelCreateDirectory();
+      } catch (error) {
+        setCreateDirectoryError(
+          error instanceof Error
+            ? error.message.split(" - ")[0]
+            : t("projectDirectory.createDirectoryFailed"),
+        );
+      } finally {
+        setCreateDirectoryLoading(false);
       }
-      await browse(browser.current);
-      cancelCreateDirectory();
-    } catch (error) {
-      setCreateDirectoryError(
-        error instanceof Error
-          ? error.message.split(" - ")[0]
-          : t("projectDirectory.createDirectoryFailed"),
-      );
-    } finally {
-      setCreateDirectoryLoading(false);
-    }
-  };
+    });
 
   // The queued row is appended, so scroll to it: otherwise a full list hides
   // the Add button below the fold.
@@ -660,98 +683,108 @@ export default function SessionProjectDirectory({
    *  whole ordered list to `PUT /chats/{id}/project-dirs`, where the server
    *  normalises every entry and rejects non-directories — the text input is
    *  only another way to name a directory, never a wider permission. */
-  const commitSessionList = async (entries: ProjectDirEntry[]) => {
-    if (saveBlocked) return;
-    const seq = refreshSeq.current;
-    if (beforeChange && !(await beforeChange(entries))) return;
-    // A confirmation dialog can outlive the list it was opened for.
-    if (requiresBindings && seq !== refreshSeq.current) return;
-    const payload: ProjectDirPayloadEntry[] = entries
-      .filter((entry) => entry.path.trim())
-      .map((entry) => ({
-        path: entry.path.trim(),
-        label: entry.label,
-      }));
-    const primaryPath = payload[0]?.path;
-    if (!primaryPath) return;
-    if (multiAgentDefault) {
-      setSaving(true);
-      setListError(null);
-      try {
-        const saved = await projectDirectoryApi.setDirs(payload);
-        applyList(saved.project_dirs, {
-          source: saved.source,
-          agent_project_dir: saved.project_dirs[0]?.path ?? null,
-        });
-        useProjectDirectoryStore
-          .getState()
-          .setProjectDir(selectedAgent, saved.project_dirs[0]?.path ?? null);
-        setPendingPath("");
-        setOpen(false);
-        announceChanged();
-      } catch (err) {
-        setListError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSaving(false);
+  const commitSessionList = async (entries: ProjectDirEntry[]) =>
+    mutate(async () => {
+      if (saveBlocked) return;
+      const seq = refreshSeq.current;
+      if (beforeChange && !(await beforeChange(entries))) return;
+      if (seq !== refreshSeq.current) return;
+      const payload: ProjectDirPayloadEntry[] = entries
+        .filter((entry) => entry.path.trim())
+        .map((entry) => ({
+          path: entry.path.trim(),
+          label: entry.label,
+        }));
+      const primaryPath = payload[0]?.path;
+      if (!primaryPath) return;
+      if (multiAgentDefault) {
+        setSaving(true);
+        setListError(null);
+        try {
+          const saved = await projectDirectoryApi.setDirs(
+            payload,
+            selectedAgent,
+          );
+          applyList(saved.project_dirs, {
+            source: saved.source,
+            agent_project_dir: saved.project_dirs[0]?.path ?? null,
+          });
+          useProjectDirectoryStore
+            .getState()
+            .setProjectDir(selectedAgent, saved.project_dirs[0]?.path ?? null);
+          setPendingPath("");
+          setOpen(false);
+          announceChanged();
+        } catch (err) {
+          setListError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setSaving(false);
+        }
+        return;
       }
-      return;
-    }
-    if (!chatId) {
+      if (!chatId) {
+        setSaving(true);
+        setListError(null);
+        try {
+          if (syncAsAgentDefaultRef.current) {
+            const next = await projectDirectoryApi.setDirs(
+              payload,
+              selectedAgent,
+            );
+            useProjectDirectoryStore
+              .getState()
+              .setProjectDir(selectedAgent, next.project_dirs[0]?.path ?? null);
+          }
+          setPendingProjectDirectory(
+            selectedAgent,
+            sessionId,
+            payload.map((entry) => ({
+              path: entry.path,
+              label: entry.label ?? null,
+            })),
+          );
+          setPendingPath("");
+          updateSyncAsAgentDefault(false);
+          setOpen(false);
+          await loadDirectory();
+          announceChanged();
+        } catch (err) {
+          setListError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setSaving(false);
+        }
+        return;
+      }
       setSaving(true);
       setListError(null);
       try {
         if (syncAsAgentDefaultRef.current) {
-          const next = await projectDirectoryApi.setDirs(payload);
+          const next = await projectDirectoryApi.setDirs(
+            payload,
+            selectedAgent,
+          );
           useProjectDirectoryStore
             .getState()
             .setProjectDir(selectedAgent, next.project_dirs[0]?.path ?? null);
         }
-        setPendingProjectDirectory(
+        if (seq !== refreshSeq.current) return;
+        const saved = await chatProjectDirectoryApi.setProjectDirs(
+          chatId,
+          payload,
           selectedAgent,
-          sessionId,
-          payload.map((entry) => ({
-            path: entry.path,
-            label: entry.label ?? null,
-          })),
         );
+        setPendingProjectDirectory(selectedAgent, sessionId, null);
+        applyList(saved.project_dirs, saved);
         setPendingPath("");
         updateSyncAsAgentDefault(false);
         setOpen(false);
-        await loadDirectory();
         announceChanged();
       } catch (err) {
         setListError(err instanceof Error ? err.message : String(err));
       } finally {
         setSaving(false);
       }
-      return;
-    }
-    setSaving(true);
-    setListError(null);
-    try {
-      if (syncAsAgentDefaultRef.current) {
-        const next = await projectDirectoryApi.setDirs(payload);
-        useProjectDirectoryStore
-          .getState()
-          .setProjectDir(selectedAgent, next.project_dirs[0]?.path ?? null);
-        if (seq !== refreshSeq.current) return;
-      }
-      const saved = await chatProjectDirectoryApi.setProjectDirs(
-        chatId,
-        payload,
-      );
-      setPendingProjectDirectory(selectedAgent, sessionId, null);
-      applyList(saved.project_dirs, saved);
-      setPendingPath("");
-      updateSyncAsAgentDefault(false);
-      setOpen(false);
-      announceChanged();
-    } catch (err) {
-      setListError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   /** Commit the edited list. Index 0 becomes the server's primary. */
   const saveSessionList = async () => {
@@ -813,36 +846,81 @@ export default function SessionProjectDirectory({
       await saveSessionList();
       return;
     }
-    if (!draft.trim()) return;
-    if (beforeChange && !(await beforeChange())) return;
-    setSaving(true);
-    try {
-      const next = await projectDirectoryApi.set(draft.trim());
-      useProjectDirectoryStore
-        .getState()
-        .setProjectDir(selectedAgent, next.path);
-      setInfo({
-        project_dir: next.path,
-        source: next.is_workspace_default ? "workspace_fallback" : "agent",
-        agent_project_dir: next.is_workspace_default ? null : next.path,
-        exists: next.exists ?? true,
-      });
-      updateDraft(next.path);
-      setOpen(false);
-      announceChanged();
-    } finally {
-      setSaving(false);
-    }
+    await mutate(async () => {
+      if (!draft.trim()) return;
+      if (beforeChange && !(await beforeChange())) return;
+      setSaving(true);
+      try {
+        const next = await projectDirectoryApi.set(draft.trim(), selectedAgent);
+        useProjectDirectoryStore
+          .getState()
+          .setProjectDir(selectedAgent, next.path);
+        setInfo({
+          project_dir: next.path,
+          source: next.is_workspace_default ? "workspace_fallback" : "agent",
+          agent_project_dir: next.is_workspace_default ? null : next.path,
+          exists: next.exists ?? true,
+        });
+        updateDraft(next.path);
+        setOpen(false);
+        announceChanged();
+      } finally {
+        setSaving(false);
+      }
+    });
   };
 
-  const clear = async () => {
-    if (beforeChange && !(await beforeChange())) return;
-    if (multiAgentDefault) {
+  const clear = async () =>
+    mutate(async () => {
+      if (beforeChange && !(await beforeChange())) return;
+      if (multiAgentDefault) {
+        setSaving(true);
+        setListError(null);
+        try {
+          await projectDirectoryApi.clearDirs(selectedAgent);
+          useProjectDirectoryStore
+            .getState()
+            .setProjectDir(selectedAgent, null);
+          await loadDirectory();
+          setOpen(false);
+          announceChanged();
+        } catch (err) {
+          setListError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setSaving(false);
+        }
+        return;
+      }
+      if (isAgentScope) {
+        setSaving(true);
+        try {
+          await projectDirectoryApi.set(null, selectedAgent);
+          useProjectDirectoryStore
+            .getState()
+            .setProjectDir(selectedAgent, null);
+          await loadDirectory();
+          setOpen(false);
+          announceChanged();
+        } finally {
+          setSaving(false);
+        }
+        return;
+      }
+      if (!chatId) {
+        setPendingProjectDirectory(selectedAgent, sessionId, null);
+        await loadDirectory();
+        setOpen(false);
+        announceChanged();
+        return;
+      }
       setSaving(true);
       setListError(null);
       try {
-        await projectDirectoryApi.clearDirs();
-        useProjectDirectoryStore.getState().setProjectDir(selectedAgent, null);
+        await chatProjectDirectoryApi.clearProjectDirs(chatId, selectedAgent);
+        setPendingProjectDirectory(selectedAgent, sessionId, null);
+        // Re-read rather than applying the response: dropping the override
+        // usually leaves an empty list, and refresh() knows how to fall back
+        // to the effective directory instead of showing an empty panel.
         await loadDirectory();
         setOpen(false);
         announceChanged();
@@ -851,45 +929,7 @@ export default function SessionProjectDirectory({
       } finally {
         setSaving(false);
       }
-      return;
-    }
-    if (isAgentScope) {
-      setSaving(true);
-      try {
-        await projectDirectoryApi.set(null);
-        useProjectDirectoryStore.getState().setProjectDir(selectedAgent, null);
-        await loadDirectory();
-        setOpen(false);
-        announceChanged();
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-    if (!chatId) {
-      setPendingProjectDirectory(selectedAgent, sessionId, null);
-      await loadDirectory();
-      setOpen(false);
-      announceChanged();
-      return;
-    }
-    setSaving(true);
-    setListError(null);
-    try {
-      await chatProjectDirectoryApi.clearProjectDirs(chatId);
-      setPendingProjectDirectory(selectedAgent, sessionId, null);
-      // Re-read rather than applying the response: dropping the override
-      // usually leaves an empty list, and refresh() knows how to fall back
-      // to the effective directory instead of showing an empty panel.
-      await loadDirectory();
-      setOpen(false);
-      announceChanged();
-    } catch (err) {
-      setListError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   /** Dismissing discards session edits that were never applied, so the
    *  trigger keeps describing what the server has. Agent scope keeps its
@@ -1433,7 +1473,10 @@ export default function SessionProjectDirectory({
             </em>
           )}
           {!showFullPath && (
-            <em data-composer-collapse-content>
+            <em
+              data-composer-collapse-content
+              data-directory-source={info?.source}
+            >
               {t(
                 info?.source === "session"
                   ? "projectDirectory.sessionSource"

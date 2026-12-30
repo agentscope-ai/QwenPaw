@@ -13,6 +13,7 @@ import {
   Bot,
   Clock3,
   Copy,
+  Eye,
   Folder,
   FolderInput,
   MoreHorizontal,
@@ -21,9 +22,10 @@ import {
   PinOff,
   Trash2,
 } from "lucide-react";
-import { ChannelIcon } from "../../pages/Control/Channels/components";
+import { ChannelIcon } from "../../pages/Control/Channels/components/ChannelIcon";
 import type { ChatStatus } from "../../api/types/chat";
 import type { ChatGroup } from "../../api/types/chat";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { copyText } from "../../utils/clipboard";
 import styles from "./sessionItem.module.less";
@@ -57,6 +59,7 @@ export interface SessionItemProps {
 
   // -- Events --
   onClick?: (sessionId: string) => void;
+  onViewExecution?: (trigger: HTMLButtonElement | null) => void;
   onEdit?: (sessionId: string, currentName: string) => void;
   onDelete?: (sessionId: string) => void;
   onArchive?: (sessionId: string) => void;
@@ -87,6 +90,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
   editing,
   editValue,
   onClick,
+  onViewExecution,
   onEdit,
   onDelete,
   onArchive,
@@ -98,6 +102,8 @@ const SessionItem: React.FC<SessionItemProps> = ({
 }) => {
   const { t, i18n } = useTranslation();
   const { message } = useAppMessage();
+  const mobile = useIsMobile();
+  const moreButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<InputRef>(null);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -229,7 +235,14 @@ const SessionItem: React.FC<SessionItemProps> = ({
 
   const handleInfoOpenChange = useCallback(
     (open: boolean) => {
-      if (open && dropdownOpen) return;
+      // Restoring keyboard focus to More after a preview must not open
+      // a second overlay over the session list.
+      const more = moreButton.current;
+      if (
+        open &&
+        (dropdownOpen || (more && more.ownerDocument.activeElement === more))
+      )
+        return;
       setInfoOpen(open);
       if (open) setInfoTimeReference(Date.now());
     },
@@ -238,6 +251,17 @@ const SessionItem: React.FC<SessionItemProps> = ({
 
   const dropdownItems = useMemo(
     () => [
+      ...(onViewExecution
+        ? [
+            {
+              key: "view-execution",
+              icon: <Eye size={14} />,
+              label: t("chat.contextMenu.viewExecution", "查看只读执行历史"),
+              restoreFocus: false,
+              onClick: () => onViewExecution(moreButton.current),
+            },
+          ]
+        : []),
       {
         key: "rename",
         icon: <Pencil size={14} />,
@@ -288,6 +312,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
     ],
     [
       archived,
+      onViewExecution,
       pinned,
       sessionId,
       t,
@@ -413,6 +438,8 @@ const SessionItem: React.FC<SessionItemProps> = ({
         >
           <button
             type="button"
+            key={sessionId}
+            ref={moreButton}
             aria-label={t("appCenter.moreActions", "More actions")}
             data-press
             className={styles.moreBtn}
@@ -435,7 +462,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
       <Popover
         content={infoCard}
         trigger={["hover", "focus"]}
-        placement="rightTop"
+        placement={mobile ? "bottom" : "rightTop"}
         mouseEnterDelay={0.35}
         destroyOnHidden
         classNames={{ root: styles.infoPopover }}

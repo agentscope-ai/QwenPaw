@@ -506,6 +506,7 @@ interface FilesNavigatorProps {
   memoryTagsPanel?: ReactNode;
   onShowMemoryTags?: () => void;
   scope: FilesWorkspaceScope;
+  beginWorkspaceMutation?: () => (() => void) | null;
 }
 
 export default function FilesNavigator({
@@ -518,6 +519,7 @@ export default function FilesNavigator({
   memoryTagsPanel,
   onShowMemoryTags,
   scope,
+  beginWorkspaceMutation,
 }: FilesNavigatorProps) {
   const { t } = useTranslation();
   const [modal, modalContextHolder] = Modal.useModal();
@@ -1129,6 +1131,7 @@ export default function FilesNavigator({
               </span>
               {scopeKind === "session" && (
                 <SessionProjectDirectory
+                  beginMutation={beginWorkspaceMutation}
                   scope={scope}
                   showFullPath
                   hideTrigger

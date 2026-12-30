@@ -330,6 +330,23 @@ class TestBoundSkillLoaderDirs:
         assert builder_mod._bound_skill_loader_dirs([tool]) == [str(skill)]
 
 
+def test_tool_chat_identity_ignores_client_options():
+    request = types.SimpleNamespace(
+        request_context={
+            "tool_chat_id": "wrong",
+            "tool_root_chat": ["wrong", "wrong"],
+        },
+    )
+    ctx = types.SimpleNamespace(request=request, agent_id="agent")
+    build = builder_mod.AgentBuilder._build_request_context
+    assert build(ctx)["tool_chat_id"] == ""
+    assert build(ctx)["tool_root_chat"] is None
+    request._tool_chat_id = "child"
+    request.tool_root_chat = ["wrong", "wrong"]
+    assert build(ctx)["tool_chat_id"] == "child"
+    assert build(ctx)["tool_root_chat"] == ("agent", "child")
+
+
 def test_run_identity_comes_from_the_host_request():
     from qwenpaw.schemas import AgentRequest
 

@@ -16,7 +16,9 @@ import pytest
 from qoder_agent_sdk import (
     PermissionResultDeny,
     ToolPermissionContext,
+    ToolResultBlock,
     Transport,
+    UserMessage,
 )
 from qoder_agent_sdk._internal.sessions import _get_project_dir
 from qwenpaw.app.chats.api import (
@@ -40,6 +42,7 @@ from qwenpaw.plugins.resources import ResourceOwner, ResourceScope
 from qwenpaw.plugins.storage import PluginStorage
 from qwenpaw.plugins.testing import PluginTestHost
 from plugins.harness.qoder.adapter import QoderBackend
+from plugins.harness.qoder.event_mapper import QoderEventMapper, history_items
 from plugins.harness.qoder.discovery import (
     bundled_cli_candidate,
     resolve_qoder_binary_info,
@@ -659,3 +662,17 @@ async def test_migrated_session_continues_same_native_thread(
         verify,
         seed_native,
     )
+
+
+@pytest.mark.parametrize("flag", [True, False, None])
+def test_live_and_recovered_tool_flags_agree(flag):
+    block = ToolResultBlock(tool_use_id="id", content="ok", is_error=flag)
+    live = QoderEventMapper().convert(UserMessage(content=[block]))[0]
+    raw = {"type": "tool_result", "tool_use_id": "id", "content": "ok"}
+    if flag is not None:
+        raw["is_error"] = flag
+    recovered = history_items(
+        SimpleNamespace(message={"content": [raw]}),
+    )[0]
+    expected = {} if flag is None else {"is_error": flag}
+    assert live.data == recovered.data == expected

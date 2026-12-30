@@ -241,7 +241,11 @@ describe("SessionProjectDirectory", () => {
         name: "projectDirectory.openDirectory",
       }),
     );
-    expect(mockBrowseDirs).toHaveBeenLastCalledWith("/projects/custom", false);
+    expect(mockBrowseDirs).toHaveBeenLastCalledWith(
+      "/projects/custom",
+      false,
+      "default",
+    );
     expect(screen.getByRole("button", { name: /agentscope/ })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -254,7 +258,7 @@ describe("SessionProjectDirectory", () => {
     renderWithProviders(<SessionProjectDirectory scope={scope} />);
     await openPanel(user);
     await user.click(await screen.findByRole("button", { name: "/" }));
-    expect(mockBrowseDirs).toHaveBeenLastCalledWith("/", false);
+    expect(mockBrowseDirs).toHaveBeenLastCalledWith("/", false, "default");
     expect(mockSetSessionDirectory).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /agentscope/ })).toHaveAttribute(
       "aria-pressed",
@@ -264,7 +268,11 @@ describe("SessionProjectDirectory", () => {
 
   it("creates a folder in the browsed directory and selects it", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<SessionProjectDirectory scope={scope} />);
+    const release = vi.fn();
+    const beginMutation = vi.fn(() => release);
+    renderWithProviders(
+      <SessionProjectDirectory scope={scope} beginMutation={beginMutation} />,
+    );
 
     await openPanel(user);
     await user.click(
@@ -283,12 +291,22 @@ describe("SessionProjectDirectory", () => {
     );
 
     await waitFor(() => {
-      expect(mockCreateDirectory).toHaveBeenCalledWith("/projects", "reports");
+      expect(mockCreateDirectory).toHaveBeenCalledWith(
+        "/projects",
+        "reports",
+        "default",
+      );
       expect(
         screen.getByPlaceholderText("projectDirectory.pathPlaceholder"),
       ).toHaveValue("/projects/reports");
     });
-    expect(mockBrowseDirs).toHaveBeenLastCalledWith("/projects", false);
+    expect(mockBrowseDirs).toHaveBeenLastCalledWith(
+      "/projects",
+      false,
+      "default",
+    );
+    expect(beginMutation).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it("uses Apply as the only confirmation after directory navigation", async () => {
@@ -346,7 +364,7 @@ describe("SessionProjectDirectory", () => {
     await openPanel(user);
     await waitFor(() => {
       // Opens on the home directory, not inside the current project.
-      expect(mockBrowseDirs).toHaveBeenCalledWith("~", false);
+      expect(mockBrowseDirs).toHaveBeenCalledWith("~", false, "default");
     });
 
     await user.click(
@@ -356,7 +374,11 @@ describe("SessionProjectDirectory", () => {
     );
 
     await waitFor(() => {
-      expect(mockBrowseDirs).toHaveBeenLastCalledWith("/projects", true);
+      expect(mockBrowseDirs).toHaveBeenLastCalledWith(
+        "/projects",
+        true,
+        "default",
+      );
     });
     expect(screen.getByRole("button", { name: /agentscope/ })).toHaveAttribute(
       "aria-pressed",
@@ -458,7 +480,10 @@ describe("SessionProjectDirectory", () => {
     await user.click(screen.getByRole("button", { name: "common.apply" }));
 
     await waitFor(() => {
-      expect(mockSetSessionDirectory).toHaveBeenCalledWith("/projects/runtime");
+      expect(mockSetSessionDirectory).toHaveBeenCalledWith(
+        "/projects/runtime",
+        "default",
+      );
     });
   });
 
@@ -944,10 +969,13 @@ describe("SessionProjectDirectory new-task Agent default", () => {
     await user.click(screen.getByRole("button", { name: "common.apply" }));
 
     await waitFor(() => {
-      expect(mockSetAgentDirs).toHaveBeenCalledWith([
-        { path: "/projects/default", label: null },
-        { path: "/projects/extra", label: null },
-      ]);
+      expect(mockSetAgentDirs).toHaveBeenCalledWith(
+        [
+          { path: "/projects/default", label: null },
+          { path: "/projects/extra", label: null },
+        ],
+        "default",
+      );
       expect(getPendingProjectDirs("default", "new-session")).toEqual({
         dirs: [
           { path: "/projects/default", label: null },
@@ -976,16 +1004,25 @@ describe("SessionProjectDirectory new-task Agent default", () => {
     );
     await user.click(screen.getByRole("button", { name: "common.apply" }));
     await waitFor(() => {
-      expect(mockSetAgentDirs).toHaveBeenCalledWith([
-        { path: "/projects/default", label: null },
-        { path: "/projects/extra", label: null },
-      ]);
+      expect(mockSetAgentDirs).toHaveBeenCalledWith(
+        [
+          { path: "/projects/default", label: null },
+          { path: "/projects/extra", label: null },
+        ],
+        "default",
+      );
     });
   });
 
   it("consults beforeChange with the list it is about to save", async () => {
     const user = userEvent.setup();
     const order: string[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const release = vi.fn();
+    const beginMutation = vi.fn(() => release);
     const beforeChange = vi.fn(
       async (next?: Array<{ path: string }>): Promise<boolean> => {
         order.push(`before ${next?.map((e) => e.path).join("+") ?? "none"}`);
@@ -995,6 +1032,7 @@ describe("SessionProjectDirectory new-task Agent default", () => {
     mockSetAgentDirs.mockImplementationOnce(
       async (entries: { path: string; label?: string | null }[]) => {
         order.push(`save ${entries.map((e) => e.path).join("+")}`);
+        await pending;
         return {
           project_dirs: entries.map((entry) => ({
             path: entry.path,
@@ -1014,6 +1052,7 @@ describe("SessionProjectDirectory new-task Agent default", () => {
         multiAgentDefault
         inline
         beforeChange={beforeChange}
+        beginMutation={beginMutation}
       />,
     );
 
@@ -1033,31 +1072,43 @@ describe("SessionProjectDirectory new-task Agent default", () => {
       "before /projects/default+/projects/extra",
       "save /projects/default+/projects/extra",
     ]);
+    expect(beginMutation).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("skips the write when beforeChange declines", async () => {
-    const user = userEvent.setup();
-    const beforeChange = vi.fn(async () => false);
-    renderWithProviders(
-      <SessionProjectDirectory
-        scope={{ kind: "agent", agentId: "default" }}
-        multiAgentDefault
-        inline
-        beforeChange={beforeChange}
-      />,
-    );
+  it.each(["confirmation", "lease"])(
+    "skips the write when %s declines",
+    async (denied) => {
+      const user = userEvent.setup();
+      const beforeChange = vi.fn(async () => denied !== "confirmation");
+      const release = vi.fn();
+      const beginMutation = vi.fn(() => (denied === "lease" ? null : release));
+      renderWithProviders(
+        <SessionProjectDirectory
+          scope={{ kind: "agent", agentId: "default" }}
+          multiAgentDefault
+          inline
+          beforeChange={beforeChange}
+          beginMutation={beginMutation}
+        />,
+      );
 
-    await user.click(await screen.findByRole("button", { name: "extra" }));
-    await user.click(
-      screen.getByRole("button", { name: "projectDirectory.add" }),
-    );
-    await user.click(screen.getByRole("button", { name: "common.apply" }));
+      await user.click(await screen.findByRole("button", { name: "extra" }));
+      await user.click(
+        screen.getByRole("button", { name: "projectDirectory.add" }),
+      );
+      await user.click(screen.getByRole("button", { name: "common.apply" }));
 
-    await waitFor(() => {
-      expect(beforeChange).toHaveBeenCalled();
-    });
-    expect(mockSetAgentDirs).not.toHaveBeenCalled();
-  });
+      await waitFor(() => {
+        expect(beginMutation).toHaveBeenCalledTimes(1);
+      });
+      expect(mockSetAgentDirs).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(denied === "lease" ? 0 : 1);
+      expect(beforeChange).toHaveBeenCalledTimes(denied === "lease" ? 0 : 1);
+    },
+  );
 
   it("protects inline Agent defaults until retry restores all bindings", async () => {
     const user = userEvent.setup();
@@ -1100,6 +1151,7 @@ describe("SessionProjectDirectory new-task Agent default", () => {
     await waitFor(() =>
       expect(mockSetAgentDirs).toHaveBeenCalledWith(
         ["/projects/custom", ...paths].map((path) => ({ path, label: null })),
+        "default",
       ),
     );
     expect(mockSetAgentDirs).toHaveBeenCalledTimes(1);
@@ -1170,18 +1222,26 @@ describe("SessionProjectDirectory new-task Agent default", () => {
     await user.click(screen.getByRole("button", { name: "common.apply" }));
 
     await waitFor(() => {
-      expect(mockSetAgentDirs).toHaveBeenCalledWith([
-        { path: "/projects/extra", label: null },
-      ]);
+      expect(mockSetAgentDirs).toHaveBeenCalledWith(
+        [{ path: "/projects/extra", label: null }],
+        "default",
+      );
     });
   });
 
   it("keeps the picker open and reports an error when default sync fails", async () => {
     const user = userEvent.setup();
+    const release = vi.fn();
+    const beginMutation = vi.fn(() => release);
     mockSetAgentDirs.mockRejectedValueOnce(
       new Error("Unable to update Agent default"),
     );
-    renderWithProviders(<SessionProjectDirectory scope={newSessionScope} />);
+    renderWithProviders(
+      <SessionProjectDirectory
+        scope={newSessionScope}
+        beginMutation={beginMutation}
+      />,
+    );
 
     await openNewSessionPanel(user);
     await user.click(
@@ -1200,6 +1260,8 @@ describe("SessionProjectDirectory new-task Agent default", () => {
       }),
     ).toHaveAttribute("aria-expanded", "true");
     expect(getPendingProjectDirs("default", "new-session")).toBeNull();
+    expect(beginMutation).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1313,11 +1375,15 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
 
     await act(async () => finish());
     await user.type(await getPathInput(), "/projects/custom{Enter}");
-    expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-      { path: "/projects/custom", label: null },
-      { path: "/projects/alpha", label: null },
-      { path: "/projects/beta", label: null },
-    ]);
+    expect(mockSetProjectDirs).toHaveBeenCalledWith(
+      "chat-1",
+      [
+        { path: "/projects/custom", label: null },
+        { path: "/projects/alpha", label: null },
+        { path: "/projects/beta", label: null },
+      ],
+      "default",
+    );
   });
 
   it.each(["session", "agent"])(
@@ -1376,6 +1442,7 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
       ];
       expect(setDirs).toHaveBeenCalledWith(
         ...(agent ? [expected] : ["chat-1", expected]),
+        "default",
       );
     },
   );
@@ -1447,6 +1514,7 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
         expect(mockSetProjectDirs).toHaveBeenCalledWith(
           "chat-1",
           [...expected].map((key) => ({ path: paths[key], label: null })),
+          "default",
         );
       }
     },
@@ -1542,11 +1610,15 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
 
     await user.type(await getPathInput(), "/projects/custom{Enter}");
     await waitFor(() =>
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/projects/custom", label: null },
-        { path: "/projects/alpha", label: null },
-        { path: "/projects/beta", label: null },
-      ]),
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "/projects/custom", label: null },
+          { path: "/projects/alpha", label: null },
+          { path: "/projects/beta", label: null },
+        ],
+        "default",
+      ),
     );
   });
 
@@ -1587,6 +1659,7 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
         expect(mockSetProjectDirs).toHaveBeenCalledWith(
           "chat-1",
           paths.map((path) => ({ path, label: null })),
+          "default",
         );
       });
     },
@@ -1621,9 +1694,11 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     await user.click(screen.getByRole("button", { name: "common.apply" }));
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/projects/alpha", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [{ path: "/projects/alpha", label: null }],
+        "default",
+      );
     });
   });
 
@@ -1684,7 +1759,14 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
       exists: true,
     });
     const user = userEvent.setup();
-    renderWithProviders(<SessionProjectDirectory scope={sessionScope} />);
+    const release = vi.fn();
+    const beginMutation = vi.fn(() => release);
+    renderWithProviders(
+      <SessionProjectDirectory
+        scope={sessionScope}
+        beginMutation={beginMutation}
+      />,
+    );
     await openSessionPanel(user);
 
     await user.click(
@@ -1697,6 +1779,8 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
         screen.getByRole("button", { name: "projectDirectory.sessionTitle" }),
       ).toHaveTextContent("workspace");
     });
+    expect(beginMutation).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it("always shows the long-term default option on session scope", async () => {
@@ -1731,8 +1815,12 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
       { path: "/projects/beta", label: null },
     ];
     await waitFor(() => {
-      expect(mockSetAgentDirs).toHaveBeenCalledWith(payload);
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", payload);
+      expect(mockSetAgentDirs).toHaveBeenCalledWith(payload, "default");
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        payload,
+        "default",
+      );
     });
   });
 
@@ -1744,11 +1832,15 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     await user.type(await getPathInput(), "/home/user/deep/project{Enter}");
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/home/user/deep/project", label: null },
-        { path: "/projects/alpha", label: null },
-        { path: "/projects/beta", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "/home/user/deep/project", label: null },
+          { path: "/projects/alpha", label: null },
+          { path: "/projects/beta", label: null },
+        ],
+        "default",
+      );
     });
     // The always-live trigger already advertises the new primary.
     expect(
@@ -1772,11 +1864,15 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     await user.type(await getPathInput(), "  /projects/typed  {Enter}");
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/projects/typed", label: null },
-        { path: "/projects/alpha", label: null },
-        { path: "/projects/beta", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "/projects/typed", label: null },
+          { path: "/projects/alpha", label: null },
+          { path: "/projects/beta", label: null },
+        ],
+        "default",
+      );
     });
   });
 
@@ -1791,11 +1887,15 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     );
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "C:\\Users\\test\\deep\\project", label: null },
-        { path: "/projects/alpha", label: null },
-        { path: "/projects/beta", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "C:\\Users\\test\\deep\\project", label: null },
+          { path: "/projects/alpha", label: null },
+          { path: "/projects/beta", label: null },
+        ],
+        "default",
+      );
     });
   });
 
@@ -1822,11 +1922,15 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     await user.click(apply);
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/projects/alpha", label: null },
-        { path: "/projects/beta", label: null },
-        { path: "/projects/custom", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "/projects/alpha", label: null },
+          { path: "/projects/beta", label: null },
+          { path: "/projects/custom", label: null },
+        ],
+        "default",
+      );
     });
   });
 
@@ -1847,11 +1951,15 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     await user.click(screen.getByRole("button", { name: "common.apply" }));
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/projects/alpha", label: null },
-        { path: "/projects/beta", label: null },
-        { path: "/projects/catalog", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "/projects/alpha", label: null },
+          { path: "/projects/beta", label: null },
+          { path: "/projects/catalog", label: null },
+        ],
+        "default",
+      );
     });
   });
 
@@ -1875,10 +1983,14 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     await user.click(screen.getByRole("button", { name: "common.apply" }));
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/projects/custom", label: null },
-        { path: "/projects/workspace", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "/projects/custom", label: null },
+          { path: "/projects/workspace", label: null },
+        ],
+        "default",
+      );
     });
   });
 
@@ -1890,10 +2002,14 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     await user.type(await getPathInput(), "/projects/beta{Enter}");
 
     await waitFor(() => {
-      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
-        { path: "/projects/beta", label: null },
-        { path: "/projects/alpha", label: null },
-      ]);
+      expect(mockSetProjectDirs).toHaveBeenCalledWith(
+        "chat-1",
+        [
+          { path: "/projects/beta", label: null },
+          { path: "/projects/alpha", label: null },
+        ],
+        "default",
+      );
     });
   });
 

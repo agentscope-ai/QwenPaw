@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import WhisperSpeechButton from "./index";
+import { conversationActivity } from "@/features/conversation-host/activityGate";
+import { agentApi } from "@/api/modules/agent";
+const scope = { agentId: "A", chatId: "canonical" };
 
 const getUserMedia = vi.hoisted(() => vi.fn());
 
@@ -47,7 +56,9 @@ class MediaRecorderMock {
 
   start() {}
 
-  stop() {}
+  stop() {
+    this.onstop?.();
+  }
 }
 
 describe("WhisperSpeechButton", () => {
@@ -62,7 +73,7 @@ describe("WhisperSpeechButton", () => {
   });
 
   it("uses localized action names for idle and recording states", async () => {
-    render(<WhisperSpeechButton onTranscription={vi.fn()} />);
+    render(<WhisperSpeechButton scope={scope} onTranscription={vi.fn()} />);
     const start = screen.getByRole("button", {
       name: "Start voice recording",
     });
@@ -74,5 +85,62 @@ describe("WhisperSpeechButton", () => {
         screen.getByRole("button", { name: "Stop recording" }),
       ).toBeTruthy(),
     );
+  });
+  it("blocks switching during microphone permission and stops late tracks after unmount", async () => {
+    let resolve!: (stream: unknown) => void;
+    getUserMedia.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const stop = vi.fn();
+    const view = render(
+      <WhisperSpeechButton scope={scope} onTranscription={vi.fn()} />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start voice recording" }),
+    );
+    expect(conversationActivity.tryFreeze(scope)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start voice recording" }),
+    );
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    view.unmount();
+    await act(async () => resolve({ getTracks: () => [{ stop }] }));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(conversationActivity.getOperations(scope)).toEqual([]);
+  });
+
+  it("rejects microphone admission while frozen and keeps the lease through transcription", async () => {
+    const permit = conversationActivity.tryFreeze(scope)!;
+    const onTranscription = vi.fn();
+    const view = render(
+      <WhisperSpeechButton scope={scope} onTranscription={onTranscription} />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start voice recording" }),
+    );
+    expect(getUserMedia).not.toHaveBeenCalled();
+    permit.release();
+    let resolve!: (value: { text: string }) => void;
+    vi.mocked(agentApi.transcribeAudio).mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start voice recording" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop recording" }),
+    );
+    expect(conversationActivity.tryFreeze(scope)).toBeNull();
+    expect(agentApi.transcribeAudio).toHaveBeenCalledOnce();
+    const signal = vi.mocked(agentApi.transcribeAudio).mock.calls[0][1]!;
+    view.unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => resolve({ text: "late transcription" }));
+    expect(onTranscription).not.toHaveBeenCalled();
+    expect(conversationActivity.getOperations(scope)).toEqual([]);
   });
 });

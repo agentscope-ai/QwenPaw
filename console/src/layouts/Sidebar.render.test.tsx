@@ -18,6 +18,7 @@ import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { renderWithProviders } from "@/test/common_setup";
 import { useLocation, useNavigate } from "react-router-dom";
+import { bindConversationVersion } from "../features/conversation-host/versionChoice";
 import {
   sessionSwitch,
   useSessionSwitchStore,
@@ -55,6 +56,8 @@ const mocks = vi.hoisted(() => ({
   setSelectedAgent: vi.fn(),
   refreshAgents: vi.fn().mockResolvedValue(undefined),
   language: "en",
+  settingsPanelLoaded: false,
+  failSettingsPanel: false,
   renderActualSettingsPanel: false,
 }));
 
@@ -232,11 +235,13 @@ vi.mock("./SidebarSessionList", () => ({
 }));
 
 vi.mock("./SidebarSettingsPanel", async (importOriginal) => {
+  mocks.settingsPanelLoaded = true;
   const actual = await importOriginal<
     typeof import("./SidebarSettingsPanel")
   >();
   return {
     default: (props: React.ComponentProps<typeof actual.default>) => {
+      if (mocks.failSettingsPanel) throw new Error("Settings unavailable");
       if (mocks.renderActualSettingsPanel) {
         return React.createElement(actual.default, props);
       }
@@ -418,7 +423,12 @@ describe("Sidebar", () => {
       .mockImplementation(() => {});
     try {
       renderWithProviders(<Sidebar selectedKey="core.chat" />);
+      expect(mocks.settingsPanelLoaded).toBe(false);
       fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+      await waitFor(() => expect(mocks.settingsPanelLoaded).toBe(true));
+      await act(async () => {
+        await import("./SidebarSettingsPanel");
+      });
       expect(
         await screen.findByRole("button", { name: "Appearance" }),
       ).toBeInTheDocument();
@@ -477,6 +487,7 @@ describe("Sidebar", () => {
     mocks.setSelectedAgent.mockClear();
     mocks.refreshAgents.mockClear().mockResolvedValue(undefined);
     mocks.language = "en";
+    mocks.failSettingsPanel = false;
     mocks.renderActualSettingsPanel = false;
   });
 
@@ -676,7 +687,83 @@ describe("Sidebar", () => {
     expect(quickSettings).toHaveAttribute("aria-expanded", "true");
   });
 
+  afterEach(() => {
+    localStorage.removeItem("qwenpaw_conversation_version");
+  });
+
+  it.each(["default", "saved", "mounted"])(
+    "opens next history without legacy preload using the %s version choice",
+    async (source) => {
+      if (source !== "default") {
+        localStorage.setItem(
+          "qwenpaw_conversation_version",
+          source === "saved" ? "next" : "legacy",
+        );
+      }
+      const release =
+        source === "mounted"
+          ? bindConversationVersion(() => "next")
+          : undefined;
+      const view = renderSidebar();
+      try {
+        fireEvent.click(await screen.findByTestId("sl-click"));
+        await waitFor(() =>
+          expect(screen.getByTestId("probe-path")).toHaveTextContent(
+            "/chat/real-s-1",
+          ),
+        );
+        fireEvent.click(screen.getByTestId("sl-other"));
+        await waitFor(() =>
+          expect(screen.getByTestId("probe-path")).toHaveTextContent(
+            "/chat/real-s-2",
+          ),
+        );
+        expect(mocks.preloadSession).not.toHaveBeenCalled();
+        expect(mocks.startNewSwitch).not.toHaveBeenCalled();
+        expect(useSessionSwitchStore.getState().intent).toBeNull();
+      } finally {
+        view.unmount();
+        release?.();
+      }
+    },
+  );
+
+  it("cancels an old preload before next navigation and ignores its late result", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
+    let resolve!: (value: { realId: string }) => void;
+    mocks.preloadSession.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const view = renderSidebar();
+    let release: (() => void) | undefined;
+    try {
+      fireEvent.click(await screen.findByTestId("sl-click"));
+      const old = useSessionSwitchStore.getState().intent!;
+      expect(old).not.toBeNull();
+      release = bindConversationVersion(() => "next");
+      fireEvent.click(screen.getByTestId("sl-other"));
+      await waitFor(() =>
+        expect(screen.getByTestId("probe-path")).toHaveTextContent(
+          "/chat/real-s-2",
+        ),
+      );
+      expect(old.controller.signal.aborted).toBe(true);
+      await act(async () => resolve({ realId: "late-old" }));
+      expect(screen.getByTestId("probe-path")).toHaveTextContent(
+        "/chat/real-s-2",
+      );
+      expect(useSessionSwitchStore.getState().intent).toBeNull();
+      expect(mocks.preloadSession).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      release?.();
+    }
+  });
+
   it("handles session clicks by navigating to the resolved session path", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockResolvedValueOnce({ realId: "uuid-1" });
     renderSidebar();
     const openBtn = await screen.findByTestId("sl-click");
@@ -694,6 +781,7 @@ describe("Sidebar", () => {
   });
 
   it("cancels a handed-off switch when browser back returns to its source", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     renderWithProviders(
       <>
         <Sidebar selectedKey="core.chat" />
@@ -731,6 +819,7 @@ describe("Sidebar", () => {
   });
 
   it("clears the sidebar switch on an identity abort without navigating", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockRejectedValueOnce(
       new DOMException("Identity changed", "AbortError"),
     );
@@ -747,6 +836,7 @@ describe("Sidebar", () => {
   });
 
   it("快速接管先清理提交意图时仍释放当前预加载的轮询锁", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     const unsubscribe = useSessionSwitchStore.subscribe(({ intent }) => {
       if (intent?.phase === "handoff") sessionSwitch.complete(intent.requestId);
     });
@@ -765,6 +855,7 @@ describe("Sidebar", () => {
   });
 
   it("从非聊天页打开会话时也保留可见的目标提示", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.sessionList = [{ id: "s-1", name: "Target B" }];
     mocks.preloadSession.mockReturnValueOnce(new Promise(() => {}));
     renderWithProviders(<Sidebar selectedKey="core.workspace" />, {
@@ -775,6 +866,7 @@ describe("Sidebar", () => {
   });
 
   it("重复点击同一待打开目标不重启预加载", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockReturnValueOnce(new Promise(() => {}));
     renderSidebar();
     const button = await screen.findByTestId("sl-click");
@@ -788,6 +880,7 @@ describe("Sidebar", () => {
   it.each([false, true])(
     "改选后旧请求晚到不覆盖新目标，拒绝=%s",
     async (reject) => {
+      localStorage.setItem("qwenpaw_conversation_version", "legacy");
       let settle!: (value: { realId: string }) => void;
       let fail!: (error: Error) => void;
       mocks.preloadSession.mockReturnValueOnce(
@@ -814,6 +907,7 @@ describe("Sidebar", () => {
   );
 
   it("卸载侧栏会取消预加载并保留已离开的导航", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     let finish!: (value: { realId: string }) => void;
     mocks.preloadSession.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -831,6 +925,7 @@ describe("Sidebar", () => {
   });
 
   it("navigates to the effective id when preload fails", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     mocks.preloadSession.mockRejectedValueOnce(new Error("Preload failed"));
     renderSidebar();
     fireEvent.click(await screen.findByTestId("sl-click"));
@@ -859,6 +954,7 @@ describe("Sidebar", () => {
   });
 
   it("cancels an in-flight sidebar switch before opening a new task", async () => {
+    localStorage.setItem("qwenpaw_conversation_version", "legacy");
     const controller = new AbortController();
     let completePreload!: (value: { realId: string }) => void;
     const pending = new Promise<{ realId: string }>((resolve) => {
@@ -1135,6 +1231,28 @@ describe("Sidebar", () => {
     );
   });
 
+  it("keeps the sidebar mounted while retrying quick settings", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mocks.failSettingsPanel = true;
+      renderSidebar();
+      const trigger = await screen.findByRole("button", { name: "Settings" });
+      fireEvent.click(trigger);
+      const retry = await screen.findByRole("button", { name: "common.retry" });
+      expect(trigger).toBeInTheDocument();
+      mocks.failSettingsPanel = false;
+      fireEvent.click(retry);
+      const panel = await screen.findByTestId("settings-panel");
+      expect(panel.closest(".ant-popover")).not.toHaveClass(
+        "ant-popover-hidden",
+      );
+      expect(retry).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("returns focus to the quick settings trigger on Escape", async () => {
     mocks.renderActualSettingsPanel = true;
     renderSidebar();
@@ -1341,6 +1459,31 @@ describe("Sidebar", () => {
       });
       expect(screen.getByText("Workspace")).toBeTruthy();
     });
+
+    it.each([false, true])(
+      "keeps desktop collapsed=%s when opening and dismissing the mobile drawer",
+      async (collapsed) => {
+        const key = "qwenpaw_sidebar_collapsed";
+        if (collapsed) localStorage.setItem(key, "true");
+        const saved = localStorage.getItem(key);
+        mockMobileViewport(true);
+        renderSidebar();
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Expand sidebar" }),
+        );
+        expect(renderedSider()).toHaveStyle({ width: "240px" });
+        expect(localStorage.getItem(key)).toBe(saved);
+        fireEvent.click(
+          screen.getByRole("button", { name: "Close navigation" }),
+        );
+        expect(renderedSider()).toHaveStyle({ width: "56px" });
+        expect(localStorage.getItem(key)).toBe(saved);
+        resizeViewport(false);
+        expect(renderedSider()).toHaveStyle({
+          width: collapsed ? "72px" : "280px",
+        });
+      },
+    );
 
     it("keeps the mobile collapse transient so desktop is not pinned", async () => {
       mockMobileViewport(true);

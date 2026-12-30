@@ -1,0 +1,190 @@
+.prose {
+  min-width: 0;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+
+  img {
+    max-width: 100%;
+    height: auto;
+  }
+  > :is(p, ul, ol, blockquote, hr) {
+    margin-block: 0.75em;
+  }
+  > :is(h1, h2, h3, h4, h5, h6) {
+    margin-block: 1.2em 0.5em;
+    font-weight: 600;
+    line-height: 1.4;
+    font-size: 1em;
+  }
+  > h1 {
+    font-size: 1.45em;
+  }
+  > h2 {
+    font-size: 1.3em;
+  }
+  > h3 {
+    font-size: 1.15em;
+  }
+  > :is(ul, ol) {
+    padding-inline-start: 1.6em;
+    li + li {
+      margin-block-start: 0.25em;
+    }
+    :is(ul, ol) {
+      padding-inline-start: 1.4em;
+    }
+  }
+  > blockquote {
+    margin-inline: 0;
+    padding-inline-start: 1em;
+    border-inline-start: 3px solid var(--app-border-strong);
+    color: var(--app-text-secondary);
+  }
+  > hr {
+    border: 0;
+    border-top: 1px solid var(--app-border);
+  }
+  @media (max-width: 600px) {
+    // Keep wide diagrams scrollable instead of shrinking their labels to fit.
+    --mermaid-preview-padding-inline: min(4%, 18px);
+    @supports (min-width: calc-size(max-content, size * 0.8)) {
+      --mermaid-preview-min-width: calc-size(max-content, size * 0.8);
+    }
+
+    :global(section.qwenpaw-code-block) > header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding-inline: 8px;
+
+      > :last-child {
+        margin-inline-start: auto;
+      }
+      > [role="tablist"] {
+        max-width: 100%;
+        flex-wrap: wrap;
+      }
+      &:not(:has([role="tablist"])) > span {
+        display: block;
+        flex: 1;
+        min-width: 0;
+      }
+    }
+  }
+  > :first-child {
+    margin-block-start: 0;
+  }
+  > :last-child {
+    margin-block-end: 0;
+  }
+}
+.inlineCode {
+  border-radius: 5px;
+  padding: 0.12em 0.35em;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+}
+.tableFrame,
+.mathFrame {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    width: 18px;
+    pointer-events: none;
+    border-radius: inherit;
+    opacity: 0;
+    background: linear-gradient(
+      to right,
+      color-mix(in srgb, var(--app-text) 16%, transparent),
+      transparent
+    );
+  }
+  &::before {
+    inset-inline-start: 0;
+  }
+  &::after {
+    inset-inline-end: 0;
+    transform: scaleX(-1);
+  }
+  &[data-edges="start"]::before,
+  &[data-edges="end"]::after,
+  &[data-edges="both"]::before,
+  &[data-edges="both"]::after {
+    opacity: 1;
+  }
+}
+.tableFrame {
+  margin-block: 1em;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
+.inlineMath :global(.katex .base) {
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+}
+.mathFrame {
+  display: block;
+  margin-block: 1em;
+}
+.mathScroll {
+  display: block;
+  padding-block: 0.15em;
+  :global(.katex-display) {
+    margin: 0;
+  }
+}
+.mathContent {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+.tableScroll,
+.mathScroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border-radius: inherit;
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  }
+}
+.tableScroll {
+  table {
+    border-spacing: 0;
+    width: max-content;
+    min-width: 100%;
+    text-align: start;
+  }
+  th,
+  td {
+    min-width: 6em;
+    max-width: 16em;
+    padding: 8px 14px;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  th {
+    font-weight: 600;
+    background: var(--app-surface-subtle);
+    text-align: inherit;
+  }
+  td {
+    border-top: 1px solid var(--app-border);
+  }
+  @media (max-width: 640px) {
+    th,
+    td {
+      padding: 7px 10px;
+    }
+  }
+}

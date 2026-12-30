@@ -12,6 +12,8 @@ interface Props {
   pluginId: string;
   slot: string;
   fallback?: React.ReactNode;
+  /** Avoid copying plugin errors containing conversation data to shared logs. */
+  redactError?: boolean;
   children: React.ReactNode;
 }
 
@@ -31,7 +33,7 @@ export class PluginSlotBoundary extends React.Component<Props, State> {
       kind: "chat.error",
       field: this.props.slot,
       pluginId: this.props.pluginId,
-      detail: error.message,
+      detail: this.props.redactError ? "Chat renderer failed" : error.message,
       timestamp: Date.now(),
     });
   }

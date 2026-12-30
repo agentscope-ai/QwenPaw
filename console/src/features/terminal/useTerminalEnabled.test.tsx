@@ -101,3 +101,51 @@ describe("terminal authentication capability", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 });
+
+it("rechecks terminal availability after authentication is re-enabled", async () => {
+  let enabled = true;
+  function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <AuthStatusProvider value={{ enabled, has_users: true }}>
+        {children}
+      </AuthStatusProvider>
+    );
+  }
+  vi.mocked(request)
+    .mockResolvedValueOnce({ enabled: true })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ enabled: false });
+  const { result, rerender } = renderHook(() => useTerminalEnabled(), {
+    wrapper: Wrapper,
+  });
+  await waitFor(() => expect(result.current.enabled).toBe(true));
+  enabled = false;
+  rerender();
+  expect(result.current.enabled).toBe(false);
+  enabled = true;
+  rerender();
+  expect(result.current).toMatchObject({ enabled: false, confirmed: false });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  act(() => window.dispatchEvent(new Event("focus")));
+  await waitFor(() =>
+    expect(result.current).toMatchObject({ enabled: false, confirmed: true }),
+  );
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("keeps malformed terminal capability responses retryable", async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({ enabled: "false" })
+    .mockResolvedValueOnce({ enabled: true });
+  const { result } = renderHook(() => useTerminalEnabled(), {
+    wrapper: authWrapper(true),
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(result.current).toMatchObject({ enabled: false, confirmed: false });
+  act(() => window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(result.current.enabled).toBe(true));
+});

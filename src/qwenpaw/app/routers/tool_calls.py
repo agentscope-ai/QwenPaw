@@ -23,6 +23,8 @@ router = APIRouter(prefix="/tool-calls", tags=["tool-calls"])
 class ToolCallInfo(BaseModel):
     run_id: str | None = None
     tool_call_id: str
+    instance_id: str
+    chat_id: str
     tool_name: str
     session_id: str
     agent_id: str
@@ -78,15 +80,19 @@ def _get_entry(
 ) -> tuple[ToolCoordinator, ToolCallEntry]:
     """Resolve the scoped call or return the API's not-found response."""
     coordinator = _get_coordinator(request)
-    entry = coordinator.get(
+    matches = coordinator.matching_entries(
         tool_call_id,
         run_id=run_id,
         session_id=session_id,
         agent_id=request.headers.get("X-Agent-Id"),
+        chat_id=request.query_params.get("chat_id"),
+        instance_id=request.query_params.get("instance_id"),
     )
-    if entry is None:
+    if not matches:
         raise HTTPException(404, "Tool call not found")
-    return coordinator, entry
+    if len(matches) > 1:
+        raise HTTPException(409, "Specify a unique tool instance")
+    return coordinator, matches[0]
 
 
 def _entry_to_info(
@@ -99,12 +105,14 @@ def _entry_to_info(
     return ToolCallInfo(
         run_id=ctx.run_id,
         tool_call_id=ctx.tool_call_id,
+        instance_id=entry.instance_id,
+        chat_id=ctx.chat_id,
         tool_name=ctx.tool_name,
         session_id=ctx.session_id,
         agent_id=ctx.agent_id,
         status=entry.status.value,
         started_at=ctx.started_at,
-        elapsed=now - ctx.started_at,
+        elapsed=(entry.completed_at or now) - ctx.started_at,
         **_remaining_snapshot(entry, now),
         extra=ctx.extra,
         end_state=entry.end_state,
@@ -153,7 +161,12 @@ async def list_calls(
         session_id=session_id,
         agent_id=request.headers.get("X-Agent-Id"),
     )
-    items = [_entry_to_info(e, coordinator) for e in entries]
+    chat_id = request.query_params.get("chat_id")
+    items = [
+        _entry_to_info(entry, coordinator)
+        for entry in entries
+        if chat_id is None or chat_id == entry.ctx.chat_id
+    ]
     return ListResponse(items=items, total=len(items))
 
 
@@ -176,12 +189,7 @@ async def offload_call(
     run_id: str | None = None,
 ) -> dict[str, Any]:
     coordinator, entry = _get_entry(request, tool_call_id, session_id, run_id)
-    ok = await coordinator.request_offload(
-        tool_call_id,
-        session_id=session_id,
-        run_id=entry.ctx.run_id,
-        agent_id=entry.ctx.agent_id,
-    )
+    ok = await coordinator.request_offload(entry)
     if not ok:
         raise HTTPException(
             409,
@@ -201,13 +209,7 @@ async def cancel_call(
 ) -> dict[str, Any]:
     coordinator, entry = _get_entry(request, tool_call_id, session_id, run_id)
     force = body.force if body else False
-    ok = await coordinator.cancel(
-        tool_call_id,
-        force=force,
-        session_id=session_id,
-        run_id=entry.ctx.run_id,
-        agent_id=entry.ctx.agent_id,
-    )
+    ok = await coordinator.cancel(entry, force=force)
     if not ok:
         raise HTTPException(409, "Cannot cancel")
     return {"status": "accepted", "tool_call_id": tool_call_id}
@@ -228,7 +230,7 @@ async def extend_deadline(
 
     if body.target == "kill":
         ok = await coordinator.extend_kill_deadline(
-            tool_call_id,
+            entry,
             seconds=body.seconds,
             no_deadline=body.no_deadline,
             session_id=session_id,
@@ -237,7 +239,7 @@ async def extend_deadline(
         )
     else:
         ok = await coordinator.extend_offload_deadline(
-            tool_call_id,
+            entry,
             seconds=body.seconds,
             no_deadline=body.no_deadline,
             session_id=session_id,

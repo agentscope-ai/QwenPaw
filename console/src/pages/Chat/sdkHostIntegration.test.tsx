@@ -764,7 +764,7 @@ describe("ChatPage coverage", () => {
       mockSelectedAgent.mockReturnValue(id);
     });
     mockSdkInput.loading = false;
-    mockSdkInput.sendDisabled = false;
+    mockSdkInput.sendDisabled = true;
     mockSdkMessages.enabled = false;
     mockSdkMessages.getMessages.mockReturnValue([]);
     mockSdkMessages.getSessionMessages.mockReset().mockReturnValue([]);
@@ -1640,6 +1640,7 @@ describe("ChatPage coverage", () => {
     expect(input).toBeEnabled();
     const user = userEvent.setup();
     await user.type(input, "queue while disconnected");
+    expect(stop).toBeEnabled();
     await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(mockQueueEnqueue).toHaveBeenCalledWith(
@@ -1648,6 +1649,7 @@ describe("ChatPage coverage", () => {
       ),
     );
     expect(mockGetChatStatus).toHaveBeenCalled();
+    expect(stop).toBeEnabled();
     fireEvent.click(stop);
     await waitFor(() =>
       expect(chatApi.stopChat).toHaveBeenCalledWith(
@@ -1881,6 +1883,7 @@ describe("ChatPage coverage", () => {
     "keeps the successor running when Stop falls back to the host (SDK loading=%s)",
     async (loading) => {
       mockSdkInput.loading = loading;
+      mockSdkInput.sendDisabled = !loading;
       let running: string | null = "A";
       mockGetChatStatus.mockImplementation(async () => ({
         status: running ? "running" : "idle",

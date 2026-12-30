@@ -1,3 +1,5 @@
+import { SourceFrame } from "./SourceFrame";
+import { sourceStyle } from "./sourceStyle";
 import { CodeRowWindow } from "./CodeRowWindow";
 import { resolveLanguage } from "./language";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
@@ -18,6 +20,7 @@ type ViewMode = "preview" | "raw";
 type RenderableLanguage = "latex" | "mermaid";
 type RenderableCodeBlockProps = Partial<ComponentProps> & {
   children?: ReactNode;
+  copyButton?: ReactNode;
   virtualize?: boolean;
 };
 
@@ -72,9 +75,11 @@ function downloadSource(source: string, language: string) {
 
 function BlockActions({
   source,
+  copyButton,
   language,
 }: {
   source: string;
+  copyButton?: ReactNode;
   language: string;
 }) {
   const { t } = useTranslation();
@@ -112,18 +117,20 @@ function BlockActions({
       >
         <Download aria-hidden="true" size={16} />
       </button>
-      <button
-        aria-label={copied ? t("common.copied") : t("common.copy")}
-        onClick={() => void handleCopy()}
-        title={copied ? t("common.copied") : t("common.copy")}
-        type="button"
-      >
-        {copied ? (
-          <Check aria-hidden="true" size={16} />
-        ) : (
-          <Copy aria-hidden="true" size={16} />
-        )}
-      </button>
+      {copyButton ?? (
+        <button
+          aria-label={copied ? t("common.copied") : t("common.copy")}
+          onClick={() => void handleCopy()}
+          title={copied ? t("common.copied") : t("common.copy")}
+          type="button"
+        >
+          {copied ? (
+            <Check aria-hidden="true" size={16} />
+          ) : (
+            <Copy aria-hidden="true" size={16} />
+          )}
+        </button>
+      )}
     </div>
   );
 }
@@ -172,14 +179,7 @@ function SourceCode({
             : {}),
         },
       }}
-      customStyle={{
-        background: "transparent",
-        borderRadius: 0,
-        fontSize: "13px",
-        lineHeight: "1.65",
-        margin: 0,
-        padding: "18px 20px",
-      }}
+      customStyle={sourceStyle}
       renderer={large ? renderCodeRows : undefined}
       language={language === "latex" ? "latex" : language || "text"}
       style={isDark ? oneDark : oneLight}
@@ -191,30 +191,28 @@ function SourceCode({
 
 function SourceOnlyBlock({
   source,
+  copyButton,
   language,
   virtualize = false,
 }: {
   source: string;
+  copyButton?: ReactNode;
   language: string;
   virtualize?: boolean;
 }) {
   return (
-    <section
-      className={`${styles.block} qwenpaw-code-block`}
-      data-language={language || "text"}
-    >
-      <header className={styles.sourceHeader}>
-        <span className={styles.language}>{language || "text"}</span>
-        <BlockActions language={language || "text"} source={source} />
-      </header>
-      <div className={styles.panel}>
-        <SourceCode
-          language={language}
+    <SourceFrame
+      language={language}
+      actions={
+        <BlockActions
+          copyButton={copyButton}
+          language={language || "text"}
           source={source}
-          virtualize={virtualize}
         />
-      </div>
-    </section>
+      }
+    >
+      <SourceCode language={language} source={source} virtualize={virtualize} />
+    </SourceFrame>
   );
 }
 
@@ -259,9 +257,11 @@ function LatexPreview({ source }: { source: string }) {
 
 function RenderableBlock({
   source,
+  copyButton,
   language,
 }: {
   source: string;
+  copyButton?: ReactNode;
   language: RenderableLanguage;
 }) {
   const { t } = useTranslation();
@@ -343,7 +343,11 @@ function RenderableBlock({
             {t("common.raw")}
           </button>
         </div>
-        <BlockActions language={language} source={source} />
+        <BlockActions
+          copyButton={copyButton}
+          language={language}
+          source={source}
+        />
       </header>
       <div
         aria-labelledby={view === "preview" ? previewTabId : rawTabId}
@@ -374,6 +378,7 @@ export function RenderableCodeBlock(props: RenderableCodeBlockProps) {
     domNode,
     streamStatus,
     virtualize,
+    copyButton,
     ...htmlProps
   } = props;
   const language = resolveLanguage(lang, className);
@@ -395,6 +400,7 @@ export function RenderableCodeBlock(props: RenderableCodeBlockProps) {
       <SourceOnlyBlock
         language={language}
         source={extractText(children)}
+        copyButton={copyButton}
         virtualize={virtualize}
       />
     );
@@ -404,6 +410,7 @@ export function RenderableCodeBlock(props: RenderableCodeBlockProps) {
     <RenderableBlock
       language={renderableLanguage}
       source={extractText(children)}
+      copyButton={copyButton}
     />
   );
 }

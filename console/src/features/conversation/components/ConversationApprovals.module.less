@@ -1,0 +1,166 @@
+.approvals {
+  flex: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--app-font-secondary);
+  line-height: 1.55;
+  background: var(--app-surface-subtle);
+  border-radius: var(--app-radius);
+}
+.queueHeader {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  > button:first-child {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px;
+    min-height: var(--app-control-sm);
+    color: var(--app-text);
+    font: inherit;
+    background: none;
+    border: 0;
+    border-radius: var(--app-radius);
+    cursor: pointer;
+    svg {
+      flex-shrink: 0;
+    }
+    svg:first-child {
+      color: var(--app-warning-text);
+    }
+    &[aria-expanded="false"] svg:last-child {
+      transform: rotate(-90deg);
+    }
+    strong {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
+  > span {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--app-text-secondary);
+  }
+}
+.body {
+  max-height: clamp(120px, 32dvh, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0 12px 12px;
+  scroll-padding-block: 8px;
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: -2px;
+  }
+  article > p,
+  .metadata p,
+  .notice {
+    margin: 0;
+  }
+  article {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    > [role="alert"] {
+      color: var(--app-error-text);
+    }
+  }
+  fieldset {
+    border: 0;
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+  }
+}
+.pluginLabel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.notice,
+.metadata {
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+}
+.progress,
+.actions,
+.findings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.progress {
+  justify-content: space-between;
+  padding-top: 8px;
+  font-weight: 500;
+  > span + span {
+    font-variant-numeric: tabular-nums;
+    color: var(--app-text-secondary);
+  }
+}
+.params {
+  summary {
+    cursor: pointer;
+    width: fit-content;
+  }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--app-surface);
+    padding: 8px;
+    border-radius: var(--app-radius);
+  }
+}
+.actions > button,
+.params > button,
+.findings > button {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  font: inherit;
+  color: var(--app-text);
+  min-height: var(--app-control-sm);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  padding: 4px 10px;
+  &:disabled,
+  &[aria-disabled="true"] {
+    cursor: not-allowed;
+    color: var(--app-text-tertiary);
+  }
+  &:enabled:not([aria-disabled="true"]):hover {
+    border-color: var(--app-accent-border);
+  }
+}
+.findings > button,
+.params > button {
+  border: 0;
+  background: transparent;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+  &:hover {
+    text-decoration: underline;
+  }
+}
+.queueHeader > button:focus-visible,
+.actions > button:focus-visible,
+.params > :is(button, summary):focus-visible,
+.findings > button:focus-visible {
+  outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  outline-offset: var(--app-focus-ring-offset);
+}
+@media (max-height: 640px) {
+  .body {
+    max-height: clamp(100px, 25dvh, 152px);
+  }
+}

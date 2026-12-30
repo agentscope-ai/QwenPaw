@@ -27,11 +27,84 @@ from qwenpaw.agents.tools.shell import execute_shell_command
 from qwenpaw.sandbox import SandboxConfig, SandboxMode
 from qwenpaw.sandbox import windows_appcontainer_sandbox as appcontainer
 from qwenpaw.sandbox import windows_unelevated_sandbox as windows_readers
+from qwenpaw.tool_calls import reset_call_context, set_call_context
+from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
 from qwenpaw.utils.shell_resources import (
     SHELL_GUARD,
     ShellGuard,
     watch_shell_process_async,
 )
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+async def test_user_cancel_is_interrupted(tmp_path, sandboxed):
+    ctx = ToolCallContext(
+        tool_call_id="cancel",
+        tool_name="execute_shell_command",
+        session_id="s",
+        agent_id="a",
+        root_session_id="r",
+        started_at=asyncio.get_running_loop().time(),
+        offload_deadline=None,
+        cancel_event=asyncio.Event(),
+    )
+    ctx.cancel_reason = CancelReason.USER
+    ctx.cancel_event.set()
+    host = (
+        "_execute_windows_host"
+        if sys.platform == "win32"
+        else "_execute_posix_host"
+    )
+    config = None
+    if sandboxed:
+        config = SandboxConfig(
+            mode=SandboxMode.NONE,
+            workspace_dir=str(tmp_path),
+        )
+    token = set_call_context(ctx)
+    try:
+        with (
+            patch.object(shell, host, return_value=(-1, "", "cancelled")),
+            patch.object(
+                shell,
+                "_execute_in_sandbox",
+                side_effect=asyncio.CancelledError,
+            ),
+        ):
+            result = await execute_shell_command(
+                "echo cancelled",
+                cwd=tmp_path,
+                sandbox_config=config,
+            )
+        assert result.state == ToolResultState.INTERRUPTED
+    finally:
+        reset_call_context(token)
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+async def test_nonzero_exit_reports_error(tmp_path, sandboxed):
+    command = (
+        "echo marker784 >&2 & exit /b 7"
+        if sys.platform == "win32"
+        else "echo marker784 >&2; exit 7"
+    )
+    config = (
+        SandboxConfig(mode=SandboxMode.NONE, workspace_dir=str(tmp_path))
+        if sandboxed
+        else None
+    )
+    with patch(
+        "qwenpaw.agents.tools.shell.get_current_shell_command_executable",
+        return_value="cmd.exe" if sys.platform == "win32" else "/bin/sh",
+    ):
+        result = await execute_shell_command(
+            command,
+            cwd=tmp_path,
+            sandbox_config=config,
+        )
+    assert result.state == ToolResultState.ERROR
+    assert "exit code 7" in result.content[0].text
+    assert "marker784" in result.content[0].text
 
 
 @pytest.mark.parametrize("sandboxed", [False, True])

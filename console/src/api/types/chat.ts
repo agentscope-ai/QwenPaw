@@ -1,3 +1,5 @@
+import type { SteerReceipt } from "../../pages/Chat/steerTimeline";
+
 export type ChatStatus = "idle" | "running";
 export type ChatSource = "chat" | "cron" | "subagent";
 export type ChatGroupKind = "default" | "cron" | "subagents" | "custom";
@@ -47,6 +49,12 @@ export interface TranscriptPosition {
   ordinal: number;
 }
 
+export interface HistorySteer {
+  active_turn_id: string | null;
+  needs_sync: boolean;
+  receipts_by_turn: Record<string, SteerReceipt[]>;
+}
+
 export interface ChatHistory {
   run_id?: string | null;
   turn_fork_capabilities?: Record<string, boolean>;
@@ -72,6 +80,7 @@ export interface ChatHistoryMetadata {
 }
 
 export interface ChatMessagePage extends ChatHistoryMetadata {
+  steer?: HistorySteer | null;
   turn_fork_capabilities?: Record<string, boolean>;
   messages: Message[];
 }

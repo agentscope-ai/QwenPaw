@@ -47,6 +47,7 @@ def make_offload_hint_msg(entry: Any) -> Any:
         metadata={
             "run_id": entry.ctx.run_id,
             "tool_call_id": entry.ctx.tool_call_id,
+            "instance_id": entry.instance_id,
         },
         content=[notification] + result_blocks,
     )
@@ -56,7 +57,7 @@ def make_offload_hint_msg(entry: Any) -> Any:
 class BackgroundResult:
     """The notice retained by a chat for one offloaded call."""
 
-    key: tuple[str, str]
+    key: tuple[str, str, str]
     name: str
     hint: Msg | None = None
     notify_followup: bool | None = None
@@ -68,7 +69,7 @@ class BackgroundToolResults:
     """Unread background work owned by one chat across its runs."""
 
     def __init__(self, on_empty: Callable[[], None] | None = None):
-        self._calls: dict[tuple[str, str], BackgroundResult] = {}
+        self._calls: dict[tuple[str, str, str], BackgroundResult] = {}
         self._on_empty = on_empty
 
     def __bool__(self):
@@ -79,8 +80,9 @@ class BackgroundToolResults:
         run_id: str,
         tool_call_id: str,
         name: str,
+        instance_id: str = "",
     ) -> BackgroundResult:
-        key = (run_id, tool_call_id)
+        key = (run_id, tool_call_id, instance_id)
         result = BackgroundResult(key, name)
         previous = self._calls.get(key)
         if previous and previous.expiry:
@@ -113,7 +115,11 @@ class BackgroundToolResults:
             result.hint = Msg(
                 name="system",
                 role="assistant",
-                metadata={"run_id": key[0], "tool_call_id": key[1]},
+                metadata={
+                    "run_id": key[0],
+                    "tool_call_id": key[1],
+                    "instance_id": key[2],
+                },
                 content=[
                     TextBlock(
                         text=(
@@ -169,23 +175,32 @@ class BackgroundToolResults:
         self,
         run_id: str = "",
         tool_call_id: str = "",
+        instance_id: str = "",
     ) -> ToolChunk:
-        """List this chat's background calls, or read one by run and tool call ID."""
+        """List calls or read one by run, tool call and instance ID."""
         if not run_id and not tool_call_id:
             lines = [
                 f"{origin} {call_id} {result.name}: "
                 f"{'ready' if result.hint is not None else 'running'}"
-                for (origin, call_id), result in self._calls.items()
+                f" {instance}"
+                for (origin, call_id, instance), result in self._calls.items()
             ]
             text = "\n".join(lines) or "No unread background calls."
         else:
-            key = (run_id, tool_call_id)
-            result = self._calls.get(key)
-            if result is None:
+            matches = [
+                item
+                for key, item in self._calls.items()
+                if key[:2] == (run_id, tool_call_id)
+                and (not instance_id or key[2] == instance_id)
+            ]
+            result = matches[0] if len(matches) == 1 else None
+            if len(matches) > 1:
+                text = "Multiple calls match. Specify instance_id."
+            elif result is None:
                 text = "No unread background call with these IDs in this chat."
             elif result.hint is None:
                 text = "The background call is still running."
             else:
-                self._remove(key)
+                self._remove(result.key)
                 return ToolChunk(is_last=True, content=result.hint.content)
         return ToolChunk(is_last=True, content=[TextBlock(text=text)])

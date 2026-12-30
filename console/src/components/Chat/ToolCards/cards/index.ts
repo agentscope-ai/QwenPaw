@@ -9,65 +9,74 @@
  *  - ChatV1 via v1Adapter + PluginSystem
  */
 
-import type React from "react";
+import { createElement, Suspense, type FC } from "react";
 import type { ToolCallContent } from "../shared/types";
+import { stringifyResult } from "../shared/utils";
+import { lazyWithRetry } from "../../../../utils/lazyWithRetry";
 
-// ── Card imports ──────────────────────────────────────────────────────
-export { default as ReadFileCard } from "./ReadFileCard";
-export { default as WriteFileCard } from "./WriteFileCard";
-export { default as EditFileCard } from "./EditFileCard";
-export { default as AppendFileCard } from "./AppendFileCard";
-export { default as GrepSearchCard } from "./GrepSearchCard";
-export { default as GlobSearchCard } from "./GlobSearchCard";
-export { default as ViewImageCard } from "./ViewImageCard";
-export { default as ViewVideoCard } from "./ViewVideoCard";
-export { default as DesktopScreenshotCard } from "./DesktopScreenshotCard";
-export { default as SendFileCard } from "./SendFileCard";
-export { default as BrowserCard } from "./BrowserCard";
-// ── DEPRECATED BROWSER (remove together with backend deprecated_browser/) ──
-export { default as BrowserUseCard } from "./deprecated/BrowserUseCard";
-// ── END DEPRECATED BROWSER ──
-export { default as GetCurrentTimeCard } from "./GetCurrentTimeCard";
-export { default as SetTimezoneCard } from "./SetTimezoneCard";
-export { default as TokenUsageCard } from "./TokenUsageCard";
-export { default as MemorySearchCard } from "./MemorySearchCard";
-export { default as ListAgentsCard } from "./ListAgentsCard";
-export { default as ChatWithAgentCard } from "./ChatWithAgentCard";
-export { default as SubmitToAgentCard } from "./SubmitToAgentCard";
-export { default as CheckAgentTaskCard } from "./CheckAgentTaskCard";
-export { default as DelegateExternalAgentCard } from "./DelegateExternalAgentCard";
-export { default as ShellCard } from "./ShellCard";
-export { default as CodeModeCard } from "./CodeModeCard";
-export { default as RunToolBatchCard } from "./RunToolBatchCard";
-export { default as GenericToolCard } from "./GenericToolCard";
+function PendingToolCard({ content }: BuiltinCardProps) {
+  return createElement(
+    "pre",
+    { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
+    [
+      content.name,
+      stringifyResult(content.params),
+      stringifyResult(content.result),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
+}
 
-// ── Re-import for registry ────────────────────────────────────────────
-import ReadFileCard from "./ReadFileCard";
-import WriteFileCard from "./WriteFileCard";
-import EditFileCard from "./EditFileCard";
-import AppendFileCard from "./AppendFileCard";
-import GrepSearchCard from "./GrepSearchCard";
-import GlobSearchCard from "./GlobSearchCard";
-import ViewImageCard from "./ViewImageCard";
-import ViewVideoCard from "./ViewVideoCard";
-import DesktopScreenshotCard from "./DesktopScreenshotCard";
-import SendFileCard from "./SendFileCard";
-import BrowserCard from "./BrowserCard";
-// ── DEPRECATED BROWSER (remove together with backend deprecated_browser/) ──
-import BrowserUseCard from "./deprecated/BrowserUseCard";
-// ── END DEPRECATED BROWSER ──
-import GetCurrentTimeCard from "./GetCurrentTimeCard";
-import SetTimezoneCard from "./SetTimezoneCard";
-import TokenUsageCard from "./TokenUsageCard";
-import MemorySearchCard from "./MemorySearchCard";
-import ListAgentsCard from "./ListAgentsCard";
-import ChatWithAgentCard from "./ChatWithAgentCard";
-import SubmitToAgentCard from "./SubmitToAgentCard";
-import CheckAgentTaskCard from "./CheckAgentTaskCard";
-import DelegateExternalAgentCard from "./DelegateExternalAgentCard";
-import ShellCard from "./ShellCard";
-import CodeModeCard from "./CodeModeCard";
-import RunToolBatchCard from "./RunToolBatchCard";
+/** Register synchronously; load presentation code only when a card is shown. */
+function lazyCard(
+  load: () => Promise<{ default: BuiltinCardComponent }>,
+): BuiltinCardComponent {
+  const Card = lazyWithRetry(load);
+  return function DeferredToolCard(props) {
+    return createElement(
+      Suspense,
+      { fallback: createElement(PendingToolCard, props) },
+      createElement(Card, props),
+    );
+  };
+}
+
+export const ReadFileCard = lazyCard(() => import("./ReadFileCard"));
+export const WriteFileCard = lazyCard(() => import("./WriteFileCard"));
+export const EditFileCard = lazyCard(() => import("./EditFileCard"));
+export const AppendFileCard = lazyCard(() => import("./AppendFileCard"));
+export const GrepSearchCard = lazyCard(() => import("./GrepSearchCard"));
+export const GlobSearchCard = lazyCard(() => import("./GlobSearchCard"));
+export const ViewImageCard = lazyCard(() => import("./ViewImageCard"));
+export const ViewVideoCard = lazyCard(() => import("./ViewVideoCard"));
+export const DesktopScreenshotCard = lazyCard(
+  () => import("./DesktopScreenshotCard"),
+);
+export const SendFileCard = lazyCard(() => import("./SendFileCard"));
+export const BrowserCard = lazyCard(() => import("./BrowserCard"));
+export const BrowserUseCard = lazyCard(
+  () => import("./deprecated/BrowserUseCard"),
+);
+export const GetCurrentTimeCard = lazyCard(
+  () => import("./GetCurrentTimeCard"),
+);
+export const SetTimezoneCard = lazyCard(() => import("./SetTimezoneCard"));
+export const TokenUsageCard = lazyCard(() => import("./TokenUsageCard"));
+export const MemorySearchCard = lazyCard(() => import("./MemorySearchCard"));
+export const ListAgentsCard = lazyCard(() => import("./ListAgentsCard"));
+export const ChatWithAgentCard = lazyCard(() => import("./ChatWithAgentCard"));
+export const SubmitToAgentCard = lazyCard(() => import("./SubmitToAgentCard"));
+export const CheckAgentTaskCard = lazyCard(
+  () => import("./CheckAgentTaskCard"),
+);
+export const DelegateExternalAgentCard = lazyCard(
+  () => import("./DelegateExternalAgentCard"),
+);
+export const ShellCard = lazyCard(() => import("./ShellCard"));
+export const CodeModeCard = lazyCard(() => import("./CodeModeCard"));
+export const RunToolBatchCard = lazyCard(() => import("./RunToolBatchCard"));
+export const GenericToolCard = lazyCard(() => import("./GenericToolCard"));
 
 // ── Common props type ─────────────────────────────────────────────────
 
@@ -76,7 +85,7 @@ export interface BuiltinCardProps {
   isStreaming?: boolean;
 }
 
-export type BuiltinCardComponent = React.FC<BuiltinCardProps>;
+export type BuiltinCardComponent = FC<BuiltinCardProps>;
 
 // ── Tool-name → component registry ───────────────────────────────────
 

@@ -67,8 +67,10 @@ import { OffloadBanner } from "./ToolCallControlPopover";
 
 const EXTEND = { offload_remaining: 40, kill_remaining: 90 };
 
-function setup(overrides: Partial<ComponentProps<typeof OffloadBanner>> = {}) {
-  const props = {
+function bannerProps(
+  overrides: Partial<ComponentProps<typeof OffloadBanner>> = {},
+) {
+  return {
     sessionId: "s1",
     toolCallId: "tc1",
     runId: "run-a",
@@ -81,6 +83,10 @@ function setup(overrides: Partial<ComponentProps<typeof OffloadBanner>> = {}) {
     onUpdateRemaining: vi.fn(),
     ...overrides,
   };
+}
+
+function setup(overrides: Partial<ComponentProps<typeof OffloadBanner>> = {}) {
+  const props = bannerProps(overrides);
   const view = render(<OffloadBanner {...props} />);
   return { ...view, props };
 }

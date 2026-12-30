@@ -258,6 +258,14 @@ export interface PawChatItemOptions {
   order?: number;
 }
 
+export interface PawChatActions {
+  add(action: PawChatAction): PawDisposable;
+  override(
+    target: import("./host.js").ChatActionTarget,
+    replacement: PawChatAction | null,
+  ): PawDisposable;
+}
+
 export interface PawChatUiNamespace {
   theme: {
     set(partial: { colorPrimary?: string }): PawDisposable;
@@ -297,6 +305,11 @@ export interface PawChatUiNamespace {
     add(node: React.ReactNode, opts?: PawChatItemOptions): PawDisposable;
   };
   sender: {
+    renderControl(
+      target: import("./host.js").ChatComposerControlTarget,
+      renderer: import("./host.js").ChatComposerControlRenderer | null,
+    ): PawDisposable;
+    addTrigger(trigger: import("./host.js").ChatInputTrigger): PawDisposable;
     set(
       partial: Partial<{
         placeholder: string;
@@ -309,8 +322,8 @@ export interface PawChatUiNamespace {
       items: PawLocalized<Array<{ label?: React.ReactNode; value: string }>>;
     }): PawDisposable;
   };
-  actions: { add(action: PawChatAction): PawDisposable };
-  requestActions: { add(action: PawChatAction): PawDisposable };
+  actions: PawChatActions;
+  requestActions: PawChatActions;
   requestPayload: {
     add(
       transform: (ctx: {
@@ -363,6 +376,7 @@ export interface PawChatUiNamespace {
   toolRender(
     toolName: string,
     render: React.FC<Record<string, unknown>>,
+    options?: import("./host.js").ChatToolRenderOptions,
   ): PawDisposable;
   approvalRender(
     sourceType: string,

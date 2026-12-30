@@ -49,6 +49,7 @@ const lifecycle = vi.hoisted(() => ({
   activeTabPath: "",
   editorProps: null as {
     onMemoryTagClick?: (tag: string) => void;
+    onMentionFile?: () => void;
     onOpenFile?: (target: FileTarget) => void;
     onCloseOtherTabs: (path: string) => void;
     onSaveFile: (path: string, content: string) => Promise<void>;
@@ -150,6 +151,7 @@ vi.mock("./MemoryGraphView", () => ({
 vi.mock("../../pages/Coding/TabbedEditor", () => ({
   default: function MockTabbedEditor(props: {
     onMemoryTagClick?: (tag: string) => void;
+    onMentionFile?: () => void;
     onOpenFile?: (target: FileTarget) => void;
     onCloseOtherTabs: (path: string) => void;
     onSaveFile: (path: string, content: string) => Promise<void>;
@@ -197,6 +199,31 @@ describe("FilesWorkspace directory changes", () => {
     lifecycle.loadFileText.mockResolvedValue({ content: "", etag: "v1" });
     lifecycle.loadMemoryFile.mockResolvedValue({ content: "" });
     lifecycle.loadDailyMemory.mockResolvedValue({ content: "" });
+  });
+
+  it("mentions the selected root without inserting unsaved contents", async () => {
+    const path = "project:/other::notes.md";
+    lifecycle.tabs = [{ path, content: "private draft", dirty: true }];
+    lifecycle.activeTabPath = path;
+    const onMention = vi.fn();
+    render(
+      <FilesWorkspace
+        scope={{
+          kind: "session",
+          agentId: "agent-a",
+          sessionId: "s",
+          chatId: "c",
+        }}
+        onMention={onMention}
+      />,
+    );
+    await screen.findByText("editor");
+    lifecycle.editorProps?.onMentionFile?.();
+    expect(onMention).toHaveBeenCalledExactlyOnceWith({
+      source: "workspace",
+      root: "project:/other",
+      path: "notes.md",
+    });
   });
 
   it("opens preview links with their selected root and session context", async () => {
@@ -485,6 +512,7 @@ describe("FilesWorkspace directory changes", () => {
       expect(lifecycle.saveDailyMemory).toHaveBeenCalledWith(
         config.legacyPath,
         "Updated digest",
+        "agent-a",
       );
       expect(lifecycle.saveFileContent).not.toHaveBeenCalled();
       expect(lifecycle.openTab).not.toHaveBeenCalled();
@@ -902,12 +930,64 @@ describe("FilesWorkspace directory changes", () => {
       undefined,
       undefined,
       undefined,
+      "agent-a",
     );
     expect(lifecycle.setTabEtag).toHaveBeenCalledWith(
       "agent:agent-a",
       "notes.md",
       "v2",
     );
+  });
+
+  it("keeps a save lease until rejection, reports failure and rejects later frozen or stale saves", async () => {
+    lifecycle.tabs = [
+      {
+        path: "notes.md",
+        content: "after",
+        dirty: true,
+        source: "workspace",
+        etag: "v1",
+      },
+    ];
+    lifecycle.activeTabPath = "notes.md";
+    let reject!: (error: Error) => void;
+    lifecycle.saveFileContent.mockReturnValueOnce(
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+    );
+    const release = vi.fn();
+    const begin = vi.fn<() => (() => void) | null>(() => release);
+    const view = render(
+      <FilesWorkspace
+        scope={{ kind: "agent", agentId: "agent-a" }}
+        beginWorkspaceMutation={begin}
+      />,
+    );
+    const save = lifecycle.editorProps!.onSaveFile;
+    let pending!: Promise<void>;
+    act(() => {
+      pending = save("notes.md", "after");
+    });
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+    await act(async () => {
+      const failed = expect(pending).rejects.toThrow("disk full");
+      reject(new Error("disk full"));
+      await failed;
+    });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("disk full")).toBeInTheDocument();
+    expect(lifecycle.setTabEtag).not.toHaveBeenCalled();
+    expect(lifecycle.setTabDirty).not.toHaveBeenCalled();
+    begin.mockReturnValue(null);
+    await act(async () => {
+      await expect(save("notes.md", "after")).rejects.toThrow();
+    });
+    expect(lifecycle.saveFileContent).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await expect(save("notes.md", "after")).rejects.toThrow("no longer active");
+    expect(begin).toHaveBeenCalledTimes(2);
   });
 
   it("revalidates the restored active text tab", async () => {

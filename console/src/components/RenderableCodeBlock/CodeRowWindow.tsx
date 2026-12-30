@@ -1,3 +1,4 @@
+import { sourceLineHeight as LINE_HEIGHT } from "./sourceStyle";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   createElement,
@@ -5,11 +6,10 @@ import {
 } from "react-syntax-highlighter";
 
 type Rows = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0];
-const LINE_HEIGHT = 13 * 1.65;
 export const CODE_ROW_LIMIT = 192;
 const OVERSCAN = 16;
 const SCROLLER =
-  '[data-history-message-window], [class*="message-list-bubble-scroll"]';
+  '[data-code-scroll-root], [data-history-message-window], [class*="message-list-bubble-scroll"]';
 
 /** Keep Prism's whole-document tokens, but mount only visible code lines. */
 export function CodeRowWindow({ rows, stylesheet, useInlineStyles }: Rows) {
@@ -17,13 +17,15 @@ export function CodeRowWindow({ rows, stylesheet, useInlineStyles }: Rows) {
   const [start, setStart] = useState(0);
   useLayoutEffect(() => {
     const element = root.current;
-    const scroll = element?.closest<HTMLElement>(SCROLLER);
-    if (!element || !scroll) return;
+    if (!element) return;
+    const scroll = element.closest<HTMLElement>(SCROLLER);
+    // Standalone viewers may be nested inside an arbitrary drawer.
+    const target = scroll ?? element.ownerDocument;
     let frame = 0;
     const update = () => {
       frame = 0;
       const top =
-        scroll.getBoundingClientRect().top -
+        (scroll?.getBoundingClientRect().top ?? 0) -
         element.getBoundingClientRect().top;
       setStart(
         Math.max(
@@ -39,14 +41,17 @@ export function CodeRowWindow({ rows, stylesheet, useInlineStyles }: Rows) {
       if (!frame) frame = requestAnimationFrame(update);
     };
     const resize = new ResizeObserver(schedule);
-    resize.observe(scroll);
+    resize.observe(scroll ?? element.ownerDocument.documentElement);
     resize.observe(element);
-    scroll.addEventListener("scroll", schedule, { passive: true });
+    target.addEventListener("scroll", schedule, {
+      passive: true,
+      capture: !scroll,
+    });
     update();
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
-      scroll.removeEventListener("scroll", schedule);
+      target.removeEventListener("scroll", schedule, !scroll);
     };
   }, [rows.length]);
   const first = Math.min(start, Math.max(0, rows.length - CODE_ROW_LIMIT));

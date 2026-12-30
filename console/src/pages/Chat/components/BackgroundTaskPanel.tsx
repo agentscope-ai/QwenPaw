@@ -38,6 +38,7 @@ function measureListOverflow(el: HTMLElement): {
 interface BackgroundTaskPanelProps {
   tasks: BackgroundTask[];
   hiddenCount: number;
+  onCancelTask?: typeof cancelBackgroundTask;
 }
 
 function formatDuration(startTime: number, endTime: number | null): string {
@@ -52,6 +53,7 @@ function formatDuration(startTime: number, endTime: number | null): string {
 export default function BackgroundTaskPanel({
   tasks,
   hiddenCount,
+  onCancelTask = cancelBackgroundTask,
 }: BackgroundTaskPanelProps) {
   const { t } = useTranslation();
   const removeTask = useBackgroundTasksStore((s) => s.removeTask);
@@ -127,7 +129,7 @@ export default function BackgroundTaskPanel({
     async (task: BackgroundTask) => {
       if (task.status === "running") {
         try {
-          await cancelBackgroundTask(task);
+          await onCancelTask(task);
           message.info(
             t("tool.control.toast.cancelled", "Tool call cancelled"),
           );
@@ -139,7 +141,7 @@ export default function BackgroundTaskPanel({
       stopBackgroundTaskWatcher(backgroundTaskKey(task));
       removeTask(backgroundTaskKey(task));
     },
-    [removeTask, t],
+    [removeTask, t, onCancelTask],
   );
 
   const borderColor = "var(--app-border-subtle)";

@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { toolCallsApi } from "../api/modules/toolCalls";
+import { ToolCallControlContext } from "../components/Chat/ToolCards/shared/ToolCallControlContext";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  toolCallsApi as legacyToolCallsApi,
+  type ToolCallInfo,
+} from "../api/modules/toolCalls";
 import { resolveBackendSessionId } from "../utils/resolveBackendSessionId";
-import { registerBackgroundTask } from "./useBackgroundTaskWatcher";
+import { registerBackgroundTask as legacyRegisterBackgroundTask } from "./useBackgroundTaskWatcher";
 
-const AUTO_POPUP_SECS = 30;
+export const AUTO_OFFLOAD_REMINDER_SECS = 30;
 /** Minimum foreground runtime before auto-opening the control panel. */
 const MIN_FOREGROUND_SECS = 15;
 const OFFLOAD_POLL_MS = 2000;
@@ -33,17 +37,45 @@ function isNotFound(err: unknown): boolean {
   return err instanceof Error && /\b404\b|not found/i.test(err.message);
 }
 
-function resolveSessionId(sessionId: string): string {
-  return resolveBackendSessionId(sessionId);
-}
-
 export function useToolCallControl(
   sessionId: string,
-  toolCallId: string | undefined,
-  isCalling: boolean,
+  callId: string | undefined,
+  calling: boolean,
   toolName?: string,
   runId?: string,
+  presentation: "row" | "popover" = "popover",
 ) {
+  const row = presentation === "row";
+  const [coordinatorRunning, setCoordinatorRunning] = useState(false);
+  const statusRequest = useRef<Promise<ToolCallInfo>>();
+  const deadlineRevision = useRef(0);
+  const owner = useContext(ToolCallControlContext);
+  // Suppress both polling and the final status lookup on leaving "calling".
+  const toolCallId = owner === null ? undefined : callId;
+  const isCalling = owner !== null && calling;
+  const toolCallsApi = owner?.api ?? legacyToolCallsApi;
+  const registerBackgroundTask =
+    owner?.registerBackgroundTask ?? legacyRegisterBackgroundTask;
+  const resolveSessionId = useCallback(
+    (id: string) =>
+      owner ? owner.runtimeSessionId : resolveBackendSessionId(id),
+    [owner],
+  );
+  const getInfo = useCallback(
+    (sid: string, id: string) => {
+      const info = owner
+        ? owner.api.getInfo(sid, id)
+        : legacyToolCallsApi.getInfo(sid, id, runId);
+      if (!row) return info;
+      const request = info.finally(() => {
+        if (statusRequest.current === request)
+          statusRequest.current = undefined;
+      });
+      statusRequest.current = request;
+      return request;
+    },
+    [owner, row, runId],
+  );
   const [state, setState] = useState<ToolCallControlState>({
     bannerVisible: false,
     offloadRemaining: null,
@@ -90,7 +122,7 @@ export function useToolCallControl(
         bannerVisible: false,
       }));
     },
-    [sessionId, toolCallId, runId],
+    [sessionId, toolCallId, runId, registerBackgroundTask, resolveSessionId],
   );
 
   const startLocalCountdown = useCallback(() => {
@@ -128,8 +160,9 @@ export function useToolCallControl(
         // Require real foreground runtime so short tools (curl) do not flash
         // the panel when the whole offload window is already ≤ AUTO_POPUP_SECS.
         const shouldAutoPopup =
+          !row &&
           offR !== null &&
-          offR <= AUTO_POPUP_SECS &&
+          offR <= AUTO_OFFLOAD_REMINDER_SECS &&
           offR > 0 &&
           totalElapsed >= minWait &&
           !s.bannerVisible &&
@@ -173,7 +206,7 @@ export function useToolCallControl(
         }
       }
     }, 1000);
-  }, []);
+  }, [row]);
 
   const applyServerValues = useCallback(
     (
@@ -189,10 +222,13 @@ export function useToolCallControl(
       if (offload != null && offload > 0 && initialOffloadRef.current == null) {
         initialOffloadRef.current = offload;
       }
+      const now = performance.now();
       if (opts?.elapsed != null) {
         serverElapsedRef.current = opts.elapsed;
+      } else if (row) {
+        serverElapsedRef.current += (now - serverTimestampRef.current) / 1000;
       }
-      serverTimestampRef.current = performance.now();
+      serverTimestampRef.current = now;
       setState((s) => ({
         ...s,
         offloadRemaining: offload,
@@ -205,7 +241,7 @@ export function useToolCallControl(
       }));
       startLocalCountdown();
     },
-    [startLocalCountdown],
+    [row, startLocalCountdown],
   );
 
   // Fetch deadlines when the tool starts. Backend session_id may not be ready
@@ -223,12 +259,14 @@ export function useToolCallControl(
     let policyLoaded = false;
 
     const tryFetch = async () => {
-      if (cancelled || fetchedRef.current) return;
+      if (cancelled || fetchedRef.current || (row && statusRequest.current))
+        return;
 
       const sid = resolveSessionId(sessionId);
+      const revision = deadlineRevision.current;
       let notFound = false;
       const infoPromise = sid
-        ? toolCallsApi.getInfo(sid, toolCallId, runId).catch((err: unknown) => {
+        ? getInfo(sid, toolCallId).catch((err: unknown) => {
             notFound = isNotFound(err);
             return null;
           })
@@ -257,10 +295,12 @@ export function useToolCallControl(
       }
 
       fetchedRef.current = true;
+      if (row) setCoordinatorRunning(info.status === "running");
       setState((s) => (s.managed ? s : { ...s, managed: true }));
       if (info.status === "offloaded") {
         tryRegisterBackground(info.run_id);
       }
+      if (revision !== deadlineRevision.current) return;
       applyServerValues(
         info.offload_remaining ?? null,
         info.kill_remaining ?? null,
@@ -286,12 +326,15 @@ export function useToolCallControl(
       clearInterval(timer);
     };
   }, [
+    toolCallsApi,
+    resolveSessionId,
     isCalling,
     sessionId,
     toolCallId,
-    runId,
     applyServerValues,
     tryRegisterBackground,
+    row,
+    getInfo,
   ]);
 
   // Poll backend status while calling — catches system auto-offload even when
@@ -301,17 +344,27 @@ export function useToolCallControl(
 
     let cancelled = false;
     const poll = async () => {
-      if (cancelled || autoOffloadRegisteredRef.current) return;
+      if (
+        cancelled ||
+        autoOffloadRegisteredRef.current ||
+        (row && statusRequest.current)
+      )
+        return;
       const sid = resolveSessionId(sessionId);
       if (!sid) return;
+      const revision = deadlineRevision.current;
       try {
-        const info = await toolCallsApi.getInfo(sid, toolCallId, runId);
+        const info = await getInfo(sid, toolCallId);
         if (cancelled) return;
+        if (row) setCoordinatorRunning(info.status === "running");
         if (info.status === "offloaded") {
           tryRegisterBackground(info.run_id);
           return;
         }
-        if (info.status === "running") {
+        if (
+          info.status === "running" &&
+          revision === deadlineRevision.current
+        ) {
           // Refresh remaining so kill countdown stays correct after offload
           // deadline clears under keep_foreground.
           applyServerValues(
@@ -323,24 +376,27 @@ export function useToolCallControl(
             },
           );
         }
-      } catch {
-        /* ignore transient errors */
+      } catch (error) {
+        if (row && !cancelled && isNotFound(error))
+          setCoordinatorRunning(false);
       }
     };
 
-    void poll();
+    if (!row) void poll();
     const id = setInterval(poll, OFFLOAD_POLL_MS);
     return () => {
       cancelled = true;
       clearInterval(id);
     };
   }, [
+    resolveSessionId,
     isCalling,
     sessionId,
     toolCallId,
-    runId,
     tryRegisterBackground,
     applyServerValues,
+    row,
+    getInfo,
   ]);
 
   // When the card leaves "calling" (offloaded ToolResponse often flips status
@@ -368,10 +424,16 @@ export function useToolCallControl(
     let cancelled = false;
     const sid = resolveSessionId(sessionId);
     if (sid) {
-      void toolCallsApi
-        .getInfo(sid, toolCallId, runId)
+      const pending = statusRequest.current;
+      // The earlier snapshot may predate offload; read again after it settles.
+      const confirmation = pending
+        ? pending
+            .catch(() => undefined)
+            .then(() => (cancelled ? null : getInfo(sid, toolCallId)))
+        : getInfo(sid, toolCallId);
+      void confirmation
         .then((info) => {
-          if (cancelled) return;
+          if (cancelled || !info) return;
           // Only background-queue registrations belong here. Foreground
           // success/cancel must not appear in the bg task panel.
           if (info.status === "offloaded") {
@@ -409,7 +471,16 @@ export function useToolCallControl(
     return () => {
       cancelled = true;
     };
-  }, [isCalling, sessionId, toolCallId, runId, tryRegisterBackground]);
+  }, [
+    isCalling,
+    sessionId,
+    toolCallId,
+    runId,
+    tryRegisterBackground,
+    resolveSessionId,
+    registerBackgroundTask,
+    getInfo,
+  ]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -435,11 +506,34 @@ export function useToolCallControl(
     }));
   }, []);
 
+  const updateRemaining = useCallback(
+    (offload: number | null, kill: number | null) => {
+      deadlineRevision.current += 1;
+      applyServerValues(offload, kill);
+    },
+    [applyServerValues],
+  );
+
+  const showOffloadReminder =
+    row &&
+    state.defaultPolicy === "offload" &&
+    state.offloadRemaining !== null &&
+    state.offloadRemaining > 0 &&
+    state.offloadRemaining <= AUTO_OFFLOAD_REMINDER_SECS &&
+    state.elapsed >=
+      Math.min(
+        MIN_FOREGROUND_SECS,
+        (initialOffloadRef.current ?? Infinity) / 2,
+      );
+
   return {
     ...state,
+    showOffloadReminder,
+    managed: owner !== null && state.managed,
+    coordinatorRunning,
     toggleBanner,
     closeBanner,
-    updateRemaining: applyServerValues,
+    updateRemaining,
     setBackground,
   };
 }

@@ -158,6 +158,8 @@ class ToolCoordinatorMiddleware(MiddlewareBase):
                 agent_id=agent_id,
                 root_session_id=root_session_id,
                 root_agent_id=root_agent_id,
+                chat_id=request_context.get("tool_chat_id", ""),
+                root_chat=request_context.get("tool_root_chat"),
                 run_id=run_id,
                 background_results=request_context.get(
                     "background_tool_results",

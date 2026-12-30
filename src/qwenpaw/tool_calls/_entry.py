@@ -4,15 +4,16 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+from uuid import uuid4
 
 from ._context import ToolCallContext
 from ._stream import ToolStream
 
 
-ToolCallKey = tuple[str, str, str | None, str]
+ToolCallKey = str
 
 
 class ToolCallStatus(StrEnum):
@@ -33,11 +34,12 @@ class ToolCallEntry:
     end_state: str | None = None
     force_cancelled: bool = False
     pending_hint: Any = None
+    instance_id: str = field(default_factory=lambda: uuid4().hex)
+    completed_at: float | None = None
 
     @property
     def key(self) -> ToolCallKey:
-        ctx = self.ctx
-        return ctx.agent_id, ctx.session_id, ctx.run_id, ctx.tool_call_id
+        return self.instance_id
 
     def in_scope(
         self,

@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import api from "../api";
+import { agentApi } from "../api/modules/agent";
 import {
   memoryBackendNamespace,
   memoryBackendRegistry,
@@ -20,14 +20,14 @@ const usePlugin = (pluginId: string) => {
   return pluginId;
 };
 
-vi.mock("../api", () => ({
-  default: { listMemoryBackends: vi.fn() },
+vi.mock("../api/modules/agent", () => ({
+  agentApi: { listMemoryBackends: vi.fn() },
 }));
 
 describe("memoryBackendRegistry ownership", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listMemoryBackends).mockResolvedValue([]);
+    vi.mocked(agentApi.listMemoryBackends).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -124,7 +124,7 @@ describe("memoryBackendRegistry ownership", () => {
 describe("memoryBackendRegistry availability sync", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listMemoryBackends).mockResolvedValue([]);
+    vi.mocked(agentApi.listMemoryBackends).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -214,7 +214,7 @@ describe("memoryBackendRegistry availability sync", () => {
 describe("memoryBackendNamespace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listMemoryBackends).mockResolvedValue([]);
+    vi.mocked(agentApi.listMemoryBackends).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -242,7 +242,7 @@ describe("memoryBackendNamespace", () => {
 describe("useMemoryBackends", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listMemoryBackends).mockResolvedValue([]);
+    vi.mocked(agentApi.listMemoryBackends).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -253,7 +253,7 @@ describe("useMemoryBackends", () => {
   it("exposes the registry snapshot and refreshes on registration", async () => {
     const { result, unmount } = renderHook(() => useMemoryBackends());
     await waitFor(() =>
-      expect(api.listMemoryBackends).toHaveBeenCalledTimes(1),
+      expect(agentApi.listMemoryBackends).toHaveBeenCalledTimes(1),
     );
     const initial = result.current;
     expect(initial.some((item) => item.id === "remelight")).toBe(true);
@@ -282,7 +282,7 @@ describe("useMemoryBackends", () => {
         label: "Mount",
       }),
     );
-    vi.mocked(api.listMemoryBackends).mockResolvedValue([
+    vi.mocked(agentApi.listMemoryBackends).mockResolvedValue([
       {
         id: "mount-backend",
         label: "Mount",
@@ -301,14 +301,14 @@ describe("useMemoryBackends", () => {
   });
 
   it("keeps working when the availability probe fails", async () => {
-    vi.mocked(api.listMemoryBackends).mockRejectedValue(
+    vi.mocked(agentApi.listMemoryBackends).mockRejectedValue(
       new Error("backend list unavailable"),
     );
 
     const { result, unmount } = renderHook(() => useMemoryBackends());
 
     await waitFor(() =>
-      expect(api.listMemoryBackends).toHaveBeenCalledTimes(1),
+      expect(agentApi.listMemoryBackends).toHaveBeenCalledTimes(1),
     );
     // The failure is swallowed so the settings page still renders its cores.
     expect(result.current.some((item) => item.id === "none")).toBe(true);

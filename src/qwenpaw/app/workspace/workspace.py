@@ -533,6 +533,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 else None
             )
             request._run_id = owner.run_id if owner else None
+            envelope = owner.request.envelope if owner else None
+            request._tool_chat_id = envelope.session_id if envelope else ""
             request._background_tool_results = (
                 owner.background_results if owner else None
             )
@@ -563,6 +565,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         finally:
             if isinstance(request, AgentRequest):
                 request._run_id = None
+                request._tool_chat_id = ""
                 request._background_tool_results = None
             current_run.reset(token)
 

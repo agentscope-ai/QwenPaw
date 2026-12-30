@@ -94,6 +94,25 @@ describe("new session directory persistence", () => {
 });
 
 describe("session directory request ownership", () => {
+  it("reads a new chat's defaults from its owner despite another selected Agent", async () => {
+    selectAgent("agent-b");
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          project_dirs: [],
+          source: "workspace_fallback",
+          workspace_dir: "/agent-a/workspace",
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const result = await loadSessionProjectDirs("agent-a", "fresh-draft");
+    expect(result.dirs[0].path).toBe("/agent-a/workspace");
+    expect(
+      new Headers(fetchSpy.mock.calls[0][1].headers).get("X-Agent-Id"),
+    ).toBe("agent-a");
+  });
   it.each(["before the read", "while the read is pending"])(
     "keeps both directory endpoints bound to the Chat's Agent when switching %s",
     async (switchTiming) => {

@@ -37,25 +37,36 @@ export interface BrowseDirsResponse {
 }
 
 export const projectDirectoryApi = {
-  getDirs: () => request<AgentProjectDirs>("/workspace/project-directory/dirs"),
-  setDirs: (entries: ProjectDirPayloadEntry[]) =>
+  getDirs: (agentId?: string) =>
+    request<AgentProjectDirs>(
+      "/workspace/project-directory/dirs",
+      agentId ? { headers: { "X-Agent-Id": agentId } } : undefined,
+    ),
+  setDirs: (entries: ProjectDirPayloadEntry[], agentId?: string) =>
     request<AgentProjectDirs>("/workspace/project-directory/dirs", {
+      ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
       method: "PUT",
       body: JSON.stringify({ project_dirs: entries }),
     }),
-  clearDirs: () =>
+  clearDirs: (agentId?: string) =>
     request<AgentProjectDirs>("/workspace/project-directory/dirs", {
+      ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
       method: "DELETE",
     }),
   /** Get the current Agent default project directory. */
-  get: () => request<ProjectDirectoryInfo>("/workspace/project-directory"),
+  get: (agentId?: string) =>
+    request<ProjectDirectoryInfo>(
+      "/workspace/project-directory",
+      agentId ? { headers: { "X-Agent-Id": agentId } } : undefined,
+    ),
 
   /**
    * Set the active project directory.
    * Pass `path: null` to reset to the default workspace.
    */
-  set: (path: string | null) =>
+  set: (path: string | null, agentId?: string) =>
     request<ProjectDirectoryInfo>("/workspace/project-directory", {
+      ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
       method: "PUT",
       body: JSON.stringify({ path }),
     }),
@@ -118,18 +129,20 @@ export const projectDirectoryApi = {
   },
 
   /** Browse directories on the server for the file-browser UI. */
-  browseDirs: (path?: string, showHidden?: boolean) =>
+  browseDirs: (path?: string, showHidden?: boolean, agentId?: string) =>
     request<BrowseDirsResponse>(
       `/workspace/project-directory/browse-dirs?path=${encodeURIComponent(
         path || "~",
       )}${showHidden ? "&show_hidden=true" : ""}`,
+      agentId ? { headers: { "X-Agent-Id": agentId } } : undefined,
     ),
 
   /** Create a direct child in the directory currently being browsed. */
-  createDirectory: (parent: string, name: string) =>
+  createDirectory: (parent: string, name: string, agentId?: string) =>
     request<{ path: string; name: string }>(
       "/workspace/project-directory/browse-dirs/create",
       {
+        ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
         method: "POST",
         body: JSON.stringify({ parent, name }),
       },

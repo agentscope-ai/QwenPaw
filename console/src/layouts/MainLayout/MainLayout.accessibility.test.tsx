@@ -5,6 +5,23 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import MainLayout from ".";
 
+const sidebarControl = vi.hoisted(() => ({
+  suspended: false,
+  promise: Promise.resolve() as Promise<void>,
+}));
+
+const pollingControl = vi.hoisted(() => ({
+  suspended: false,
+  promise: Promise.resolve() as Promise<void>,
+}));
+
+vi.mock("../../components/SessionListPollingController", () => ({
+  SessionListPollingController: () => {
+    if (pollingControl.suspended) throw pollingControl.promise;
+    return <span data-testid="session-polling-mounted" />;
+  },
+}));
+
 const routeControl = vi.hoisted(() => ({
   suspended: false,
   promise: Promise.resolve() as Promise<void>,
@@ -18,7 +35,12 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-vi.mock("../Sidebar", () => ({ default: () => <aside>Sidebar</aside> }));
+vi.mock("../Sidebar", () => ({
+  default: () => {
+    if (sidebarControl.suspended) throw sidebarControl.promise;
+    return <aside>Sidebar</aside>;
+  },
+}));
 vi.mock("../AmbientLight", () => ({ default: () => null }));
 vi.mock("../Header", () => ({ default: () => <header>Header</header> }));
 vi.mock("../../components/ConsolePollService", () => ({
@@ -102,8 +124,48 @@ function HistoryControls() {
 
 describe("MainLayout accessibility", () => {
   afterEach(() => {
+    sidebarControl.suspended = false;
+    sidebarControl.promise = Promise.resolve();
     routeControl.suspended = false;
     routeControl.promise = Promise.resolve();
+    pollingControl.suspended = false;
+    pollingControl.promise = Promise.resolve();
+  });
+
+  it("keeps the route readable while the sidebar and list polling load independently", async () => {
+    let release!: () => void;
+    sidebarControl.suspended = true;
+    sidebarControl.promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    pollingControl.suspended = true;
+    let releasePolling!: () => void;
+    pollingControl.promise = new Promise<void>((resolve) => {
+      releasePolling = resolve;
+    });
+    render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <MainLayout />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Chat route")).toBeVisible();
+    expect(screen.queryByText("Sidebar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("session-polling-mounted")).toBeNull();
+    await act(async () => {
+      sidebarControl.suspended = false;
+      release();
+    });
+    expect(await screen.findByText("Sidebar")).toBeVisible();
+    expect(screen.getByText("Chat route")).toBeVisible();
+    expect(screen.queryByTestId("session-polling-mounted")).toBeNull();
+    await act(async () => {
+      pollingControl.suspended = false;
+      releasePolling();
+    });
+    expect(
+      await screen.findByTestId("session-polling-mounted"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Chat route")).toBeVisible();
   });
 
   it("moves focus from the skip link to the main content", async () => {
@@ -119,8 +181,16 @@ describe("MainLayout accessibility", () => {
     expect(skipLink).toHaveFocus();
     expect(skipLink).toHaveAttribute("href", "#main-content");
 
-    await user.keyboard("{Enter}");
-    expect(screen.getByRole("main")).toHaveFocus();
+    // A base URL can resolve the fragment to the app root, losing the chat.
+    const onClick = vi.fn((event: MouseEvent) => event.defaultPrevented);
+    document.addEventListener("click", onClick);
+    try {
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("main")).toHaveFocus();
+      expect(onClick).toHaveReturnedWith(true);
+    } finally {
+      document.removeEventListener("click", onClick);
+    }
   });
 
   it("keeps the route loading fallback local and accessible", async () => {

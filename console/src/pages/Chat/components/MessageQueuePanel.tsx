@@ -137,6 +137,8 @@ export default function MessageQueuePanel({
 
   return (
     <div
+      role="list"
+      aria-label={t("chat.queue.waitingList")}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -180,6 +182,10 @@ export default function MessageQueuePanel({
         return (
           <div
             key={item.id}
+            role="listitem"
+            aria-label={
+              item.hostInput === "paused" ? t("chat.queue.paused") : undefined
+            }
             draggable={draggable}
             onMouseDown={(event) => {
               // Keep the editor and its buttons in place through the click.

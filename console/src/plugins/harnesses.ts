@@ -1,7 +1,6 @@
-import React, { useEffect, useSyncExternalStore } from "react";
-import { Form } from "@agentscope-ai/design";
+import React, { Suspense, useSyncExternalStore } from "react";
 import type { ToolConfigField } from "../api/modules/tools";
-import { ConfigFields } from "../components/ConfigFields";
+import { lazyWithRetry } from "../utils/lazyWithRetry";
 import type { Disposable } from "./registry/types";
 import { getApiToken, getApiUrl } from "../api/config";
 import type {
@@ -141,25 +140,7 @@ export async function refreshHarnessCatalog(): Promise<void> {
   await harnessRegistry.refreshCatalog();
 }
 
-function SchemaSettings({
-  value,
-  onChange,
-  configFields,
-}: HarnessSettingsProps & { configFields: ToolConfigField[] }) {
-  const [form] = Form.useForm();
-  useEffect(() => form.setFieldsValue(value), [form, value]);
-  return React.createElement(
-    Form,
-    {
-      form,
-      layout: "vertical",
-      initialValues: value,
-      onValuesChange: (changed: Record<string, unknown>) =>
-        onChange({ ...value, ...changed }),
-    },
-    React.createElement(ConfigFields, { fields: configFields }),
-  );
-}
+const SchemaSettings = lazyWithRetry(() => import("./HarnessSchemaSettings"));
 
 export function HarnessSettings({
   backendId,
@@ -182,9 +163,19 @@ export function HarnessSettings({
         ...props,
         key: backendId,
       })
-    : React.createElement(SchemaSettings, {
-        ...props,
-        key: backendId,
-        configFields: configFields ?? descriptor.config_fields,
-      });
+    : React.createElement(
+        Suspense,
+        {
+          fallback: React.createElement(
+            "div",
+            { role: "status", "aria-busy": true },
+            "…",
+          ),
+        },
+        React.createElement(SchemaSettings, {
+          ...props,
+          key: backendId,
+          configFields: configFields ?? descriptor.config_fields,
+        }),
+      );
 }

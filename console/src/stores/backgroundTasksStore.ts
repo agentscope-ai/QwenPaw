@@ -22,6 +22,8 @@ export interface BackgroundTask extends BackgroundTaskRef {
   /** Frozen when status becomes done/cancelled; used for stable duration display. */
   endTime: number | null;
   status: BackgroundTaskStatus;
+  /** Last polling attempt could not establish whether the tool is still active. */
+  observationFailed?: boolean;
   /** SSE incremental text (may be truncated). */
   liveOutput: string;
   /** Final result text after completion. */
@@ -38,7 +40,12 @@ interface BackgroundTasksState {
     updates: Partial<
       Pick<
         BackgroundTask,
-        "status" | "liveOutput" | "result" | "toolName" | "endTime"
+        | "status"
+        | "liveOutput"
+        | "result"
+        | "toolName"
+        | "endTime"
+        | "observationFailed"
       >
     >,
   ) => void;
@@ -129,4 +136,15 @@ export function selectTasksForSession(
   // Tasks with empty sessionId must NOT appear under other sessions.
   if (!sessionId) return [];
   return tasks.filter((t) => t.sessionId === sessionId);
+}
+
+export function selectBackgroundTaskSwitchState(
+  tasks: BackgroundTask[],
+  sessionId: string,
+): "running" | "unknown" | undefined {
+  const active = selectTasksForSession(tasks, sessionId).filter(
+    (task) => task.status === "running",
+  );
+  if (active.some((task) => !task.observationFailed)) return "running";
+  return active.length ? "unknown" : undefined;
 }

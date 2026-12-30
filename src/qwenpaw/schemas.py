@@ -304,6 +304,7 @@ class AgentRequest(BaseModel):
     _channel_control: bool = PrivateAttr(default=False)
     _channel_command_parsed: bool = PrivateAttr(default=False)
     _run_id: str | None = PrivateAttr(default=None)
+    _tool_chat_id: str = PrivateAttr(default="")
     _background_tool_results: BackgroundToolResults | None = PrivateAttr(
         default=None,
     )

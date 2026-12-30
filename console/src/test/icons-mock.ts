@@ -56,3 +56,17 @@ export const SparkVisableLine = makeIcon("SparkVisableLine");
 export const SparkThumbsUpFill = makeIcon("SparkThumbsUpFill");
 export const SparkThumbsUpLine = makeIcon("SparkThumbsUpLine");
 export const SparkGithubGithubFill = makeIcon("SparkGithubGithubFill");
+// DeviceAction creates these icons when the chat SDK is imported.
+export const SparkCheckCircleLine = makeIcon("SparkCheckCircleLine");
+export const SparkCommandLine = makeIcon("SparkCommandLine");
+export const SparkHomeLine = makeIcon("SparkHomeLine");
+export const SparkKeyboardLine = makeIcon("SparkKeyboardLine");
+export const SparkLoadingLine = makeIcon("SparkLoadingLine");
+export const SparkOtherLine = makeIcon("SparkOtherLine");
+export const SparkPlaying01Line = makeIcon("SparkPlaying01Line");
+export const SparkPlaying02Line = makeIcon("SparkPlaying02Line");
+export const SparkSortLine = makeIcon("SparkSortLine");
+export const SparkTargetLine = makeIcon("SparkTargetLine");
+export const SparkTrackpadLine = makeIcon("SparkTrackpadLine");
+export const SparkUndoLine = makeIcon("SparkUndoLine");
+export const SparkUserCheckedLine = makeIcon("SparkUserCheckedLine");

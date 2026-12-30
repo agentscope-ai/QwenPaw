@@ -61,6 +61,14 @@ function createChatUiNamespace(provider: AppIdProvider): PawChatUiNamespace {
         requireChat().rightHeader.add(resolveAppId(provider), node, opts),
     },
     sender: {
+      renderControl: (target, renderer) =>
+        requireChat().sender.renderControl(
+          resolveAppId(provider),
+          target,
+          renderer,
+        ),
+      addTrigger: (trigger) =>
+        requireChat().sender.addTrigger(resolveAppId(provider), trigger),
       set: (partial) =>
         requireChat().sender.set(resolveAppId(provider), partial),
       addPrefix: (node, opts) =>
@@ -69,10 +77,22 @@ function createChatUiNamespace(provider: AppIdProvider): PawChatUiNamespace {
         requireChat().sender.addSuggestion(resolveAppId(provider), item),
     },
     actions: {
+      override: (target, replacement) =>
+        requireChat().actions.override(
+          resolveAppId(provider),
+          target,
+          replacement,
+        ),
       add: (action) =>
         requireChat().actions.add(resolveAppId(provider), action),
     },
     requestActions: {
+      override: (target, replacement) =>
+        requireChat().requestActions.override(
+          resolveAppId(provider),
+          target,
+          replacement,
+        ),
       add: (action) =>
         requireChat().requestActions.add(resolveAppId(provider), action),
     },
@@ -102,8 +122,13 @@ function createChatUiNamespace(provider: AppIdProvider): PawChatUiNamespace {
       append: (render, opts) =>
         requireChat().response.append(resolveAppId(provider), render, opts),
     },
-    toolRender: (toolName, render) =>
-      requireChat().toolRender(resolveAppId(provider), toolName, render),
+    toolRender: (toolName, render, options) =>
+      requireChat().toolRender(
+        resolveAppId(provider),
+        toolName,
+        render,
+        options,
+      ),
     approvalRender: (sourceType, render) =>
       requireChat().approval.render(resolveAppId(provider), sourceType, render),
     card: (cardName, render) =>

@@ -1,0 +1,57 @@
+.builtIn {
+  overflow-wrap: anywhere;
+  @media (max-height: 640px) {
+    > section {
+      padding: 6px;
+      > img {
+        width: 44px;
+        height: 44px;
+      }
+      > p,
+      > div > button[data-press] > span {
+        text-wrap: balance;
+      }
+      > [role="heading"] {
+        font-size: 18px;
+        margin: 10px 0 4px;
+        text-wrap: balance;
+      }
+      > div:has(> button[data-press]) {
+        margin-top: 12px;
+        gap: 6px;
+        > button {
+          gap: 8px;
+          min-height: 44px;
+          padding: 8px 10px;
+        }
+      }
+    }
+  }
+  @media (max-height: 460px) {
+    > section {
+      padding-block: 2px;
+      &:has(> img:first-child + [role="heading"]) {
+        flex-flow: row wrap;
+        justify-content: center;
+        column-gap: 8px;
+        > img {
+          width: 28px;
+          height: 28px;
+        }
+        > [role="heading"] {
+          max-width: calc(100% - 36px);
+          margin: 0;
+          text-align: start;
+        }
+        > p {
+          width: 100%;
+        }
+      }
+      > div:has(> button[data-press]) {
+        margin-top: 8px;
+        max-width: 100%;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 236px), 1fr));
+      }
+    }
+  }
+}

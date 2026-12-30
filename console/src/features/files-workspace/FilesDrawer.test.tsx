@@ -50,8 +50,22 @@ vi.mock("../../api/modules/workspace", () => ({
 }));
 
 vi.mock("./FilesWorkspace", () => ({
-  default: ({ initialMemoryTag }: { initialMemoryTag?: string }) => (
-    <div data-testid="files-workspace" data-memory-tag={initialMemoryTag} />
+  default: ({
+    initialMemoryTag,
+    onMention,
+  }: {
+    initialMemoryTag?: string;
+    onMention?: (file: FileTarget) => void;
+  }) => (
+    <div data-testid="files-workspace" data-memory-tag={initialMemoryTag}>
+      {onMention && (
+        <button
+          onClick={() => onMention({ source: "workspace", path: "notes.md" })}
+        >
+          files.mentionInChat
+        </button>
+      )}
+    </div>
   ),
 }));
 
@@ -98,6 +112,75 @@ function PreviewFocusHarness() {
 }
 
 describe("FilesDrawer", () => {
+  it.each([
+    ["workspace", true],
+    ["workspace", false],
+    ["preview", true],
+    ["preview", false],
+  ] as const)(
+    "delegates %s references and closes the mobile panel only on acceptance (%s)",
+    async (kind, accepted) => {
+      const mediaQuery = window.matchMedia("(max-width: 1024px)");
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn((query: string) => ({
+          ...mediaQuery,
+          media: query,
+          matches: query === "(max-width: 1024px)",
+        })),
+      );
+      const target: FileTarget = {
+        source: "workspace",
+        path: "folder/a b.ts",
+        root: "project:/other",
+        line: 4,
+        endLine: 8,
+      };
+      const onMention = vi.fn().mockResolvedValue(accepted);
+      const dispatch = vi.fn();
+      renderWithProviders(
+        <>
+          <div className="sender">
+            <textarea
+              aria-label="Legacy input"
+              defaultValue="Keep this draft"
+            />
+          </div>
+          <FilesDrawer
+            state={
+              kind === "workspace"
+                ? { kind, trigger: null }
+                : { kind, target, trigger: null }
+            }
+            dispatch={dispatch}
+            scope={{
+              kind: "session",
+              agentId: "owner",
+              sessionId: "canonical",
+              chatId: "canonical",
+            }}
+            onMention={onMention}
+          />
+        </>,
+      );
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: /mentionInChat|在聊天中引用/i,
+        }),
+      );
+      expect(onMention).toHaveBeenCalledExactlyOnceWith(
+        kind === "workspace"
+          ? { source: "workspace", path: "notes.md" }
+          : target,
+      );
+      if (accepted) expect(dispatch).toHaveBeenCalledWith({ type: "CLOSE" });
+      else expect(dispatch).not.toHaveBeenCalled();
+      expect(screen.getByRole("textbox", { name: "Legacy input" })).toHaveValue(
+        "Keep this draft",
+      );
+    },
+  );
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(agentsApi, "getAgent").mockResolvedValue({

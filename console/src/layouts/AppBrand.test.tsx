@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,7 +14,21 @@ const mocks = vi.hoisted(() => ({
   getVersion: vi.fn(),
 }));
 
+const markdownChunk = vi.hoisted(() => {
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { pending, resolve, requested: vi.fn() };
+});
+vi.mock("./AppBrandMarkdown", async (original) => {
+  markdownChunk.requested();
+  await markdownChunk.pending;
+  return original();
+});
+
 vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: vi.fn() },
   useTranslation: () => ({
     t: (key: string, fallback?: unknown) =>
       typeof fallback === "string" ? fallback : key,
@@ -15,8 +36,8 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-vi.mock("../api", () => ({
-  default: { getVersion: mocks.getVersion },
+vi.mock("../api/modules/root", () => ({
+  rootApi: { getVersion: mocks.getVersion },
 }));
 
 vi.mock("../contexts/ThemeContext", () => ({
@@ -76,6 +97,10 @@ describe("AppBrand", () => {
   });
 
   it("keeps the shared logo, version, action, and update reminder together", async () => {
+    userEvent.setup();
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue();
     render(<AppBrand action={<button type="button">Collapse</button>} />);
 
     expect(screen.getByRole("img", { name: "QwenPaw" })).toHaveAttribute(
@@ -88,9 +113,34 @@ describe("AppBrand", () => {
       expect(document.querySelector(".ant-badge-dot")).toBeInTheDocument();
     });
 
+    expect(markdownChunk.requested).not.toHaveBeenCalled();
+    const notes =
+      "### How to update QwenPaw\n\n```sh\npip install qwenpaw --upgrade\n```\n\n[Release notes](https://example.com/releases)\n\n$E=mc^2$";
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      text: async () => notes,
+    } as Response);
     fireEvent.click(version);
 
     expect(await screen.findByText("Version 2.0.0")).toBeVisible();
+    await waitFor(() => expect(markdownChunk.requested).toHaveBeenCalledOnce());
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.childElementCount === 0 && node.textContent === notes,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    await act(async () => markdownChunk.resolve());
+    fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("pip install qwenpaw --upgrade"),
+    );
+    expect(screen.getByRole("link", { name: "Release notes" })).toHaveAttribute(
+      "href",
+      "https://example.com/releases",
+    );
+    expect(document.querySelector(".katex")).toBeInTheDocument();
   });
 
   it("uses a provided sidebar version without requesting it again", async () => {

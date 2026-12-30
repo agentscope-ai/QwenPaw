@@ -1,3 +1,14 @@
+export type {
+  ChatComposerControlTarget,
+  ChatComposerControlProps,
+  ChatComposerControlRenderer,
+} from "../types/qwenpaw";
+export interface ChatComposerControlItem {
+  id: string;
+  target: import("../types/qwenpaw").ChatComposerControlTarget;
+  render: import("../types/qwenpaw").ChatComposerControlRenderer | null;
+}
+export type { ChatInputTrigger, ChatActionTarget } from "../types/qwenpaw";
 /**
  * registry/types.ts — public shapes for the QwenPaw plugin extension registries.
  *
@@ -18,7 +29,10 @@
  * Both surfaces share the single audit log in `./audit.ts`.
  */
 import type React from "react";
-import type { ChatCodeBlockProps } from "../types/qwenpaw";
+import type {
+  ChatCodeBlockProps,
+  ChatToolRenderOptions,
+} from "../types/qwenpaw";
 
 export interface ChatCodeBlockItem {
   id: string;
@@ -435,13 +449,20 @@ export interface ChatActionSpec {
   onClick?: (ctx: { data: unknown }) => void;
 }
 
+export interface ChatActionOverride {
+  id: string;
+  kind: "request" | "response";
+  target: import("../types/qwenpaw").ChatActionTarget;
+  replacement: ChatActionSpec | null;
+}
+
 export interface ChatActionItem {
   id: string;
   pluginId: string;
   item: ChatActionSpec;
 }
 
-export interface ChatToolRendererItem {
+export interface ChatToolRendererItem extends ChatToolRenderOptions {
   id: string;
   toolName: string;
   render: React.FC<

@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { useEffect, useSyncExternalStore } from "react";
-import api from "../api";
+import { agentApi } from "../api/modules/agent";
 
 export interface MemoryBackendExtension {
   id: string;
@@ -152,7 +152,7 @@ export function useMemoryBackends(): MemoryBackendExtension[] {
     memoryBackendRegistry.getSnapshot,
   );
   useEffect(() => {
-    api
+    agentApi
       .listMemoryBackends()
       .then((items) => memoryBackendRegistry.syncAvailable(items))
       .catch(() => {});

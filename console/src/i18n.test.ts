@@ -427,3 +427,40 @@ describe("chat completion notice translations", () => {
     },
   );
 });
+
+describe("unified conversation translations", () => {
+  afterEach(() => {
+    localStorage.clear();
+    vi.resetModules();
+  });
+
+  it("translates history-first loading and conversation controls when language changes", async () => {
+    const { default: i18n, i18nReady } = await freshI18nModule();
+    await i18nReady;
+    const messages = [
+      [
+        "chat.composerLoading",
+        "输入区加载中，可先阅读历史消息",
+        "Loading the composer; you can read the history now",
+      ],
+      ["chat.reconnectingExecution", "正在恢复连接…", "Reconnecting…"],
+      ["chat.switchLegacy", "切回原版", "Switch to original"],
+      ["chat.backToLatest", "回到最新消息", "Back to latest messages"],
+      ["chat.referenceDetails", "引用详情", "Reference details"],
+      ["chat.speech.cancel", "取消语音输入", "Cancel voice input"],
+      [
+        "chat.executionUnconfirmed",
+        "执行结果尚未确认，请查看历史或恢复连接。",
+        "The execution result is unconfirmed. Check the history or reconnect.",
+      ],
+    ];
+    for (const language of ["en", "zh", "en"]) {
+      await i18n.changeLanguage(language);
+      for (const [key, chinese, english] of messages) {
+        expect(i18n.t(key, chinese)).toBe(
+          language === "zh" ? chinese : english,
+        );
+      }
+    }
+  });
+});

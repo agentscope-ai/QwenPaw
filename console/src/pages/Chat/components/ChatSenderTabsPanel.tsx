@@ -39,7 +39,8 @@ function canWithdraw(item: QueueItem) {
 }
 
 interface ChatSenderTabsPanelProps {
-  bgSessionId: string;
+  bgSessionId?: string;
+  onCancelTask?: typeof cancelBackgroundTask;
   /** Frontend chat/session id used by the message-queue store. */
   queueSessionId: string;
   onWithdraw: (id: string) => Promise<QueueItem | undefined>;
@@ -56,6 +57,7 @@ interface ChatSenderTabsPanelProps {
 
 export default function ChatSenderTabsPanel({
   bgSessionId,
+  onCancelTask = cancelBackgroundTask,
   queueSessionId,
   onWithdraw,
   onDelete,
@@ -79,11 +81,12 @@ export default function ChatSenderTabsPanel({
     (s) => s.runStates[queueSessionId] ?? "idle",
   );
   const handoff = useMessageQueueStore((s) => s.handoffs.get(queueSessionId));
+  const [collapsed, setCollapsed] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [showFinished, setShowFinished] = useState(false);
 
   const sessionTasks = useMemo(
-    () => selectTasksForSession(tasks, bgSessionId),
+    () => (bgSessionId ? selectTasksForSession(tasks, bgSessionId) : []),
     [tasks, bgSessionId],
   );
   const runningTasks = useMemo(
@@ -145,6 +148,7 @@ export default function ChatSenderTabsPanel({
         const draft = item?.status === "draft" ? item : await onWithdraw(id);
         if (draft) {
           setActiveTab("queue");
+          setCollapsed(false);
           setEditingDraft(draft);
         }
       } finally {
@@ -205,7 +209,7 @@ export default function ChatSenderTabsPanel({
     } finally {
       setBatchBusy(false);
     }
-  }, [runningTasks, batchBusy, t]);
+  }, [runningTasks, batchBusy, t, onCancelTask]);
 
   const handleClearFinished = useCallback(() => {
     if (finishedTasks.length === 0 || batchBusy) return;
@@ -283,7 +287,12 @@ export default function ChatSenderTabsPanel({
       <button
         key={key}
         type="button"
-        onClick={() => setActiveTab(key)}
+        aria-label={key === "queue" ? `${label} ${count}` : undefined}
+        aria-expanded={key === "queue" ? active && !collapsed : undefined}
+        onClick={() => {
+          setCollapsed(key === "queue" && active && !collapsed);
+          setActiveTab(key);
+        }}
         style={{
           display: "inline-flex",
           alignItems: "center",
@@ -395,7 +404,7 @@ export default function ChatSenderTabsPanel({
           gap: 4,
         }}
       >
-        {runState === "paused" && (
+        {isPausedOrError && runState !== "error" && (
           <span style={{ fontSize: 11, color: "#faad14", marginRight: 2 }}>
             {t("chat.queue.paused")}
           </span>
@@ -546,9 +555,10 @@ export default function ChatSenderTabsPanel({
           <BackgroundTaskPanel
             tasks={showFinished ? sessionTasks : runningTasks}
             hiddenCount={showFinished ? 0 : finishedTasks.length}
+            onCancelTask={onCancelTask}
           />
         )}
-        {activeTab === "queue" && hasQueue && (
+        {activeTab === "queue" && hasQueue && !collapsed && (
           <MessageQueuePanel
             items={queueItems}
             editingDraft={editingDraft}

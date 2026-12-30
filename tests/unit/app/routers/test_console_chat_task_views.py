@@ -1126,6 +1126,8 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
             json=chat_task_body(
                 caller_session_id="root-session",
                 caller_agent_id="worker-agent",
+                tool_chat_id="untrusted",
+                tool_root_chat=["worker-agent", "untrusted"],
             ),
         )
         assert response.status_code == 200, response.text

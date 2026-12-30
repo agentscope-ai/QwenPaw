@@ -139,6 +139,16 @@ describe("TranscriptionError", () => {
 });
 
 describe("agentApi.transcribeAudio success", () => {
+  it("forwards cancellation without changing the multipart contract", async () => {
+    global.fetch = vi
+      .fn()
+      .mockResolvedValue(stubResponse({ json: { text: "ok" } }));
+    const controller = new AbortController();
+    await agentApi.transcribeAudio(audio, controller.signal);
+    expect(lastInit().signal).toBe(controller.signal);
+    expect(lastInit().body?.get("file")).toBeInstanceOf(File);
+  });
+
   it("posts the file to the transcribe endpoint and returns the parsed text", async () => {
     global.fetch = vi
       .fn()

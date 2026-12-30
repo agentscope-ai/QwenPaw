@@ -1,0 +1,46 @@
+.receipts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--app-space-2);
+  padding-block: var(--app-space-2);
+  overflow-wrap: anywhere;
+  font-size: var(--app-font-secondary);
+  line-height: 1.55;
+  color: var(--app-text-secondary);
+
+  p {
+    margin: 0;
+  }
+}
+
+.storageError {
+  color: var(--app-error-text);
+}
+
+.statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--app-space-2);
+  min-width: 0;
+}
+
+.entry {
+  padding-inline-start: var(--app-space-3);
+  border-inline-start: 2px solid var(--app-border-strong);
+  color: var(--app-text);
+  font-size: var(--app-font-body);
+
+  > [role="status"] {
+    display: block;
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-secondary);
+    margin-bottom: var(--app-space-1);
+  }
+  &[data-status="unknown"] {
+    border-color: var(--app-warning);
+  }
+  &[data-status="failed"] {
+    border-color: var(--app-error);
+  }
+}

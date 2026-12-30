@@ -829,6 +829,12 @@ class AgentBuilder:
                 if key not in {"agent_id", "session_id", "user_id", "channel"}
             )
         rc["run_id"] = getattr(request, "_run_id", None)
+        rc["tool_chat_id"] = getattr(request, "_tool_chat_id", "")
+        rc["tool_root_chat"] = (
+            (rc["agent_id"], rc["tool_chat_id"])
+            if rc["tool_chat_id"]
+            else None
+        )
         rc["background_tool_results"] = getattr(
             request,
             "_background_tool_results",

@@ -40,11 +40,90 @@ function setCache<T>(key: string, data: T): void {
   apiCache.set(key, { data, timestamp: Date.now() });
 }
 
+// A cache miss can be in flight when another page refreshes or invalidates it.
+type DirectoryWriter = { readers?: Set<() => void> };
+const directoryWriters = new Map<string, DirectoryWriter>();
+
+function retireDirectoryWriter(key: string) {
+  const writer = directoryWriters.get(key);
+  directoryWriters.delete(key);
+  writer?.readers?.forEach((release) => release());
+}
+
+// A GET must not supersede a POST that is reconciling the workspace.
+// Readers can leave independently, without cancelling the shared refresh.
+function waitForRefresh(readers: Set<() => void>, signal?: AbortSignal | null) {
+  return new Promise<void>((resolve) => {
+    const release = () => {
+      readers.delete(release);
+      signal?.removeEventListener("abort", release);
+      resolve();
+    };
+    readers.add(release);
+    signal?.addEventListener("abort", release, { once: true });
+  });
+}
+
+async function requestSkillDirectory(
+  cacheKey: string,
+  path: "/skills" | "/skills/refresh",
+  opts: RequestOptions,
+): Promise<SkillSpec[]> {
+  if (path === "/skills") {
+    let readers = directoryWriters.get(cacheKey)?.readers;
+    while (readers) {
+      await waitForRefresh(readers, opts.signal);
+      opts.signal?.throwIfAborted();
+      readers = directoryWriters.get(cacheKey)?.readers;
+    }
+    const cached = getCached<SkillSpec[]>(cacheKey);
+    if (cached) return cached;
+  }
+  const writer: DirectoryWriter =
+    path === "/skills/refresh" ? { readers: new Set() } : {};
+  retireDirectoryWriter(cacheKey);
+  directoryWriters.set(cacheKey, writer);
+  try {
+    const data = await request<SkillSpec[]>(path, opts);
+    opts.signal?.throwIfAborted();
+    if (
+      !Array.isArray(data) ||
+      data.some(
+        (item) =>
+          typeof item?.name !== "string" ||
+          !item.name.trim() ||
+          (item.enabled !== undefined && typeof item.enabled !== "boolean") ||
+          (item.channels != null &&
+            (!Array.isArray(item.channels) ||
+              item.channels.some((channel) => typeof channel !== "string"))),
+      )
+    )
+      throw new Error("Invalid skill directory");
+    // A refresh may have completed while the slash menu was still loading.
+    if (path === "/skills" && directoryWriters.get(cacheKey) !== writer) {
+      if (directoryWriters.get(cacheKey)?.readers)
+        return requestSkillDirectory(cacheKey, path, opts);
+      return getCached<SkillSpec[]>(cacheKey) ?? data;
+    }
+    if (directoryWriters.get(cacheKey) === writer) setCache(cacheKey, data);
+    return data;
+  } finally {
+    if (directoryWriters.get(cacheKey) === writer)
+      retireDirectoryWriter(cacheKey);
+  }
+}
+
 export function invalidateSkillCache(options?: {
   agentId?: string;
   workspaces?: boolean;
   pool?: boolean;
 }): void {
+  if (!options)
+    directoryWriters.forEach((_, key) => retireDirectoryWriter(key));
+  else if (options.agentId) {
+    retireDirectoryWriter("/skills");
+    retireDirectoryWriter(`/skills?agent=${options.agentId}`);
+  }
   // Clear all skill-related cache entries
   for (const key of Array.from(apiCache.keys())) {
     if (!key.startsWith("/skills")) continue;
@@ -125,16 +204,13 @@ async function _uploadZip(
 }
 
 export const skillApi = {
-  listSkills: async (agentId?: string) => {
+  listSkills: async (agentId?: string, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     const cacheKey = `/skills${agentId ? `?agent=${agentId}` : ""}`;
-    const cached = getCached<SkillSpec[]>(cacheKey);
-    if (cached) return cached;
-
     const opts: RequestOptions = { ...LIST_REQUEST_OPTIONS };
     if (agentId) opts.headers = new Headers({ "X-Agent-Id": agentId });
-    const data = await request<SkillSpec[]>("/skills", opts);
-    setCache(cacheKey, data);
-    return data;
+    if (signal) opts.signal = signal;
+    return requestSkillDirectory(cacheKey, "/skills", opts);
   },
 
   listSkillWorkspaces: async () => {
@@ -184,10 +260,8 @@ export const skillApi = {
   refreshSkills: async (agentId?: string) => {
     const opts: RequestInit = { method: "POST" };
     if (agentId) opts.headers = new Headers({ "X-Agent-Id": agentId });
-    const data = await request<SkillSpec[]>("/skills/refresh", opts);
     const cacheKey = `/skills${agentId ? `?agent=${agentId}` : ""}`;
-    setCache(cacheKey, data);
-    return data;
+    return requestSkillDirectory(cacheKey, "/skills/refresh", opts);
   },
 
   refreshSkillPool: async () => {

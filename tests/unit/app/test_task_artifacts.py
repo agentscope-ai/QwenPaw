@@ -9,6 +9,7 @@ artifact cleanup on retention.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -85,6 +86,28 @@ async def test_large_result_spills_and_keeps_status(artifacts_dir: Path):
         await task_artifacts.read_artifact("task-1", "result.json")
         == stored_path.read_bytes()
     )
+
+
+@pytest.mark.asyncio
+async def test_download_resolves_directory_off_loop(
+    artifacts_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    await task_artifacts.prepare_result("task-1", _large_result())
+    loop_thread = threading.get_ident()
+    lookup = task_artifacts._existing_artifact_dir
+
+    def checked_lookup(task_id: str) -> Path:
+        assert threading.get_ident() != loop_thread
+        return lookup(task_id)
+
+    monkeypatch.setattr(
+        task_artifacts,
+        "_existing_artifact_dir",
+        checked_lookup,
+    )
+    data = await task_artifacts.read_artifact("task-1", "result.json")
+    assert json.loads(data) == _large_result()
 
 
 @pytest.mark.asyncio

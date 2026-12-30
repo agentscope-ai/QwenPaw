@@ -2,12 +2,12 @@ import { useCallback, useMemo } from "react";
 import { Layout, Spin } from "antd";
 import { Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import Sidebar from "../Sidebar";
+import { lazyWithRetry } from "../../utils/lazyWithRetry";
+import { getSidebarCollapsedPreference } from "../../utils/sidebarCollapsedPreference";
 import AmbientLight from "../AmbientLight";
 import Header from "../Header";
 import ConsolePollService from "../../components/ConsolePollService";
 import { AgentStatusPollingController } from "../../components/AgentStatusPollingController";
-import { SessionListPollingController } from "../../components/SessionListPollingController";
 import { ChunkErrorBoundary } from "../../components/ChunkErrorBoundary";
 import { ChunkRecoverySuspense } from "../../components/ChunkRecoverySuspense";
 import { useSyncCodingMode } from "../../stores/useSyncCodingMode";
@@ -28,6 +28,13 @@ import {
 import { HubModeContext } from "../../contexts/HubModeContext";
 import { SettingsSearchNavigation } from "../../pages/SettingsCenter/SettingsSearchNavigation";
 import { usePluginSettingsNavigation } from "../../pages/SettingsCenter/usePluginSettingsNavigation";
+
+const Sidebar = lazyWithRetry(() => import("../Sidebar"));
+const SessionListPollingController = lazyWithRetry(() =>
+  import("../../components/SessionListPollingController").then((module) => ({
+    default: module.SessionListPollingController,
+  })),
+);
 
 const { Content } = Layout;
 
@@ -108,7 +115,11 @@ export default function MainLayout({ hubMode = false }: { hubMode?: boolean }) {
     <HubModeContext.Provider value={hubMode}>
       <Layout className={styles.mainLayout}>
         <SettingsSearchNavigation />
-        <SessionListPollingController />
+        <ChunkErrorBoundary canRestartRuntime={hubMode}>
+          <ChunkRecoverySuspense fallback={null}>
+            <SessionListPollingController />
+          </ChunkRecoverySuspense>
+        </ChunkErrorBoundary>
         <RouteDocumentTitle
           title={pageTitle}
           sessionId={
@@ -120,13 +131,29 @@ export default function MainLayout({ hubMode = false }: { hubMode?: boolean }) {
         <a
           className={styles.skipLink}
           href="#main-content"
-          onClick={() => document.getElementById("main-content")?.focus()}
+          onClick={(event) => {
+            // The document base can resolve this fragment outside the current route.
+            event.preventDefault();
+            document.getElementById("main-content")?.focus();
+          }}
         >
           {t("accessibility.skipToContent", "Skip to content")}
         </a>
         <AmbientLight />
         {!settingsCenterActive && (
-          <Sidebar selectedKey={selectedKey} hubMode={hubMode} />
+          <ChunkErrorBoundary canRestartRuntime={hubMode}>
+            <ChunkRecoverySuspense
+              fallback={
+                <div
+                  aria-hidden="true"
+                  className={styles.sidebarPending}
+                  data-collapsed={getSidebarCollapsedPreference()}
+                />
+              }
+            >
+              <Sidebar selectedKey={selectedKey} hubMode={hubMode} />
+            </ChunkRecoverySuspense>
+          </ChunkErrorBoundary>
         )}
         <Layout className={styles.mainContentLayout}>
           <Header showBrand={settingsCenterActive} />

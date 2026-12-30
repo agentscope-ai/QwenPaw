@@ -55,6 +55,13 @@ _BUSY_TIMEOUT_MS = 5000
 TurnStatus = Literal["running", "completed", "failed", "cancelled"]
 _DEFAULT_PAGE_MAX_BYTES = 2 * 1024 * 1024
 _DEFAULT_PAGE_MAX_CONTENT_BLOCKS = 40
+_VISIBLE_TURN_AT_SNAPSHOT = (
+    "NOT EXISTS (SELECT 1 FROM transcript_turns replacement "
+    "JOIN event_log terminal ON terminal.turn_id = replacement.turn_id "
+    "WHERE replacement.session_id = t.session_id "
+    "AND replacement.replaces_turn_id = t.turn_id "
+    "AND terminal.event_type = 'turn.completed' AND terminal.seq <= ?) "
+)
 _VISIBLE_MESSAGE_AT_SNAPSHOT = (
     "(m.superseded_at IS NULL OR NOT EXISTS ("
     "SELECT 1 FROM transcript_turns replacement "
@@ -1532,6 +1539,12 @@ class TranscriptStore:
             )
 
         if turn["status"] != "running":
+            terminal = source.execute(
+                "SELECT payload_json FROM event_log "
+                "WHERE idempotency_key = ?",
+                (f"turn:{source_turn_id}:terminal",),
+            ).fetchone()
+            payload = json.loads(terminal[0]) if terminal else {}
             error = (
                 json.loads(turn["error_json"]) if turn["error_json"] else None
             )
@@ -1541,6 +1554,8 @@ class TranscriptStore:
                 status=cast(TurnStatus, str(turn["status"])),
                 error=error,
                 finished_at=turn["finished_at"],
+                duration_ms=payload.get("duration_ms"),
+                legacy_timing="duration_ms" not in payload,
             )
         usage = source.execute(
             "SELECT usage_json FROM projection_turn_usage "
@@ -2409,6 +2424,7 @@ class TranscriptStore:
         usage: dict[str, Any] | None = None,
         error: dict[str, Any] | None = None,
         finished_at: str | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         """Commit final projections and their facts as one transaction."""
         del user_id, channel
@@ -2454,6 +2470,7 @@ class TranscriptStore:
                 status=status,
                 error=error,
                 finished_at=finished_at,
+                duration_ms=duration_ms,
             )
 
     def fail_turn(
@@ -2490,6 +2507,8 @@ class TranscriptStore:
         status: TurnStatus,
         error: dict[str, Any] | None = None,
         finished_at: str | None = None,
+        duration_ms: int | None = None,
+        legacy_timing: bool = False,
     ) -> None:
         """Set a terminal turn status and activate successful replacements."""
         del user_id, channel
@@ -2528,6 +2547,7 @@ class TranscriptStore:
             self._append_fact(
                 event_type=f"turn.{status}",
                 payload={
+                    **({} if legacy_timing else {"duration_ms": duration_ms}),
                     "error": error,
                     "finished_at": timestamp,
                     "status": status,
@@ -2629,6 +2649,7 @@ class TranscriptStore:
         before: TranscriptCursor | None = None,
         after_message_id: str | None = None,
         before_message_id: str | None = None,
+        snapshot_watermarks: tuple[int, int] | None = None,
         limit: int = 5,
         max_bytes: int = _DEFAULT_PAGE_MAX_BYTES,
         max_content_blocks: int = _DEFAULT_PAGE_MAX_CONTENT_BLOCKS,
@@ -2646,6 +2667,8 @@ class TranscriptStore:
             > 1
         ):
             raise ValueError("history boundaries are mutually exclusive")
+        if snapshot_watermarks is not None and not after_message_id:
+            raise ValueError("history snapshot requires a forward boundary")
         if limit < 1 or limit > 100:
             raise ValueError(
                 "transcript turn limit must be between 1 and 100",
@@ -2686,6 +2709,32 @@ class TranscriptStore:
                     ).fetchone()[0],
                 )
             )
+            pinned = snapshot_watermarks is not None
+            visible_message = "(t.status != 'running' OR m.role = 'user')"
+            visible_params: list[int] = []
+            terminal = (
+                "EXISTS (SELECT 1 FROM event_log done "
+                "WHERE done.turn_id = t.turn_id AND done.seq <= ? AND "
+                "done.event_type IN ('turn.completed', 'turn.failed', "
+                "'turn.cancelled'))"
+            )
+            if snapshot_watermarks is not None:
+                turn_seq, event_seq = snapshot_watermarks
+                if not (
+                    0 < turn_seq <= snapshot_turn_seq
+                    and 0 < event_seq <= snapshot_event_seq
+                ):
+                    raise ValueError("history snapshot is unavailable")
+                snapshot_turn_seq, snapshot_event_seq = turn_seq, event_seq
+                visible_message = (
+                    f"(m.role = 'user' OR {terminal}) AND "
+                    "EXISTS (SELECT 1 FROM event_log committed "
+                    "WHERE committed.message_id = m.message_id "
+                    "AND committed.turn_id = t.turn_id "
+                    "AND committed.event_type = 'message.committed' "
+                    "AND committed.seq <= ?)"
+                )
+                visible_params = [snapshot_event_seq, snapshot_event_seq]
             if before_message_id is not None:
                 boundary = connection.execute(
                     "SELECT t.turn_seq FROM transcript_messages m "
@@ -2705,12 +2754,35 @@ class TranscriptStore:
             turn_sql = "SELECT t.turn_seq FROM transcript_turns t "
             after_turn_seq: int | None = None
             if after_message_id is not None:
+                boundary_filter = "m.superseded_at IS NULL"
+                boundary_params: list[str | int] = [
+                    session_id,
+                    after_message_id,
+                ]
+                following_filter = "m.superseded_at IS NULL"
+                following_params = []
+                if pinned:
+                    boundary_filter = (
+                        "t.turn_seq <= ? AND "
+                        + _VISIBLE_TURN_AT_SNAPSHOT
+                        + "AND "
+                        + visible_message
+                    )
+                    boundary_params.extend(
+                        [
+                            snapshot_turn_seq,
+                            snapshot_event_seq,
+                            *visible_params,
+                        ],
+                    )
+                    following_filter = _VISIBLE_TURN_AT_SNAPSHOT
+                    following_params = [snapshot_event_seq]
                 boundary = connection.execute(
                     "SELECT t.turn_seq FROM transcript_messages m "
                     "JOIN transcript_turns t ON t.session_id = m.session_id "
                     "AND t.turn_id = m.turn_id WHERE m.session_id = ? "
-                    "AND m.message_id = ? AND m.superseded_at IS NULL",
-                    (session_id, after_message_id),
+                    "AND m.message_id = ? AND " + boundary_filter,
+                    boundary_params,
                 ).fetchone()
                 if boundary is None:
                     raise ValueError("history boundary message not found")
@@ -2721,14 +2793,18 @@ class TranscriptStore:
                     "AND t.turn_seq <= ? AND EXISTS ("
                     "SELECT 1 FROM transcript_messages m "
                     "WHERE m.session_id = t.session_id "
-                    "AND m.turn_id = t.turn_id "
-                    "AND m.superseded_at IS NULL "
-                    "AND (t.status != 'running' OR m.role = 'user')) "
+                    "AND m.turn_id = t.turn_id AND "
+                    + following_filter
+                    + " AND "
+                    + visible_message
+                    + ") "
                     "ORDER BY t.turn_seq ASC LIMIT ?",
                     (
                         session_id,
-                        boundary["turn_seq"],
+                        after_turn_seq,
                         snapshot_turn_seq,
+                        *following_params,
+                        *visible_params,
                         limit,
                     ),
                 ).fetchall()
@@ -2762,11 +2838,13 @@ class TranscriptStore:
                 "AND EXISTS (SELECT 1 FROM transcript_messages m "
                 "WHERE m.session_id = t.session_id "
                 "AND m.turn_id = t.turn_id "
-                "AND (t.status != 'running' OR m.role = 'user') AND "
+                "AND "
                 + _VISIBLE_MESSAGE_AT_SNAPSHOT
+                + " AND "
+                + visible_message
                 + ") ORDER BY t.turn_seq DESC LIMIT ?"
             )
-            params.extend([snapshot_event_seq, limit + 1])
+            params.extend([snapshot_event_seq, *visible_params, limit + 1])
             candidates = connection.execute(turn_sql, params).fetchall()
             selected_turns = [
                 int(row["turn_seq"]) for row in candidates[:limit]
@@ -2783,14 +2861,26 @@ class TranscriptStore:
             message_filter = (
                 "FROM transcript_turns t CROSS JOIN transcript_messages m "
                 "ON m.session_id = t.session_id AND m.turn_id = t.turn_id "
+                "LEFT JOIN event_log timing ON timing.idempotency_key = "
+                "('turn:' || t.turn_id || ':terminal') "
                 "WHERE t.session_id = ? AND "
                 + _VISIBLE_MESSAGE_AT_SNAPSHOT
-                + "AND (t.status != 'running' OR m.role = 'user') "
-                "AND t.turn_seq IN (SELECT value FROM json_each(?)) "
+                + " AND "
+                + visible_message
+                + " AND t.turn_seq IN (SELECT value FROM json_each(?)) "
             )
+            status = "t.status"
+            status_params = []
+            if pinned:
+                status = (
+                    f"CASE WHEN {terminal} THEN t.status ELSE 'running' END"
+                )
+                status_params = [snapshot_event_seq]
             message_params: list[Any] = [
+                *status_params,
                 session_id,
                 snapshot_event_seq,
+                *visible_params,
                 json.dumps(selected_turns),
             ]
             if before is not None and (
@@ -2813,7 +2903,12 @@ class TranscriptStore:
                 "AND b.message_id = m.message_id) AS content_total, "
                 "m.created_at AS message_created_at, "
                 "m.finished_at AS message_finished_at, m.ordinal, "
-                "t.turn_id, t.turn_seq, t.status AS turn_status, "
+                f"t.turn_id, t.turn_seq, {status} AS turn_status, "
+                "t.created_at AS turn_created_at, "
+                "json_type(timing.payload_json, '$.duration_ms') "
+                "AS duration_type, "
+                "json_extract(timing.payload_json, '$.duration_ms') "
+                "AS duration_ms, "
                 "t.error_json, t.finished_at AS turn_finished_at "
                 + message_filter
                 + "ORDER BY t.turn_seq DESC, m.ordinal DESC"

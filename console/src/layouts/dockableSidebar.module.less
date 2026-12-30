@@ -4,6 +4,17 @@
   flex-shrink: 0;
   min-width: 0;
 }
+// Reserve the rail immediately, even while Motion animates the desktop width.
+@media (max-width: 768px) {
+  .anchor {
+    flex-basis: 56px;
+  }
+
+  // The Sider also transitions its own width and can intercept composer taps.
+  .frame:not(.mobileExpanded) > aside {
+    transition: none;
+  }
+}
 .frame {
   position: relative;
   flex-shrink: 0;

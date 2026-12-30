@@ -1,0 +1,35 @@
+.slots {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--app-space-1) var(--app-space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+
+  &[data-side="prepend"] {
+    margin-block-end: var(--app-space-1);
+  }
+  &[data-side="append"] {
+    margin-block-start: var(--app-space-1);
+  }
+  &[data-kind="request"] {
+    justify-content: flex-end;
+  }
+
+  // Null, suspended and failed registrations must not contribute gaps.
+  &:not(:has(> .item:not(:empty))) {
+    display: none;
+  }
+}
+
+.item {
+  min-width: 0;
+  max-width: 100%;
+  &:empty {
+    display: none;
+  }
+  // Keep block contributions on their own line alongside compact labels.
+  &:has(> :is(div, section, article, p, ul, ol, figure, table, pre, form)) {
+    flex-basis: 100%;
+  }
+}

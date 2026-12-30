@@ -7,6 +7,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentRef,
@@ -31,14 +32,20 @@ export function LongTextPasteProvider({
   children,
   enabled,
   scopeKey,
+  onPendingChange,
 }: {
   children: ReactNode;
   enabled: boolean;
   scopeKey?: string;
+  onPendingChange?(pending: boolean): void;
 }) {
   const { t } = useTranslation();
   const [request, setRequest] = useState<PasteRequest>();
   const requestRef = useRef<PasteRequest>();
+  useLayoutEffect(() => {
+    onPendingChange?.(Boolean(request));
+    return () => onPendingChange?.(false);
+  }, [request, onPendingChange]);
   const choosePaste = useCallback(
     (text: string) =>
       new Promise<PasteChoice>((resolve) => {

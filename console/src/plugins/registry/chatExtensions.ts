@@ -19,7 +19,11 @@
  * `useChatExtensions.ts` which uses `useSyncExternalStore`.
  */
 import type {
+  ChatInputTrigger,
+  ChatComposerControlItem,
   ChatActionItem,
+  ChatActionOverride,
+  ChatActionTarget,
   ChatActionSpec,
   ChatApprovalRendererItem,
   ChatCardItem,
@@ -138,8 +142,11 @@ export interface ChatListSnapshot {
   "header.rightHeader": ListEntry<ChatNodeItem>[];
   "sender.prefix": ListEntry<ChatNodeItem>[];
   "sender.suggestions": ListEntry<ChatSuggestionsItem>[];
+  "sender.triggers": ListEntry<ChatInputTrigger>[];
+  "sender.controls": ListEntry<ChatComposerControlItem>[];
   actions: ListEntry<ChatActionItem>[];
   requestActions: ListEntry<ChatActionItem>[];
+  "action.overrides": ListEntry<ChatActionOverride>[];
   cards: ListEntry<ChatCardItem>[];
   customToolRender: ListEntry<ChatToolRendererItem>[];
   "response.codeBlocks": ListEntry<ChatCodeBlockItem>[];
@@ -168,8 +175,11 @@ class ChatExtensionsRegistry {
     "header.rightHeader": [],
     "sender.prefix": [],
     "sender.suggestions": [],
+    "sender.triggers": [],
+    "sender.controls": [],
     actions: [],
     requestActions: [],
+    "action.overrides": [],
     cards: [],
     customToolRender: [],
     "response.codeBlocks": [],
@@ -344,6 +354,10 @@ class ChatExtensionsRegistry {
     return this.addToList("sender.prefix", pluginId, item);
   }
 
+  addSenderTrigger(pluginId: string, item: ChatInputTrigger): Disposable {
+    return this.addToList("sender.triggers", pluginId, item);
+  }
+
   addSenderSuggestions(
     pluginId: string,
     item: ChatSuggestionsItem,
@@ -367,15 +381,43 @@ class ChatExtensionsRegistry {
     });
   }
 
+  renderComposerControl(
+    pluginId: string,
+    target: ChatComposerControlItem["target"],
+    render: ChatComposerControlItem["render"],
+  ): Disposable {
+    return this.addToList("sender.controls", pluginId, {
+      id: target,
+      target,
+      render,
+    });
+  }
+
+  overrideAction(
+    pluginId: string,
+    kind: "request" | "response",
+    target: ChatActionTarget,
+    replacement: ChatActionSpec | null,
+  ): Disposable {
+    return this.addToList("action.overrides", pluginId, {
+      id: JSON.stringify([kind, target]),
+      kind,
+      target: { ...target },
+      replacement: replacement && { ...replacement },
+    });
+  }
+
   addToolRender(
     pluginId: string,
     toolName: string,
     render: ChatToolRendererItem["render"],
+    options?: import("../types/qwenpaw").ChatToolRenderOptions,
   ): Disposable {
     return this.addToList("customToolRender", pluginId, {
       id: `${pluginId}:${toolName}`,
       toolName,
       render,
+      renderSnapshot: options?.renderSnapshot,
     });
   }
 
@@ -530,6 +572,7 @@ class ChatExtensionsRegistry {
         (this.listMaps as unknown as Record<string, ListEntry<unknown>[]>)[
           field
         ] = filtered;
+        this.rebuildListSnapshot(field);
         mutated = true;
       }
     }
@@ -537,9 +580,6 @@ class ChatExtensionsRegistry {
     if (mutated) {
       this.rebuildScalarSnapshot();
       this.rebuildThemeTokenSnapshot();
-      for (const field of Object.keys(this.listMaps) as ChatListField[]) {
-        this.rebuildListSnapshot(field);
-      }
       this.notify();
     }
   }
@@ -615,25 +655,11 @@ class ChatExtensionsRegistry {
   }
 
   private rebuildListSnapshot(field: ChatListField): void {
-    // Always rebuild the full snapshot object so consumers can compare by ref.
+    // Keep unaffected lists stable so unrelated plugins do not restart queries.
     this.listSnapshot = {
-      "header.rightHeader": this.listMaps["header.rightHeader"].slice(),
-      "sender.prefix": this.listMaps["sender.prefix"].slice(),
-      "sender.suggestions": this.listMaps["sender.suggestions"].slice(),
-      actions: this.listMaps.actions.slice(),
-      requestActions: this.listMaps.requestActions.slice(),
-      cards: this.listMaps.cards.slice(),
-      customToolRender: this.listMaps.customToolRender.slice(),
-      "response.codeBlocks": this.listMaps["response.codeBlocks"].slice(),
-      "approval.renderers": this.listMaps["approval.renderers"].slice(),
-      "request.prepend": this.listMaps["request.prepend"].slice(),
-      "request.append": this.listMaps["request.append"].slice(),
-      "request.payloadTransforms":
-        this.listMaps["request.payloadTransforms"].slice(),
-      "response.prepend": this.listMaps["response.prepend"].slice(),
-      "response.append": this.listMaps["response.append"].slice(),
+      ...this.listSnapshot,
+      [field]: this.listMaps[field].slice(),
     };
-    void field;
   }
 
   private notify(): void {
