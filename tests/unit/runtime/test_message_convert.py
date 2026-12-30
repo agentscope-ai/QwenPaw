@@ -1,13 +1,26 @@
 # -*- coding: utf-8 -*-
 """Tests for request-to-AgentScope message conversion."""
 
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pytest
+
+from qwenpaw.app.channels.utils import file_url_to_local_path
 from qwenpaw.constant import (
     EXTERNAL_USER_QUERY_MESSAGE_TAG,
     QWENPAW_CLIENT_MESSAGE_ID_KEY,
     QWENPAW_MESSAGE_TAG_KEY,
+    QWENPAW_USER_CONTENT_KEY,
 )
 from qwenpaw.runtime.message_convert import _request_input_to_msgs
-from qwenpaw.schemas import AudioContent, Message, Role, TextContent
+from qwenpaw.schemas import (
+    AudioContent,
+    FileContent,
+    Message,
+    Role,
+    TextContent,
+)
 
 
 def test_only_external_user_input_gets_query_tag():
@@ -67,3 +80,75 @@ def test_audio_content_data_becomes_audio_data_block(tmp_path):
     assert block.source.type == "url"
     assert str(block.source.url) == audio_path.resolve().as_uri()
     assert block.source.media_type.startswith("audio/")
+
+
+@pytest.mark.parametrize("content_type", ["image", "file"])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_local_attachment_hash_round_trips(tmp_path, content_type, encoded):
+    path = tmp_path / "workspace#draft" / "media" / "sample.png"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"synthetic attachment")
+    value = path.as_uri() if encoded else str(path)
+    content = {"type": content_type}
+    if content_type == "image":
+        content["image_url"] = value
+    else:
+        content["file_url"] = value
+        content["file_name"] = path.name
+
+    [message] = _request_input_to_msgs(
+        [Message(role=Role.USER, content=[content])],
+    )
+    url = str(message.content[0].source.url)
+    resolved = file_url_to_local_path(url)
+
+    assert urlparse(url).fragment == ""
+    assert "%23" in url
+    assert "%2523" not in url
+    assert resolved == str(path)
+    assert Path(resolved).is_file()
+
+
+@pytest.mark.parametrize("name_field", ["filename", "file_name"])
+def test_file_input_preserves_independent_original_content(name_field):
+    source = Message(
+        role=Role.USER,
+        content=[
+            TextContent(text="read this"),
+            FileContent(
+                file_url="/tmp/original.txt",
+                file_size=42,
+                **{name_field: "report.txt"},
+            ),
+        ],
+        metadata={QWENPAW_USER_CONTENT_KEY: "untrusted override"},
+    )
+    [converted] = _request_input_to_msgs([source])
+    saved = converted.metadata[QWENPAW_USER_CONTENT_KEY]
+
+    source.content[1].file_url = "/tmp/changed.txt"
+
+    assert saved[0]["text"] == "read this"
+    assert saved[1]["file_url"] == "/tmp/original.txt"
+    assert saved[1][name_field] == "report.txt"
+    assert saved[1]["file_size"] == 42
+    assert converted.content[1].type == "data"
+    assert converted.content[1].name == "report.txt"
+
+
+def test_text_input_cannot_supply_original_content_override():
+    [converted] = _request_input_to_msgs(
+        [
+            Message(
+                role=Role.USER,
+                content=[TextContent(text="actual text")],
+                metadata={
+                    QWENPAW_USER_CONTENT_KEY: [
+                        {"type": "text", "text": "forged history"},
+                    ],
+                },
+            ),
+        ],
+    )
+
+    assert QWENPAW_USER_CONTENT_KEY not in converted.metadata

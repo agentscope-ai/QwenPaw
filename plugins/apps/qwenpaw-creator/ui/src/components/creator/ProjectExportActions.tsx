@@ -4,12 +4,33 @@ import { ChevronDown, Download, FileOutput } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ProjectDocument } from "@/contracts/creator";
 import { getArtifactVersionMediaUrl } from "@/api/creator";
-import { selectFinalFilmVersionId } from "@/selectors/blueprintSelectors";
+import { selectTimelineFilmVersionId } from "@/selectors/blueprintSelectors";
+import { selectLiveTimelineIds } from "@/selectors/timelineElementSelectors";
 import {
   ExportProgressCard,
   saveExportFile,
   type ExportProgressState,
 } from "@/components/creator/ProjectImportExport";
+
+/**
+ * Filesystem-safe download stem, mirroring the backend rule: neutralize
+ * characters illegal on Windows/macOS/Linux or URL-corrupting (`#`/`%`) while
+ * keeping the title legible (single spaces and CJK are valid in a filename);
+ * slice by code points so an emoji is never cut in half; and guard Windows
+ * reserved names (CON/NUL/COM1…) that fail even with an extension.
+ */
+const WINDOWS_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i;
+
+function safeFileName(value: string): string {
+  const cleaned = value
+    .normalize("NFKC")
+    .replace(/[\\/:*?"<>|#%\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[ ._]+|[ ._]+$/g, "");
+  const clipped = Array.from(cleaned).slice(0, 80).join("");
+  return WINDOWS_RESERVED.test(clipped) ? `_${clipped}` : clipped;
+}
 
 /**
  * Project-level export home (design 83:13383 plan header): a 下载/导出
@@ -27,25 +48,27 @@ export default function ProjectExportActions({
     useState<ExportProgressState | null>(null);
   const exporting = exportProgress?.status === "running";
 
-  // The downloadable 成片: only the version the user currently has selected
-  // on the single live timeline's render slot, while it is fresh — the
-  // selector owns that contract (multi-episode projects have no whole film,
-  // and history snapshots never count as timelines).
-  const filmVersion = useMemo(() => {
-    const wholeFilmId = selectFinalFilmVersionId(project);
-    if (!wholeFilmId) return null;
-    return {
-      versionId: wholeFilmId,
-      name: project.assets.artifact_versions_by_id[wholeFilmId]?.name ?? null,
-    };
-  }, [project]);
+  // Multi-episode projects expose each selected film by its timeline title.
+  // Never infer that an individual episode represents the entire project.
+  const films = useMemo(
+    () =>
+      selectLiveTimelineIds(project).map((timelineId, index) => ({
+        timelineId,
+        versionId: selectTimelineFilmVersionId(project, timelineId),
+        name:
+          project.timelines.items[timelineId].title ||
+          t("blueprint.episodeN", { n: index + 1 }),
+      })),
+    [project, t],
+  );
+  const hasFilm = films.some((film) => film.versionId);
 
-  const downloadFilm = async () => {
-    if (!filmVersion) return;
-    const url = getArtifactVersionMediaUrl(filmVersion.versionId);
-    const filename = `${
-      filmVersion.name || project.name || t("blueprint.finalCut")
-    }.mp4`;
+  const downloadFilm = async (film: (typeof films)[number]) => {
+    if (!film.versionId) return;
+    const url = getArtifactVersionMediaUrl(film.versionId);
+    const base =
+      safeFileName(film.name || project.name || "") || t("blueprint.finalCut");
+    const filename = `${base}.mp4`;
     try {
       const response = await fetch(url);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -74,10 +97,16 @@ export default function ProjectExportActions({
       receivedBytes: 0,
       totalBytes: null,
       status: "running",
+      phase: "packaging",
     });
     try {
       await saveExportFile(projectId, (receivedBytes, totalBytes) =>
-        setExportProgress({ receivedBytes, totalBytes, status: "running" }),
+        setExportProgress({
+          receivedBytes,
+          totalBytes,
+          status: "running",
+          phase: "downloading",
+        }),
       );
       setExportProgress((state) =>
         state ? { ...state, status: "done" } : state,
@@ -105,13 +134,30 @@ export default function ProjectExportActions({
         trigger={["click"]}
         menu={{
           items: [
-            {
-              key: "download",
-              label: t("blueprint.downloadFinal"),
-              icon: <Download className="h-3.5 w-3.5" />,
-              disabled: !filmVersion,
-              onClick: () => void downloadFilm(),
-            },
+            ...(films.length > 1
+              ? [
+                  {
+                    type: "group" as const,
+                    key: "films",
+                    label: t("blueprint.downloadFinal"),
+                    children: films.map((film) => ({
+                      key: film.timelineId,
+                      label: film.name,
+                      icon: <Download className="h-3.5 w-3.5" />,
+                      disabled: !film.versionId,
+                      onClick: () => void downloadFilm(film),
+                    })),
+                  },
+                ]
+              : [
+                  {
+                    key: "download",
+                    label: t("blueprint.downloadFinal"),
+                    icon: <Download className="h-3.5 w-3.5" />,
+                    disabled: !hasFilm,
+                    onClick: () => films[0] && void downloadFilm(films[0]),
+                  },
+                ]),
             {
               key: "export",
               label: exporting
@@ -128,7 +174,7 @@ export default function ProjectExportActions({
           type="button"
           data-download-render
           title={
-            filmVersion
+            hasFilm
               ? t("blueprint.downloadFinalTitle")
               : t("blueprint.waitingForFinalCut")
           }

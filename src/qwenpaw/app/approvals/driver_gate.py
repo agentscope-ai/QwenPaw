@@ -55,11 +55,6 @@ class QwenPawDriverApprovalGate:
 
         svc = get_approval_service()
         tool_call_id = str(ctx.get("tool_call_id") or "")
-        if tool_call_id:
-            await svc.cancel_stale_pending_for_tool_call(
-                session_id,
-                tool_call_id,
-            )
 
         pending = await svc.create_pending_summary(
             session_id=session_id,
@@ -82,6 +77,7 @@ class QwenPawDriverApprovalGate:
                 "display": {
                     "tool_name": display_tool_name,
                     "tool_source": display_tool_source,
+                    "approval_behavior": "once",
                 },
                 "driver": {
                     "name": context.driver_name,
@@ -107,10 +103,7 @@ class QwenPawDriverApprovalGate:
                 ),
             },
         )
-        decision = await svc.wait_for_approval(
-            pending.request_id,
-            TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS,
-        )
+        decision = await svc.wait_for_owned_approval(pending)
         if decision == ApprovalDecision.APPROVED:
             return
         raise DriverPermissionDeniedError(

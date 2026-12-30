@@ -18,6 +18,8 @@ ConfigValue = TypeVar("ConfigValue", int, float)
 
 DEFAULT_GC_KEEP_COUNT = 20
 DEFAULT_GC_KEEP_DAYS = 7
+DEFAULT_GC_PACK_THREADS = 1
+DEFAULT_GC_PACK_WINDOW_MEMORY_MB = 128
 DEFAULT_PRE_RESTORE_RETENTION_DAYS = 7
 DEFAULT_AUTO_DEBOUNCE_SECONDS = 1.5
 DEFAULT_TIMELINE_LIMIT = 20
@@ -36,6 +38,9 @@ DEFAULT_CONFIG = f"""\
 gc_keep_count = {DEFAULT_GC_KEEP_COUNT}
 gc_keep_days = {DEFAULT_GC_KEEP_DAYS}
 pre_restore_retention_days = {DEFAULT_PRE_RESTORE_RETENTION_DAYS}
+# GC only. The window limit is per thread in MiB. Lower Git limits win.
+pack_threads = {DEFAULT_GC_PACK_THREADS}
+pack_window_memory_mb = {DEFAULT_GC_PACK_WINDOW_MEMORY_MB}
 
 [auto]
 enabled = false
@@ -56,8 +61,8 @@ include_memory_quiesce_timeout = {DEFAULT_MEMORY_QUIESCE_TIMEOUT}
 # restored by the conversation/memory flows, never by --include-files.
 CHECKPOINT_STATE_FILES = frozenset({"MEMORY.md"})
 CHECKPOINT_STATE_DIRS = (
+    ".qwenpaw-checkpoint/",
     "memory/",
-    "sessions/",
 )
 
 # Other QwenPaw-owned paths are runtime implementation details. Keep this
@@ -87,6 +92,7 @@ QWENPAW_RUNTIME_STATE_FILES = frozenset(
         "PROFILE.md",
         "skill.json",
         "SOUL.md",
+        "transcript_catalog.db",
         "yuanbao_sessions.json",
     },
 )
@@ -114,9 +120,11 @@ QWENPAW_RUNTIME_STATE_DIRS = (
     "missions/",
     "ralph_loops/",
     "resource/",
+    "sessions/",
     "skills/",
     "tool_result/",
     "tool_results/",
+    "transcripts/",
 )
 
 QWENPAW_STATE_SUFFIXES = (
@@ -365,8 +373,6 @@ class CheckpointPolicy:
             self.reload(force=True)
 
 
-# Characters forbidden in Windows filenames, matching SafeJSONSession.
-_UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|]')
 _REF_UNSAFE_RE = re.compile(r"[\x00-\x20\x7f~^:?*\[\]\\]+")
 _REF_DOTLOCK_RE = re.compile(r"\.lock(?:/|$)")
 _WINDOWS_RESERVED_REF_BASENAMES = frozenset(
@@ -405,36 +411,6 @@ def context_channel(context: object) -> str:
     return ""
 
 
-def sanitize_filename(name: str) -> str:
-    """Replace characters illegal in Windows filenames with ``--``."""
-    normalized = unicodedata.normalize("NFC", name or "")
-    return _UNSAFE_FILENAME_RE.sub("--", normalized)
-
-
-def session_file_path(
-    workspace_dir: Path,
-    *,
-    session_id: str,
-    user_id: str,
-    channel: str,
-) -> Path:
-    """Return the QwenPaw 2.0 JSON session path for one session."""
-    if not session_id:
-        raise ValueError("session_id must not be None or empty")
-
-    save_dir = Path(workspace_dir) / "sessions"
-    safe_sid = sanitize_filename(session_id)
-    safe_uid = sanitize_filename(user_id) if user_id else ""
-    if safe_uid and safe_uid == safe_sid:
-        safe_uid = ""
-    filename = (
-        f"{safe_uid}_{safe_sid}.json" if safe_uid else f"{safe_sid}.json"
-    )
-    if channel:
-        return save_dir / sanitize_filename(channel) / filename
-    return save_dir / filename
-
-
 def session_key(*, channel: str, user_id: str, session_id: str) -> str:
     """Return a bounded, collision-resistant key for a QwenPaw session."""
     identity = [channel, user_id, session_id]
@@ -455,6 +431,21 @@ def session_key(*, channel: str, user_id: str, session_id: str) -> str:
     readable = re.sub(r"[^a-z0-9]+", "-", readable).strip("-")
     prefix = readable[:24].rstrip("-") or "session"
     return f"{prefix}-{digest}"
+
+
+def session_snapshot_path(
+    *,
+    channel: str,
+    user_id: str,
+    session_id: str,
+) -> str:
+    """Return the internal checkpoint path for one session database."""
+    key = session_key(
+        channel=channel,
+        user_id=user_id,
+        session_id=session_id,
+    )
+    return f".qwenpaw-checkpoint/sessions/{key}.db"
 
 
 def sanitize_ref_component(value: str, *, fallback: str = "snapshot") -> str:
@@ -528,24 +519,8 @@ def _context_from_session_payload(state: dict) -> list:
     return []
 
 
-def latest_user_query(
-    workspace_dir: Path,
-    *,
-    session_id: str,
-    user_id: str,
-    channel: str,
-) -> str | None:
-    """Return the latest persisted user text for one QwenPaw 2.0 session."""
-    path = session_file_path(
-        workspace_dir,
-        session_id=session_id,
-        user_id=user_id,
-        channel=channel,
-    )
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return None
+def latest_user_query(state: dict) -> str | None:
+    """Return the latest persisted user text from one runtime snapshot."""
     for message in reversed(_context_from_session_payload(state)):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue

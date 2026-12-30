@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict
 
 if TYPE_CHECKING:
+    from ....channel_protocol.models import ApprovalResolutionParams
     from ....app.channels.base import BaseChannel
     from ....app.workspace import Workspace
 
@@ -21,7 +22,7 @@ class ControlContext:
     """Context for control command execution.
 
     Attributes:
-        workspace: Current workspace instance (for task_tracker, etc.)
+        workspace: Workspace that owns the session and its running commands
         payload: Original message payload (native dict or AgentRequest)
         channel: Channel instance
         session_id: Normalized session ID (e.g. "console:user1")
@@ -37,6 +38,7 @@ class ControlContext:
     user_id: str
     agent_id: str
     args: Dict[str, Any]
+    approval_resolution: ApprovalResolutionParams | None = None
 
 
 class BaseControlCommandHandler(ABC):

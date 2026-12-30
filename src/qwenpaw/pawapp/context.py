@@ -4,7 +4,7 @@
 
 Provides access to QwenPaw capabilities via thin delegation:
 - ctx.chat() / ctx.chat_stream() → Workspace.stream_query()
-- ctx.storage.get/set/search → SafeJSONSession (namespaced)
+- ctx.storage.get/set → global app KV storage (namespaced)
 - ctx.tools.invoke() → ToolCoordinator
 - ctx.notify() → ChannelManager
 - ctx.ui.push/confirm → UIBridge (SSE + ApprovalService)
@@ -15,8 +15,9 @@ Provides access to QwenPaw capabilities via thin delegation:
 from __future__ import annotations
 
 import logging
+from contextlib import aclosing
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -59,23 +60,30 @@ class AppStorage:
             key=key,
             value=None,
             create_if_not_exist=False,
+            delete=True,
         )
 
     async def keys(self) -> List[str]:
-        """List all keys in this app's namespace."""
+        """List all keys in this app's namespace.
+
+        Hides ``_``-prefixed runtime bookkeeping (e.g. the session
+        layer's ``_context_generation``) so apps see only their own KV.
+        """
         try:
             state = await self._session.get_session_state_dict(
                 session_id=self._namespace,
                 allow_not_exist=True,
             )
-            return list(state.keys())
+            return [key for key in state if not key.startswith("_")]
         except Exception:
             return []
 
     async def clear_namespace(self) -> None:
         """Delete all data in this app's namespace."""
         try:
-            await self._session.delete_session(session_id=self._namespace)
+            await self._session.delete_session_state(
+                session_id=self._namespace,
+            )
         except Exception:
             pass
 
@@ -202,6 +210,7 @@ class PawAppContext:
     _plugin_registry: Any = field(default=None, repr=False)
     _session: Any = field(default=None, repr=False)
     _sse_channel: Any = field(default=None, repr=False)
+    _driver_management_grant: Any = field(default=None, repr=False)
 
     # ─── Chat ───────────────────────────────────────────────────────
 
@@ -225,22 +234,15 @@ class PawAppContext:
             channel: Channel name (defaults to context's channel)
             user_id: User ID (defaults to context's user_id)
         """
-        workspace = await self._get_workspace()
-        if workspace is None:
-            raise RuntimeError("No workspace available for chat")
-
-        chunks: List[Any] = []
-        async for event in self._stream_query(
-            workspace,
+        stream = self.chat_stream(
             message,
-            skill,
+            skill=skill,
             session_id=session_id,
-            channel=channel or self.channel,
-            user_id=user_id or self.user_id,
-        ):
-            chunks.append(event)
-
-        return ChatReply(chunks=chunks)
+            channel=channel,
+            user_id=user_id,
+        )
+        async with aclosing(stream):
+            return ChatReply(chunks=[event async for event in stream])
 
     async def chat_stream(
         self,
@@ -250,7 +252,7 @@ class PawAppContext:
         session_id: Optional[str] = None,
         channel: Optional[str] = None,
         user_id: Optional[str] = None,
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         """Stream chat responses (async generator).
 
         Args:
@@ -266,15 +268,34 @@ class PawAppContext:
                 "No workspace available for chat_stream",
             )
 
-        async for event in self._stream_query(
-            workspace,
-            message,
-            skill,
-            session_id=session_id,
-            channel=channel or self.channel,
-            user_id=user_id or self.user_id,
-        ):
-            yield event
+        if hasattr(workspace, "stream_query"):
+            from ..schemas import AgentRequest
+
+            sid = session_id or f"pawapp:{self.app_id}"
+            request = AgentRequest(
+                input=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": message},
+                        ],
+                    },
+                ],
+                session_id=sid,
+                user_id=user_id or self.user_id,
+                channel=channel or self.channel,
+                agent_id=self.agent_id or "default",
+            )
+            async with aclosing(workspace.stream_query(request)) as stream:
+                async for event in stream:
+                    yield event
+        else:
+            # Fallback: try direct agent call
+            logger.warning("Workspace has no stream_query; using fallback")
+            yield {
+                "type": "text",
+                "content": f"[PawApp ctx.chat fallback] {message}",
+            }
 
     async def get_session_history(
         self,
@@ -443,7 +464,7 @@ class PawAppContext:
             if sid == self._session_namespace()
             else "New analysis"
         )
-        resolved_name = (name or default_name).strip()[:80] or default_name
+        resolved_name = (name or default_name).strip() or default_name
         if existing is None:
             existing = ChatSpec(
                 session_id=sid,
@@ -452,7 +473,7 @@ class PawAppContext:
                 name=resolved_name,
                 meta=self._chat_owner_metadata(),
             )
-            await manager.create_chat(existing)
+            existing = await manager.create_chat(existing)
         elif not self._owns_chat_spec(existing):
             # Adopt only records already constrained to this app namespace.
             # This is what makes the pre-catalog ``pawapp:{app_id}`` transcript
@@ -460,7 +481,7 @@ class PawAppContext:
             metadata = dict(existing.meta)
             metadata.update(self._chat_owner_metadata())
             existing = existing.model_copy(update={"meta": metadata})
-            await manager.create_chat(existing)
+            existing = await manager.create_chat(existing)
         return self._chat_session_payload(existing)
 
     async def list_chat_sessions(self) -> List[Dict[str, Any]]:
@@ -508,7 +529,7 @@ class PawAppContext:
         chat = await workspace.chat_manager.get_chat(chat_id)
         if chat is None or not self._owns_chat_spec(chat):
             return None
-        resolved_name = name.strip()[:80]
+        resolved_name = name.strip()
         if not resolved_name:
             raise ValueError("name is required")
         updated = await workspace.chat_manager.patch_chat(
@@ -560,7 +581,8 @@ class PawAppContext:
         chat = await workspace.chat_manager.get_chat(chat_id)
         if chat is None or not self._owns_chat_spec(chat):
             return False
-        return await workspace.chat_manager.delete_chats([chat_id])
+        async with workspace.sessions.close_chats([chat_id]):
+            return await workspace.chat_manager.delete_chats([chat_id])
 
     async def _get_workspace(self) -> Any:
         """Get the workspace for the current agent."""
@@ -570,51 +592,6 @@ class PawAppContext:
             return await self._workspace_registry.get_agent(self.agent_id)
         except Exception:
             return None
-
-    async def _stream_query(
-        self,
-        workspace: Any,
-        message: str,
-        skill: Optional[str],
-        *,
-        session_id: Optional[str] = None,
-        channel: Optional[str] = None,
-        user_id: Optional[str] = None,
-    ) -> AsyncIterator[Any]:
-        """Internal: delegate to workspace's stream_query.
-
-        ``session_id`` overrides the default ``pawapp:{app_id}``
-        session key, allowing callers to isolate conversations
-        (e.g. per-issue in Kanban).
-        """
-        # pylint: disable=unused-argument
-        if hasattr(workspace, "stream_query"):
-            from ..schemas import AgentRequest
-
-            sid = session_id or f"pawapp:{self.app_id}"
-            request = AgentRequest(
-                input=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": message},
-                        ],
-                    },
-                ],
-                session_id=sid,
-                user_id=user_id or self.user_id,
-                channel=channel or self.channel,
-                agent_id=self.agent_id or "default",
-            )
-            async for event in workspace.stream_query(request):
-                yield event
-        else:
-            # Fallback: try direct agent call
-            logger.warning("Workspace has no stream_query; using fallback")
-            yield {
-                "type": "text",
-                "content": f"[PawApp ctx.chat fallback] {message}",
-            }
 
     # ─── Cached sub-objects ────────────────────────────────────────
 
@@ -666,15 +643,41 @@ class PawAppContext:
         channels: Optional[List[str]] = None,
         title: str = "",
         body: str = "",
+        user_id: str = "",
+        session_id: str = "",
     ) -> None:
-        """Send multi-channel notification."""
-        # pylint: disable=unused-argument
-        # Will delegate to ChannelManager when available
-        logger.info(
-            "PawApp notify: channels=%s title=%s",
-            channels,
-            title,
-        )
+        """Send a notification through the workspace's channels.
+
+        Delivers ``title``/``body`` as plain text via the workspace's
+        ChannelManager. Delivery is best-effort per channel; failures
+        are logged and do not raise.
+        """
+        text = "\n".join(part for part in (title, body) if part)
+        workspace = await self._get_workspace()
+        channel_manager = getattr(workspace, "channel_manager", None)
+        if channel_manager is None:
+            logger.info(
+                "PawApp notify (no channel manager): channels=%s title=%s",
+                channels,
+                title,
+            )
+            return
+        target_user = user_id or self.user_id
+        for channel in channels or []:
+            try:
+                await channel_manager.send_text(
+                    channel=channel,
+                    user_id=target_user,
+                    session_id=session_id or f"{channel}:{target_user}",
+                    text=text,
+                )
+            except Exception:
+                logger.warning(
+                    "PawApp notify failed: app=%s channel=%s",
+                    self.app_id,
+                    channel,
+                    exc_info=True,
+                )
 
     # ─── Toast ──────────────────────────────────────────────────────
 

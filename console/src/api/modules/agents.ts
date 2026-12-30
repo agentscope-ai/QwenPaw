@@ -8,8 +8,15 @@ import type {
   CopyAgentRequest,
   AgentProfileRef,
   MemoryGraphSnapshot,
+  MemoryTagPage,
+  MemoryTagFilePage,
   ReorderAgentsResponse,
 } from "../types/agents";
+
+export type MemoryReindexResult = {
+  status: "completed";
+  scope: string;
+};
 
 export interface ReMeComponentMemoryUsage {
   bytes: number;
@@ -59,8 +66,10 @@ export const agentsApi = {
   listAgents: () => request<AgentListResponse>("/agents"),
 
   // Get agent details
-  getAgent: (agentId: string) =>
-    request<AgentProfileConfig>(`/agents/${agentId}`),
+  getAgent: (agentId: string, signal?: AbortSignal) =>
+    signal
+      ? request<AgentProfileConfig>(`/agents/${agentId}`, { signal })
+      : request<AgentProfileConfig>(`/agents/${agentId}`),
 
   // Create new agent
   createAgent: (agent: CreateAgentRequest) =>
@@ -103,9 +112,9 @@ export const agentsApi = {
 
   rebuildMemoryIndex: (
     agentId: string,
-    scope: "all" | "bm25" | "embedding" = "all",
+    scope: "all" | "bm25" | "embedding" | "tag" = "all",
   ) =>
-    request<{ status: "completed"; scope: string }>(
+    request<MemoryReindexResult>(
       `/agents/${agentId}/memory/reindex?scope=${scope}`,
       {
         method: "POST",
@@ -134,6 +143,25 @@ export const agentsApi = {
 
   getMemoryGraph: (agentId: string) =>
     request<MemoryGraphSnapshot>(`/agents/${agentId}/memory/graph`),
+
+  getMemoryTags: (agentId: string, page = 1, signal?: AbortSignal) =>
+    request<MemoryTagPage>(
+      `/agents/${encodeURIComponent(agentId)}/memory/tags?page=${page}`,
+      { signal },
+    ),
+
+  getMemoryTagFiles: (
+    agentId: string,
+    tag: string,
+    page = 1,
+    signal?: AbortSignal,
+  ) =>
+    request<MemoryTagFilePage>(
+      `/agents/${encodeURIComponent(
+        agentId,
+      )}/memory/tag-files?${new URLSearchParams({ tag, page: String(page) })}`,
+      { signal },
+    ),
 
   // Delete agent
   deleteAgent: (agentId: string) =>

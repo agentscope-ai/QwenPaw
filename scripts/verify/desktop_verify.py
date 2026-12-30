@@ -28,6 +28,8 @@ UI flavours:
                                the Tauri webview on macOS).
 - ``--ui-mode tauri-windows``  Playwright + headless Chromium (same engine
                                family as Tauri's WebView2 on Windows).
+- ``--ui-mode tauri-linux``    Playwright + WebKit; verify_tauri_linux.py
+                               checks the packaged native window first.
 
 Designed to be invoked by ``.github/workflows/desktop-release.yml`` after the
 desktop server has been booted on ``--base-url``. The API layer uses only
@@ -45,6 +47,7 @@ from __future__ import annotations
 
 import abc
 import argparse
+from collections import deque
 import faulthandler
 import json
 import os
@@ -59,10 +62,10 @@ DEFAULT_TIMEOUT = 120
 SESSION_ID = "release-verify-session"
 USER_ID = "release-verify-user"
 
-# The verify step runs under timeout-minutes: 10 in desktop-build.yml, so
-# self-report at 540s: a hung driver dumps every thread's stack and exits
-# while there is still time, instead of being SIGKILLed at 600s with its
-# buffered stdout discarded and the step showing no diagnostics at all.
+# The verify step runs under timeout-minutes: 10 (macOS) or 20 (Windows) in
+# desktop-build.yml, so self-report at 540s: a hung driver dumps every
+# thread's stack and exits while there is still time, instead of being
+# SIGKILLed by Actions with no diagnostics at all.
 HANG_DUMP_SECONDS = 540
 
 # Selectors come straight from e2e/pages/chat_page.py so they stay in sync
@@ -304,6 +307,12 @@ class PlaywrightDriver(UIDriver):
         cdp_url: str = "",
     ) -> None:
         self._screenshot_dir = screenshot_dir
+        self._console_events: deque[str] = deque(maxlen=50)
+        self._page_errors: deque[str] = deque(maxlen=50)
+        self._http_errors: deque[str] = deque(maxlen=50)
+        self._chat_api_events: deque[str] = deque(maxlen=50)
+        self._request_starts: dict[int, float] = {}
+        self._send_attempt = 0
         if screenshot_dir:
             os.makedirs(screenshot_dir, exist_ok=True)
 
@@ -353,12 +362,191 @@ class PlaywrightDriver(UIDriver):
                 )
                 self._context = self._browser.new_context()
                 self._page = self._context.new_page()
+            self._attach_diagnostics()
         except UIDriverInitError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise UIDriverInitError(
                 f"failed to start {browser}: {exc}",
             ) from exc
+
+    @staticmethod
+    def _is_chat_api_url(url: str) -> bool:
+        """Return whether a request URL belongs to chat or agent APIs."""
+        return "/chats" in url or "/agent" in url
+
+    def _attach_diagnostics(self) -> None:
+        """Attach console, pageerror, and HTTP diagnostic listeners."""
+        page = getattr(self, "_page", None)
+        if page is None or not hasattr(page, "on"):
+            return
+
+        def _on_console(msg: object) -> None:
+            msg_type = getattr(msg, "type", "")
+            if msg_type in ("error", "warning"):
+                text = getattr(msg, "text", "")
+                self._console_events.append(f"console.{msg_type}: {text}")
+
+        def _on_pageerror(err: object) -> None:
+            self._page_errors.append(f"pageerror: {err}")
+
+        def _on_request(req: object) -> None:
+            url = str(getattr(req, "url", ""))
+            if self._is_chat_api_url(url):
+                if len(self._request_starts) >= 200:
+                    self._request_starts.clear()
+                self._request_starts[id(req)] = time.monotonic()
+
+        def _on_response(resp: object) -> None:
+            status = getattr(resp, "status", 0)
+            req = getattr(resp, "request", None)
+            method = getattr(req, "method", "?")
+            url = str(getattr(resp, "url", ""))
+            started = self._request_starts.pop(id(req), None)
+            if self._is_chat_api_url(url):
+                timing = (
+                    f" ({(time.monotonic() - started) * 1000:.0f}ms)"
+                    if started is not None
+                    else ""
+                )
+                self._chat_api_events.append(
+                    f"{method} {url} -> {status}{timing}",
+                )
+            if isinstance(status, int) and status >= 400:
+                self._http_errors.append(f"HTTP {status} {method} {url}")
+
+        def _on_requestfailed(req: object) -> None:
+            method = getattr(req, "method", "?")
+            url = str(getattr(req, "url", ""))
+            failure = getattr(req, "failure", "")
+            started = self._request_starts.pop(id(req), None)
+            timing = (
+                f" ({(time.monotonic() - started) * 1000:.0f}ms)"
+                if started is not None
+                else ""
+            )
+            entry = f"requestfailed {method} {url}: {failure}{timing}"
+            self._http_errors.append(entry)
+            if self._is_chat_api_url(url):
+                self._chat_api_events.append(entry)
+
+        page.on("console", _on_console)
+        page.on("pageerror", _on_pageerror)
+        page.on("request", _on_request)
+        page.on("response", _on_response)
+        page.on("requestfailed", _on_requestfailed)
+
+    _JS_SEND_DIAGNOSTICS = """() => {
+      const input = document.querySelector(
+        '.qwenpaw-sender [role="textbox"][contenteditable="true"], '
+        + 'textarea.qwenpaw-sender-input'
+      );
+      const btn = document.querySelector(
+        'button.qwenpaw-sender-actions-btn.qwenpaw-btn-primary'
+      );
+      const cls = btn ? (btn.className || '') : '';
+      const btnDisabled = !btn
+        || btn.disabled === true
+        || btn.hasAttribute('disabled')
+        || btn.getAttribute('aria-disabled') === 'true'
+        || /qwenpaw-btn-disabled|qwenpaw-btn-loading|is-disabled|is-loading/
+          .test(cls);
+      const rawVal = input
+        ? ('value' in input ? input.value : input.innerText || '')
+        : '';
+      return {
+        url: window.location.href,
+        inputTag: input ? input.tagName : null,
+        inputValue: String(rawVal).trim().slice(0, 200),
+        sendBtnExists: !!btn,
+        sendBtnDisabled: btnDisabled,
+        sendBtnClass: cls.slice(0, 200),
+        userBubbles: document.querySelectorAll(
+          '.qwenpaw-bubble.qwenpaw-bubble-end'
+        ).length,
+        aiBubbles: document.querySelectorAll(
+          '.qwenpaw-bubble.qwenpaw-bubble-start'
+        ).length,
+      };
+    }"""
+
+    def _dump_send_diagnostics(self, attempt: int) -> None:
+        """Capture screenshot, DOM state, and browser errors on send fail."""
+        self._screenshot(f"02-send-failed-attempt-{attempt}")
+        try:
+            snap = self._page.evaluate(self._JS_SEND_DIAGNOSTICS)
+            print(
+                f"DIAG  send-failure snapshot (attempt {attempt}): "
+                f"{json.dumps(snap, ensure_ascii=False)}",
+                file=sys.stderr,
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"DIAG  send-failure DOM snapshot unavailable: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+        if not self._chat_api_events:
+            print(
+                "DIAG  chat_api_events: none "
+                "(no /chats or /agent requests observed)",
+                file=sys.stderr,
+                flush=True,
+            )
+
+        for label, events in (
+            ("chat_api_events", self._chat_api_events),
+            ("pageerrors", self._page_errors),
+            ("http_errors", self._http_errors),
+            ("console", self._console_events),
+        ):
+            if not events:
+                continue
+            recent = list(events)[-10:]
+            print(
+                f"DIAG  recent {label} ({len(events)} total):",
+                file=sys.stderr,
+                flush=True,
+            )
+            for item in recent:
+                print(f"  {item}", file=sys.stderr, flush=True)
+
+    def _read_input_text(self, input_box: object) -> str:
+        """Read current text from a textarea or contenteditable input."""
+        try:
+            return str(input_box.input_value()).strip()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            return str(input_box.inner_text()).strip()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _fill_chat_input(self, input_box: object, message: str) -> None:
+        """Activate and populate the chat input reliably across engines."""
+        expected = message.strip()
+        try:
+            input_box.click(timeout=5_000)
+        except Exception:  # noqa: BLE001
+            pass
+        input_box.focus()
+        time.sleep(0.2)
+        input_box.fill("")
+        time.sleep(0.2)
+        input_box.fill(message)
+        time.sleep(0.5)
+        if self._read_input_text(input_box) != expected:
+            try:
+                input_box.click(timeout=5_000)
+            except Exception:  # noqa: BLE001
+                pass
+            input_box.focus()
+            input_box.fill("")
+            time.sleep(0.2)
+            input_box.type(message, delay=20)
+            time.sleep(0.5)
 
     def _screenshot(self, name: str) -> None:
         """Best-effort screenshot. Never raises."""
@@ -571,6 +759,7 @@ class PlaywrightDriver(UIDriver):
             print(f"INFO  dismissed product tour ({dismissed_steps} step(s))")
 
     def chat_one_round(self, message: str, timeout: int) -> str:
+        self._send_attempt += 1
         self._dismiss_open_tour()
         self._wait_previous_round_idle()
 
@@ -578,15 +767,10 @@ class PlaywrightDriver(UIDriver):
         user_count_before = self._page.locator(SEL_USER_BUBBLE).count()
 
         # Defensive input flow borrowed from e2e/pages/chat_page.py:
-        # focus the chat input, clear any leftover text, fill the new
+        # activate the chat input, clear any leftover text, fill the new
         # message, then click send (or fall back to Enter).
         input_box = self._page.locator(SEL_INPUT).first
-        input_box.focus()
-        time.sleep(0.2)
-        input_box.fill("")
-        time.sleep(0.2)
-        input_box.fill(message)
-        time.sleep(0.5)
+        self._fill_chat_input(input_box, message)
 
         # Reset Gate 2 state-machine caches so a fresh round starts
         # from a clean slate (prior round's disabled-flag / content
@@ -640,6 +824,7 @@ class PlaywrightDriver(UIDriver):
                     timeout=send_timeout_ms,
                 )
             except Exception as exc:  # noqa: BLE001
+                self._dump_send_diagnostics(self._send_attempt)
                 raise RuntimeError(
                     f"User bubble never appeared for: {message!r}",
                 ) from exc
@@ -710,7 +895,7 @@ class PlaywrightDriver(UIDriver):
                 pass
 
 
-UI_MODES = ("tauri-macos", "tauri-windows")
+UI_MODES = ("tauri-macos", "tauri-windows", "tauri-linux")
 
 
 def make_driver(
@@ -720,7 +905,7 @@ def make_driver(
     cdp_url: str = "",
 ) -> UIDriver:
     """Build a concrete ``UIDriver`` for the requested mode."""
-    if ui_mode == "tauri-macos":
+    if ui_mode in ("tauri-macos", "tauri-linux"):
         return PlaywrightDriver("webkit", screenshot_dir, headless)
     if ui_mode == "tauri-windows":
         return PlaywrightDriver(
@@ -839,6 +1024,12 @@ def _run_llm_with_retry(
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(line_buffering=True)
+            except Exception:  # noqa: BLE001
+                pass
     parser = argparse.ArgumentParser(
         description=(
             "Verify a running QwenPaw desktop backend end-to-end: API "

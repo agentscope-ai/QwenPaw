@@ -88,15 +88,15 @@ async def test_kimi_activate_models(
     """Should be able to activate both Kimi providers."""
     manager = ProviderManager()
 
-    await manager.activate_model("kimi-cn", "kimi-k2.5")
+    await manager.activate_model(f"kimi-cn", f"kimi-k3.1-pro")
     assert manager.active_model is not None
-    assert manager.active_model.provider_id == "kimi-cn"
-    assert manager.active_model.model == "kimi-k2.5"
+    assert manager.active_model.provider_id == f"kimi-cn"
+    assert manager.active_model.model == f"kimi-k3.1-pro"
 
-    await manager.activate_model("kimi-intl", "kimi-k3")
+    await manager.activate_model(f"kimi-intl", f"kimi-k3.1-pro-highspeed")
     assert manager.active_model is not None
-    assert manager.active_model.provider_id == "kimi-intl"
-    assert manager.active_model.model == "kimi-k3"
+    assert manager.active_model.provider_id == f"kimi-intl"
+    assert manager.active_model.model == f"kimi-k3.1-pro-highspeed"
 
 
 def test_kimi_codingplan_provider_config() -> None:
@@ -115,11 +115,21 @@ def test_kimi_codingplan_provider_config() -> None:
 def test_kimi_codingplan_models() -> None:
     """Verify Kimi Coding Plan model list."""
     model_ids = [m.id for m in KIMI_CODINGPLAN_MODELS]
-    assert "kimi-for-coding" in model_ids
-    assert len(KIMI_CODINGPLAN_MODELS) == 1
-    model = KIMI_CODINGPLAN_MODELS[0]
-    assert model.supports_image is False
-    assert model.supports_video is False
+    assert model_ids == [
+        f"k3.1-pro",
+        f"k3.1-pro-highspeed",
+        f"kimi-for-coding",
+        f"kimi-for-coding-highspeed",
+    ]
+    assert {
+        model.id: (model.supports_image, model.supports_video)
+        for model in KIMI_CODINGPLAN_MODELS
+    } == {
+        f"k3.1-pro": (True, True),
+        f"k3.1-pro-highspeed": (True, True),
+        f"kimi-for-coding": (True, True),
+        f"kimi-for-coding-highspeed": (True, True),
+    }
 
 
 def test_kimi_codingplan_registered(isolated_secret_dir) -> None:

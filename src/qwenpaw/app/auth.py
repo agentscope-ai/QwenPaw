@@ -15,6 +15,7 @@ Uses only Python stdlib (hashlib, hmac, secrets) to avoid adding new
 dependencies.  The password is stored as a salted SHA-256 hash in
 ``auth.json`` under ``SECRET_DIR``.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -27,12 +28,19 @@ import re
 import secrets
 import time
 from typing import Optional
+from urllib.parse import unquote
 
 from fastapi import Request, Response
+from starlette.requests import HTTPConnection
+from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..constant import SECRET_DIR, EnvVarLoader
+from ..plugins.browser_access import (
+    PAWAPP_SCOPE_HEADER,
+    browser_read_allowed,
+)
 from ..security.secret_store import (
     AUTH_SECRET_FIELDS,
     decrypt_dict_fields,
@@ -44,6 +52,17 @@ logger = logging.getLogger(__name__)
 
 _RUNTIME_TOKEN_ENV = "QWENPAW_RUNTIME_INTERNAL_TOKEN"
 _RUNTIME_TOKEN_HEADER = "x-qwenpaw-runtime-token"
+
+
+def runtime_token_matches(expected: str, supplied: str) -> bool:
+    """Compare runtime tokens without accepting malformed or empty values."""
+    return (
+        bool(expected)
+        and expected.isascii()
+        and supplied.isascii()
+        and (hmac.compare_digest(expected, supplied))
+    )
+
 
 AUTH_FILE = SECRET_DIR / "auth.json"
 
@@ -59,7 +78,9 @@ _PUBLIC_PATHS: frozenset[str] = frozenset(
         "/api/auth/login",
         "/api/auth/status",
         "/api/auth/register",
-        "/api/desktop/shutdown",
+        "/api/runtime/shutdown",
+        "/api/runtime/connect",
+        "/api/runtime/clients",
         "/api/version",
         "/api/settings/language",
         "/api/settings/upload-limit",
@@ -355,9 +376,69 @@ def has_registered_users() -> bool:
     return bool(data.get("user"))
 
 
+def platform_runtime_headers() -> dict[str, str]:
+    """Authenticate owned Relay calls without exporting local credentials."""
+    runtime_token = EnvVarLoader.get_str(_RUNTIME_TOKEN_ENV, "")
+    headers = (
+        {"X-QwenPaw-Runtime-Token": runtime_token} if runtime_token else {}
+    )
+    if is_auth_enabled():
+        username = _load_auth_data().get("user", {}).get("username")
+        if username:
+            token = create_token(username, expiry_seconds=60)
+            headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def owns_default_console_chat(username: str) -> bool:
+    """Whether the authenticated principal owns legacy Console conversations."""
+    # QwenPaw has one registered account. The main Console has always stored
+    # its conversations under "default", regardless of that account's name.
+    if not is_auth_enabled():
+        return False
+    user = _load_auth_data().get("user")
+    return bool(user and user.get("username") == username)
+
+
 # ---------------------------------------------------------------------------
 # Registration (single-user)
 # ---------------------------------------------------------------------------
+
+
+def registered_username() -> Optional[str]:
+    """Read the local account identity for password recovery."""
+    data = _load_recovery_data()
+    user = data.get("user")
+    return user.get("username", "<unknown>") if user else None
+
+
+def _load_recovery_data() -> dict:
+    data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        raise ValueError(
+            "Failed to read auth data. Check auth.json for corruption.",
+        )
+    return data
+
+
+def reset_password(new_password: str) -> bool:
+    """Reset the local account password and invalidate existing sessions.
+
+    This recovery operation requires local filesystem access. Remote account
+    changes use update_credentials and verify the current password.
+    """
+    if not new_password or not new_password.strip():
+        raise ValueError("Password cannot be empty.")
+    data = _load_recovery_data()
+    user = data.get("user")
+    if not user:
+        return False
+    pw_hash, salt = _hash_password(new_password)
+    user["password_hash"] = pw_hash
+    user["password_salt"] = salt
+    data["jwt_secret"] = secrets.token_hex(32)
+    _save_auth_data(data)
+    return True
 
 
 def register_user(
@@ -696,13 +777,66 @@ def is_loopback_ip(value: str) -> bool:
     return value == "localhost" or (_normalize_ip(value) in _LOOPBACK)
 
 
-def is_trusted_proxy(request: Request) -> bool:
+def is_trusted_proxy(request: HTTPConnection) -> bool:
     """Return whether the direct peer is an explicitly trusted proxy."""
     peer = request.client.host if request.client else ""
     _cfg, networks = _get_config_cached()
     return bool(
         networks and _ip_in_networks(_normalize_ip(peer) or peer, networks),
     )
+
+
+class TrustedProxySchemeMiddleware:
+    """Restore the external scheme without changing the direct TCP peer."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if scope["type"] not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+        forwarded_proto = [
+            value
+            for key, value in scope.get("headers", [])
+            if key.lower() == b"x-forwarded-proto"
+        ]
+        if not forwarded_proto or not is_trusted_proxy(HTTPConnection(scope)):
+            await self.app(scope, receive, send)
+            return
+
+        schemes = {b"http": "http", b"https": "https"}
+        if scope["type"] == "websocket":
+            schemes = {
+                b"http": "ws",
+                b"https": "wss",
+                b"ws": "ws",
+                b"wss": "wss",
+            }
+        scheme = (
+            schemes.get(forwarded_proto[0].strip(b" \t").lower())
+            if len(forwarded_proto) == 1
+            else None
+        )
+        if scheme is None:
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                response = Response(
+                    content='{"detail":"Invalid X-Forwarded-Proto"}',
+                    status_code=400,
+                    media_type="application/json",
+                )
+                await response(scope, receive, send)
+            return
+
+        scope = dict(scope, scheme=scheme)
+        await self.app(scope, receive, send)
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -738,7 +872,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if not is_auth_enabled() or not has_registered_users():
             return True
 
-        path = request.url.path
+        path = get_route_path(request.scope)
+        if path == "/api/config/theme" and request.method == "GET":
+            return True
         if (
             request.method == "OPTIONS"
             or path in _PUBLIC_PATHS
@@ -802,7 +938,10 @@ class RuntimeBoundaryMiddleware:
             for key, value in scope.get("headers", [])
         }
         supplied = headers.get(_RUNTIME_TOKEN_HEADER, "")
-        if hmac.compare_digest(runtime_token, supplied):
+        app_id = headers.get(PAWAPP_SCOPE_HEADER.lower())
+        if runtime_token_matches(runtime_token, supplied) and (
+            app_id is None or browser_read_allowed(scope, unquote(app_id))
+        ):
             await self.app(scope, receive, send)
             return
         if scope["type"] == "websocket":

@@ -29,7 +29,7 @@ def patch_approval_service() -> None:
     if _PATCHED:
         return
 
-    from qwenpaw.app.approvals.service import ApprovalService
+    from qwenpaw.app.approvals.service import ApprovalActor, ApprovalService
     from qwenpaw.security.tool_guard.approval import (
         ApprovalDecision,
         ApprovalScope,
@@ -37,7 +37,7 @@ def patch_approval_service() -> None:
 
     _ORIG_CREATE_PENDING = ApprovalService.create_pending
     _ORIG_RESOLVE_REQUEST = ApprovalService.resolve_request
-    _ORIG_CANCEL_ALL = ApprovalService.cancel_all_pending_by_root_session
+    _ORIG_CANCEL_ALL = ApprovalService.cancel_pending_for_owner
 
     async def create_pending_wrapped(self, **kwargs: Any):
         pending = await _ORIG_CREATE_PENDING(self, **kwargs)
@@ -70,12 +70,15 @@ def patch_approval_service() -> None:
         request_id: str,
         decision: Any,
         scope: ApprovalScope | None = None,
+        *,
+        actor: ApprovalActor | None = None,
     ):
         resolved = await _ORIG_RESOLVE_REQUEST(
             self,
             request_id,
             decision,
             scope=scope,
+            actor=actor,
         )
         if resolved is None:
             return None
@@ -123,8 +126,18 @@ def patch_approval_service() -> None:
             )
         return resolved
 
-    async def cancel_all_wrapped(self, root_session_id: str) -> int:
-        n = await _ORIG_CANCEL_ALL(self, root_session_id)
+    async def cancel_all_wrapped(
+        self,
+        root_session_id: str,
+        owner_agent_id: str | None,
+        **scope: Any,
+    ) -> int:
+        n = await _ORIG_CANCEL_ALL(
+            self,
+            root_session_id,
+            owner_agent_id,
+            **scope,
+        )
         if n > 0:
             try:
                 schedule_emit_pet_event(
@@ -142,7 +155,7 @@ def patch_approval_service() -> None:
 
     ApprovalService.create_pending = create_pending_wrapped
     ApprovalService.resolve_request = resolve_request_wrapped
-    ApprovalService.cancel_all_pending_by_root_session = cancel_all_wrapped
+    ApprovalService.cancel_pending_for_owner = cancel_all_wrapped
     _PATCHED = True
     logger.info(
         "QwenPaw Pet: patched ApprovalService "
@@ -161,6 +174,6 @@ def restore_approval_service() -> None:
 
     ApprovalService.create_pending = _ORIG_CREATE_PENDING
     ApprovalService.resolve_request = _ORIG_RESOLVE_REQUEST
-    ApprovalService.cancel_all_pending_by_root_session = _ORIG_CANCEL_ALL
+    ApprovalService.cancel_pending_for_owner = _ORIG_CANCEL_ALL
     _PATCHED = False
     logger.info("QwenPaw Pet: restored ApprovalService")

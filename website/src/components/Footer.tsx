@@ -1,7 +1,7 @@
 import { useState, type ReactNode, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
+import { Link } from "@/components/Link";
 import { QwenpawMascot } from "@/components/QwenpawMascot";
 import {
   GitHubIcon,
@@ -207,6 +207,9 @@ export function Footer() {
                 </a>
               ))}
             </div>
+            <Link to="/usage-policy" className={`${linkClass} mt-8 text-right`}>
+              {t("footer.links.usagePolicy")}
+            </Link>
           </section>
         </div>
       </div>

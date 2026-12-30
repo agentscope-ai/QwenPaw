@@ -47,6 +47,7 @@ function artifactKindLabel(kind: string): string {
   const map: Record<string, string> = {
     r2v_storyboard_image: i18n.t("fileReview.storyboard"),
     visual_asset_image: i18n.t("fileReview.characterVisual"),
+    cast_lineup_image: i18n.t("fileReview.castLineup"),
     r2v_video: i18n.t("fileReview.video"),
   };
   return map[kind] ?? "";
@@ -57,7 +58,20 @@ export function reviewMediaLocator(
 ): Record<string, string> | null {
   for (const operation of userReviewOperations(review)) {
     const locator = operation.ui_locator;
+    // Editing a prompt also marks its old artifact stale. That derived
+    // metadata has a media locator, but is not a new media result: using it
+    // here would hide every script/reference edit behind the old thumbnail.
+    const publication =
+      operation.after != null &&
+      ((operation.kind === "create" &&
+        /^\/assets\/(?:files_by_id|artifact_versions_by_id)\/[^/]+$/u.test(
+          operation.json_pointer ?? "",
+        )) ||
+        /^\/assets\/artifact_slots_by_id\/[^/]+(?:\/selected_version_id)?$/u.test(
+          operation.json_pointer ?? "",
+        ));
     if (
+      publication &&
       locator &&
       (locator.mediaType === "image" || locator.mediaType === "video")
     ) {
@@ -128,6 +142,10 @@ export default function FileProjectReviewPanel({
         project,
       )}」${i18n.t("fileReview.imageOf")}`;
     }
+    const artifact = locator.artifactVersionId
+      ? project?.assets.artifact_versions_by_id[locator.artifactVersionId]
+      : null;
+    if (artifact?.name) return artifact.name;
     return mediaLabel(locator);
   };
 
@@ -157,23 +175,29 @@ export default function FileProjectReviewPanel({
         operation_id: operation.operation_id,
         decision,
       }));
-      if (rejectionFeedback) {
-        await decide(
-          projectId,
-          review.review_id,
-          decisionItems,
-          rejectionFeedback,
-        );
+      const decided = rejectionFeedback
+        ? await decide(
+            projectId,
+            review.review_id,
+            decisionItems,
+            rejectionFeedback,
+          )
+        : await decide(projectId, review.review_id, decisionItems);
+      if (decided?.followupDeferred) {
+        // The decision is durable, but the follow-up (waking the Agent to
+        // regenerate, or publishing accepted assets) was deferred to recovery.
+        // A plain success toast here is exactly what made "undo & redo" look
+        // like it did nothing, so surface the deferral instead.
+        message.warning(t("fileReview.followupDeferred"), 6);
       } else {
-        await decide(projectId, review.review_id, decisionItems);
+        message.success(
+          decision === "ACCEPT"
+            ? t("fileReview.keptCount", { count: affectedUnits })
+            : rejectionFeedback?.action === "UNDO_AND_REGENERATE"
+            ? t("fileReview.undoneCount", { count: affectedUnits })
+            : t("fileReview.undoneCountSimple", { count: affectedUnits }),
+        );
       }
-      message.success(
-        decision === "ACCEPT"
-          ? t("fileReview.keptCount", { count: affectedUnits })
-          : rejectionFeedback?.action === "UNDO_AND_REGENERATE"
-          ? t("fileReview.undoneCount", { count: affectedUnits })
-          : t("fileReview.undoneCountSimple", { count: affectedUnits }),
-      );
       return true;
     } catch {
       message.error(t("fileReview.public.decisionFailed"));
@@ -190,6 +214,7 @@ export default function FileProjectReviewPanel({
     const field = locator.field ?? fallbackField ?? undefined;
     navigateToLocator(projectId, locator, {
       review: true,
+      reviewId: review.review_id,
       field: field ?? undefined,
       description: t("fileReview.reviewOrViewChanges"),
     });
@@ -233,7 +258,8 @@ export default function FileProjectReviewPanel({
             type="button"
             disabled={busy || pending.length === 0}
             onClick={() => void submit(pending, "ACCEPT")}
-            className="rounded-md bg-[var(--color-text-primary)] px-2 py-1 text-[11px] font-medium text-[var(--color-bg-primary)] disabled:opacity-50"
+            data-file-review-keep-all=""
+            className="btn-decision"
           >
             {mediaLocator ? t("fileReview.keep") : t("fileReview.keepAll")}
           </button>
@@ -407,13 +433,13 @@ function MediaReviewBody({
             <video
               src={mediaUrl}
               controls
-              className="max-h-48 w-full object-contain"
+              className="max-h-[45vh] w-full object-contain"
             />
           ) : (
             <img
               src={mediaUrl}
               alt={mediaLabel(locator)}
-              className="max-h-48 w-full object-contain"
+              className="max-h-[45vh] w-full object-contain"
             />
           )
         ) : (

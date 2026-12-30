@@ -18,6 +18,13 @@
  * Both surfaces share the single audit log in `./audit.ts`.
  */
 import type React from "react";
+import type { ChatCodeBlockProps } from "../types/qwenpaw";
+
+export interface ChatCodeBlockItem {
+  id: string;
+  language: string;
+  render: React.ComponentType<ChatCodeBlockProps>;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Disposable
@@ -27,11 +34,104 @@ export interface Disposable {
   dispose(): void;
 }
 
+/** Identity of one route registration accepted by the route registry. */
+export interface RouteRegistrationIdentity {
+  readonly token: symbol;
+  readonly path: string;
+  /** Route id the registry stored this registration under, when known. */
+  readonly routeId?: string;
+}
+
+/**
+ * Metadata attached by the registry to the handle it actually accepted.
+ *
+ * Callers must not infer route ownership from their arguments: an id conflict
+ * can reject one entry in a batch while another succeeds, and the registry may
+ * normalize the stored path. Only identities carried by the returned handle
+ * describe what is live.
+ */
+export const ROUTE_REGISTRATION_IDENTITIES: unique symbol = Symbol(
+  "qwenpaw.routeRegistrationIdentities",
+);
+
+export function routeRegistrationIdentities(
+  value: unknown,
+): readonly RouteRegistrationIdentity[] {
+  if (!hasRouteRegistrationIdentities(value)) return [];
+  const identities = (value as Record<PropertyKey, unknown>)[
+    ROUTE_REGISTRATION_IDENTITIES
+  ];
+  return Array.isArray(identities)
+    ? (identities as readonly RouteRegistrationIdentity[])
+    : [];
+}
+
+export function hasRouteRegistrationIdentities(value: unknown): boolean {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function")
+  ) {
+    return false;
+  }
+  return Object.prototype.hasOwnProperty.call(
+    value,
+    ROUTE_REGISTRATION_IDENTITIES,
+  );
+}
+
+/** Identity of one menu registration accepted by the menu registry. */
+export interface MenuRegistrationIdentity {
+  readonly token: symbol;
+  readonly id: string;
+}
+
+export const MENU_REGISTRATION_IDENTITIES: unique symbol = Symbol(
+  "qwenpaw.menuRegistrationIdentities",
+);
+
+export function menuRegistrationIdentities(
+  value: unknown,
+): readonly MenuRegistrationIdentity[] {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function") ||
+    !Object.prototype.hasOwnProperty.call(value, MENU_REGISTRATION_IDENTITIES)
+  ) {
+    return [];
+  }
+  const identities = (value as Record<PropertyKey, unknown>)[
+    MENU_REGISTRATION_IDENTITIES
+  ];
+  return Array.isArray(identities)
+    ? (identities as readonly MenuRegistrationIdentity[])
+    : [];
+}
+
+/** Shared empty handle returned when a registry rejects a registration. */
+export const EMPTY_DISPOSABLE: Disposable = {
+  dispose() {},
+};
+
+export function isEmptyDisposable(value: Disposable): boolean {
+  return value === EMPTY_DISPOSABLE;
+}
+
 /** Combine multiple Disposables into one. Errors per-dispose are swallowed + logged. */
 export function combineDisposables(...d: Disposable[]): Disposable {
-  return {
+  if (d.length === 0 || d.every(isEmptyDisposable)) return EMPTY_DISPOSABLE;
+  let disposed = false;
+  const handles = [...d];
+  const routeRegistrations = d.flatMap((handle) =>
+    routeRegistrationIdentities(handle),
+  );
+  const menuRegistrations = d.flatMap((handle) =>
+    menuRegistrationIdentities(handle),
+  );
+  const combined: Disposable = {
     dispose() {
-      for (const it of d) {
+      if (disposed) return;
+      disposed = true;
+      for (const it of handles) {
         try {
           it.dispose();
         } catch (err) {
@@ -40,6 +140,15 @@ export function combineDisposables(...d: Disposable[]): Disposable {
       }
     },
   };
+  Object.defineProperty(combined, ROUTE_REGISTRATION_IDENTITIES, {
+    value: routeRegistrations,
+    enumerable: false,
+  });
+  Object.defineProperty(combined, MENU_REGISTRATION_IDENTITIES, {
+    value: menuRegistrations,
+    enumerable: false,
+  });
+  return combined;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -114,15 +223,45 @@ export interface MenuItem {
 // Route (console-wide)
 // ─────────────────────────────────────────────────────────────────────────────
 
+export type RouteDomain =
+  | "chat"
+  | "tasks"
+  | "workspace"
+  | "extensions"
+  | "settings";
+
+export type RouteScope = "global" | "agent" | "session" | "workspace";
+
+export type RouteLayout = "standard" | "workbench" | "immersive";
+
+export type RouteNavigation = "rail" | "context" | "settings" | "search-only";
+
+/**
+ * Optional semantic metadata used by the host shell. It is intentionally
+ * additive so routes registered by older plugins remain valid.
+ */
+export interface RouteMeta {
+  domain: RouteDomain;
+  title: Localized<string>;
+  description?: Localized<string>;
+  scope: RouteScope;
+  layout: RouteLayout;
+  navigation: RouteNavigation;
+}
+
 /** A registered route entry (added via builtinRoutes or QwenPaw.route.add). */
 export interface Route {
   /** Stable id, e.g. "core.chat" / "cloudpaw.a2a". */
   id: string;
   /** URL path. Supports react-router patterns, including "/chat/*". */
   path: string;
+  /** Match path casing exactly. Defaults to case-insensitive matching. */
+  caseSensitive?: boolean;
   /** Lazy or eager component. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   component: React.ComponentType<any>;
+  /** Optional host-shell semantics. Omit for legacy plugin compatibility. */
+  meta?: RouteMeta;
 }
 
 /**
@@ -206,13 +345,13 @@ export type ChatResponseData = Record<string, unknown>;
 
 export type ChatRequestRenderFn = (ctx: {
   data: ChatRequestData;
-  fallback: () => React.ReactElement;
+  fallback: () => React.ReactNode;
 }) => React.ReactNode;
 
 export type ChatResponseRenderFn = (ctx: {
   data: ChatResponseData;
   isLast?: boolean;
-  fallback: () => React.ReactElement;
+  fallback: () => React.ReactNode;
 }) => React.ReactNode;
 
 export type ChatRequestSlotFn = (ctx: {
@@ -243,8 +382,8 @@ export interface ChatRequestPayloadTransformItem {
 
 // Chat scalar / list field name unions are defined in `./slotKeys.ts` for
 // single-source-of-truth ergonomics; re-exported here for caller convenience.
-export type { ChatScalarField, ChatListField } from "./slotKeys";
-import type { ChatScalarField, ChatListField } from "./slotKeys";
+export type { ChatScalarField, ChatListField, ThemeTokenKey } from "./slotKeys";
+import type { ChatScalarField, ChatListField, ThemeTokenKey } from "./slotKeys";
 
 export interface ChatScalarValues {
   "welcome.greeting"?: Localized<React.ReactNode>;
@@ -346,6 +485,27 @@ export interface ChatApprovalRendererItem {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Theme tokens — plugin-facing semantic role overrides
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * One token's value in both schemes.
+ *
+ * Both members are required: a plugin that supplies only one could leave the
+ * other scheme unreadable, so the SDK rejects partial values instead of
+ * silently mixing the plugin's colour with the host's.
+ */
+export interface ThemeTokenValue {
+  light: string;
+  dark: string;
+}
+
+/** Map of semantic role → { light, dark }. Keys are validated by the SDK. */
+export type ThemeTokenOverrides = Partial<
+  Record<ThemeTokenKey, ThemeTokenValue>
+>;
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Audit — unified across console + chat registries
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -370,6 +530,8 @@ export type AuditKind =
   | "chat.scalar.dispose"
   | "chat.list.add"
   | "chat.list.dispose"
+  | "chat.themeTokens.set"
+  | "chat.themeTokens.dispose"
   | "chat.error";
 
 export interface OverrideRecord {

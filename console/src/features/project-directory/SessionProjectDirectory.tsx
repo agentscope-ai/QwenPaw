@@ -1,10 +1,12 @@
-import { Button, Input, Popover, Tooltip } from "antd";
+import { directoryBreadcrumbs } from "./directoryBreadcrumbs";
+import { Button, Checkbox, Input, Popover, Tooltip } from "antd";
 import {
   ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  CircleHelp,
   Eye,
   EyeOff,
   Folder,
@@ -33,10 +35,17 @@ import type {
   ProjectListItem,
 } from "../../api/modules/projectDirectory";
 import styles from "./SessionProjectDirectory.module.less";
+import InlineHelp from "../../components/InlineHelp";
 import { setPendingProjectDirectory } from "./pendingProjectDirectory";
 import { loadSessionProjectDirs } from "./loadSessionProjectDirs";
-import type { FilesWorkspaceScope } from "../files-workspace/filesWorkspaceScope";
-import { notifyProjectDirectoryChanged } from "./projectDirectoryChangeEvent";
+import {
+  filesWorkspaceScopeKey,
+  type FilesWorkspaceScope,
+} from "../files-workspace/filesWorkspaceScope";
+import {
+  listenForProjectDirectoryChanges,
+  notifyProjectDirectoryChanged,
+} from "./projectDirectoryChangeEvent";
 
 /** Mirrors the server's MAX_PROJECT_DIRS: the whole list is capped at 10. */
 const MAX_PROJECT_DIRS = 10;
@@ -73,12 +82,57 @@ function exactSamePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
+function sameBindings(a: ProjectDirEntry[], b: ProjectDirEntry[]) {
+  return (
+    a.length === b.length &&
+    a.every(
+      (entry, index) =>
+        exactSamePath(entry.path, b[index].path) &&
+        (entry.label ?? "") === (b[index].label ?? ""),
+    )
+  );
+}
+
+/** Replay local additions and removals on the latest server order. Only an
+ *  explicit promotion can move a surviving path ahead of the new primary. */
+function mergeDirectoryEdits(
+  previous: ProjectDirEntry[],
+  draft: ProjectDirEntry[],
+  latest: ProjectDirEntry[],
+  promotedPath: string | null,
+) {
+  const has = (list: ProjectDirEntry[], entry: ProjectDirEntry) =>
+    list.some((item) => exactSamePath(item.path, entry.path));
+  const merged = [
+    ...latest.filter((entry) => !has(previous, entry) || has(draft, entry)),
+    ...draft.filter((entry) => !has(previous, entry) && !has(latest, entry)),
+  ];
+  if (promotedPath) {
+    const index = merged.findIndex((entry) =>
+      exactSamePath(entry.path, promotedPath),
+    );
+    if (index > 0) merged.unshift(...merged.splice(index, 1));
+  }
+  return merged;
+}
+
 interface SessionProjectDirectoryProps {
   scope: FilesWorkspaceScope;
+  /** Edit the Agent default list instead of its legacy single-path view. */
+  multiAgentDefault?: boolean;
+  /** Render the editor directly in its parent instead of in an overlay. */
+  inline?: boolean;
   compact?: boolean;
   className?: string;
   showFullPath?: boolean;
-  beforeChange?: () => boolean | Promise<boolean>;
+  /**
+   * Consulted before a change is written to the server. `next` is the
+   * directory list the save is about to persist, or `undefined` for flows
+   * that carry no list (clearing it, the legacy single-path field), so a
+   * caller can gate the write itself instead of reacting to it afterwards —
+   * by the time `onChanged` fires the server has already moved.
+   */
+  beforeChange?: (next?: ProjectDirEntry[]) => boolean | Promise<boolean>;
   onChanged?: () => void;
   /** Drive the panel from outside. Omit to keep the built-in open state. */
   open?: boolean;
@@ -93,6 +147,8 @@ interface SessionProjectDirectoryProps {
 
 export default function SessionProjectDirectory({
   scope,
+  multiAgentDefault = false,
+  inline = false,
   compact = false,
   className,
   showFullPath = false,
@@ -108,14 +164,22 @@ export default function SessionProjectDirectory({
   const chatId = scope.kind === "session" ? scope.chatId : undefined;
   const sessionId = scope.kind === "session" ? scope.sessionId : "";
   const isAgentScope = scope.kind === "agent";
+  const isListScope = !isAgentScope || multiAgentDefault;
+  const scopeKey = filesWorkspaceScopeKey(scope);
+  const refreshSeq = useRef(0);
   const [info, setInfo] = useState<EffectiveProjectDirectory | null>(null);
+  const [loadState, setLoadState] = useState<
+    "loading" | "ready" | "failed" | "retrying"
+  >("loading");
+  const loadFailed = loadState === "failed";
+  const requiresBindings = !!chatId || multiAgentDefault;
   const [draft, setDraft] = useState("");
   const draftRef = useRef("");
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   // Controlled when the caller passes `open`; otherwise the panel owns it.
   // Every internal close (Apply, Restore default, dismiss) goes through
   // `setOpen`, so a controlled parent hears about all of them.
-  const open = controlledOpen ?? uncontrolledOpen;
+  const open = inline ? true : controlledOpen ?? uncontrolledOpen;
   const setOpen = useCallback(
     (next: boolean) => {
       if (controlledOpen === undefined) setUncontrolledOpen(next);
@@ -143,18 +207,37 @@ export default function SessionProjectDirectory({
   // Only the most recent request is allowed to update state, preventing stale
   // responses from overwriting newer results when requests complete out of order.
   const browseSeq = useRef(0);
-  // Session scope binds an ordered list of directories, index 0 = primary.
-  // It replaces the single-path field, so the list is the whole selection.
-  // Only used when !isAgentScope; agent scope stays single-valued via `draft`.
-  const [dirs, setDirs] = useState<ProjectDirEntry[]>([]);
+  // List scope binds an ordered list of directories, index 0 = primary.
+  // Sessions and the Agent default editor use it; legacy Agent scope keeps
+  // the single-path field via `draft`.
   // What the server holds. Restored when the panel closes, so an abandoned
   // edit never leaves the trigger advertising directories that are not bound.
   const [appliedDirs, setAppliedDirs] = useState<ProjectDirEntry[]>([]);
+  const [dirs, setDirs] = useState(appliedDirs);
+  // Concurrent additions can push a merged draft over the server limit.
+  const overLimit = dirs.length > MAX_PROJECT_DIRS;
+  const saveBlocked = overLimit || (requiresBindings && loadState !== "ready");
+  const editsRef = useRef<{
+    previous: ProjectDirEntry[];
+    draft: ProjectDirEntry[];
+  } | null>(null);
+  const promotedPathRef = useRef<string | null>(null);
+  // Read the latest edit state when a confirmation request finishes.
+  editsRef.current =
+    open && !sameBindings(dirs, appliedDirs)
+      ? { previous: appliedDirs, draft: dirs }
+      : null;
   // A folder the user single-clicked and has not bound yet. Deliberately not
   // `draft`: navigating (double click, home, parent) must not queue anything.
   const [pendingPath, setPendingPath] = useState("");
   const listRef = useRef<HTMLUListElement>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [syncAsAgentDefault, setSyncAsAgentDefault] = useState(false);
+  const syncAsAgentDefaultRef = useRef(false);
+  const updateSyncAsAgentDefault = useCallback((next: boolean) => {
+    syncAsAgentDefaultRef.current = next;
+    setSyncAsAgentDefault(next);
+  }, []);
   const announceChanged = () => {
     notifyProjectDirectoryChanged(scope);
     onChanged?.();
@@ -170,9 +253,23 @@ export default function SessionProjectDirectory({
     (
       next: ProjectDirEntry[],
       snapshot: Pick<ChatProjectDirs, "source" | "agent_project_dir">,
+      preserveEdits = false,
     ) => {
       const primary = next[0];
-      setDirs(next);
+      const edits = preserveEdits && editsRef.current;
+      const promoted = edits ? promotedPathRef.current : null;
+      const merged = edits
+        ? mergeDirectoryEdits(edits.previous, edits.draft, next, promoted)
+        : next;
+      // Retire an explicit choice once confirmed or removed by the server.
+      promotedPathRef.current =
+        promoted &&
+        merged[0] &&
+        exactSamePath(merged[0].path, promoted) &&
+        (!primary || !exactSamePath(primary.path, promoted))
+          ? promoted
+          : null;
+      setDirs(merged);
       setAppliedDirs(next);
       setInfo({
         project_dir: primary?.path ?? "",
@@ -186,35 +283,121 @@ export default function SessionProjectDirectory({
     [],
   );
 
-  const refresh = useCallback(async () => {
-    if (isAgentScope) {
-      const next = await projectDirectoryApi.get();
-      const fallback: EffectiveProjectDirectory = {
-        project_dir: next.path,
-        source: next.is_workspace_default ? "workspace_fallback" : "agent",
-        agent_project_dir: next.is_workspace_default ? null : next.path,
-        exists: next.exists ?? true,
-      };
-      setInfo(fallback);
-      updateDraft(fallback.project_dir);
-      return;
-    }
-    // Shared with the Files navigator so the panel and the tree can never
-    // disagree about which directories the session is bound to.
-    const snapshot = await loadSessionProjectDirs(
+  const refresh = useCallback(
+    async (preserveEdits = false) => {
+      const seq = ++refreshSeq.current;
+      if (multiAgentDefault) {
+        const next = await projectDirectoryApi.getDirs();
+        if (seq !== refreshSeq.current) return;
+        applyList(
+          next.project_dirs.length
+            ? next.project_dirs
+            : [
+                {
+                  path: next.workspace_dir,
+                  label: null,
+                  exists: next.workspace_exists ?? true,
+                  nested_with: null,
+                  is_workspace: true,
+                },
+              ],
+          {
+            source: next.source,
+            agent_project_dir: next.project_dirs[0]?.path ?? null,
+          },
+          preserveEdits,
+        );
+        return;
+      }
+      if (isAgentScope) {
+        const next = await projectDirectoryApi.get();
+        if (seq !== refreshSeq.current) return;
+        const fallback: EffectiveProjectDirectory = {
+          project_dir: next.path,
+          source: next.is_workspace_default ? "workspace_fallback" : "agent",
+          agent_project_dir: next.is_workspace_default ? null : next.path,
+          exists: next.exists ?? true,
+        };
+        setInfo(fallback);
+        updateDraft(fallback.project_dir);
+        return;
+      }
+      // Shared with the Files navigator so the panel and the tree can never
+      // disagree about which directories the session is bound to.
+      const snapshot = await loadSessionProjectDirs(
+        selectedAgent,
+        sessionId,
+        chatId,
+      );
+      if (seq !== refreshSeq.current) return;
+      applyList(
+        snapshot.dirs,
+        {
+          source: snapshot.source,
+          agent_project_dir: snapshot.agentProjectDir,
+        },
+        preserveEdits,
+      );
+    },
+    [
+      applyList,
+      chatId,
+      isAgentScope,
+      multiAgentDefault,
       selectedAgent,
       sessionId,
-      chatId,
-    );
-    applyList(snapshot.dirs, {
-      source: snapshot.source,
-      agent_project_dir: snapshot.agentProjectDir,
-    });
-  }, [applyList, chatId, isAgentScope, selectedAgent, sessionId, updateDraft]);
+      updateDraft,
+    ],
+  );
+
+  const loadDirectory = useCallback(
+    (preserveEdits = false) => {
+      setLoadState((state) =>
+        state === "failed" || state === "retrying" ? "retrying" : "loading",
+      );
+      const pending = refresh(preserveEdits);
+      const seq = refreshSeq.current;
+      void pending.then(
+        () => {
+          if (seq === refreshSeq.current) setLoadState("ready");
+        },
+        () => {
+          if (seq === refreshSeq.current) setLoadState("failed");
+        },
+      );
+      return pending;
+    },
+    [refresh],
+  );
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    const sequence = refreshSeq;
+    setInfo(null);
+    editsRef.current = null;
+    promotedPathRef.current = null;
+    setAppliedDirs((current) => (current.length ? [] : current));
+    setDirs((current) => (current.length ? [] : current));
+    const unsubscribe = listenForProjectDirectoryChanges(
+      (changedScopeKey, options) => {
+        if (changedScopeKey === scopeKey) loadDirectory(options.preserveTabs);
+      },
+    );
+    loadDirectory(true);
+    return () => {
+      unsubscribe();
+      sequence.current++;
+    };
+  }, [loadDirectory, scopeKey]);
+
+  useEffect(() => {
+    updateSyncAsAgentDefault(false);
+  }, [
+    chatId,
+    isAgentScope,
+    selectedAgent,
+    sessionId,
+    updateSyncAsAgentDefault,
+  ]);
 
   const browse = useCallback(
     async (path?: string, selectCurrent = false) => {
@@ -320,17 +503,7 @@ export default function SessionProjectDirectory({
    *  an identical list still has to be PUT, because that is what pins it as
    *  this chat's own override. */
   const isNoopSave = useMemo(
-    () =>
-      info?.source === "session" &&
-      bindableDirs.length === appliedDirs.length &&
-      bindableDirs.every((entry, index) => {
-        const applied = appliedDirs[index];
-        return (
-          !!applied &&
-          exactSamePath(entry.path, applied.path) &&
-          (entry.label ?? "") === (applied.label ?? "")
-        );
-      }),
+    () => info?.source === "session" && sameBindings(bindableDirs, appliedDirs),
     [appliedDirs, bindableDirs, info?.source],
   );
 
@@ -357,7 +530,7 @@ export default function SessionProjectDirectory({
     void browse(browser?.current ?? draft);
   };
 
-  // ── Session scope: the bound directory list ──────────────────────────
+  // ── List scope: the bound directory list ─────────────────────────────
   /** Whether a path is already in the list — a hint, not the verdict.
    *
    *  Exact text, so a path the user typed with different case than the bound
@@ -369,6 +542,30 @@ export default function SessionProjectDirectory({
    *  because the server compares by inode. */
   const isBound = (path: string) =>
     dirs.some((entry) => exactSamePath(entry.path, path));
+
+  const pendingIsAddable =
+    !!pendingPath.trim() &&
+    !isBound(pendingPath.trim()) &&
+    dirs.length < MAX_PROJECT_DIRS;
+
+  const dirsWithPending = useMemo(() => {
+    if (!pendingIsAddable) return bindableDirs;
+    const entry: ProjectDirEntry = {
+      path: pendingPath.trim(),
+      label: null,
+      exists: true,
+      nested_with: null,
+      is_workspace: false,
+    };
+    if (!isUntouchedFallback) return [...bindableDirs, entry];
+    return multiAgentDefault ? [entry] : [entry, ...bindableDirs];
+  }, [
+    bindableDirs,
+    isUntouchedFallback,
+    multiAgentDefault,
+    pendingIsAddable,
+    pendingPath,
+  ]);
 
   /** Queue a single-clicked folder or a typed path as the next one to bind. */
   const selectPending = (path: string) => {
@@ -394,7 +591,7 @@ export default function SessionProjectDirectory({
       );
       // Agent scope types a single path, so the new folder becomes the
       // draft; session scope queues it as the next directory to bind.
-      if (isAgentScope) {
+      if (!isListScope) {
         selectCustomPath(created.path);
       } else {
         selectPending(created.path);
@@ -420,49 +617,41 @@ export default function SessionProjectDirectory({
     if (list) list.scrollTop = list.scrollHeight;
   }, [pendingPath]);
 
-  /** Bind the queued directory. Additive — nothing already listed is dropped.
+  /** Bind the queued directory. Additive — explicit entries are kept.
    *
    *  Appends, so whichever entry is first stays the primary and promoting the
    *  new one is "make primary", an explicit click. The one exception is the
-   *  very first directory added to a session that has nothing bound: the only
-   *  entry there is the agent's own workspace — its configuration and memory
-   *  store, not somewhere the user works — so the real directory they just
-   *  picked takes the primary slot, and the workspace is kept behind it rather
-   *  than dictating where relative paths and the Files tree resolve. */
+   *  very first directory added when nothing is configured: the only entry
+   *  shown is the Agent workspace fallback, not an explicit selection. A new
+   *  session keeps that workspace behind its picked project; the Agent default
+   *  editor replaces the fallback because it must only persist folders the
+   *  user selected. */
   const addPending = () => {
-    const path = pendingPath.trim();
-    if (!path || isBound(path) || dirs.length >= MAX_PROJECT_DIRS) return;
-    const entry: ProjectDirEntry = {
-      path,
-      label: null,
-      exists: true,
-      nested_with: null,
-      // A directory picked in the browser is a project directory. Only the
-      // server can say otherwise, and it will on the next load — the flag is
-      // read by the Files switcher, which has nothing to collapse until then.
-      is_workspace: false,
-    };
-    setDirs((current) =>
-      isUntouchedFallback ? [entry, ...current] : [...current, entry],
-    );
+    if (!pendingIsAddable) return;
+    if (dirs.length === 0 || (isUntouchedFallback && !multiAgentDefault)) {
+      promotedPathRef.current = pendingPath.trim();
+    }
+    setDirs(dirsWithPending);
     setPendingPath("");
   };
 
   const removeAt = (index: number) => {
     setListError(null);
+    if (index === 0) promotedPathRef.current = null;
     setDirs((current) => current.filter((_, i) => i !== index));
   };
 
   /** Move an entry to the front: relative paths then resolve from it. */
   const makePrimary = (index: number) => {
+    if (index <= 0 || index >= dirs.length) return;
     setListError(null);
-    setDirs((current) => {
-      if (index <= 0 || index >= current.length) return current;
-      const next = [...current];
-      const [moved] = next.splice(index, 1);
-      next.unshift(moved);
-      return next;
-    });
+    const next = [...dirs];
+    const [moved] = next.splice(index, 1);
+    promotedPathRef.current =
+      appliedDirs[0] && exactSamePath(moved.path, appliedDirs[0].path)
+        ? null
+        : moved.path;
+    setDirs([moved, ...next]);
   };
 
   /** Commit the given list. Index 0 becomes the server's primary.
@@ -472,39 +661,89 @@ export default function SessionProjectDirectory({
    *  normalises every entry and rejects non-directories — the text input is
    *  only another way to name a directory, never a wider permission. */
   const commitSessionList = async (entries: ProjectDirEntry[]) => {
-    if (beforeChange && !(await beforeChange())) return;
+    if (saveBlocked) return;
+    const seq = refreshSeq.current;
+    if (beforeChange && !(await beforeChange(entries))) return;
+    // A confirmation dialog can outlive the list it was opened for.
+    if (requiresBindings && seq !== refreshSeq.current) return;
     const payload: ProjectDirPayloadEntry[] = entries
       .filter((entry) => entry.path.trim())
       .map((entry) => ({
         path: entry.path.trim(),
         label: entry.label,
       }));
-    if (payload.length === 0) return;
-    if (!chatId) {
-      setPendingProjectDirectory(
-        selectedAgent,
-        sessionId,
-        payload.map((entry) => ({
-          path: entry.path,
-          label: entry.label ?? null,
-        })),
-      );
+    const primaryPath = payload[0]?.path;
+    if (!primaryPath) return;
+    if (multiAgentDefault) {
+      setSaving(true);
       setListError(null);
-      setPendingPath("");
-      setOpen(false);
-      await refresh();
-      announceChanged();
+      try {
+        const saved = await projectDirectoryApi.setDirs(payload);
+        applyList(saved.project_dirs, {
+          source: saved.source,
+          agent_project_dir: saved.project_dirs[0]?.path ?? null,
+        });
+        useProjectDirectoryStore
+          .getState()
+          .setProjectDir(selectedAgent, saved.project_dirs[0]?.path ?? null);
+        setPendingPath("");
+        setOpen(false);
+        announceChanged();
+      } catch (err) {
+        setListError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (!chatId) {
+      setSaving(true);
+      setListError(null);
+      try {
+        if (syncAsAgentDefaultRef.current) {
+          const next = await projectDirectoryApi.setDirs(payload);
+          useProjectDirectoryStore
+            .getState()
+            .setProjectDir(selectedAgent, next.project_dirs[0]?.path ?? null);
+        }
+        setPendingProjectDirectory(
+          selectedAgent,
+          sessionId,
+          payload.map((entry) => ({
+            path: entry.path,
+            label: entry.label ?? null,
+          })),
+        );
+        setPendingPath("");
+        updateSyncAsAgentDefault(false);
+        setOpen(false);
+        await loadDirectory();
+        announceChanged();
+      } catch (err) {
+        setListError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
       return;
     }
     setSaving(true);
     setListError(null);
     try {
+      if (syncAsAgentDefaultRef.current) {
+        const next = await projectDirectoryApi.setDirs(payload);
+        useProjectDirectoryStore
+          .getState()
+          .setProjectDir(selectedAgent, next.project_dirs[0]?.path ?? null);
+        if (seq !== refreshSeq.current) return;
+      }
       const saved = await chatProjectDirectoryApi.setProjectDirs(
         chatId,
         payload,
       );
+      setPendingProjectDirectory(selectedAgent, sessionId, null);
       applyList(saved.project_dirs, saved);
       setPendingPath("");
+      updateSyncAsAgentDefault(false);
       setOpen(false);
       announceChanged();
     } catch (err) {
@@ -516,7 +755,8 @@ export default function SessionProjectDirectory({
 
   /** Commit the edited list. Index 0 becomes the server's primary. */
   const saveSessionList = async () => {
-    if (isNoopSave) {
+    if (saveBlocked) return;
+    if (isNoopSave && !pendingIsAddable && !syncAsAgentDefaultRef.current) {
       // Just dismiss: no request, no unsaved-changes warning, and no tab
       // teardown for a directory set that is already bound.
       setPendingPath("");
@@ -524,7 +764,7 @@ export default function SessionProjectDirectory({
       setOpen(false);
       return;
     }
-    await commitSessionList(bindableDirs);
+    await commitSessionList(dirsWithPending);
   };
 
   /** Switch the primary to the queued path, from a paste + Enter.
@@ -562,11 +802,14 @@ export default function SessionProjectDirectory({
       // Only the server can say otherwise, and it will on the next load.
       is_workspace: false,
     };
-    void commitSessionList([entry, ...dirs]);
+    void commitSessionList([
+      entry,
+      ...(isUntouchedFallback && multiAgentDefault ? [] : dirs),
+    ]);
   };
 
   const save = async () => {
-    if (!isAgentScope) {
+    if (isListScope) {
       await saveSessionList();
       return;
     }
@@ -594,12 +837,28 @@ export default function SessionProjectDirectory({
 
   const clear = async () => {
     if (beforeChange && !(await beforeChange())) return;
+    if (multiAgentDefault) {
+      setSaving(true);
+      setListError(null);
+      try {
+        await projectDirectoryApi.clearDirs();
+        useProjectDirectoryStore.getState().setProjectDir(selectedAgent, null);
+        await loadDirectory();
+        setOpen(false);
+        announceChanged();
+      } catch (err) {
+        setListError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (isAgentScope) {
       setSaving(true);
       try {
         await projectDirectoryApi.set(null);
         useProjectDirectoryStore.getState().setProjectDir(selectedAgent, null);
-        await refresh();
+        await loadDirectory();
         setOpen(false);
         announceChanged();
       } finally {
@@ -609,7 +868,7 @@ export default function SessionProjectDirectory({
     }
     if (!chatId) {
       setPendingProjectDirectory(selectedAgent, sessionId, null);
-      await refresh();
+      await loadDirectory();
       setOpen(false);
       announceChanged();
       return;
@@ -618,10 +877,11 @@ export default function SessionProjectDirectory({
     setListError(null);
     try {
       await chatProjectDirectoryApi.clearProjectDirs(chatId);
+      setPendingProjectDirectory(selectedAgent, sessionId, null);
       // Re-read rather than applying the response: dropping the override
       // usually leaves an empty list, and refresh() knows how to fall back
       // to the effective directory instead of showing an empty panel.
-      await refresh();
+      await loadDirectory();
       setOpen(false);
       announceChanged();
     } catch (err) {
@@ -635,58 +895,81 @@ export default function SessionProjectDirectory({
    *  trigger keeps describing what the server has. Agent scope keeps its
    *  typed draft across a dismiss, as it always has. */
   const handleOpenChange = (next: boolean) => {
+    if (next && loadFailed) loadDirectory(true);
     setOpen(next);
     if (next) return;
-    if (!isAgentScope) {
+    if (isListScope) {
+      promotedPathRef.current = null;
       setDirs(appliedDirs);
       setPendingPath("");
+      updateSyncAsAgentDefault(false);
     }
     setListError(null);
   };
 
-  const panel = (
+  const editor = (
     <div
       className={`${styles.panel} ${
-        isAgentScope ? "" : styles.panelWithList
+        isListScope ? styles.panelWithList : ""
       }`.trim()}
     >
-      <div className={styles.panelHeading}>
-        <span className={styles.headingIcon}>
-          <FolderOpen size={18} />
-        </span>
-        <div>
-          <strong>
-            {t(
-              isAgentScope
-                ? "projectDirectory.agentTitle"
-                : "projectDirectory.boundDirs",
-            )}
+      {inline && multiAgentDefault ? (
+        <div className={styles.inlineHeading}>
+          <strong className={styles.inlineHint}>
+            {t("projectDirectory.boundDirs")}
           </strong>
-          {!isAgentScope && (
-            <small className={styles.boundHint}>
-              {t("projectDirectory.primaryHint")}
-            </small>
+          <InlineHelp>{t("projectDirectory.primaryHint")}</InlineHelp>
+          <span
+            className={styles.headingCount}
+            title={t("projectDirectory.countTitle")}
+          >
+            {dirs.length}
+          </span>
+        </div>
+      ) : (
+        <div className={styles.panelHeading}>
+          <span className={styles.headingIcon}>
+            <FolderOpen size={18} />
+          </span>
+          <div>
+            <strong>
+              {t(
+                isAgentScope
+                  ? "projectDirectory.agentTitle"
+                  : "projectDirectory.boundDirs",
+              )}
+            </strong>
+            {isListScope && (
+              <small className={styles.boundHint}>
+                {t("projectDirectory.primaryHint")}
+              </small>
+            )}
+          </div>
+          {isListScope && (
+            <span
+              className={styles.headingCount}
+              title={t("projectDirectory.countTitle")}
+            >
+              {dirs.length}
+            </span>
+          )}
+          {isMobile && (
+            <Button
+              type="text"
+              className={styles.panelClose}
+              aria-label={t("common.close")}
+              icon={<X size={18} />}
+              onClick={() => handleOpenChange(false)}
+            />
           )}
         </div>
-        {!isAgentScope && (
-          <span className={styles.headingCount}>{dirs.length}</span>
-        )}
-        {isMobile && (
-          <Button
-            type="text"
-            className={styles.panelClose}
-            aria-label={t("common.close")}
-            icon={<X size={18} />}
-            onClick={() => handleOpenChange(false)}
-          />
-        )}
-      </div>
+      )}
 
       {/* Agent scope keeps the single-path field; session scope shows the
           bound list here instead — it *is* the session's directory set. The
           path field above it is shared: typing or picking fills the same
           queued path, Enter switches the primary, Add appends instead. */}
-      {isAgentScope ? (
+      {!isListScope ? (
         selectedRecentProject ? (
           <div className={styles.pathChip}>
             <span className={styles.pathChipIcon}>
@@ -725,6 +1008,21 @@ export default function SessionProjectDirectory({
             onChange={(event) => selectPending(event.target.value)}
             placeholder={t("projectDirectory.pathPlaceholder")}
             onPressEnter={() => submitPendingAsPrimary()}
+            suffix={
+              pendingPath ? (
+                isBound(pendingPath) ? (
+                  <small>{t("projectDirectory.alreadyBound")}</small>
+                ) : dirs.length >= MAX_PROJECT_DIRS ? (
+                  <small>
+                    {t("projectDirectory.tooMany", { max: MAX_PROJECT_DIRS })}
+                  </small>
+                ) : (
+                  <Button disabled={saving} onClick={addPending} size="small">
+                    {t("projectDirectory.add")}
+                  </Button>
+                )
+              ) : undefined
+            }
             allowClear
           />
           {dirs.length > 0 || pendingPath ? (
@@ -772,44 +1070,15 @@ export default function SessionProjectDirectory({
                   />
                 </li>
               ))}
-
-              {/* A folder that was clicked but not bound yet sits at the end,
-                  where it will land once it is added. */}
-              {pendingPath && (
-                <li className={styles.pendingRow} data-pending="true">
-                  <span className={styles.boundIcon}>
-                    <Folder size={15} />
-                  </span>
-                  <span className={styles.boundCopy}>
-                    <strong>{basenameOf(pendingPath)}</strong>
-                    <small title={pendingPath}>{pendingPath}</small>
-                  </span>
-                  {isBound(pendingPath) ? (
-                    <em className={styles.boundTag}>
-                      {t("projectDirectory.alreadyBound")}
-                    </em>
-                  ) : dirs.length >= MAX_PROJECT_DIRS ? (
-                    <em className={styles.boundTag}>
-                      {t("projectDirectory.tooMany", {
-                        max: MAX_PROJECT_DIRS,
-                      })}
-                    </em>
-                  ) : (
-                    <Button
-                      disabled={saving}
-                      onClick={addPending}
-                      size="small"
-                      type="primary"
-                    >
-                      {t("projectDirectory.add")}
-                    </Button>
-                  )}
-                </li>
-              )}
             </ul>
           ) : (
             <small className={styles.emptyState}>
               {t("projectDirectory.unbound")}
+            </small>
+          )}
+          {overLimit && (
+            <small className={styles.listError}>
+              {t("projectDirectory.tooMany", { max: MAX_PROJECT_DIRS })}
             </small>
           )}
           {listError && <small className={styles.listError}>{listError}</small>}
@@ -819,12 +1088,22 @@ export default function SessionProjectDirectory({
       <div className={styles.splitBody}>
         <section className={styles.recentPane}>
           <div className={styles.sectionHeading}>
-            <strong>{t("projectDirectory.recentProjects")}</strong>
+            <strong className={styles.sectionTitle}>
+              {t("projectDirectory.workspaceProjects")}
+              <Tooltip title={t("projectDirectory.workspaceProjectsHint")}>
+                <CircleHelp
+                  aria-label={t("projectDirectory.workspaceProjectsHint")}
+                  className={styles.sectionHelp}
+                  role="img"
+                  size={12}
+                />
+              </Tooltip>
+            </strong>
             <span>{projects.length}</span>
           </div>
           <div className={styles.recent}>
-            {projects.slice(0, 6).map((project) => {
-              const selected = isAgentScope
+            {projects.map((project) => {
+              const selected = !isListScope
                 ? selectedRecentPath === project.path
                 : exactSamePath(pendingPath, project.path);
               return (
@@ -832,9 +1111,10 @@ export default function SessionProjectDirectory({
                   type="button"
                   key={project.path}
                   className={selected ? styles.recentSelected : undefined}
+                  title={project.path}
                   aria-pressed={selected}
                   onClick={() =>
-                    isAgentScope
+                    !isListScope
                       ? selectRecentProject(project)
                       : selectPending(project.path)
                   }
@@ -854,7 +1134,7 @@ export default function SessionProjectDirectory({
             })}
             {projects.length === 0 && (
               <small className={styles.emptyState}>
-                {t("projectDirectory.noRecentProjects")}
+                {t("projectDirectory.noWorkspaceProjects")}
               </small>
             )}
           </div>
@@ -864,9 +1144,6 @@ export default function SessionProjectDirectory({
           <div className={styles.browserHeading}>
             <div>
               <strong>{t("projectDirectory.browseDirectory")}</strong>
-              {browser && (
-                <code title={browser.current}>{browser.current}</code>
-              )}
             </div>
             <div className={styles.browserActions}>
               <Button
@@ -922,6 +1199,31 @@ export default function SessionProjectDirectory({
             </div>
           </div>
 
+          {browser && (
+            <nav
+              className={styles.directoryBreadcrumbs}
+              aria-label={t("projectDirectory.browseDirectory")}
+            >
+              {directoryBreadcrumbs(browser.current).map(
+                (crumb, index, crumbs) => (
+                  <span key={crumb.path}>
+                    {index > 0 && <ChevronRight size={12} aria-hidden />}
+                    <button
+                      type="button"
+                      title={crumb.path}
+                      aria-current={
+                        index === crumbs.length - 1 ? "location" : undefined
+                      }
+                      onClick={() => void browse(crumb.path)}
+                    >
+                      {crumb.label}
+                    </button>
+                  </span>
+                ),
+              )}
+            </nav>
+          )}
+
           {createDirectoryOpen && (
             <div className={styles.createDirectoryForm}>
               <Input
@@ -941,7 +1243,7 @@ export default function SessionProjectDirectory({
                 size="small"
                 loading={createDirectoryLoading}
                 disabled={!newDirectoryName.trim()}
-                aria-label={t("common.confirm")}
+                aria-label={t("projectDirectory.createDirectory")}
                 icon={<Check size={14} />}
                 onClick={() => void createDirectory()}
               />
@@ -966,26 +1268,45 @@ export default function SessionProjectDirectory({
               </span>
             )}
             {browser?.dirs.map((directory) => {
-              const selected = isAgentScope
+              const selected = !isListScope
                 ? !selectedRecentPath && draft === directory.path
                 : exactSamePath(pendingPath, directory.path);
               return (
-                <button
-                  type="button"
+                <div
                   key={directory.path}
-                  className={selected ? styles.directorySelected : undefined}
-                  aria-pressed={selected}
-                  onClick={() =>
-                    isAgentScope
-                      ? selectCustomPath(directory.path)
-                      : selectPending(directory.path)
-                  }
-                  onDoubleClick={() => void browse(directory.path, true)}
+                  className={`${styles.directoryRow} ${
+                    selected ? styles.directorySelected : ""
+                  }`}
                 >
-                  <Folder size={15} />
-                  <span>{directory.name}</span>
-                  {selected ? <Check size={12} /> : <ChevronRight size={13} />}
-                </button>
+                  <button
+                    type="button"
+                    className={styles.directoryPick}
+                    aria-pressed={selected}
+                    onClick={() =>
+                      !isListScope
+                        ? selectCustomPath(directory.path)
+                        : selectPending(directory.path)
+                    }
+                    onDoubleClick={() => void browse(directory.path, true)}
+                  >
+                    <Folder size={17} />
+                    <span>{directory.name}</span>
+                    {selected && <Check size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.directoryEnter}
+                    aria-label={t("projectDirectory.openDirectory", {
+                      name: directory.name,
+                    })}
+                    title={t("projectDirectory.openDirectory", {
+                      name: directory.name,
+                    })}
+                    onClick={() => void browse(directory.path)}
+                  >
+                    <ChevronRight size={17} />
+                  </button>
+                </div>
               );
             })}
             {browser && browser.dirs.length === 0 && (
@@ -997,30 +1318,45 @@ export default function SessionProjectDirectory({
         </section>
       </div>
 
-      <div className={styles.actions}>
-        <Button
-          type="text"
-          onClick={() => void clear()}
-          disabled={
-            isAgentScope
-              ? info?.source === "workspace_fallback"
-              : info?.source !== "session"
-          }
+      {!isAgentScope && (
+        <Checkbox
+          className={styles.syncDefaultOption}
+          checked={syncAsAgentDefault}
+          disabled={saving}
+          onChange={(event) => updateSyncAsAgentDefault(event.target.checked)}
         >
-          {t(
-            isAgentScope
-              ? "projectDirectory.useWorkspace"
-              : "projectDirectory.restoreDefault",
-          )}
-        </Button>
+          {t("projectDirectory.syncAsAgentDefault")}
+        </Checkbox>
+      )}
+
+      <div className={styles.actions}>
+        {!multiAgentDefault && (
+          <Button
+            type="text"
+            onClick={() => void clear()}
+            disabled={
+              isAgentScope
+                ? info?.source === "workspace_fallback"
+                : info?.source !== "session"
+            }
+          >
+            {t(
+              isAgentScope
+                ? "projectDirectory.useWorkspace"
+                : "projectDirectory.restoreDefault",
+            )}
+          </Button>
+        )}
         <Button
           type="primary"
           loading={saving}
           onClick={() => void save()}
           disabled={
-            isAgentScope
+            !isListScope
               ? !draft.trim()
-              : bindableDirs.length === 0 || isUntouchedFallback
+              : saveBlocked ||
+                dirsWithPending.length === 0 ||
+                (isUntouchedFallback && !pendingIsAddable)
           }
         >
           {t("common.apply")}
@@ -1028,6 +1364,23 @@ export default function SessionProjectDirectory({
       </div>
     </div>
   );
+
+  // Saving an existing chat or Agent defaults replaces all bindings.
+  // New chats can choose a path while their defaults are loading.
+  const panel =
+    requiresBindings && (!info || loadFailed || loadState === "retrying") ? (
+      <div className={styles.emptyState}>
+        {loadFailed ? (
+          <Button onClick={() => loadDirectory(true)}>
+            {t("common.retry")}
+          </Button>
+        ) : (
+          <LoaderCircle className={styles.spin} size={16} />
+        )}
+      </div>
+    ) : (
+      editor
+    );
 
   const triggerButton = (
     <button
@@ -1038,6 +1391,7 @@ export default function SessionProjectDirectory({
         showFullPath ? styles.triggerFullPath : ""
       } ${className ?? ""}`}
       aria-expanded={open}
+      title={loadFailed ? t("common.retry") : undefined}
       aria-label={t(
         isAgentScope
           ? "projectDirectory.agentTitle"
@@ -1045,7 +1399,9 @@ export default function SessionProjectDirectory({
       )}
       onClick={isMobile ? () => handleOpenChange(!open) : undefined}
     >
-      {!info ? (
+      {loadFailed ? (
+        <CircleAlert size={14} />
+      ) : !info ? (
         <LoaderCircle className={styles.spin} size={14} />
       ) : info.exists ? (
         <FolderOpen size={14} />
@@ -1055,21 +1411,29 @@ export default function SessionProjectDirectory({
       {!compact && (
         <>
           {showFullPath ? (
-            <span className={styles.triggerIdentity}>
+            <span
+              className={styles.triggerIdentity}
+              data-composer-collapse-content
+            >
               <strong>{basename}</strong>
               <small>{info?.project_dir}</small>
             </span>
           ) : (
-            <span>{basename}</span>
+            <span data-composer-collapse-content>{basename}</span>
           )}
           {/* Extra roots are not listed here; the count signals that
               more than the primary is bound. Driven by the applied list
               so an abandoned edit never shows up as bound. */}
-          {!isAgentScope && appliedCount > 1 && (
-            <em title={t("projectDirectory.countTitle")}>·{appliedCount}</em>
+          {isListScope && appliedCount > 1 && (
+            <em
+              data-composer-collapse-content
+              title={t("projectDirectory.countTitle")}
+            >
+              ·{appliedCount}
+            </em>
           )}
           {!showFullPath && (
-            <em>
+            <em data-composer-collapse-content>
               {t(
                 info?.source === "session"
                   ? "projectDirectory.sessionSource"
@@ -1077,7 +1441,7 @@ export default function SessionProjectDirectory({
               )}
             </em>
           )}
-          <ChevronDown size={12} />
+          <ChevronDown data-composer-collapse-content size={12} />
         </>
       )}
     </button>
@@ -1087,6 +1451,10 @@ export default function SessionProjectDirectory({
   ) : (
     <Tooltip title={info?.project_dir}>{triggerButton}</Tooltip>
   );
+
+  if (inline) {
+    return <div className={styles.inlineEditor}>{panel}</div>;
+  }
 
   const mobileDrawer = (
     <OsDrawer
@@ -1134,7 +1502,7 @@ export default function SessionProjectDirectory({
         open={open}
         onOpenChange={handleOpenChange}
         placement={isAgentScope ? "rightTop" : "topRight"}
-        overlayClassName={styles.desktopPopover}
+        classNames={{ root: styles.desktopPopover }}
       >
         <span className={styles.hiddenAnchor} aria-hidden="true" />
       </Popover>
@@ -1148,7 +1516,7 @@ export default function SessionProjectDirectory({
       open={open}
       onOpenChange={handleOpenChange}
       placement={isAgentScope ? "rightTop" : "topRight"}
-      overlayClassName={styles.desktopPopover}
+      classNames={{ root: styles.desktopPopover }}
     >
       {trigger}
     </Popover>

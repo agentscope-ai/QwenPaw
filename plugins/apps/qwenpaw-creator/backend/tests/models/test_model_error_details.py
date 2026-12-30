@@ -15,7 +15,12 @@ import asyncio
 import pytest
 
 from models import text_model, vlm_model
-from utils.exceptions import ModelError, redact_url, upstream_status_hint
+from utils.exceptions import (
+    ModelError,
+    redact_url,
+    redact_urls,
+    upstream_status_hint,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -36,6 +41,51 @@ def test_redact_url_strips_credential_query_parameters() -> None:
         redact_url("https://gw.example.com/v1/chat/completions")
         == "https://gw.example.com/v1/chat/completions"
     )
+
+
+def test_redact_url_covers_object_storage_signatures() -> None:
+    """A pre-signed URL grants access without any header credential.
+
+    Issue #8592: provider errors echoed the reference URL and the full
+    ``OSSAccessKeyId``/``Signature`` pair reached the task error, trace and
+    logs, which is a usable grant for anyone who can read them.
+    """
+    assert redact_url(
+        "https://bucket.oss-cn-hangzhou.aliyuncs.com/a.png"
+        "?OSSAccessKeyId=AK123&Expires=1700000000&Signature=SECRET",
+    ) == (
+        "https://bucket.oss-cn-hangzhou.aliyuncs.com/a.png"
+        "?Expires=1700000000"
+    )
+    assert redact_url(
+        "https://bucket.s3.amazonaws.com/a.png"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2Fdate"
+        "&X-Amz-Signature=SECRET&X-Amz-Expires=600",
+    ) == (
+        "https://bucket.s3.amazonaws.com/a.png"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=600"
+    )
+    # Matching is case-insensitive and survives percent-encoding.
+    assert (
+        redact_url(
+            "https://bucket.example.com/a.png?ossaccesskeyid=AK&signature=S",
+        )
+        == "https://bucket.example.com/a.png"
+    )
+
+
+def test_redact_urls_scrubs_urls_embedded_in_provider_text() -> None:
+    text = (
+        "failed to download image: https://bucket.example.com/a.png"
+        "?OSSAccessKeyId=AK123&Signature=SECRET (status 400)"
+    )
+    scrubbed = redact_urls(text)
+
+    assert "AK123" not in scrubbed
+    assert "SECRET" not in scrubbed
+    assert "https://bucket.example.com/a.png" in scrubbed
+    assert "(status 400)" in scrubbed
+    assert redact_urls("") == ""
 
 
 def test_upstream_status_hint_covers_common_failures() -> None:
@@ -84,73 +134,56 @@ def test_text_http_error_marks_5xx_retryable() -> None:
     assert "上游未返回响应体" in str(error)
 
 
-def test_text_model_missing_key_error_names_configuration(
+@pytest.mark.parametrize(
+    "module,prefix,protocol,model_name,base_url,payload,extra",
+    [
+        (
+            text_model,
+            "text",
+            "Anthropic Claude",
+            "claude-sonnet",
+            "https://api.anthropic.com",
+            "ping",
+            "https://api.anthropic.com",
+        ),
+        (
+            vlm_model,
+            "vlm",
+            "Google Gemini",
+            "gemini-2.5-pro",
+            "https://generativelanguage.googleapis.com",
+            [{"type": "text", "text": "hi"}],
+            "VLM_API_KEY",
+        ),
+    ],
+)
+def test_missing_key_error_names_configuration(
     monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        text_model.model_config,
-        "get_text_api_key",
-        lambda: "",
-    )
-    monkeypatch.setattr(
-        text_model.model_config,
-        "get_text_model_name",
-        lambda: "claude-sonnet",
-    )
-    monkeypatch.setattr(
-        text_model.model_config,
-        "get_text_protocol",
-        lambda: "Anthropic Claude",
-    )
-    monkeypatch.setattr(
-        text_model.model_config,
-        "get_text_base_url",
-        lambda: "https://api.anthropic.com",
-    )
-
-    with pytest.raises(ModelError) as excinfo:
-        asyncio.run(text_model.chat_completion("ping"))
-
-    message = str(excinfo.value)
-    assert "Anthropic Claude" in message
-    assert "claude-sonnet" in message
-    assert "https://api.anthropic.com" in message
-    assert not excinfo.value.retryable
-
-
-def test_vlm_missing_key_error_names_configuration(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        vlm_model.model_config,
-        "get_vlm_api_key",
-        lambda: "",
-    )
-    monkeypatch.setattr(
-        vlm_model.model_config,
-        "get_vlm_base_url",
-        lambda: "https://generativelanguage.googleapis.com",
-    )
-    monkeypatch.setattr(
-        vlm_model.model_config,
-        "get_vlm_model_name",
-        lambda: "gemini-2.5-pro",
-    )
-    monkeypatch.setattr(
-        vlm_model.model_config,
-        "get_vlm_protocol",
-        lambda: "Google Gemini",
-    )
-
-    with pytest.raises(ModelError) as excinfo:
-        asyncio.run(
-            vlm_model.chat_completion([{"type": "text", "text": "hi"}]),
+    module,
+    prefix,
+    protocol,
+    model_name,
+    base_url,
+    payload,
+    extra,
+):
+    for field, value in {
+        "api_key": "",
+        "model_name": model_name,
+        "protocol": protocol,
+        "base_url": base_url,
+    }.items():
+        monkeypatch.setattr(
+            module.model_config,
+            f"get_{prefix}_{field}",
+            lambda value=value: value,
         )
-
+    with pytest.raises(ModelError) as excinfo:
+        asyncio.run(module.chat_completion(payload))
     message = str(excinfo.value)
-    assert "Google Gemini" in message
-    assert "gemini-2.5-pro" in message
-    assert "VLM_API_KEY" in message
+    assert protocol in message
+    assert model_name in message
+    assert extra in message
     assert not excinfo.value.retryable
 
 

@@ -3,12 +3,14 @@
 
 from copy import deepcopy
 import json
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, List, Optional, Any
 
 from agentscope.agent import Agent
 from agentscope.message import Msg, TextBlock
+from ....utils.io_utils import run_sync_io
 
 if TYPE_CHECKING:
     from ....app.workspace import Workspace
@@ -21,9 +23,10 @@ async def is_agent_busy(
 ) -> bool:
     """Check if the agent is currently busy processing tasks."""
     try:
-        if hasattr(workspace, "task_tracker") and workspace.task_tracker:
-            active_tasks = await workspace.task_tracker.has_active_tasks()
-            return active_tasks
+        if hasattr(workspace, "sessions") and workspace.sessions:
+            return await workspace.sessions.has_active_tasks_excluding(
+                asyncio.current_task(),
+            )
         return False
     except Exception as e:
         logger.error(f"Error checking if agent is busy: {e}")
@@ -50,7 +53,7 @@ async def build_proactive_memory_context(
     combined_context = ""
 
     # Capture screen if supported
-    if agent and get_active_model_supports_multimodal():
+    if agent and (await run_sync_io(get_active_model_supports_multimodal)):
         try:
             screen_analysis = await _analyze_screen_activity(agent)
             if screen_analysis:
@@ -331,15 +334,13 @@ async def _read_chat_sessions_metadata(
     try:
         chats = await workspace.chat_manager.list_chats()
         for chat in chats:
-            user_id = chat.user_id.replace(":", "--")
-            session_id = chat.session_id.replace(":", "--")
+            user_id = chat.user_id
+            session_id = chat.session_id
             updated_at_dt = ensure_tz_aware(chat.updated_at)
             channel = chat.channel
 
-            filename = f"{user_id}_" f"{session_id}.json"
             sessions_to_read.append(
                 {
-                    "filename": filename,
                     "user_id": user_id,
                     "session_id": session_id,
                     "channel": channel,

@@ -3,6 +3,7 @@
  */
 
 export interface MCPClientOAuthStatus {
+  can_revoke?: boolean;
   /** Whether a valid access token is present */
   authorized: boolean;
   /** Unix timestamp when the access token expires (0 = unknown) */
@@ -29,6 +30,13 @@ export interface MCPClientInfo {
   description: string;
   /** Whether the client is enabled */
   enabled: boolean;
+  connection_status?:
+    | "disabled"
+    | "inactive"
+    | "connecting"
+    | "active"
+    | "failed";
+  connection_error?: string | null;
   /** MCP transport type */
   transport: "stdio" | "streamable_http" | "sse";
   /** Remote MCP endpoint URL for HTTP/SSE transport */
@@ -81,6 +89,7 @@ export interface MCPOAuthStatusResponse {
   authorized: boolean;
   expires_at: number;
   scope: string;
+  attempt_status?: "pending" | "succeeded" | "failed" | "expired";
 }
 
 export interface MCPClientCreateRequest {

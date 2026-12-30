@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Message conversion between AgentRequest and agentscope Msg."""
+
 from __future__ import annotations
 
 import logging
@@ -10,6 +11,7 @@ from urllib.parse import urlparse
 from ..constant import (
     EXTERNAL_USER_QUERY_MESSAGE_TAG,
     QWENPAW_MESSAGE_TAG_KEY,
+    QWENPAW_USER_CONTENT_KEY,
 )
 from .._compat.message import _ensure_url_scheme
 
@@ -19,11 +21,32 @@ logger = logging.getLogger(__name__)
 def _request_message_metadata(
     role: str,
     metadata: dict[str, Any] | None,
+    content: list[Any],
+    *,
+    default_tag: str = EXTERNAL_USER_QUERY_MESSAGE_TAG,
 ) -> dict[str, Any]:
     if role != "user":
         return {}
     result = dict(metadata or {})
-    result[QWENPAW_MESSAGE_TAG_KEY] = EXTERNAL_USER_QUERY_MESSAGE_TAG
+    # Never trust a client-supplied transcript override. AgentScope rewrites
+    # unsupported file DataBlocks into model-facing text before saving them;
+    # keep the original user content separately for history rendering.
+    result.pop(QWENPAW_USER_CONTENT_KEY, None)
+    result.pop("qwenpaw_turn_state", None)
+    if any(
+        getattr(part, "type", None) == "file"
+        and getattr(part, "file_url", None)
+        for part in content
+    ):
+        result[QWENPAW_USER_CONTENT_KEY] = [
+            part.model_dump(mode="json", exclude_none=True)
+            for part in content
+            if hasattr(part, "model_dump")
+        ]
+    # ``default_tag`` is set by trusted in-process callers (background-task
+    # notifications); a request body can never carry it, because the tag is
+    # taken from a PrivateAttr that the request validator strips from input.
+    result[QWENPAW_MESSAGE_TAG_KEY] = default_tag
     return result
 
 
@@ -54,6 +77,8 @@ def _get_last_user_text(msgs: List[Any]) -> str | None:
 # pylint: disable=too-many-branches
 def _request_input_to_msgs(
     input_list: List[Any],
+    *,
+    default_tag: str = EXTERNAL_USER_QUERY_MESSAGE_TAG,
 ) -> List[Any]:
     """Convert ``AgentRequest.input`` (list of 1.x Message) to a list of
     agentscope 2.0 ``Msg`` objects.
@@ -142,7 +167,8 @@ def _request_input_to_msgs(
                                     url=url,
                                     media_type="application/octet-stream",
                                 ),
-                                name=getattr(c, "file_name", None),
+                                name=getattr(c, "filename", None)
+                                or getattr(c, "file_name", None),
                             ),
                         )
                     except Exception:
@@ -162,6 +188,8 @@ def _request_input_to_msgs(
                 metadata=_request_message_metadata(
                     role,
                     getattr(m, "metadata", None),
+                    getattr(m, "content", None) or [],
+                    default_tag=default_tag,
                 ),
             ),
         )

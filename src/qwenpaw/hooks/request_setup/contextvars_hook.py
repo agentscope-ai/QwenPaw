@@ -9,7 +9,7 @@ directories for a turn: console routers no longer pre-resolve, they
 only persist pending picks onto the chat. Resolution precedence is
 fork worktree → mode pin → trusted request override → session list
 (per-chat, or inherited from a parent agent, or pending from the
-client) → agent default (single dir) → workspace fallback.
+client) → agent default (ordered list) → workspace fallback.
 """
 
 from __future__ import annotations
@@ -33,6 +33,52 @@ class SessionProjectDirsUnavailable(RuntimeError):
     Distinct from "this chat has no override": the difference decides
     whether the turn may run. See :func:`_session_project_dirs`.
     """
+
+
+def _background_task_id(request_context: Any) -> Optional[str]:
+    """Return the task id that started this turn, if it is a background one.
+
+    ``POST /console/chat/task`` injects ``_background_task_id`` so tools
+    called inside that turn can attach nested submissions to it. Anything
+    else (missing, empty, non-string) means an ordinary interactive turn.
+    """
+    if not isinstance(request_context, dict):
+        return None
+    task_id = request_context.get("_background_task_id")
+    if not isinstance(task_id, str):
+        return None
+    return task_id.strip() or None
+
+
+def _is_subagent_turn(request_context: Any) -> bool:
+    """Return whether this request was started for a subagent.
+
+    ``spawn_subagent`` marks its requests with ``_spawn_subagent``. Nested
+    inter-agent calls from that turn preserve the distinction with
+    ``_caller_is_subagent`` without changing spawn-specific routing.
+    """
+    if not isinstance(request_context, dict):
+        return False
+    return (
+        request_context.get("_spawn_subagent") is True
+        or request_context.get("_caller_is_subagent") is True
+    )
+
+
+def _in_background_task_context(request_context: Any) -> bool:
+    """Return whether this request belongs to a background task chain.
+
+    A task's own turn carries ``_background_task_id``; inter-agent calls
+    made from that turn preserve the background context with
+    ``_caller_in_background_task``. The inherited marker suppresses user
+    notifications without pretending the child owns the ancestor task.
+    """
+    if not isinstance(request_context, dict):
+        return False
+    return (
+        _background_task_id(request_context) is not None
+        or request_context.get("_caller_in_background_task") is True
+    )
 
 
 @dataclass(frozen=True)
@@ -70,7 +116,10 @@ class ContextVarsSetupHook(LifecycleHook):
             set_current_approval_route,
             set_current_channel,
             set_current_root_session_id,
+            set_current_is_subagent,
+            set_current_in_background_task,
             set_current_session_id as _set_app_session_id,
+            set_current_task_id,
             set_current_user_id,
         )
 
@@ -87,6 +136,13 @@ class ContextVarsSetupHook(LifecycleHook):
         set_current_user_id(ctx.request.user_id)
         set_current_channel(getattr(ctx.request, "channel", None))
         request_context = getattr(ctx.request, "request_context", None)
+        # A background task exposes its own task id so nested tool
+        # submissions can attach themselves to the right parent.
+        set_current_task_id(_background_task_id(request_context))
+        set_current_is_subagent(_is_subagent_turn(request_context))
+        set_current_in_background_task(
+            _in_background_task_context(request_context),
+        )
         if isinstance(request_context, dict) and request_context.get(
             "_spawn_subagent",
         ):
@@ -94,6 +150,7 @@ class ContextVarsSetupHook(LifecycleHook):
                 key: request_context.get(key)
                 for key in (
                     "root_session_id",
+                    "root_run_id",
                     "user_id",
                     "channel",
                     "channel_meta",
@@ -102,6 +159,7 @@ class ContextVarsSetupHook(LifecycleHook):
         else:
             approval_route = {
                 "root_session_id": ctx.root_session_id or ctx.session_id or "",
+                "root_run_id": getattr(ctx.request, "_run_id", None),
                 "user_id": getattr(ctx.request, "user_id", None) or "",
                 "channel": getattr(ctx.request, "channel", None) or "",
                 "channel_meta": getattr(ctx.request, "channel_meta", None),
@@ -115,6 +173,7 @@ class ContextVarsSetupHook(LifecycleHook):
         set_current_approval_route(approval_route)
 
         agent_project_dir = None
+        agent_project_dirs = None
         try:
             from ...config.config import load_agent_config
 
@@ -131,6 +190,11 @@ class ContextVarsSetupHook(LifecycleHook):
                 running.shell_command_executable or None,
             )
             agent_project_dir = cfg.project_dir
+            from ...services.project_directory import (
+                agent_project_dirs_from_config,
+            )
+
+            agent_project_dirs = agent_project_dirs_from_config(cfg)
         except Exception:
             logger.warning(
                 "contextvars_setup: config-derived vars failed; "
@@ -185,6 +249,7 @@ class ContextVarsSetupHook(LifecycleHook):
             _resolve_turn_project_dirs,
             workspace_dir=workspace_dir,
             agent_project_dir=agent_project_dir,
+            agent_project_dirs=agent_project_dirs,
             session_project_dirs=session_project_dirs,
             request_context=(
                 request_context if isinstance(request_context, dict) else None
@@ -204,11 +269,8 @@ class ContextVarsSetupHook(LifecycleHook):
 class MailF1CleanupHook(LifecycleHook):
     """Clear mail F1 exploration mode for the session in FINALLY.
 
-    F1 mode is scoped to one request ("for the remainder of this
-    request"). The session-level registry outlives the request, so this
-    hook guarantees deactivation for every entry point — not only the
-    mail monitor's own finally block — preventing STRICT gating from
-    leaking into later requests of the same session.
+    Clear F1 as soon as the request finishes. The monitor also revokes
+    the entire wake scope when its stream closes.
     """
 
     phase = Phase.FINALLY
@@ -251,6 +313,7 @@ def _resolve_turn_project_dirs(
     session_project_dirs: Optional[list],
     request_context: Optional[dict],
     mission_loop_dir: str | None,
+    agent_project_dirs: Optional[list] = None,
 ) -> Optional[_ResolvedTurn]:
     """Resolve this turn's project directories in one blocking pass.
 
@@ -286,8 +349,11 @@ def _resolve_turn_project_dirs(
         from ...agents.fork_project import resolve_allowed_fork_project_dir
 
         allowed_dirs: list[str] = []
-        if isinstance(agent_project_dir, str) and agent_project_dir:
-            allowed_dirs.append(agent_project_dir)
+        allowed_dirs.extend(
+            _entry_path_strings(agent_project_dirs)
+            if agent_project_dirs
+            else ([agent_project_dir] if agent_project_dir else []),
+        )
         allowed_dirs.extend(_entry_path_strings(session_project_dirs))
         fork_dir = resolve_allowed_fork_project_dir(
             request_context.get("fork_project_dir"),
@@ -320,6 +386,7 @@ def _resolve_turn_project_dirs(
         resolved = resolve_effective_project_dirs(
             workspace_dir,
             agent_project_dir=agent_project_dir,
+            agent_project_dirs=agent_project_dirs,
             session_project_dirs=session_project_dirs,
             request_override=request_override,
             mode_override=mode_override,

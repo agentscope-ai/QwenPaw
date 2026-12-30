@@ -206,5 +206,10 @@ export function formatBlogDate(date: string, locale: string): string {
     year: "numeric",
     month: "long",
     day: "numeric",
+    // `date` is a date-only string parsed as UTC midnight; without an explicit
+    // zone it would be formatted in the runtime's local timezone, shifting the
+    // day (and mismatching the prerendered HTML) for visitors west of the build
+    // timezone. The Evaluation views already pin timeZone: "UTC" for this reason.
+    timeZone: "UTC",
   }).format(parsed);
 }

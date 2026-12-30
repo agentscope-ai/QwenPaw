@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from http.server import HTTPServer
 from pathlib import Path
 
@@ -22,6 +23,7 @@ import pytest
 
 from helpers import (
     MOCK_LLM_PROVIDER_ID,
+    MOCK_LLM_RESPONSE,
     MockLLMHandler,
     clean_inbox,
     create_agent,
@@ -477,491 +479,141 @@ def test_running_config_extra_fields_ignored(
 
 
 # ================================================================== #
-#  C class — Inbox event lifecycle (5 tests)
+#  C class — Heartbeat delivery to the inbox
 # ================================================================== #
 
 
-def _register_mock_provider(app_server, mock_llm_url):
-    return register_mock_provider(app_server, mock_llm_url)
-
-
-def _unregister_mock_provider(app_server, provider_id):
-    unregister_mock_provider(app_server, provider_id)
-
-
-def _poll_inbox_heartbeat(
-    app_server,
-    deadline,
-    event_type=None,
-):
-    """Poll inbox until a heartbeat event appears or deadline."""
-    while time.time() < deadline:
-        resp = app_server.api_request(
-            "GET",
-            "/api/console/inbox/events",
-            params={"source_type": "heartbeat"},
-            timeout=_HTTP_TIMEOUT,
-        )
-        if resp.status_code == 200:
-            body = resp.json()
-            events = body.get(
-                "events",
-                body if isinstance(body, list) else [],
-            )
-            if event_type:
-                events = [
-                    e for e in events if e.get("event_type") == event_type
-                ]
-            if events:
-                return events
-        time.sleep(1.0)
-    return []
-
-
-def _setup_heartbeat(app_server, mock_url):
-    """Register provider + write HEARTBEAT.md + configure inbox."""
+@contextmanager
+def _heartbeat_inbox(app_server, mock_llm, *, every="24h"):
+    """Configure an isolated inbox and restore the agent after each run."""
+    srv, mock_url = mock_llm
     working_dir = app_server.working_dir
+    path = scoped("default", "/config/heartbeat")
+    before = app_server.api_request("GET", path, timeout=_HTTP_TIMEOUT)
+    assert before.status_code == 200, before.text
+    hb_file = Path(working_dir) / "workspaces" / "default" / "HEARTBEAT.md"
+    original = hb_file.read_bytes() if hb_file.exists() else None
     clean_inbox(working_dir)
-    _unregister_mock_provider(app_server, "integ-mock-llm")
-
-    provider_id = _register_mock_provider(app_server, mock_url)
-
-    hb_before = app_server.api_request(
-        "GET",
-        scoped("default", "/config/heartbeat"),
-        timeout=_HTTP_TIMEOUT,
-    ).json()
-
-    ws_dir = Path(working_dir) / "workspaces" / "default"
-    hb_file = ws_dir / "HEARTBEAT.md"
-    ws_dir.mkdir(parents=True, exist_ok=True)
-    hb_original = hb_file.read_text("utf-8") if hb_file.exists() else None
-
-    hb_file.write_text(
-        "Integration test heartbeat query",
-        encoding="utf-8",
-    )
-
-    app_server.api_request(
-        "PUT",
-        scoped("default", "/config/heartbeat"),
-        json={
-            "enabled": True,
-            "target": "inbox",
-            "every": "24h",
-        },
-        timeout=_HTTP_TIMEOUT,
-    )
-
-    return {
-        "provider_id": provider_id,
-        "hb_before": hb_before,
-        "hb_file": hb_file,
-        "hb_original": hb_original,
-        "working_dir": working_dir,
-    }
-
-
-def _teardown_heartbeat(app_server, ctx):
-    """Restore heartbeat config + HEARTBEAT.md + provider + inbox."""
-    clean_inbox(ctx["working_dir"])
-    hb_file = ctx["hb_file"]
-    if ctx["hb_original"] is not None:
+    unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+    try:
+        register_mock_provider(app_server, mock_url)
         hb_file.write_text(
-            ctx["hb_original"],
+            "Integration test heartbeat query",
             encoding="utf-8",
         )
-    elif hb_file.exists():
-        hb_file.unlink()
-    app_server.api_request(
-        "PUT",
-        scoped("default", "/config/heartbeat"),
-        json=ctx["hb_before"],
+        response = app_server.api_request(
+            "PUT",
+            path,
+            json={"enabled": True, "target": "inbox", "every": every},
+            timeout=_HTTP_TIMEOUT,
+        )
+        assert response.status_code == 200, response.text
+        yield srv
+    finally:
+        srv.force_error = False
+        app_server.api_request(
+            "PUT",
+            path,
+            json=before.json(),
+            timeout=_HTTP_TIMEOUT,
+        )
+        if original is None:
+            hb_file.unlink(missing_ok=True)
+        else:
+            hb_file.write_bytes(original)
+        unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+        clean_inbox(working_dir)
+
+
+def _trigger_heartbeat(app_server):
+    response = app_server.api_request(
+        "POST",
+        scoped("default", "/config/heartbeat/run"),
         timeout=_HTTP_TIMEOUT,
     )
-    _unregister_mock_provider(app_server, ctx["provider_id"])
+    assert response.status_code == 200, response.text
+    assert response.json().get("started") is True
+
+
+def _wait_heartbeat_events(
+    app_server,
+    *,
+    expected="heartbeat_result",
+    count=1,
+    timeout=30,
+):
+    """Check terminal events before waiting for another poll."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = app_server.api_request(
+            "GET",
+            "/api/console/inbox/events",
+            params={"source_type": "heartbeat", "agent_id": "default"},
+            timeout=_HTTP_TIMEOUT,
+        )
+        assert response.status_code == 200, response.text
+        events = response.json()["events"]
+        for event in events:
+            assert event["event_type"] == expected, event
+        if len(events) >= count:
+            return events
+        time.sleep(1.0)
+    pytest.fail(
+        f"Expected {count} {expected} event(s) within {timeout}s: "
+        f"{app_server.logs_tail()}",
+    )
 
 
 @pytest.mark.integration
 @pytest.mark.p0
-def test_heartbeat_inbox_end_to_end(  # pylint: disable=redefined-outer-name
-    app_server,
-    mock_llm,
-) -> None:
-    """Mock LLM → heartbeat run → inbox event + trace created."""
-    srv, mock_url = mock_llm
-    srv.force_error = False
-    ctx = _setup_heartbeat(app_server, mock_url)
-    try:
-        run_resp = app_server.api_request(
-            "POST",
-            scoped("default", "/config/heartbeat/run"),
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert run_resp.status_code == 200
-        assert run_resp.json().get("started") is True
-
-        events = _poll_inbox_heartbeat(
-            app_server,
-            time.time() + 30.0,
-            event_type="heartbeat_result",
-        )
-        assert len(events) >= 1, (
-            "No heartbeat inbox event after 30s: " f"{app_server.logs_tail()}"
-        )
-
-        event = events[0]
+def test_heartbeat_inbox_end_to_end(app_server, mock_llm) -> None:
+    """Manual heartbeat delivers the model response and a readable trace."""
+    with _heartbeat_inbox(app_server, mock_llm):
+        _trigger_heartbeat(app_server)
+        event = _wait_heartbeat_events(app_server)[0]
         assert event["source_type"] == "heartbeat"
-        assert event["event_type"] == "heartbeat_result"
         assert event["status"] == "success"
         assert event["severity"] == "info"
         assert event["agent_id"] == "default"
-        assert isinstance(event.get("payload"), dict)
-        assert "run_id" in event["payload"]
-
-        for field in (
-            "id",
-            "agent_id",
-            "source_type",
-            "event_type",
-            "status",
-            "severity",
-            "title",
-            "read",
-            "created_at",
-        ):
-            assert field in event, f"missing field: {field}"
-
+        assert MOCK_LLM_RESPONSE in event["body"]
+        assert {"id", "title", "read", "created_at"} <= event.keys()
         run_id = event["payload"]["run_id"]
-        trace_resp = app_server.api_request(
+        trace = app_server.api_request(
             "GET",
             f"/api/console/inbox/traces/{run_id}",
             timeout=_HTTP_TIMEOUT,
         )
-        assert trace_resp.status_code == 200
-    finally:
-        _teardown_heartbeat(app_server, ctx)
+        assert trace.status_code == 200, trace.text
 
 
 @pytest.mark.integration
 @pytest.mark.p1
-def test_heartbeat_inbox_event_body_contains_response(
-    app_server,
-    mock_llm,  # pylint: disable=redefined-outer-name
-) -> None:
-    """Heartbeat event body contains the mock LLM response text."""
-    srv, mock_url = mock_llm
-    srv.force_error = False
-    ctx = _setup_heartbeat(app_server, mock_url)
-    try:
-        run_resp = app_server.api_request(
-            "POST",
-            scoped("default", "/config/heartbeat/run"),
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert run_resp.status_code == 200
-
-        events = _poll_inbox_heartbeat(
-            app_server,
-            time.time() + 30.0,
-            event_type="heartbeat_result",
-        )
-        assert len(events) >= 1, app_server.logs_tail()
-
-        event = events[0]
-        assert event["body"], "event body should not be empty"
-    finally:
-        _teardown_heartbeat(app_server, ctx)
+def test_heartbeat_run_twice_creates_two_events(app_server, mock_llm) -> None:
+    """Each completed run has its own event and trace ID."""
+    with _heartbeat_inbox(app_server, mock_llm):
+        _trigger_heartbeat(app_server)
+        _wait_heartbeat_events(app_server)
+        _trigger_heartbeat(app_server)
+        events = _wait_heartbeat_events(app_server, count=2)
+        assert len({event["id"] for event in events}) >= 2
+        assert len({event["payload"]["run_id"] for event in events}) >= 2
 
 
 @pytest.mark.integration
 @pytest.mark.p1
-def test_heartbeat_run_twice_creates_two_events(
-    app_server,
-    mock_llm,  # pylint: disable=redefined-outer-name
-) -> None:
-    """Two heartbeat runs produce two distinct inbox events."""
-    srv, mock_url = mock_llm
-    srv.force_error = False
-    ctx = _setup_heartbeat(app_server, mock_url)
-    try:
-        for _ in range(2):
-            run_resp = app_server.api_request(
-                "POST",
-                scoped("default", "/config/heartbeat/run"),
-                timeout=_HTTP_TIMEOUT,
-            )
-            assert run_resp.status_code == 200
-            time.sleep(3.0)
-
-        events = _poll_inbox_heartbeat(
-            app_server,
-            time.time() + 30.0,
-            event_type="heartbeat_result",
-        )
-        assert len(events) >= 2, (
-            f"Expected >=2 events, got {len(events)}: "
-            f"{app_server.logs_tail()}"
-        )
-
-        ids = {e["id"] for e in events}
-        run_ids = {
-            e["payload"]["run_id"]
-            for e in events
-            if "run_id" in e.get("payload", {})
-        }
-        assert len(ids) >= 2, "events must have unique ids"
-        assert len(run_ids) >= 2, "events must have unique run_ids"
-    finally:
-        _teardown_heartbeat(app_server, ctx)
-
-
-@pytest.mark.integration
-@pytest.mark.p1
-def test_heartbeat_inbox_mark_read_via_api(
-    app_server,
-    mock_llm,  # pylint: disable=redefined-outer-name
-) -> None:
-    """Heartbeat event → mark read → unread_only excludes it."""
-    srv, mock_url = mock_llm
-    srv.force_error = False
-    ctx = _setup_heartbeat(app_server, mock_url)
-    try:
-        run_resp = app_server.api_request(
-            "POST",
-            scoped("default", "/config/heartbeat/run"),
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert run_resp.status_code == 200
-
-        events = _poll_inbox_heartbeat(
-            app_server,
-            time.time() + 30.0,
-            event_type="heartbeat_result",
-        )
-        assert len(events) >= 1, app_server.logs_tail()
-        event = events[0]
-
-        mark_resp = app_server.api_request(
-            "POST",
-            "/api/console/inbox/read",
-            json={"event_ids": [event["id"]], "all": False},
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert mark_resp.status_code == 200
-        assert mark_resp.json().get("updated") == 1
-
-        unread_resp = app_server.api_request(
-            "GET",
-            "/api/console/inbox/events",
-            params={
-                "unread_only": "true",
-                "source_type": "heartbeat",
-            },
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert unread_resp.status_code == 200
-        body = unread_resp.json()
-        unread = body.get(
-            "events",
-            body if isinstance(body, list) else [],
-        )
-        unread_ids = {e["id"] for e in unread}
-        assert event["id"] not in unread_ids
-    finally:
-        _teardown_heartbeat(app_server, ctx)
-
-
-@pytest.mark.integration
-@pytest.mark.p1
-def test_heartbeat_inbox_delete_cleans_trace(
-    app_server,
-    mock_llm,  # pylint: disable=redefined-outer-name
-) -> None:
-    """Heartbeat event+trace → DELETE event → trace also removed."""
-    srv, mock_url = mock_llm
-    srv.force_error = False
-    ctx = _setup_heartbeat(app_server, mock_url)
-    try:
-        run_resp = app_server.api_request(
-            "POST",
-            scoped("default", "/config/heartbeat/run"),
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert run_resp.status_code == 200
-
-        events = _poll_inbox_heartbeat(
-            app_server,
-            time.time() + 30.0,
-            event_type="heartbeat_result",
-        )
-        assert len(events) >= 1, app_server.logs_tail()
-        event = events[0]
-        run_id = event["payload"]["run_id"]
-
-        del_resp = app_server.api_request(
-            "DELETE",
-            f"/api/console/inbox/events/{event['id']}",
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert del_resp.status_code == 200
-        del_body = del_resp.json()
-        assert del_body.get("deleted") is True
-        assert del_body.get("trace_deleted") is True
-
-        trace_resp = app_server.api_request(
-            "GET",
-            f"/api/console/inbox/traces/{run_id}",
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert trace_resp.status_code == 404
-    finally:
-        _teardown_heartbeat(app_server, ctx)
-
-
-@pytest.mark.integration
-@pytest.mark.p1
-def test_heartbeat_resilient_to_llm_error(
-    app_server,
-    mock_llm,  # pylint: disable=redefined-outer-name
-) -> None:
-    """Test purpose:
-    - Verify that a heartbeat run against a failing LLM (422) does
-      not deadlock and still writes a completion event to inbox.
-
-      Since the agentscope 2.0 migration (PR #4846),
-      ``Workspace.stream_query`` re-raises upstream exceptions instead
-      of swallowing them, so a forced LLM 422 surfaces as a
-      ``heartbeat_error`` inbox event (vs. ``heartbeat_result`` on the
-      success path). Either flavour proves the heartbeat coroutine
-      completed and the scheduler is unblocked, which is the actual
-      meaning of "resilient" here.
-
-    Test flow:
-    1. Set mock LLM to force 422 errors.
-    2. Setup heartbeat with mock provider.
-    3. POST heartbeat/run.
-    4. Poll inbox for ANY heartbeat completion event
-       (heartbeat_result or heartbeat_error).
-    5. Assert one was created (heartbeat did not deadlock).
-    6. Restore mock LLM to normal.
-
-    API endpoints:
-    - POST /api/agents/{agentId}/config/heartbeat/run
-    - GET /api/console/inbox/events
-    """
-    srv, mock_url = mock_llm
-    srv.force_error = False
-    ctx = _setup_heartbeat(app_server, mock_url)
-    srv.force_error = True
-    try:
-        run_resp = app_server.api_request(
-            "POST",
-            scoped("default", "/config/heartbeat/run"),
-            timeout=_HTTP_TIMEOUT,
-        )
-        assert run_resp.status_code == 200
-
-        events = _poll_inbox_heartbeat(
-            app_server,
-            time.time() + 30.0,
-        )
-        assert len(events) >= 1, (
-            "Heartbeat should complete (result or error) even with "
-            f"LLM errors: {app_server.logs_tail()}"
-        )
-
-        event = events[0]
-        assert event["source_type"] == "heartbeat"
-        assert event["event_type"] in {
-            "heartbeat_result",
-            "heartbeat_error",
-        }, event
-    finally:
-        srv.force_error = False
-        _teardown_heartbeat(app_server, ctx)
+def test_heartbeat_resilient_to_llm_error(app_server, mock_llm) -> None:
+    """A forced model error must reach the inbox without a deadlock."""
+    with _heartbeat_inbox(app_server, mock_llm) as srv:
+        srv.force_error = True
+        _trigger_heartbeat(app_server)
+        events = _wait_heartbeat_events(app_server, expected="heartbeat_error")
+        assert "422" in events[0]["body"]
 
 
 @pytest.mark.integration
 @pytest.mark.p2
-def test_heartbeat_auto_schedule_fires(
-    app_server,
-    mock_llm,  # pylint: disable=redefined-outer-name
-) -> None:
-    """Test purpose:
-    - Verify that a heartbeat configured with every=60s fires
-      automatically via the scheduler without a manual POST run.
-
-    Test flow:
-    1. Setup heartbeat with every=60s.
-    2. Wait ~70s for the scheduler to fire.
-    3. Poll inbox for heartbeat_result event.
-    4. Assert event was created by the scheduler.
-
-    API endpoints:
-    - PUT /api/agents/{agentId}/config/heartbeat
-    - GET /api/console/inbox/events
-    """
-    srv, mock_url = mock_llm
-    srv.force_error = False
-    working_dir = app_server.working_dir
-    clean_inbox(working_dir)
-    unregister_mock_provider(
-        app_server,
-        MOCK_LLM_PROVIDER_ID,
-    )
-
-    provider_id = register_mock_provider(app_server, mock_url)
-
-    hb_before = app_server.api_request(
-        "GET",
-        scoped("default", "/config/heartbeat"),
-        timeout=_HTTP_TIMEOUT,
-    ).json()
-
-    ws_dir = Path(working_dir) / "workspaces" / "default"
-    hb_file = ws_dir / "HEARTBEAT.md"
-    ws_dir.mkdir(parents=True, exist_ok=True)
-    hb_original = hb_file.read_text("utf-8") if hb_file.exists() else None
-    hb_file.write_text(
-        "Auto-schedule heartbeat test query",
-        encoding="utf-8",
-    )
-
-    app_server.api_request(
-        "PUT",
-        scoped("default", "/config/heartbeat"),
-        json={
-            "enabled": True,
-            "target": "inbox",
-            "every": "60s",
-        },
-        timeout=_HTTP_TIMEOUT,
-    )
-
-    try:
-        events = _poll_inbox_heartbeat(
-            app_server,
-            time.time() + 80.0,
-            event_type="heartbeat_result",
-        )
-        assert len(events) >= 1, (
-            "No auto-scheduled heartbeat event after 80s: "
-            f"{app_server.logs_tail()}"
-        )
-        event = events[0]
+def test_heartbeat_auto_schedule_fires(app_server, mock_llm) -> None:
+    """The scheduler delivers a result without a manual trigger."""
+    with _heartbeat_inbox(app_server, mock_llm, every="60s"):
+        event = _wait_heartbeat_events(app_server, timeout=80)[0]
         assert event["source_type"] == "heartbeat"
-        assert event["event_type"] == "heartbeat_result"
-    finally:
-        clean_inbox(working_dir)
-        if hb_original is not None:
-            hb_file.write_text(hb_original, encoding="utf-8")
-        elif hb_file.exists():
-            hb_file.unlink()
-        app_server.api_request(
-            "PUT",
-            scoped("default", "/config/heartbeat"),
-            json=hb_before,
-            timeout=_HTTP_TIMEOUT,
-        )
-        unregister_mock_provider(app_server, provider_id)

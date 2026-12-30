@@ -4,6 +4,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -98,8 +99,10 @@ def schedule_agent_reload(
     agent_id: str,
     *,
     on_complete: Callable[[bool], Awaitable[None]] | None = None,
+    target_channels: Collection[str] | None = None,
+    prefer_channel_apply: bool = False,
 ) -> bool:
-    """Schedule an agent reload in background (non-blocking).
+    """Schedule an agent reload or scoped channel apply in background.
 
     This is a common pattern used across multiple endpoints to reload
     agent configuration after making changes. The reload happens
@@ -114,9 +117,13 @@ def schedule_agent_reload(
         agent_id: Agent ID to reload
         on_complete: Optional async callback receiving whether reload
             committed successfully.
+        target_channels: Optional channel keys updated by the caller.
+        prefer_channel_apply: When True and the manager exposes
+            ``apply_agent_config_change``, dispatch through unified diffing
+            so pure channel edits avoid full workspace reloads.
 
     Returns:
-        ``True`` when the reload task was scheduled, otherwise ``False``.
+        ``True`` when the task was scheduled, otherwise ``False``.
 
     Example:
         >>> from qwenpaw.app.utils import schedule_agent_reload
@@ -137,6 +144,43 @@ def schedule_agent_reload(
             "MultiAgentManager not initialized in app state",
         )
         return False
+
+    if prefer_channel_apply and callable(
+        getattr(manager, "apply_agent_config_change", None),
+    ):
+        targets = (
+            tuple(dict.fromkeys(target_channels))
+            if target_channels is not None
+            else None
+        )
+
+        async def apply_in_background() -> None:
+            succeeded = False
+            try:
+                outcome = await manager.apply_agent_config_change(
+                    agent_id,
+                    reason="api",
+                    target_channels=targets,
+                )
+                succeeded = outcome != "failed"
+            except Exception as exc:
+                logger.warning(
+                    "Background config apply failed for agent "
+                    f"'{sanitize_log_value(agent_id)}': {exc}",
+                    exc_info=True,
+                )
+            finally:
+                if on_complete is not None:
+                    try:
+                        await run_async_to_completion(on_complete(succeeded))
+                    except Exception:
+                        logger.exception(
+                            "Agent config apply completion failed for '%s'",
+                            sanitize_log_value(agent_id),
+                        )
+
+        asyncio.create_task(apply_in_background())
+        return True
 
     async def reload_in_background():
         reloaded = False

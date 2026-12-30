@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { message, Tooltip } from "antd";
 import {
-  SparkClearLine,
-  SparkErrorCircleLine,
-  SparkPauseLine,
-  SparkPlayFill,
-  SparkStopCircleLine,
-} from "@agentscope-ai/icons";
+  Eraser as SparkClearLine,
+  CircleAlert as SparkErrorCircleLine,
+  Pause as SparkPauseLine,
+  Play as SparkPlayFill,
+  CircleStop as SparkStopCircleLine,
+} from "lucide-react";
 import { useTheme } from "../../../contexts/ThemeContext";
 import {
+  backgroundTaskKey,
   selectTasksForSession,
   useBackgroundTasksStore,
 } from "../../../stores/backgroundTasksStore";
@@ -18,9 +19,12 @@ import {
   stopBackgroundTaskWatcher,
 } from "../../../hooks/useBackgroundTaskWatcher";
 import {
+  isQueuePaused,
+  type QueueAttachment,
   type QueueItem,
   useMessageQueueStore,
 } from "../../../stores/messageQueueStore";
+import { getSenderTextareaFromTarget } from "../utils";
 import BackgroundTaskPanel from "./BackgroundTaskPanel";
 import MessageQueuePanel from "./MessageQueuePanel";
 
@@ -28,31 +32,41 @@ type TabKey = "bg" | "queue";
 
 const EMPTY_QUEUE: QueueItem[] = [];
 
+function canWithdraw(item: QueueItem) {
+  return item.hostInput
+    ? item.hostInput === "pending" || item.hostInput === "paused"
+    : item.status === "pending";
+}
+
 interface ChatSenderTabsPanelProps {
   bgSessionId: string;
   /** Frontend chat/session id used by the message-queue store. */
   queueSessionId: string;
-  onRemove: (id: string) => void;
-  onEdit: (id: string, text: string) => void;
+  onWithdraw: (id: string) => Promise<QueueItem | undefined>;
+  onDelete: (id: string) => void;
+  onEdit: (draft: QueueItem, text: string) => void;
+  onUploadDraftFiles?: (id: string, files: File[]) => Promise<void>;
+  onRemoveDraftFile: (id: string, file: QueueAttachment) => void;
   onReorder: (items: QueueItem[]) => void;
-  onInterruptAndSend: (item: QueueItem) => void;
+  onSendInput: (item: QueueItem) => void;
   onClear: () => void;
-  onPauseResume: () => void;
-  onRetry: (id: string) => void;
-  onSkip: (id: string) => void;
+  onStopAll?: () => void;
+  onPauseResume: (action: "pause" | "resume") => void;
 }
 
 export default function ChatSenderTabsPanel({
   bgSessionId,
   queueSessionId,
-  onRemove,
+  onWithdraw,
+  onDelete,
   onEdit,
   onReorder,
-  onInterruptAndSend,
+  onUploadDraftFiles,
+  onRemoveDraftFile,
+  onSendInput,
   onClear,
+  onStopAll,
   onPauseResume,
-  onRetry,
-  onSkip,
 }: ChatSenderTabsPanelProps) {
   const { t } = useTranslation();
   const { isDark } = useTheme();
@@ -64,6 +78,7 @@ export default function ChatSenderTabsPanel({
   const runState = useMessageQueueStore(
     (s) => s.runStates[queueSessionId] ?? "idle",
   );
+  const handoff = useMessageQueueStore((s) => s.handoffs.get(queueSessionId));
   const [batchBusy, setBatchBusy] = useState(false);
   const [showFinished, setShowFinished] = useState(false);
 
@@ -85,36 +100,105 @@ export default function ChatSenderTabsPanel({
 
   const hasBg = sessionTasks.length > 0;
   const hasQueue = queueItems.length > 0;
+  const localQueueCount = queueItems.filter((item) => !item.hostInput).length;
+  const clearQueueLabel = t(
+    localQueueCount === queueItems.length
+      ? "chat.queue.clear"
+      : "chat.queue.clearLocal",
+  );
   const hasRunningBg = runningTasks.length > 0;
-  const isPausedOrError = runState === "paused" || runState === "error";
+  const isPausedOrError = isQueuePaused(queueItems, runState);
 
   const [activeTab, setActiveTab] = useState<TabKey>(() =>
     hasRunningBg ? "bg" : hasQueue ? "queue" : hasBg ? "bg" : "queue",
   );
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [editingDraft, setEditingDraft] = useState<QueueItem>();
+  const [uploadingDraftIds, setUploadingDraftIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const uploadDraftFiles = async (id: string, files: File[]) => {
+    if (!onUploadDraftFiles) return;
+    setUploadingDraftIds((pending) => new Set(pending).add(id));
+    try {
+      await onUploadDraftFiles(id, files);
+    } finally {
+      setUploadingDraftIds((pending) => {
+        const next = new Set(pending);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+  const pendingWithdrawals = useRef(new Set<string>());
+  const [withdrawalBatchIds, setWithdrawalBatchIds] = useState<
+    ReadonlySet<string>
+  >(new Set());
+  const withdrawForEditing = useCallback(
+    async (id: string) => {
+      if (pendingWithdrawals.current.has(id)) return;
+      pendingWithdrawals.current.add(id);
+      setWithdrawalBatchIds((current) => new Set(current).add(id));
+      try {
+        const item = queueItems.find((entry) => entry.id === id);
+        const draft = item?.status === "draft" ? item : await onWithdraw(id);
+        if (draft) {
+          setActiveTab("queue");
+          setEditingDraft(draft);
+        }
+      } finally {
+        pendingWithdrawals.current.delete(id);
+        if (!pendingWithdrawals.current.size) setWithdrawalBatchIds(new Set());
+      }
+    },
+    [onWithdraw, queueItems],
+  );
+
   useEffect(() => {
-    if (activeTab === "bg" && !hasBg && hasQueue) {
-      setActiveTab("queue");
-      return;
-    }
-    if (activeTab === "queue" && !hasQueue && hasBg) {
-      setActiveTab("bg");
-      return;
-    }
-    if (!hasBg && !hasQueue) return;
-    if (activeTab === "bg" && !hasBg) setActiveTab("queue");
-    if (activeTab === "queue" && !hasQueue) setActiveTab("bg");
+    if (!hasQueue) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.shiftKey
+      )
+        return;
+      const textarea = getSenderTextareaFromTarget(event.target);
+      if (!textarea || !panelRef.current?.parentElement?.contains(textarea))
+        return;
+      const waiting = [...queueItems]
+        .reverse()
+        .find(
+          (item) =>
+            !pendingWithdrawals.current.has(item.id) && canWithdraw(item),
+        );
+      if (!waiting) return;
+      event.preventDefault();
+      void withdrawForEditing(waiting.id);
+    };
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [hasQueue, queueItems, withdrawForEditing]);
+
+  useEffect(() => {
+    if (activeTab === "bg" && !hasBg && hasQueue) setActiveTab("queue");
+    if (activeTab === "queue" && !hasQueue && hasBg) setActiveTab("bg");
   }, [activeTab, hasBg, hasQueue]);
 
   const handleCancelAll = useCallback(async () => {
     if (runningTasks.length === 0 || batchBusy) return;
     setBatchBusy(true);
     try {
-      await Promise.allSettled(
-        runningTasks.map((task) =>
-          cancelBackgroundTask(task.sessionId, task.toolCallId),
-        ),
+      const results = await Promise.allSettled(
+        runningTasks.map((task) => cancelBackgroundTask(task)),
       );
+      if (results.some((result) => result.status === "rejected")) return;
       message.info(
         t("tool.control.bgQueue.cancelAllDone", "Cancelled all running tasks"),
       );
@@ -126,9 +210,9 @@ export default function ChatSenderTabsPanel({
   const handleClearFinished = useCallback(() => {
     if (finishedTasks.length === 0 || batchBusy) return;
     for (const task of finishedTasks) {
-      stopBackgroundTaskWatcher(task.toolCallId);
+      stopBackgroundTaskWatcher(backgroundTaskKey(task));
     }
-    removeTasks(finishedTasks.map((task) => task.toolCallId));
+    removeTasks(finishedTasks.map(backgroundTaskKey));
     message.info(
       t("tool.control.bgQueue.clearAllDone", "Cleared completed tasks"),
     );
@@ -272,7 +356,10 @@ export default function ChatSenderTabsPanel({
             cursor: batchBusy || !hasRunningBg ? "not-allowed" : "pointer",
           }}
         >
-          <SparkStopCircleLine style={{ ...chipIconStyle, color: "#ff4d4f" }} />
+          <SparkStopCircleLine
+            size="1em"
+            style={{ ...chipIconStyle, color: "#ff4d4f" }}
+          />
           <span style={chipLabelStyle}>
             {t("tool.control.bgQueue.cancelAll", "Cancel all")}
           </span>
@@ -290,14 +377,24 @@ export default function ChatSenderTabsPanel({
                 : "pointer",
           }}
         >
-          <SparkClearLine style={{ ...chipIconStyle, color: mutedColor }} />
+          <SparkClearLine
+            size="1em"
+            style={{ ...chipIconStyle, color: mutedColor }}
+          />
           <span style={chipLabelStyle}>
             {t("tool.control.bgQueue.clearAll", "Clear completed")}
           </span>
         </button>
       </div>
     ) : activeTab === "queue" && hasQueue ? (
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+      <div
+        style={{
+          display: "inline-flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: 4,
+        }}
+      >
         {runState === "paused" && (
           <span style={{ fontSize: 11, color: "#faad14", marginRight: 2 }}>
             {t("chat.queue.paused")}
@@ -314,7 +411,10 @@ export default function ChatSenderTabsPanel({
               marginRight: 2,
             }}
           >
-            <SparkErrorCircleLine style={{ fontSize: 11, display: "block" }} />
+            <SparkErrorCircleLine
+              size="1em"
+              style={{ fontSize: 11, display: "block" }}
+            />
             {t("chat.queue.sendFailed")}
           </span>
         )}
@@ -326,32 +426,50 @@ export default function ChatSenderTabsPanel({
         >
           <button
             type="button"
-            onClick={onPauseResume}
+            onClick={() => onPauseResume(isPausedOrError ? "resume" : "pause")}
             style={chipBtnStyle}
             aria-label={
               isPausedOrError ? t("chat.queue.resume") : t("chat.queue.pause")
             }
           >
             {isPausedOrError ? (
-              <SparkPlayFill style={{ ...chipIconStyle, color: "#52c41a" }} />
+              <SparkPlayFill
+                size="1em"
+                style={{ ...chipIconStyle, color: "#52c41a" }}
+              />
             ) : (
-              <SparkPauseLine style={{ ...chipIconStyle, color: "#faad14" }} />
+              <SparkPauseLine
+                size="1em"
+                style={{ ...chipIconStyle, color: "#faad14" }}
+              />
             )}
             <span style={chipLabelStyle}>
               {isPausedOrError ? t("chat.queue.resume") : t("chat.queue.pause")}
             </span>
           </button>
         </Tooltip>
-        {queueItems.length > 1 && (
-          <Tooltip title={t("chat.queue.clear")} mouseEnterDelay={0.5}>
+        {onStopAll && (
+          <button type="button" onClick={onStopAll} style={chipBtnStyle}>
+            <SparkStopCircleLine
+              size="1em"
+              style={{ ...chipIconStyle, color: "#ff4d4f" }}
+            />
+            <span style={chipLabelStyle}>{t("chat.queue.stopAll")}</span>
+          </button>
+        )}
+        {localQueueCount > 1 && (
+          <Tooltip title={clearQueueLabel} mouseEnterDelay={0.5}>
             <button
               type="button"
               onClick={onClear}
               style={chipBtnStyle}
-              aria-label={t("chat.queue.clear")}
+              aria-label={clearQueueLabel}
             >
-              <SparkClearLine style={{ ...chipIconStyle, color: mutedColor }} />
-              <span style={chipLabelStyle}>{t("chat.queue.clear")}</span>
+              <SparkClearLine
+                size="1em"
+                style={{ ...chipIconStyle, color: mutedColor }}
+              />
+              <span style={chipLabelStyle}>{clearQueueLabel}</span>
             </button>
           </Tooltip>
         )}
@@ -360,6 +478,8 @@ export default function ChatSenderTabsPanel({
 
   return (
     <div
+      ref={panelRef}
+      data-sender-panel
       style={{
         display: "flex",
         flexDirection: "column",
@@ -375,6 +495,7 @@ export default function ChatSenderTabsPanel({
           display: "flex",
           alignItems: "center",
           gap: 8,
+          flexWrap: "wrap",
           padding: "6px 10px 0",
           borderBottom: `1px solid ${borderColor}`,
           background: isDark ? "rgba(0,0,0,0.15)" : "rgba(0,0,0,0.02)",
@@ -385,7 +506,7 @@ export default function ChatSenderTabsPanel({
             display: "flex",
             alignItems: "flex-end",
             gap: 4,
-            flex: 1,
+            flex: "1 1 auto",
             minWidth: 0,
           }}
         >
@@ -395,7 +516,7 @@ export default function ChatSenderTabsPanel({
               t("chat.queue.title", "Message queue"),
               queueItems.length,
               isDark ? "rgba(24,144,255,0.2)" : "rgba(24,144,255,0.12)",
-              "#1677ff",
+              "var(--app-accent-text)",
             )}
           {hasBg &&
             renderTab(
@@ -411,7 +532,7 @@ export default function ChatSenderTabsPanel({
             style={{
               display: "flex",
               alignItems: "center",
-              flexShrink: 0,
+              maxWidth: "100%",
               paddingBottom: 5,
             }}
           >
@@ -423,24 +544,27 @@ export default function ChatSenderTabsPanel({
       <div style={{ padding: "8px 12px" }}>
         {activeTab === "bg" && hasBg && (
           <BackgroundTaskPanel
-            sessionId={bgSessionId}
-            embedded
-            showFinished={showFinished}
+            tasks={showFinished ? sessionTasks : runningTasks}
+            hiddenCount={showFinished ? 0 : finishedTasks.length}
           />
         )}
         {activeTab === "queue" && hasQueue && (
           <MessageQueuePanel
-            embedded
             items={queueItems}
-            runState={runState}
-            onRemove={onRemove}
+            editingDraft={editingDraft}
+            onFinishEdit={() => setEditingDraft(undefined)}
+            onWithdraw={withdrawForEditing}
+            onDelete={onDelete}
             onEdit={onEdit}
+            onUploadDraftFiles={
+              onUploadDraftFiles ? uploadDraftFiles : undefined
+            }
+            onRemoveDraftFile={onRemoveDraftFile}
+            uploadingDraftIds={uploadingDraftIds}
             onReorder={onReorder}
-            onInterruptAndSend={onInterruptAndSend}
-            onClear={onClear}
-            onPauseResume={onPauseResume}
-            onRetry={onRetry}
-            onSkip={onSkip}
+            onSendInput={onSendInput}
+            handoff={handoff}
+            withdrawingIds={withdrawalBatchIds}
           />
         )}
       </div>

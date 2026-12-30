@@ -12,6 +12,13 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from agentscope.message import TextBlock, ToolResultState
+from agentscope.tool import ToolChunk
+
+from ...app.agent_context import get_current_session_id
+from ...constant import GOAL_COMPLETED_METADATA_KEY
+from ...token_usage.counter import track_session_tokens
+
 if TYPE_CHECKING:
     from .goal_mode import GoalMode
 
@@ -37,10 +44,7 @@ def make_get_goal(owner: "GoalMode") -> Any:
                 "max_iterations": session.max_iterations,
                 "tokens_used": session.tokens_used,
                 "token_budget": session.max_tokens,
-                "remaining_tokens": max(
-                    0,
-                    session.max_tokens - session.tokens_used,
-                ),
+                "remaining_tokens": session.remaining_tokens,
                 "elapsed_seconds": round(elapsed, 1),
                 "last_verdict": session.last_verdict,
             },
@@ -52,7 +56,7 @@ def make_get_goal(owner: "GoalMode") -> Any:
 def make_update_goal(owner: "GoalMode") -> Any:
     """Build the ``update_goal`` tool function."""
 
-    def update_goal(status: str) -> str:
+    def update_goal(status: str) -> str | ToolChunk:
         """Update the existing goal.
 
         Args:
@@ -80,9 +84,14 @@ def make_update_goal(owner: "GoalMode") -> Any:
                 "Goal marked complete by agent: %s",
                 session.goal[:80],
             )
-            return (
+            text = (
                 f"Goal marked as complete. "
                 f"Iterations used: {session.iteration}"
+            )
+            return ToolChunk(
+                content=[TextBlock(text=text)],
+                state=ToolResultState.SUCCESS,
+                metadata={GOAL_COMPLETED_METADATA_KEY: True},
             )
 
         # status == "blocked"
@@ -102,7 +111,7 @@ def make_create_goal(owner: "GoalMode") -> Any:
 
     def create_goal(
         objective: str,
-        token_budget: int = 0,
+        token_budget: int | None = None,
     ) -> str:
         """Create a goal only when explicitly requested.
 
@@ -110,8 +119,8 @@ def make_create_goal(owner: "GoalMode") -> Any:
 
         Args:
             objective: The concrete objective to pursue.
-            token_budget: Positive token budget. Omit
-                unless explicitly requested.
+            token_budget: Token limit; -1 or 0 means unlimited.
+                Omit to use the configured default. Set only when requested.
         """
         from .goal_mode import GoalSession
 
@@ -122,18 +131,22 @@ def make_create_goal(owner: "GoalMode") -> Any:
         if existing is not None:
             return "A goal is already active. " "Cancel it first with /cancel."
 
-        from ...app.agent_context import (
-            set_current_session_id,
+        key = get_current_session_id()
+        if key is None:
+            return f"An active conversation is required to create a goal."
+        if token_budget is not None and token_budget < -1:
+            return f"Token budget must be -1 or greater."
+        budget = (
+            owner.default_max_tokens
+            if token_budget is None
+            else max(0, token_budget)
         )
-
-        key = f"__tool__{int(time.time())}"
-        budget = token_budget if token_budget > 0 else owner.default_max_tokens
         session = GoalSession(
             goal=objective.strip(),
+            token_counter=track_session_tokens(key),
             max_tokens=budget,
         )
         owner.sessions[key] = session
-        set_current_session_id(key)
         logger.info(
             "Goal created via tool: %s",
             objective.strip()[:80],
@@ -141,7 +154,7 @@ def make_create_goal(owner: "GoalMode") -> Any:
         return (
             f"Goal created: {objective.strip()}\n"
             f"Budget: {session.max_iterations} "
-            f"iterations, {budget} tokens"
+            f"iterations, {session.token_budget_display} tokens"
         )
 
     return create_goal

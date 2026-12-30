@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import asyncio
 import re
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
 from qwenpaw.app.crons.executor import CronExecutor
 from qwenpaw.app.crons.models import DispatchSpec, DispatchTarget
-from qwenpaw.schemas import Event, RunStatus
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.runtime.session_input import SessionInput
+from qwenpaw.schemas import AgentRequest, Event, Message, RunStatus
 from tests.unit.app.conftest import make_cron_job_spec
 
 
@@ -17,12 +21,20 @@ class _Workspace:
     chat_manager = None
 
     def __init__(self, events=None) -> None:
+        self.sessions = SessionRegistry()
         self.events_consumed = 0
-        self.events = events if events is not None else ("first", "second")
+        self.events = (
+            events
+            if events is not None
+            else (
+                Event(object="message", status=RunStatus.InProgress),
+                Event(object="response", status=RunStatus.Completed),
+            )
+        )
         self.requests = []
 
     async def stream_query(self, request):
-        self.requests.append(request)
+        self.requests.append(request.model_dump(exclude_unset=True))
         for event in self.events:
             self.events_consumed += 1
             yield event
@@ -30,15 +42,7 @@ class _Workspace:
 
 def _patch_trace_storage(monkeypatch):
     monkeypatch.setattr(
-        "qwenpaw.app.crons.executor.read_session_messages",
-        AsyncMock(return_value=[]),
-    )
-    monkeypatch.setattr(
         "qwenpaw.app.crons.executor.create_trace",
-        AsyncMock(),
-    )
-    monkeypatch.setattr(
-        "qwenpaw.app.crons.executor.append_trace_from_session_delta",
         AsyncMock(),
     )
     finalize_trace = AsyncMock()
@@ -69,7 +73,11 @@ async def test_silent_agent_job_runs_without_channel_delivery(monkeypatch):
     assert workspace.events_consumed == 2
     channel_manager.send_event.assert_not_awaited()
     assert result["delivery_status"] == "suppressed"
-    finalize_trace.assert_awaited_once_with(result["run_id"], status="success")
+    finalize_trace.assert_awaited_once_with(
+        result["run_id"],
+        status="success",
+        trace=ANY,
+    )
 
 
 @pytest.mark.asyncio
@@ -91,6 +99,22 @@ async def test_agent_job_still_delivers_by_default(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [None, RunStatus.InProgress, RunStatus.Completed],
+)
+async def test_missing_response_cannot_finish_agent_job(monkeypatch, status):
+    events = [] if status is None else [Event(object="message", status=status)]
+    workspace = _Workspace(events)
+    finalize = _patch_trace_storage(monkeypatch)
+    executor = CronExecutor(workspace=workspace, channel_manager=AsyncMock())
+    with pytest.raises(RuntimeError, match="without a response terminal"):
+        await executor.execute(make_cron_job_spec(job_id="incomplete"))
+    assert finalize.await_args.kwargs["status"] == "error"
+    assert not await workspace.sessions.has_active_tasks()
+
+
+@pytest.mark.asyncio
 async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
     first = Event(
         object="message",
@@ -103,7 +127,14 @@ async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
         status=RunStatus.Completed,
         data={"text": "final"},
     )
-    workspace = _Workspace([first, progress, final])
+    workspace = _Workspace(
+        [
+            first,
+            progress,
+            final,
+            Event(object="response", status=RunStatus.Completed),
+        ],
+    )
     channel_manager = AsyncMock()
     job = make_cron_job_spec(job_id="final-job")
     job.dispatch = DispatchSpec(
@@ -118,7 +149,7 @@ async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
         channel_manager=channel_manager,
     ).execute(job)
 
-    assert workspace.events_consumed == 3
+    assert workspace.events_consumed == 4
     channel_manager.send_event.assert_awaited_once()
     assert channel_manager.send_event.await_args.kwargs["event"] is final
     assert result["delivery_status"] == "success"
@@ -127,7 +158,9 @@ async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
 @pytest.mark.asyncio
 async def test_final_mode_reports_delivery_failure(monkeypatch):
     final = Event(object="message", status=RunStatus.Completed)
-    workspace = _Workspace([final])
+    workspace = _Workspace(
+        [final, Event(object="response", status=RunStatus.Completed)],
+    )
     channel_manager = AsyncMock()
     channel_manager.send_event.side_effect = RuntimeError("channel down")
     job = make_cron_job_spec(job_id="final-failure-job")
@@ -151,7 +184,9 @@ async def test_final_mode_reports_delivery_failure(monkeypatch):
 @pytest.mark.asyncio
 async def test_final_mode_no_completed_message_returns_no_content(monkeypatch):
     progress = Event(object="message", status=RunStatus.InProgress)
-    workspace = _Workspace([progress])
+    workspace = _Workspace(
+        [progress, Event(object="response", status=RunStatus.Completed)],
+    )
     channel_manager = AsyncMock()
     job = make_cron_job_spec(job_id="final-empty-job")
     job.dispatch = DispatchSpec(
@@ -166,7 +201,7 @@ async def test_final_mode_no_completed_message_returns_no_content(monkeypatch):
         channel_manager=channel_manager,
     ).execute(job)
 
-    assert workspace.events_consumed == 1
+    assert workspace.events_consumed == 2
     channel_manager.send_event.assert_not_awaited()
     assert result["delivery_status"] == "no_content"
 
@@ -220,8 +255,6 @@ async def test_non_shared_job_reuses_its_dedicated_session(
 
 @pytest.mark.asyncio
 async def test_timeout_preserves_run_reference(monkeypatch):
-    import asyncio
-
     from qwenpaw.app.crons.executor import CronExecutionTimeout
 
     class SlowWorkspace(_Workspace):
@@ -242,8 +275,174 @@ async def test_timeout_preserves_run_reference(monkeypatch):
     finalize.assert_awaited_once_with(
         error.value.run_id,
         status="timeout",
+        trace=ANY,
         error="timed out after 0.01s",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stop_via",
+    ["console", "native_shared", "native_dedicated", "native_display"],
+)
+async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
+    monkeypatch,
+    stop_via,
+):
+    started = asyncio.Event()
+    event = Event(object="message", status=RunStatus.InProgress)
+
+    class SlowWorkspace(_Workspace):
+        async def stream_query(self, request):
+            yield event
+            started.set()
+            await asyncio.Event().wait()
+
+    workspace = SlowWorkspace()
+    workspace.chat_manager = AsyncMock()
+    workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
+        id="cron-chat",
+    )
+    job = make_cron_job_spec(
+        job_id="tracked-job",
+        user_id="alice",
+        session_id="conversation",
+    )
+    if stop_via != "console":
+        job.dispatch.channel = "telegram"
+        job.runtime.share_session = stop_via != "native_dedicated"
+    finalize = _patch_trace_storage(monkeypatch)
+    execution = asyncio.create_task(
+        CronExecutor(
+            workspace=workspace,
+            channel_manager=AsyncMock(),
+        ).execute(job),
+    )
+
+    await asyncio.wait_for(started.wait(), timeout=1)
+    assert await workspace.sessions.get_status("cron-chat") == "running"
+    prefix, queue = await workspace.sessions.attach_materialized("cron-chat")
+    reader = queue.events(prefix)
+    sse = await asyncio.wait_for(anext(reader), timeout=1)
+    assert sse.startswith("data: ")
+    assert '"object":"message"' in sse
+    await reader.aclose()
+    if stop_via != "console":
+        run = workspace.sessions.active_run("cron-chat")
+        for sender in ("bob", "alice"):
+            # Native channels can address a session by account or sender ID.
+            actor, display = sender, f"Display name of {sender}"
+            if stop_via == "native_display":
+                actor, display = f"account-{sender}", sender
+            request = AgentRequest(
+                session_id="conversation",
+                user_id="alice",
+                channel="telegram",
+                acl_sender_id=actor,
+                channel_meta={"_sdk_sender_id": display},
+            )
+            envelope = SessionInput.from_request("cron-chat", request)
+            envelope.intent = "stop"
+            envelope.expected_run_id = run.run_id
+            receipt, _ = await workspace.sessions.admit(
+                RunRequest(
+                    request,
+                    None,
+                    workspace,
+                    "telegram",
+                    envelope=envelope,
+                ),
+            )
+            if sender == "bob":
+                assert receipt.reason == "run_control_denied"
+                assert not run.stopping
+            else:
+                assert receipt.disposition == "stopped"
+    else:
+        assert await workspace.sessions.request_stop("cron-chat") is True
+
+    with pytest.raises(asyncio.CancelledError):
+        await execution
+    assert await workspace.sessions.get_status("cron-chat") == "idle"
+    workspace.chat_manager.mark_chat_finished.assert_not_awaited()
+    finalize.assert_awaited_once()
+    assert finalize.await_args.kwargs["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_tracked_agent_run_preserves_execution_error(monkeypatch):
+    class FailingWorkspace(_Workspace):
+        async def stream_query(self, request):
+            raise RuntimeError("agent failed")
+            yield
+
+    workspace = FailingWorkspace()
+    workspace.chat_manager = AsyncMock()
+    workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
+        id="cron-chat",
+    )
+    _patch_trace_storage(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="agent failed"):
+        await CronExecutor(
+            workspace=workspace,
+            channel_manager=AsyncMock(),
+        ).execute(make_cron_job_spec(job_id="failing-job"))
+
+
+@pytest.mark.asyncio
+async def test_shared_cron_keeps_user_run_and_reports_terminal_failure(
+    monkeypatch,
+):
+    workspace = _Workspace(
+        [
+            Message(
+                role="assistant",
+                status=RunStatus.Completed,
+                content=[{"type": "text", "text": "scheduled report"}],
+            ),
+            Event(
+                object="response",
+                status=RunStatus.Failed,
+                error={"message": "model rejected the report"},
+            ),
+        ],
+    )
+    workspace.agent_id = "agent"
+    workspace.chat_manager = AsyncMock()
+    workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
+        id="same-chat",
+    )
+    finalize = _patch_trace_storage(monkeypatch)
+    release = asyncio.Event()
+
+    async def user_reply(_):
+        await release.wait()
+        yield Event(object="response", status=RunStatus.Completed)
+
+    user_run = workspace.sessions.start_if_idle(
+        "same-chat",
+        RunRequest(None, user_reply, workspace),
+    )
+    assert user_run is not None
+    job = make_cron_job_spec(job_id="shared")
+    job.runtime.share_session = True
+    executor = CronExecutor(workspace=workspace, channel_manager=AsyncMock())
+    try:
+        with pytest.raises(RuntimeError, match="already running"):
+            await executor.execute(job)
+        assert workspace.sessions.active_run("same-chat") is user_run
+        assert not user_run.stopping
+        assert not workspace.requests
+        assert finalize.await_args.kwargs["trace"].messages == []
+    finally:
+        release.set()
+        await user_run.wait()
+
+    with pytest.raises(RuntimeError, match="model rejected the report"):
+        await executor.execute(job)
+    assert finalize.await_args.kwargs["status"] == "error"
+    assert workspace.sessions.active_run("same-chat") is None
 
 
 @pytest.mark.asyncio
@@ -363,3 +562,52 @@ async def test_external_backend_does_not_silently_ignore_model(monkeypatch):
             channel_manager=AsyncMock(),
         ).execute(job)
     assert not workspace.requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [False, True])
+async def test_failed_run_preserves_active_chat_usage(monkeypatch, started):
+    from qwenpaw.loop.gates.limits import TokenBudgetGate
+    from qwenpaw.token_usage.model_wrapper import TokenRecordingModelWrapper
+
+    chat_usage = {"total_tokens": 10}
+
+    class BrokenWorkspace(_Workspace):
+        async def stream_query(self, request):
+            session_id = request.session_id
+            assert (
+                TokenRecordingModelWrapper.peek_usage_for_session(
+                    session_id,
+                )
+                is None
+            )
+            if started:
+                TokenRecordingModelWrapper._usage_buffer()[session_id] = {
+                    "total_tokens": 2,
+                }
+                assert TokenBudgetGate._current_usage()["total_tokens"] == 2
+                yield "partial"
+            raise RuntimeError("cron failed")
+
+    workspace = BrokenWorkspace()
+    job = make_cron_job_spec(job_id="broken-job")
+    job.runtime.share_session = True
+    session_id = job.dispatch.target.session_id
+    monkeypatch.setattr(
+        "qwenpaw.app.agent_context.get_current_session_id",
+        lambda: session_id,
+    )
+    monkeypatch.setitem(
+        TokenRecordingModelWrapper._usage_by_session,
+        session_id,
+        chat_usage,
+    )
+    _patch_trace_storage(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="cron failed"):
+        await CronExecutor(
+            workspace=workspace,
+            channel_manager=AsyncMock(),
+        ).execute(job)
+
+    assert TokenBudgetGate._current_usage() == chat_usage

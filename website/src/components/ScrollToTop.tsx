@@ -1,22 +1,27 @@
 import { useEffect } from "react";
-import { useLocation } from "react-router-dom";
+import { usePathname } from "next/navigation";
 import { trackPageView } from "@/lib/analytics";
 
-const BLOG_POST_PATH = /^\/blog\/[^/]+$/;
-
-/** Reset window scroll on route change (SPA default keeps previous scroll position). */
+/**
+ * Reset window scroll on route change and report a GA page view. This is the
+ * only place page views are reported from; blog articles add a `blog_view`
+ * event on top.
+ * Deliberately avoids `useSearchParams` — reading it here (in the root layout)
+ * would bail the whole app out of static rendering. Query/hash are read from
+ * `window` inside effects instead, which is client-only anyway.
+ */
 export function ScrollToTop() {
-  const { pathname, hash, search } = useLocation();
+  const pathname = usePathname() ?? "";
 
   useEffect(() => {
-    if (hash) return;
+    if (typeof window !== "undefined" && window.location.hash) return;
     window.scrollTo(0, 0);
-  }, [pathname, hash]);
+  }, [pathname]);
 
   useEffect(() => {
-    if (BLOG_POST_PATH.test(pathname)) return;
-    trackPageView(`${pathname}${search}`);
-  }, [pathname, search]);
+    const query = typeof window !== "undefined" ? window.location.search : "";
+    trackPageView(`${pathname}${query}`);
+  }, [pathname]);
 
   return null;
 }

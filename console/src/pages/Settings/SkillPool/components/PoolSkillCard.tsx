@@ -1,16 +1,22 @@
-import { useEffect, useState } from "react";
-import { Button, Card, Checkbox, Tooltip } from "@agentscope-ai/design";
-import { SyncOutlined } from "@ant-design/icons";
+import { InteractiveCard } from "@/components/interaction/InteractiveCard";
+import InlineHelp from "@/components/InlineHelp";
+import { Button, Checkbox, Tooltip } from "@agentscope-ai/design";
+import { Dropdown } from "antd";
+import { Check, MoreHorizontal, RefreshCw, Send, Trash2 } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
+import cardStyles from "./PoolSkillCard.module.less";
 import { useTranslation } from "react-i18next";
 import dayjs from "dayjs";
 import type { PoolSkillSpec } from "../../../../api/types";
 import {
-  getPoolSkillAutomationState,
   getPoolBuiltinStatusLabel,
   getPoolBuiltinStatusTone,
   isSkillBuiltin,
 } from "@/utils/skill";
-import { SkillVisual } from "@/components/SkillVisual";
+import {
+  CommunityFeedback,
+  hasCommunityFeedback,
+} from "@/components/CommunityFeedback";
 import styles from "../index.module.less";
 
 interface PoolSkillCardProps {
@@ -22,7 +28,10 @@ interface PoolSkillCardProps {
   onEdit: (skill: PoolSkillSpec) => void;
   onBroadcast: (skill: PoolSkillSpec) => void;
   onDelete: (skill: PoolSkillSpec) => void;
-  onAutomationQuickAction: (skill: PoolSkillSpec) => void | Promise<void>;
+  onAutomationQuickAction: (
+    skill: PoolSkillSpec,
+    setting: "auto_sync" | "auto_update",
+  ) => void | Promise<void>;
 }
 
 export function PoolSkillCard({
@@ -37,204 +46,177 @@ export function PoolSkillCard({
   onAutomationQuickAction,
 }: PoolSkillCardProps) {
   const { t } = useTranslation();
-  const [isHover, setIsHover] = useState(false);
-  const [isMobile, setIsMobile] = useState(false);
+  const reduced = useReducedMotion();
   const syncTone = getPoolBuiltinStatusTone(skill.sync_status);
   const isBuiltin = isSkillBuiltin(skill.source);
-  const automationState = getPoolSkillAutomationState(skill);
-  let automationTag = "";
-  let automationTagHint = "";
-  let automationActionKey = "skillPool.autoSyncEnableHint";
-
-  if (!isBuiltin) {
-    if (skill.auto_sync) {
-      automationTag = t("skillPool.autoSync");
-      automationTagHint = t("skillPool.autoSyncFlow");
-      automationActionKey = "skillPool.autoSyncDisableHint";
-    }
-  } else if (automationState === "mixed") {
-    automationTag = t(
-      skill.auto_update ? "skillPool.builtinAutoUpdate" : "skillPool.autoSync",
-    );
-    automationTagHint = t(
-      skill.auto_update
-        ? "skillPool.builtinAutoUpdateFlow"
-        : "skillPool.autoSyncFlow",
-    );
-    automationActionKey = "skillPool.automationMixedHint";
-  } else if (automationState === "on") {
-    automationTag = t("skillPool.automationBoth");
-    automationTagHint = `${t("skillPool.builtinAutoUpdateFlow")}; ${t(
-      "skillPool.autoSyncFlow",
-    )}`;
-    automationActionKey = "skillPool.automationDisableHint";
-  } else {
-    automationActionKey = "skillPool.automationEnableHint";
-  }
-  const automationActionHint = t(automationActionKey);
-
-  useEffect(() => {
-    const mql = window.matchMedia("(max-width: 768px)");
-    const handleChange = (event: MediaQueryListEvent | MediaQueryList) => {
-      setIsMobile(event.matches);
-    };
-    handleChange(mql);
-    mql.addEventListener("change", handleChange);
-    return () => {
-      mql.removeEventListener("change", handleChange);
-    };
-  }, []);
+  const description = skill.description || t("skills.noDescription");
 
   return (
-    <Card
-      hoverable
-      className={`${styles.skillCard} ${isSelected ? styles.selectedCard : ""}`}
-      onMouseEnter={() => setIsHover(true)}
-      onMouseLeave={() => setIsHover(false)}
-      onClick={() => {
-        if (batchModeEnabled) {
-          onToggleSelect(skill.name);
-        } else {
-          onEdit(skill);
-        }
+    <motion.div
+      layout
+      transition={{
+        layout: reduced
+          ? { duration: 0 }
+          : { type: "spring", stiffness: 340, damping: 36 },
       }}
-      style={{ cursor: "pointer" }}
     >
-      {/* Top row: Icon (left) + Status badge + Checkbox (right) */}
-      <div className={styles.cardTopRow}>
-        <span className={styles.fileIcon}>
-          <SkillVisual
-            name={skill.name}
-            emoji={skill.emoji}
-            emojiClassName={styles.skillEmoji}
-          />
-        </span>
-        <div className={styles.cardTopRight}>
-          <span
-            className={`${styles.statusBadge} ${styles[`status_${syncTone}`]}`}
-          >
-            <span className={styles.statusDot} />
-            {getPoolBuiltinStatusLabel(skill.sync_status, t)}
-          </span>
-          {batchModeEnabled && (
+      <InteractiveCard
+        tilt={0}
+        className={cardStyles.card}
+        onClick={(event) => {
+          if (
+            !event.currentTarget.contains(event.target as Node) ||
+            (event.target as Element).closest(
+              'button, input, [role="button"], [role="checkbox"]',
+            )
+          )
+            return;
+          if (batchModeEnabled) onToggleSelect(skill.name);
+          else onEdit(skill);
+        }}
+        data-selected={isSelected || undefined}
+      >
+        <div className={cardStyles.heading}>
+          <div className={cardStyles.origin}>
+            {t(isBuiltin ? "skillPool.builtin" : "skillPool.custom")}
+            {skill.version_text && <span>v{skill.version_text}</span>}
+          </div>
+          {batchModeEnabled ? (
             <Checkbox
+              aria-label={skill.name}
               checked={isSelected}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleSelect(skill.name);
-              }}
+              onChange={() => onToggleSelect(skill.name)}
             />
+          ) : (
+            <Dropdown
+              trigger={["click"]}
+              menu={{
+                items: [
+                  {
+                    key: "auto_sync",
+                    label: (
+                      <span className={cardStyles.menuAction}>
+                        {t("skillPool.autoSync")}
+                        {skill.auto_sync && (
+                          <Check size={14} aria-label={t("common.enabled")} />
+                        )}
+                      </span>
+                    ),
+                    icon: <RefreshCw size={15} />,
+                    disabled: automationPending,
+                  },
+                  ...(isBuiltin
+                    ? [
+                        {
+                          key: "auto_update",
+                          label: (
+                            <span className={cardStyles.menuAction}>
+                              {t("skillPool.builtinAutoUpdate")}
+                              {skill.auto_update && (
+                                <Check
+                                  size={14}
+                                  aria-label={t("common.enabled")}
+                                />
+                              )}
+                            </span>
+                          ),
+                          icon: <RefreshCw size={15} />,
+                          disabled: automationPending,
+                        },
+                      ]
+                    : []),
+                  {
+                    key: "broadcast",
+                    label: t("skillPool.broadcast"),
+                    icon: <Send size={15} />,
+                    disabled: automationPending,
+                  },
+                  { type: "divider" },
+                  {
+                    key: "delete",
+                    label: t("skillPool.delete"),
+                    danger: true,
+                    icon: <Trash2 size={15} />,
+                    disabled: automationPending,
+                  },
+                ],
+                onClick: ({ key, domEvent }) => {
+                  domEvent.stopPropagation();
+                  if (key === "auto_sync" || key === "auto_update") {
+                    void onAutomationQuickAction(skill, key);
+                  } else if (key === "broadcast") {
+                    onBroadcast(skill);
+                  } else if (key === "delete") {
+                    onDelete(skill);
+                  }
+                },
+              }}
+            >
+              <Button
+                type="text"
+                aria-label={t("common.actions")}
+                icon={<MoreHorizontal size={18} />}
+              />
+            </Dropdown>
           )}
         </div>
-      </div>
-
-      {/* Title + Built-in/Custom tag */}
-      <div className={styles.titleRow}>
-        <Tooltip title={skill.name}>
-          <h3 className={styles.skillTitle}>
-            {skill.name}{" "}
-            {isBuiltin ? (
-              <span className={styles.builtinTag}>
-                {t("skillPool.builtin")}
-              </span>
-            ) : (
-              <span className={styles.customTag}>{t("skillPool.custom")}</span>
-            )}
-            {automationTag && (
-              <Tooltip title={automationTagHint}>
-                <span className={styles.automationTag}>{automationTag}</span>
-              </Tooltip>
-            )}
-          </h3>
-        </Tooltip>
-      </div>
-
-      {skill.version_text && (
-        <div className={styles.metaInfoRow}>
-          <span className={styles.metaInfoLabel}>{t("skillPool.version")}</span>
-          <span className={styles.metaInfoValue}>{skill.version_text}</span>
+        <div className={cardStyles.title}>
+          <button
+            type="button"
+            title={skill.name}
+            onClick={() =>
+              batchModeEnabled ? onToggleSelect(skill.name) : onEdit(skill)
+            }
+          >
+            {skill.name}
+          </button>
+          <InlineHelp>{description}</InlineHelp>
         </div>
-      )}
-
-      {/* Updated row */}
-      {skill.last_updated && (
-        <div className={styles.metaInfoRow}>
-          <span className={styles.metaInfoLabel}>
-            {t("skills.lastUpdated")}
-          </span>
-          <span className={styles.metaInfoValue}>
-            {dayjs(skill.last_updated).fromNow()}
-          </span>
+        {hasCommunityFeedback(skill.installation_origin) && (
+          <CommunityFeedback
+            origin={skill.installation_origin}
+            resourceName={skill.name}
+            variant="inline"
+          />
+        )}
+        <div className={cardStyles.metadata}>
+          <Tooltip
+            title={
+              skill.sync_status === "removed"
+                ? t("skillPool.statusRemovedHint")
+                : undefined
+            }
+            trigger={["hover", "focus"]}
+          >
+            <span
+              className={`${styles.statusBadge} ${
+                styles[`status_${syncTone}`]
+              }`}
+              tabIndex={skill.sync_status === "removed" ? 0 : undefined}
+            >
+              {getPoolBuiltinStatusLabel(skill.sync_status, t)}
+            </span>
+          </Tooltip>
+          {skill.last_updated && (
+            <time
+              className={cardStyles.updatedAt}
+              dateTime={skill.last_updated}
+            >
+              {t("skillPool.updatedAgo", {
+                time: dayjs(skill.last_updated).fromNow(),
+              })}
+            </time>
+          )}
         </div>
-      )}
-
-      {/* Tags row */}
-      <div className={styles.metaInfoRow}>
-        <span className={styles.metaInfoLabel}>{t("skills.tags")}</span>
-        {skill.tags?.length ? (
-          <div className={styles.tagChips}>
+        <p className={cardStyles.description}>{description}</p>
+        {!!skill.tags?.length && (
+          <div className={cardStyles.tags}>
             {skill.tags.map((tag) => (
-              <span key={tag} className={styles.tagChip}>
-                {tag}
-              </span>
+              <span key={tag}>{tag}</span>
             ))}
           </div>
-        ) : (
-          "-"
         )}
-      </div>
-
-      {/* Description */}
-      <div className={styles.descriptionSection}>
-        <p className={styles.descriptionText}>{skill.description || "-"}</p>
-      </div>
-
-      {/* Footer - show on hover, batch mode, or mobile (no hover) */}
-      {(isHover || batchModeEnabled || isMobile) && (
-        <div className={styles.cardFooter}>
-          <Tooltip title={automationActionHint}>
-            <Button
-              data-testid={`skill-automation-${skill.name}`}
-              aria-label={automationActionHint}
-              aria-pressed={
-                automationState === "mixed" ? "mixed" : automationState === "on"
-              }
-              className={`${styles.automationButton} ${
-                automationState === "mixed" ? styles.automationMixedButton : ""
-              }`}
-              type={automationState === "on" ? "primary" : "default"}
-              icon={<SyncOutlined />}
-              loading={automationPending}
-              disabled={batchModeEnabled || automationPending}
-              onClick={(e) => {
-                e.stopPropagation();
-                void onAutomationQuickAction(skill);
-              }}
-            />
-          </Tooltip>
-          <Button
-            className={styles.actionButton}
-            disabled={batchModeEnabled}
-            onClick={(e) => {
-              e.stopPropagation();
-              onBroadcast(skill);
-            }}
-          >
-            {t("skillPool.broadcast")}
-          </Button>
-          <Button
-            danger
-            className={styles.deleteButton}
-            disabled={batchModeEnabled}
-            onClick={(e) => {
-              e.stopPropagation();
-              void onDelete(skill);
-            }}
-          >
-            {t("skillPool.delete")}
-          </Button>
-        </div>
-      )}
-    </Card>
+      </InteractiveCard>
+    </motion.div>
   );
 }

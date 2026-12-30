@@ -278,6 +278,25 @@ def test_cron_agent_manual_run_with_mock_llm(
         rec = records[0]
         assert rec["trigger"] == "manual"
         assert rec["status"] == "success"
+        chats = app_server.api_request("GET", "/api/chats")
+        assert chats.status_code == 200, app_server.logs_tail()
+        chat = next(
+            item
+            for item in chats.json()
+            if item["user_id"] == spec["dispatch"]["target"]["user_id"]
+        )
+        history = app_server.api_request(
+            "GET",
+            f"/api/chats/{chat['id']}/messages",
+        )
+        assert history.status_code == 200, app_server.logs_tail()
+        messages = history.json()["messages"]
+        assert any(message["role"] == "user" for message in messages)
+        assert any(message["role"] == "assistant" for message in messages)
+        assert all(
+            "qwenpaw_transcript_position" in message["metadata"]
+            for message in messages
+        )
     finally:
         _delete_job(app_server, job_id)
         unregister_mock_provider(app_server, provider_id)
@@ -355,6 +374,31 @@ def test_cron_agent_tool_call_execution(
         event = events[0]
         assert event["source_type"] == "cron"
         assert event.get("body"), "event body should not be empty"
+        trace_id = event["payload"]["run_id"]
+        response = app_server.api_request(
+            "GET",
+            f"/api/console/inbox/traces/{trace_id}",
+            timeout=_CRON_HTTP_TIMEOUT,
+        )
+        assert response.status_code == 200, app_server.logs_tail()
+        trace = response.json()
+        assert trace["run_id"] == trace_id
+        assert trace["meta"]["execution_run_id"]
+        messages = [entry["event"] for entry in trace["events"]]
+        ids = [message["id"] for message in messages]
+        assert len(ids) == len(set(ids))
+        assert messages[0]["role"] == "user"
+        tools = [
+            block
+            for message in messages
+            for block in message["content"]
+            if block["type"] in {"tool_call", "tool_result"}
+        ]
+        call, result = tools
+        assert call["type"] == "tool_call"
+        assert result["type"] == "tool_result"
+        assert call["name"] == "get_current_time"
+        assert call["id"] == result["id"]
     finally:
         srv.force_tool_call = False
         _delete_job(app_server, job_id)

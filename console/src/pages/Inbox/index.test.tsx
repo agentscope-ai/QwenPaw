@@ -6,33 +6,59 @@
  * under test.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
+import { Link } from "react-router-dom";
 import { renderWithProviders } from "@/test/common_setup";
 
 // ---- Hoisted mocks ---------------------------------------------------------
 
 const mocks = vi.hoisted(() => ({
   inboxData: null as unknown,
+  inboxOptions: null as unknown,
   pendingCount: 0,
   newArrival: false,
   approvals: [] as unknown[],
+  applyApprovalSnapshot: (() => undefined) as (approvals: unknown[]) => void,
   sendApprovalCommand: vi.fn(),
+  isApprovalPending: vi.fn(),
+  confirmAction: vi.fn(),
   stopChat: vi.fn(),
   getRealIdForSession: vi.fn((id: string) => id),
   getInboxTrace: vi.fn(),
+  getInboxEvents: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  translate: (key: string, opts?: Record<string, unknown>) =>
+    opts ? `${key}:${JSON.stringify(opts)}` : key,
 }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      opts ? `${key}:${JSON.stringify(opts)}` : key,
+    t: mocks.translate,
     i18n: { language: "en" },
   }),
 }));
 
 vi.mock("./hooks/useInboxData", () => ({
-  useInboxData: () => mocks.inboxData,
+  useInboxData: (options: unknown) => {
+    mocks.inboxOptions = options;
+    return mocks.inboxData;
+  },
+  mapEventToPushMessage: (event: { id: string; read: boolean }) => event,
+}));
+
+vi.mock("../../api/modules/console", () => ({
+  consoleApi: {
+    getInboxEvents: (...args: unknown[]) => mocks.getInboxEvents(...args),
+  },
+}));
+
+vi.mock("@/api/modules/community", () => ({
+  communityConnectionApi: {
+    status: () =>
+      Promise.resolve({ status: "disconnected", sync_enabled: false }),
+  },
 }));
 
 vi.mock("./hooks/useMailPendingCount", () => ({
@@ -126,10 +152,11 @@ vi.mock("../../components/ApprovalCard/ApprovalCard", () => ({
 }));
 
 vi.mock("../../contexts/ApprovalContext", () => ({
-  useApprovalContext: () => ({
-    approvals: mocks.approvals,
-    setApprovals: vi.fn(),
-  }),
+  useApprovalContext: () => {
+    const [approvals, setApprovals] = React.useState(mocks.approvals);
+    mocks.applyApprovalSnapshot = setApprovals;
+    return { approvals, setApprovals };
+  },
 }));
 
 vi.mock("../../hooks/useInboxWobble", () => ({
@@ -139,6 +166,7 @@ vi.mock("../../hooks/useInboxWobble", () => ({
 vi.mock("../../api/modules/commands", () => ({
   commandsApi: {
     sendApprovalCommand: (...a: unknown[]) => mocks.sendApprovalCommand(...a),
+    isApprovalPending: mocks.isApprovalPending,
   },
 }));
 
@@ -167,12 +195,14 @@ vi.mock("./utils/traceUtils", async () => {
   return { ...actual };
 });
 
-vi.mock("lucide-react", () => {
+vi.mock("lucide-react", async () => {
+  const actual = await vi.importActual<object>("lucide-react");
   const make = (n: string) =>
     function Icon() {
       return <span data-testid={`icon-${n}`} />;
     };
   return {
+    ...actual,
     PackageOpen: make("pkg"),
     Bell: make("bell"),
     BellRing: make("bellring"),
@@ -239,9 +269,19 @@ vi.mock("antd", async () => {
     onConfirm,
   }: {
     children?: React.ReactNode;
-    onConfirm?: () => void;
-  }) => <span onClick={onConfirm}>{children}</span>;
-  return { ...actual, Tabs, Empty, Pagination, Popconfirm };
+    onConfirm?: () => void | Promise<void>;
+  }) => (
+    <span onClick={() => mocks.confirmAction(onConfirm?.())}>{children}</span>
+  );
+  const actualMessage = actual.message as Record<string, unknown>;
+  return {
+    ...actual,
+    message: { ...actualMessage, warning: mocks.warn, error: mocks.error },
+    Tabs,
+    Empty,
+    Pagination,
+    Popconfirm,
+  };
 });
 
 import InboxPage from "./index";
@@ -279,15 +319,20 @@ function makeInboxData(messages: PushMessage[], summaryUnread = 0) {
     markMessageAsRead: vi.fn(),
     markAllMessagesAsRead: vi.fn().mockResolvedValue(summaryUnread),
     deleteMessage: vi.fn(),
-    deleteMessages: vi.fn().mockResolvedValue(0),
+    deleteMessages: vi.fn().mockResolvedValue([]),
     triggerHarvest: vi.fn(),
     refreshPushMessages: vi.fn(),
+    pushMessagesLoading: false,
+    pushMessagesError: null,
   };
   return mocks.inboxData as {
+    pushMessagesLoading: boolean;
+    pushMessagesError: Error | null;
     markMessageAsRead: ReturnType<typeof vi.fn>;
     markAllMessagesAsRead: ReturnType<typeof vi.fn>;
     deleteMessage: ReturnType<typeof vi.fn>;
     deleteMessages: ReturnType<typeof vi.fn>;
+    refreshPushMessages: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -295,12 +340,218 @@ beforeEach(() => {
   mocks.pendingCount = 0;
   mocks.newArrival = false;
   mocks.approvals = [];
+  mocks.isApprovalPending.mockReset().mockResolvedValue(true);
+  mocks.confirmAction.mockClear();
+  mocks.warn.mockClear();
+  mocks.error.mockClear();
   localStorage.clear();
 });
 
 // ---- Tests -----------------------------------------------------------------
 
 describe("InboxPage", () => {
+  it.each([false, true])(
+    "focuses only the requested approval when Inbox is already mounted=%s",
+    async (mounted) => {
+      makeInboxData([]);
+      const target = {
+        request_id: "target",
+        created_at: Date.now() / 1000,
+        timeout_seconds: 60,
+      };
+      mocks.approvals = [{ ...target, request_id: "other" }, target];
+      const path = "/inbox?tab=approvals&approval=target";
+      renderWithProviders(
+        <>
+          <Link to={path}>Open target</Link>
+          <InboxPage />
+        </>,
+        { initialEntries: [mounted ? "/inbox?tab=messages" : path] },
+      );
+      if (mounted)
+        fireEvent.click(screen.getByRole("link", { name: "Open target" }));
+      const card = await screen.findByTestId("approval-card-target");
+      await waitFor(() => expect(card.parentElement).toHaveFocus());
+      expect(
+        screen.getByTestId("approval-card-other").parentElement,
+      ).not.toHaveFocus();
+      expect(mocks.isApprovalPending).toHaveBeenCalledExactlyOnceWith("target");
+    },
+  );
+
+  it("reports a notification whose request is no longer pending", async () => {
+    makeInboxData([]);
+    mocks.isApprovalPending.mockResolvedValue(false);
+    renderWithProviders(<InboxPage />, {
+      initialEntries: ["/inbox?tab=approvals&approval=resolved-request"],
+    });
+    await waitFor(() =>
+      expect(mocks.warn).toHaveBeenCalledWith("approval.unavailable"),
+    );
+    expect(screen.queryByTestId("approval-card-resolved-request")).toBeNull();
+  });
+
+  it("never adds a card after a stale positive deep-link check", async () => {
+    makeInboxData([]);
+    const target = {
+      request_id: "target",
+      created_at: Date.now() / 1000,
+      timeout_seconds: 60,
+    };
+    let resolveCheck!: (pending: boolean) => void;
+    mocks.isApprovalPending.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+    mocks.approvals = [target];
+    renderWithProviders(<InboxPage />, {
+      initialEntries: ["/inbox?tab=approvals&approval=target"],
+    });
+    expect(screen.getByTestId("approval-card-target")).toBeInTheDocument();
+
+    act(() => mocks.applyApprovalSnapshot([]));
+    await act(async () => resolveCheck(true));
+
+    expect(
+      screen.queryByTestId("approval-card-target"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("focuses a verified card when it arrives from polling", async () => {
+    makeInboxData([]);
+    renderWithProviders(<InboxPage />, {
+      initialEntries: ["/inbox?tab=approvals&approval=target"],
+    });
+    await act(async () => {});
+    expect(
+      screen.queryByTestId("approval-card-target"),
+    ).not.toBeInTheDocument();
+
+    act(() =>
+      mocks.applyApprovalSnapshot([
+        {
+          request_id: "target",
+          created_at: Date.now() / 1000,
+          timeout_seconds: 60,
+        },
+      ]),
+    );
+
+    expect(
+      screen.getByTestId("approval-card-target").parentElement,
+    ).toHaveFocus();
+  });
+
+  it("opens a notification event even when it is outside the loaded list", async () => {
+    const data = makeInboxData([]);
+    mocks.getInboxEvents.mockResolvedValue({
+      events: [{ id: "older-event", read: false }],
+    });
+    renderWithProviders(<InboxPage />, {
+      initialEntries: ["/inbox?tab=messages&event=older-event"],
+    });
+    await waitFor(() =>
+      expect(data.markMessageAsRead).toHaveBeenCalledWith("older-event"),
+    );
+    expect(mocks.getInboxEvents).toHaveBeenCalledWith({
+      event_id: "older-event",
+      limit: 1,
+    });
+  });
+
+  it("keeps local cards visible with an explicit retryable community source error", () => {
+    makeInboxData([pushMsg("local")]);
+    const data = mocks.inboxData as {
+      pushMessagesError?: Error;
+      refreshPushMessages: ReturnType<typeof vi.fn>;
+    };
+    data.pushMessagesError = new Error("community_history_unavailable");
+    renderWithProviders(<InboxPage />);
+    expect(screen.getByTestId("push-card-local")).toBeInTheDocument();
+    expect(
+      screen.getByText("communityInbox.historyUnavailable"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+    expect(data.refreshPushMessages).toHaveBeenCalled();
+  });
+
+  it("does not present broken community history as an empty community inbox", () => {
+    makeInboxData([]);
+    (mocks.inboxData as { pushMessagesError?: Error }).pushMessagesError =
+      new Error("community_history_unavailable");
+    renderWithProviders(<InboxPage />, {
+      initialEntries: ["/inbox?source=community"],
+    });
+    expect(
+      screen.getByText("communityInbox.historyUnavailable"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("communityInbox.empty")).not.toBeInTheDocument();
+  });
+
+  it("opens the community source from a deep link and disables the Agent filter", async () => {
+    makeInboxData([]);
+    renderWithProviders(<InboxPage />, {
+      initialEntries: ["/inbox?source=community"],
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText("communityInbox.connectHint"),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("combobox", { name: "inbox.filterByAgent" }),
+    ).toBeDisabled();
+    expect(mocks.inboxOptions).toEqual({
+      sourceType: "community",
+      agentId: undefined,
+      page: 1,
+      pageSize: 5,
+      unreadOnly: false,
+    });
+    expect(screen.getByText("communityInbox.markAllRead")).toBeInTheDocument();
+  });
+
+  it("requests a different server page while retaining the server total", async () => {
+    makeInboxData([pushMsg("m1")]);
+    (
+      mocks.inboxData as { summary: { pushMessages: { total: number } } }
+    ).summary.pushMessages.total = 405;
+    renderWithProviders(<InboxPage />);
+    fireEvent.click(screen.getByTestId("inbox-next-page"));
+    await waitFor(() =>
+      expect(mocks.inboxOptions).toEqual(
+        expect.objectContaining({ page: 2, pageSize: 5 }),
+      ),
+    );
+  });
+
+  it("selects community in an already open Inbox when an OS notification is clicked", async () => {
+    localStorage.setItem("qwenpaw.inbox.activeTab", "approvals");
+    makeInboxData([]);
+    renderWithProviders(<InboxPage />);
+    act(() =>
+      window.dispatchEvent(
+        new CustomEvent("qwenpaw:inbox-open", {
+          detail: { tab: "messages", sourceType: "community" },
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(mocks.inboxOptions).toEqual(
+        expect.objectContaining({
+          sourceType: "community",
+          agentId: undefined,
+          page: 1,
+        }),
+      ),
+    );
+    expect(screen.getByTestId("inbox-tab-messages")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+  });
+
   it("renders the messages tab with push cards", async () => {
     makeInboxData([pushMsg("m1"), pushMsg("m2")]);
     renderWithProviders(<InboxPage />);
@@ -310,12 +561,74 @@ describe("InboxPage", () => {
     });
   });
 
+  it("toggles the unreadOnly filter and passes it to the hook", async () => {
+    makeInboxData([pushMsg("m1")]);
+    renderWithProviders(<InboxPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId("push-card-m1")).toBeTruthy();
+    });
+    // Initially unreadOnly is false
+    expect(mocks.inboxOptions).toEqual(
+      expect.objectContaining({ unreadOnly: false }),
+    );
+    // Toggle the checkbox
+    const toggle = screen.getByRole("checkbox", { name: "inbox.unreadOnly" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    await waitFor(() =>
+      expect(mocks.inboxOptions).toEqual(
+        expect.objectContaining({ unreadOnly: true, page: 1 }),
+      ),
+    );
+  });
+
   it("shows the empty state when there are no messages", async () => {
     makeInboxData([]);
     renderWithProviders(<InboxPage />);
     await waitFor(() => {
       expect(screen.getByTestId("inbox-empty")).toBeTruthy();
     });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows loading instead of an empty result during the initial fetch", () => {
+    const data = makeInboxData([]);
+    data.pushMessagesLoading = true;
+    renderWithProviders(<InboxPage />);
+
+    expect(screen.getByRole("status")).toHaveTextContent("common.loading");
+    expect(screen.queryByTestId("inbox-empty")).toBeNull();
+  });
+
+  it("retries an empty-cache failure and renders the recovered message", async () => {
+    const data = makeInboxData([]);
+    data.pushMessagesError = new Error("offline");
+    const { rerender } = renderWithProviders(<InboxPage />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("inbox.loadFailed");
+    expect(screen.queryByTestId("inbox-empty")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+    expect(data.refreshPushMessages).toHaveBeenCalledTimes(1);
+
+    makeInboxData([pushMsg("recovered")]);
+    rerender(<InboxPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId("push-card-recovered")).toBeTruthy();
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps stale rows visible with a non-destructive retry affordance", () => {
+    const data = makeInboxData([pushMsg("stale")]);
+    data.pushMessagesError = new Error("offline");
+    renderWithProviders(<InboxPage />);
+
+    expect(screen.getByTestId("push-card-stale")).toBeTruthy();
+    expect(screen.getByRole("alert")).toHaveTextContent("inbox.loadFailed");
+    expect(screen.queryByTestId("inbox-empty")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+    expect(data.refreshPushMessages).toHaveBeenCalledTimes(1);
   });
 
   it("persists the active tab to localStorage and restores it", async () => {
@@ -329,6 +642,47 @@ describe("InboxPage", () => {
     expect(
       (screen.getByTestId("inbox-tab-approvals") as HTMLElement).dataset.active,
     ).toBe("true");
+  });
+
+  it("opens approvals from the notification link over the stored tab", () => {
+    localStorage.setItem("qwenpaw.inbox.activeTab", "messages");
+    makeInboxData([]);
+    mocks.approvals = [{ request_id: "r1" }];
+
+    renderWithProviders(<InboxPage />, {
+      initialEntries: ["/inbox?tab=approvals"],
+    });
+
+    expect(screen.getByTestId("inbox-tab-approvals")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    expect(screen.getByTestId("approval-card-r1")).toBeInTheDocument();
+  });
+
+  it("reopens approvals from a repeated notification link", async () => {
+    makeInboxData([]);
+    mocks.approvals = [{ request_id: "r1" }];
+    renderWithProviders(
+      <>
+        <InboxPage />
+        <Link to="/inbox?tab=approvals">Open pending approvals</Link>
+      </>,
+      { initialEntries: ["/inbox?tab=approvals"] },
+    );
+    fireEvent.click(screen.getByTestId("inbox-tab-messages"));
+    expect(screen.getByTestId("inbox-tab-messages")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+
+    fireEvent.click(
+      screen.getByRole("link", { name: "Open pending approvals" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-card-r1")).toBeInTheDocument();
+    });
   });
 
   it("switches tabs and writes the choice back to localStorage", async () => {
@@ -393,6 +747,36 @@ describe("InboxPage", () => {
     await waitFor(() => {
       expect(data.deleteMessages).toHaveBeenCalledWith(["m1"]);
     });
+  });
+
+  it("waits for batch deletion and keeps failed messages selected for retry", async () => {
+    const data = makeInboxData([pushMsg("m1"), pushMsg("m2")]);
+    let finishDelete!: (deletedIds: string[]) => void;
+    data.deleteMessages.mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        finishDelete = resolve;
+      }),
+    );
+    renderWithProviders(<InboxPage />);
+    fireEvent.click(screen.getByText("inbox.batchOperation"));
+    fireEvent.click(screen.getByTestId("sel-m1"));
+    fireEvent.click(screen.getByTestId("sel-m2"));
+    fireEvent.click(screen.getByText("inbox.batchDeleteButton"));
+
+    expect(mocks.confirmAction).toHaveBeenCalledWith(expect.any(Promise));
+    expect(data.deleteMessages).toHaveBeenCalledWith(["m1", "m2"]);
+    expect(screen.getByTestId("sel-m1")).toBeChecked();
+    expect(screen.getByTestId("sel-m2")).toBeChecked();
+
+    await act(async () => finishDelete(["m1"]));
+    expect(screen.getByTestId("sel-m1")).not.toBeChecked();
+    expect(screen.getByTestId("sel-m2")).toBeChecked();
+    expect(mocks.error).toHaveBeenCalledWith("communityInbox.deleteFailed");
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("inbox.batchDeleteButton"));
+    });
+    expect(data.deleteMessages).toHaveBeenLastCalledWith(["m2"]);
   });
 
   it("exits batch mode and clears the selection", async () => {

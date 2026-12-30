@@ -8,7 +8,7 @@ meant the chat never re-surfaced as the most recent conversation.
 
 The fix touches ``updated_at`` inside the console channel's ``stream_one``
 executor (which serves the web-streaming, background-task and terminal
-paths) and inside ``BaseChannel._consume_with_tracker`` (all other
+paths) and inside ``BaseChannel._deliver_session_input`` (all other
 channels). This test exercises the console web-streaming path end to end
 and asserts that a second message advances ``updated_at`` past the first.
 """

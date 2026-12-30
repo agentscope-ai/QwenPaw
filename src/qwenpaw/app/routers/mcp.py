@@ -5,14 +5,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Path, Request
+from fastapi import APIRouter, Body, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
-from ..mcp.config_service import (
-    MCPConfigService,
-    ensure_mcp_display_name_unique,
-    ensure_mcp_driver_active,
-)
+from ..agent_context import get_agent_for_request
+from ..mcp.config_service import MCPConfigService
+from ..mcp.plugin_service import configuration_workspace, require_runtime
 from ..mcp.schemas import (
     MCPAccessPolicy,
     MCPAccessPrincipalOption,
@@ -46,28 +44,14 @@ def _mcp_service(agent: Any) -> MCPConfigService:
 
 
 async def _agent_for_request(request: Request) -> Any:
-    from ..agent_context import get_agent_for_request
-
-    return await get_agent_for_request(request)
-
-
-async def _ensure_mcp_driver_active(manager: Any, client_key: str) -> None:
-    """Compatibility wrapper for existing tests."""
-    await ensure_mcp_driver_active(manager, client_key)
-
-
-async def _ensure_mcp_display_name_unique(
-    agent: Any,
-    display_name: str,
-    *,
-    client_key: str,
-) -> None:
-    """Compatibility wrapper for existing tests."""
-    await ensure_mcp_display_name_unique(
-        _mcp_service(agent),
-        display_name,
-        client_key=client_key,
-    )
+    if request.method != "GET":
+        try:
+            require_runtime(request)
+        except HTTPException:
+            pass
+        else:
+            return await get_agent_for_request(request)
+    return await configuration_workspace(request)
 
 
 @router.get(
@@ -80,7 +64,8 @@ async def list_mcp_tools(
     client_key: str = Path(...),
 ) -> List[MCPToolInfo]:
     """Query a running MCP server for its available tools."""
-    agent = await _agent_for_request(request)
+    require_runtime(request)
+    agent = await get_agent_for_request(request)
     return await _mcp_service(agent).list_tools(client_key)
 
 
@@ -184,6 +169,21 @@ async def create_mcp_client(
     """Create a new MCP client configuration."""
     agent = await _agent_for_request(request)
     return await _mcp_service(agent).create_client(client_key, client)
+
+
+@router.post(
+    "/reconnect/{client_key:path}",
+    response_model=MCPClientInfo,
+    status_code=202,
+)
+async def reconnect_mcp_client(
+    request: Request,
+    client_key: str = Path(...),
+) -> MCPClientInfo:
+    """Retry a saved connection without rewriting its configuration."""
+    require_runtime(request)
+    agent = await get_agent_for_request(request)
+    return await _mcp_service(agent).reconnect(client_key)
 
 
 @router.patch(

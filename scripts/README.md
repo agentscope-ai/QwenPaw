@@ -16,7 +16,7 @@ bash scripts/wheel_build.sh
 bash scripts/website_build.sh
 ```
 
-- Installs dependencies (pnpm or npm) and runs the Vite build. Output: `website/dist/`.
+- Installs dependencies (pnpm or npm) and runs the Next.js static export. Output: `website/out/`.
 
 ## Build Docker image
 

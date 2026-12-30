@@ -192,13 +192,13 @@ class TestStatMessageBlocks:
 
 
 # ---------------------------------------------------------------------------
-# _format_tool_result_output
+# _stat_embedded_content
 # ---------------------------------------------------------------------------
 
 
 class TestFormatToolResultOutput:
     async def test_string_output(self, handler):
-        text, tokens = await handler._format_tool_result_output("hello")
+        text, tokens = await handler._stat_embedded_content("hello")
         assert text == "hello"
         assert tokens > 0
 
@@ -207,7 +207,7 @@ class TestFormatToolResultOutput:
             {"type": "text", "text": "line1"},
             {"type": "text", "text": "line2"},
         ]
-        text, tokens = await handler._format_tool_result_output(output)
+        text, tokens = await handler._stat_embedded_content(output)
         assert text == "line1\nline2"
         assert tokens > 0
 
@@ -218,7 +218,7 @@ class TestFormatToolResultOutput:
                 "source": {"url": "https://x/img.png"},
             },
         ]
-        text, tokens = await handler._format_tool_result_output(output)
+        text, tokens = await handler._stat_embedded_content(output)
         assert "[image] https://x/img.png" in text
         assert tokens > 0
 
@@ -234,18 +234,18 @@ class TestFormatToolResultOutput:
                 },
             },
         ]
-        text, _ = await handler._format_tool_result_output(output)
+        text, _ = await handler._stat_embedded_content(output)
         assert "[video] https://x/clip.mp4" in text
 
     async def test_invalid_block_skipped(self, handler):
         output = ["garbage", {"no_type": True}]
-        text, tokens = await handler._format_tool_result_output(output)
+        text, tokens = await handler._stat_embedded_content(output)
         assert text == ""
         assert tokens == 0
 
     async def test_unsupported_type_skipped(self, handler):
         output = [{"type": "mystery"}]
-        text, tokens = await handler._format_tool_result_output(output)
+        text, tokens = await handler._stat_embedded_content(output)
         assert text == ""
         assert tokens == 0
 
