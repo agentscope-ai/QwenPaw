@@ -39,6 +39,8 @@ describe("providerIcon", () => {
       "minimax-cn",
       "minimax",
       "dashscope",
+      "qianwenai",
+      "qianwenai-tokenplan",
       "lmstudio",
       "siliconflow-cn",
       "siliconflow-intl",

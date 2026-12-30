@@ -47,8 +47,8 @@ def _write_catalog(
 def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
-    assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 245
+    assert len(catalog) == 33
+    assert sum(len(models) for models in catalog.values()) == 252
     restricted = {f"glm-5.3", f"kimi-k2.8-preview", f"deepseek-v4-flash"}
     for provider_id, path in (
         (f"volcengine-cn-agentplan", f"plan"),

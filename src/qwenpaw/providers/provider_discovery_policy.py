@@ -69,6 +69,8 @@ BUILTIN_DISCOVERY_POLICIES: dict[str, ProviderDiscoveryPolicy] = {
     "aliyun-codingplan-intl": _CATALOG_PLAN,
     "aliyun-tokenplan": _CATALOG_PLAN,
     "aliyun-tokenplan-intl": _CATALOG_PLAN,
+    "qianwenai-tokenplan": _CATALOG_PLAN,
+    "qianwenai": _CATALOG_PLAN,
     "opencode": _OPENAI_FREE,
     "kilo": _OPENAI_FREE,
     "openai": _OPENAI_DYNAMIC,

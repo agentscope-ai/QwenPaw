@@ -1,0 +1,52 @@
+{
+  "api_urls": [
+    "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1"
+  ],
+  "template_owner": false,
+  "default_model_ids": [
+    "qwen3.8-flash",
+    "qwen3.8-max"
+  ],
+  "models": [
+    {
+      "id": "qwen3.8-flash",
+      "name": "Qwen3.8 Flash",
+      "max_input_length": 1000000,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwenpaw",
+          "updated_at": "2026-12-29"
+        }
+      }
+    },
+    {
+      "id": "qwen3.8-max",
+      "name": "Qwen3.8 Max",
+      "max_input_length": 1000000,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwenpaw",
+          "updated_at": "2026-12-29"
+        }
+      }
+    }
+  ]
+}

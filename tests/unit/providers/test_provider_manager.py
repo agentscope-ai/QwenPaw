@@ -9,7 +9,9 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from openai import AsyncOpenAI
 
 import qwenpaw.providers.capability_baseline as capability_baseline_module
 import qwenpaw.providers.provider_manager as provider_manager_module
@@ -119,6 +121,81 @@ def isolated_secret_dir(monkeypatch, tmp_path):
     secret_dir = tmp_path / ".qwenpaw.secret"
     monkeypatch.setattr(provider_manager_module, "SECRET_DIR", secret_dir)
     return secret_dir
+
+
+async def test_qianwenai_presets_keep_billing_routes_separate(
+    isolated_secret_dir,
+    monkeypatch,
+) -> None:
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text='data: {"choices":[{"delta":{"content":"OK"}}]}\n\n'
+            "data: [DONE]\n\n",
+        )
+
+    def offline_client(**kwargs):
+        return AsyncOpenAI(
+            **kwargs,
+            http_client=httpx.AsyncClient(
+                transport=httpx.MockTransport(respond),
+            ),
+            max_retries=0,
+        )
+
+    monkeypatch.setattr(
+        "qwenpaw.providers.openai_provider.AsyncOpenAI",
+        offline_client,
+    )
+    manager = ProviderManager()
+    routes = {
+        "qianwenai-tokenplan": ("token-plan", "sk-sp-"),
+        "qianwenai": ("cn-beijing", "sk-ws-"),
+    }
+    for provider_id, (_, prefix) in routes.items():
+        assert manager.update_provider(
+            provider_id,
+            {"api_key": prefix + "fixture", "enabled": True},
+        )
+        await manager.update_model_pool(
+            provider_id,
+            "qwen3.8-flash",
+            selected=True,
+        )
+
+    manager = ProviderManager()
+    monkeypatch.setattr(manager, "maybe_probe_multimodal", lambda *_: None)
+    for provider_id, (region, prefix) in routes.items():
+        await manager.activate_model(provider_id, "qwen3.8-flash")
+        assert manager.active_model.provider_id == provider_id
+        provider = manager.get_provider(provider_id)
+        assert provider.api_key_prefix == prefix
+        assert provider.freeze_url
+        assert provider.discovery_strategy == "catalog_only"
+        assert provider.get_model_info("qwen3.8-flash").supports_image
+        result = await manager.check_provider_model(
+            provider_id,
+            "qwen3.8-flash",
+        )
+        assert result.success
+        assert len(requests) == 1
+        request = requests.pop()
+        assert str(request.url) == (
+            f"https://{region}.maas.qianwenaiapi.com/compatible-mode/v1"
+            "/chat/completions"
+        )
+        assert request.headers["authorization"] == f"Bearer {prefix}fixture"
+        assert json.loads(request.content)["model"] == "qwen3.8-flash"
+
+    assert manager.get_provider("qianwenai-tokenplan").get_model_info(
+        "qwen4-max",
+    )
+    assert not manager.get_provider("aliyun-tokenplan").api_key
+    assert not manager.get_provider("dashscope").api_key
 
 
 def test_builtin_zhipu_providers_registered(isolated_secret_dir) -> None:
