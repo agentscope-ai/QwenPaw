@@ -1618,11 +1618,18 @@ def create_hub_app(  # pylint: disable=too-many-statements
         require_model_route(path, request.method)
         record = await ensure_personal_runtime(user)
         require_session_runtime(request, record)
+        # ASGI decoded the filename. Escape it again for the next HTTP hop
+        # so #, ? and literal percent escapes stay part of the path.
+        forward_path = (
+            quote(path, safe="/:")
+            if path.startswith("files/preview/")
+            else path
+        )
         target = runtime_url(
             record,
             scheme="http",
-            path=f"/api/{path}",
-            query=request.url.query.encode("utf-8"),
+            path=f"/api/{forward_path}",
+            query=request.scope.get("query_string", b""),
         )
         proxy_config = app.state.hub_config.control_plane.proxy
         content_length = request.headers.get("content-length")

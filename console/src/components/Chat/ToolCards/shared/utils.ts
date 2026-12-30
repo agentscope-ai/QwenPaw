@@ -7,6 +7,7 @@ import type { TFunction } from "i18next";
 import type { ToolCallContent } from "./types";
 import { mediaFilenameFromUrl } from "../../MediaDownload/utils";
 import { chatApi } from "@/api/modules/chat";
+import { filePreviewPath } from "@/utils/filePreview";
 
 // ---------------------------------------------------------------------------
 // URL helpers
@@ -17,8 +18,8 @@ export function toDisplayUrl(url: string): string {
   if (!url) return "";
   if (url.startsWith("http://") || url.startsWith("https://")) return url;
   if (url.startsWith("data:")) return url;
-  if (url.startsWith("file://")) url = url.replace("file://", "");
-  return chatApi.filePreviewUrl(url.startsWith("/") ? url : `/${url}`);
+  const path = filePreviewPath(url);
+  return chatApi.filePreviewUrl(path.startsWith("/") ? path : `/${path}`);
 }
 
 // ---------------------------------------------------------------------------

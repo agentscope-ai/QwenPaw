@@ -19,7 +19,11 @@ describe("attachment paths under a runtime mount", () => {
     document.head.append(meta);
     const path = "/tmp/api/files/preview/文 件.txt";
     const preview = chatApi.filePreviewUrl(path);
-    expect(preview).toBe(`${mount}/api/files/preview${path}`);
+    const encodedPath = path
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    expect(preview).toBe(`${mount}/api/files/preview${encodedPath}`);
     for (const url of [preview, new URL(preview, location.origin).href]) {
       const file_url = `${url}?size=small#page=2`;
       expect(normalizeContentUrls({ type: "file", file_url }).file_url).toBe(
@@ -28,6 +32,28 @@ describe("attachment paths under a runtime mount", () => {
       expect(toStoredName(file_url)).toBe(path);
       expect(filePathFromPreviewUrl(file_url)).toBe(path);
     }
+  });
+
+  it.each(["media#1", "media?1", "media%201", "media 1", "media"])(
+    "restores the outgoing attachment path under %s",
+    (directory) => {
+      const path = `/tmp/${directory}/note.txt`;
+      const preview = chatApi.filePreviewUrl(path);
+
+      expect(
+        normalizeContentUrls({ type: "file", file_url: preview }).file_url,
+      ).toBe(path);
+      expect(toStoredName(preview)).toBe(path);
+      expect(filePathFromPreviewUrl(preview)).toBe(path);
+    },
+  );
+
+  it("reads an unmounted preview from history under a different mount", () => {
+    meta.content = "/app/files/preview";
+    document.head.append(meta);
+    const url = "/api/files/preview/tmp/a%23b%2520.txt?size=small#page=2";
+    expect(toStoredName(url)).toBe("/tmp/a#b%20.txt");
+    expect(filePathFromPreviewUrl(url)).toBe("/tmp/a#b%20.txt");
   });
 
   it("preserves a drive letter when the mount contains the preview route", () => {

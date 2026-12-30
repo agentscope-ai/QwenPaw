@@ -11,6 +11,7 @@ import {
   getSenderTextareaFromTarget,
 } from "./utils";
 import type { CopyableResponse } from "./utils";
+import { chatApi } from "../../api/modules/chat";
 
 // toDisplayUrl depends on chatApi.filePreviewUrl, needs to be mocked
 vi.mock("@/api/modules/chat", () => ({
@@ -390,6 +391,30 @@ describe("toDisplayUrl", () => {
     expect(toDisplayUrl("file:///uploads/img.png")).toBe(
       "http://localhost:8000/uploads/img.png",
     );
+  });
+
+  it.each([
+    ["file:///tmp/report.pdf#page=2", "/tmp/report.pdf"],
+    ["file:///tmp/a%3Fb%23c.txt?download=1#page=2", "/tmp/a?b#c.txt"],
+    ["file:///tmp/100%.txt?size=small", "/tmp/100%.txt"],
+    ["/tmp/raw?#%20.txt", "/tmp/raw?#%20.txt"],
+  ])("resolves only the file URI pathname for %s", (url, path) => {
+    expect(toDisplayUrl(url)).toBe(`http://localhost:8000${path}`);
+    expect(chatApi.filePreviewUrl).toHaveBeenCalledWith(path);
+  });
+
+  it("decodes a file:// URI exactly once before preview encoding", () => {
+    expect(toDisplayUrl("file:///tmp/a%20b%2520.txt")).toBe(
+      "http://localhost:8000/tmp/a b%20.txt",
+    );
+    expect(chatApi.filePreviewUrl).toHaveBeenCalledWith("/tmp/a b%20.txt");
+  });
+
+  it("does not decode literal percent escapes in a raw filesystem path", () => {
+    expect(toDisplayUrl("/tmp/a%20b%2520.txt")).toBe(
+      "http://localhost:8000/tmp/a%20b%2520.txt",
+    );
+    expect(chatApi.filePreviewUrl).toHaveBeenCalledWith("/tmp/a%20b%2520.txt");
   });
 
   it("passes data URLs through untouched (issue #7051)", () => {
