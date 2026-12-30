@@ -35,8 +35,8 @@ mod permissions;
 mod window;
 
 pub(super) use accessibility_tree::{
-    element_is_transient_menu_item, element_requires_frontmost, set_value, validate_observation,
-    AxElement,
+    element_is_transient_menu_item, element_requires_frontmost, related_surfaces, run_step,
+    set_value, validate_observation, AxElement,
 };
 pub(super) use capture::observe_window;
 pub(super) use input::{
@@ -277,30 +277,35 @@ fn dict_f64(dict: &CFDictionary<CFString, CFType>, key: &str) -> Option<f64> {
 /// the normal window layer, so the owning content window is excluded by id
 /// instead of filtering on layer. The list remains front-to-back, allowing
 /// accessibility hit testing to prefer the surface a person can act on.
-fn transient_surface_points(pid: i32, content_window: i64) -> Vec<CGPoint> {
+fn other_window_centers(pid: i32, content_window: i64) -> Option<Vec<(i64, CGPoint)>> {
     let option = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
-    let Some(list) = copy_window_info(option, kCGNullWindowID) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|item| {
-            let dict_ref = (*item) as CFDictionaryRef;
-            if dict_ref.is_null() {
-                return None;
-            }
-            let dict = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(dict_ref) };
-            if dict_i64(&dict, unsafe { kCGWindowOwnerPID }) != Some(i64::from(pid))
-                || dict_i64(&dict, unsafe { kCGWindowNumber }) == Some(content_window)
-            {
-                return None;
-            }
-            let (x, y, width, height) = bounds_from_dict(&dict)?;
-            (width > 0.0 && height > 0.0).then_some(CGPoint {
-                x: x + width / 2.0,
-                y: y + height / 2.0,
+    let list = copy_window_info(option, kCGNullWindowID)?;
+    Some(
+        list.iter()
+            .filter_map(|item| {
+                let dict_ref = (*item) as CFDictionaryRef;
+                if dict_ref.is_null() {
+                    return None;
+                }
+                let dict =
+                    unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(dict_ref) };
+                let id = dict_i64(&dict, unsafe { kCGWindowNumber })?;
+                if dict_i64(&dict, unsafe { kCGWindowOwnerPID }) != Some(i64::from(pid))
+                    || id == content_window
+                {
+                    return None;
+                }
+                let (x, y, width, height) = bounds_from_dict(&dict)?;
+                (width > 0.0 && height > 0.0).then_some((
+                    id,
+                    CGPoint {
+                        x: x + width / 2.0,
+                        y: y + height / 2.0,
+                    },
+                ))
             })
-        })
-        .collect()
+            .collect(),
+    )
 }
 
 fn integer_param(params: &Map<String, Value>, key: &str) -> Result<i64, (&'static str, String)> {

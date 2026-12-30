@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linux Helper 方案</title>
+<style>
+  :root {
+    --bg: #faf9f6; --surface: #ffffff; --text: #1d1d1a; --muted: #66655e; --border: #e3e1d9;
+    --code-bg: #f3f1ea; --accent: #c2570c;
+    --llm: #0b6f7f; --llm-bg: #e4f4f6; --llm-bd: #96d0da;
+    --be: #2a5bb0; --be-bg: #eaf1fc; --be-bd: #b3c9ee;
+    --host: #5d5c55; --host-bg: #f4f3ee; --host-bd: #d9d7ce;
+    --jev: #7340a8; --jev-bg: #f3ecfa; --jev-bd: #cfb6e8;
+    --user: #17734a; --user-bg: #e6f4ec; --user-bd: #9fd3b6;
+    --stop: #a8322a; --stop-bg: #fbeceb; --stop-bd: #e9b8b4;
+    --j-key: #2a5bb0; --j-str: #17734a; --j-num: #a8322a; --j-cmt: #8a887f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --surface: #1f1f1c; --text: #e9e7e0; --muted: #a3a197; --border: #36352f;
+      --code-bg: #272622; --accent: #f29a4f;
+      --llm: #6dd0e0; --llm-bg: #0f2a30; --llm-bd: #23606b;
+      --be: #8db4f2; --be-bg: #17243b; --be-bd: #2f4d80;
+      --host: #c4c2b7; --host-bg: #26251f; --host-bd: #45433b;
+      --jev: #c9a3ee; --jev-bg: #281a38; --jev-bd: #563a78;
+      --user: #6fcf9a; --user-bg: #14301f; --user-bd: #2c6a47;
+      --stop: #f09a93; --stop-bg: #371a18; --stop-bd: #6e2f2a;
+      --j-key: #8db4f2; --j-str: #8fd6aa; --j-num: #f0a39c; --j-cmt: #85837a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15.5px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", sans-serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 16px 96px; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 52px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+  .meta { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }
+  .lead { font-size: 16px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 14px 18px; margin: 18px 0 8px; }
+  .lead p { margin: 6px 0; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 18px 0 0; font-size: 13.5px; }
+  nav.toc a { color: var(--text); text-decoration: none; border: 1px solid var(--border); background: var(--surface); padding: 3px 10px; border-radius: 999px; }
+  nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+  .note { color: var(--muted); font-size: 14px; }
+  .tablewrap { overflow-x: auto; margin: 12px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; background: var(--surface); }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--host-bg); font-weight: 600; white-space: nowrap; }
+  td.nw { white-space: nowrap; }
+  td code { font-size: 12px; }
+  tr.grp td { background: var(--bg); font-weight: 650; font-size: 13px; color: var(--muted); letter-spacing: .02em; }
+  td a.id { text-decoration: none; }
+  .id { display: inline-block; min-width: 30px; text-align: center; font: 700 12px/1.8 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0 7px; border-radius: 6px; border: 1.5px solid; }
+  .id.j { color: var(--jev); background: var(--jev-bg); border-color: var(--jev-bd); }
+  .id.s { color: var(--stop); background: var(--stop-bg); border-color: var(--stop-bd); }
+  .id.c { color: var(--be); background: var(--be-bg); border-color: var(--be-bd); }
+  .chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 8px; border-radius: 999px; border: 1px solid; line-height: 1.7; white-space: nowrap; }
+  .chip.do { color: var(--user); background: var(--user-bg); border-color: var(--user-bd); }
+  .chip.drop { color: var(--stop); background: var(--stop-bg); border-color: var(--stop-bd); }
+  .chip.later { color: var(--host); background: var(--host-bg); border-color: var(--host-bd); }
+  .chip.code { color: var(--be); background: var(--be-bg); border-color: var(--be-bd); }
+  .chip.q { color: var(--jev); background: var(--jev-bg); border-color: var(--jev-bd); }
+  .chip.test { color: var(--accent); background: var(--bg); border-color: var(--accent); }
+  .lab.why { color: var(--text); margin-top: 16px; }
+  .sw .no.sub span { background: transparent; color: var(--accent); border: 1.5px solid var(--accent); font-size: 11px; }
+  table a:not(.id), .src a, .card a { color: var(--be); text-decoration: none; border-bottom: 1px dotted var(--be-bd); }
+  .src { font-size: 14px; color: var(--muted); padding-left: 20px; }
+  .src li { margin: 3px 0; }
+
+  /* ---------- json / code blocks ---------- */
+  pre.j, pre.t {
+    margin: 0; background: var(--code-bg); border-radius: 8px; padding: 10px 12px;
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+    border-left: 3px solid var(--border);
+  }
+  pre.ask { border-left-color: var(--be); }
+  pre.ans { border-left-color: var(--jev); }
+  pre.out { border-left-color: var(--llm); }
+  pre .k { color: var(--j-key); }
+  pre .s { color: var(--j-str); }
+  pre .n { color: var(--j-num); }
+  pre .c { color: var(--j-cmt); font-style: italic; }
+  .lab { font-size: 12px; font-weight: 700; letter-spacing: .03em; margin: 14px 0 5px; }
+  .lab.ask { color: var(--be); } .lab.ans { color: var(--jev); } .lab.out { color: var(--llm); }
+
+  /* ---------- swimlane ---------- */
+  .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 16px; margin: 16px 0; overflow-x: auto; }
+  .chart-inner { min-width: 900px; }
+  .sw { position: relative; }
+  .sw .bg, .sw .g { display: grid; grid-template-columns: 34px minmax(0, .7fr) minmax(0, 1.3fr) minmax(0, 1.15fr) minmax(0, 1.05fr); column-gap: 10px; }
+  .sw .bg { position: absolute; inset: 0; pointer-events: none; }
+  .sw.l3 .bg, .sw.l3 .g { grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1.7fr) minmax(0, 1.1fr); }
+  .chart-inner.narrow { min-width: 720px; }
+  .sw .bg > div { border: 1.5px dashed; border-radius: 12px; }
+  .sw .bg > div:first-child { border: 0; }
+  .sw .bg .user { border-color: var(--user-bd); } .sw .bg .llm { border-color: var(--llm-bd); }
+  .sw .bg .be { border-color: var(--be-bd); } .sw .bg .jev { border-color: var(--jev-bd); }
+  .sw .g { position: relative; row-gap: 7px; padding-bottom: 12px; }
+  .lh { font-size: 13px; font-weight: 700; letter-spacing: .04em; padding: 9px 12px 6px; }
+  .lh.user { color: var(--user); } .lh.llm { color: var(--llm); } .lh.be { color: var(--be); } .lh.jev { color: var(--jev); }
+  .sw .no { display: flex; align-items: center; justify-content: center; }
+  .sw .no span { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .mb { margin: 0 8px; border: 1.5px solid; border-radius: 9px; padding: 5px 10px; font-size: 13px; line-height: 1.55; height: 100%; }
+  .mb code { font-size: 11.5px; }
+  .mb .sm { color: var(--muted); font-size: 12.5px; }
+  .mb.user { border-color: var(--user-bd); background: var(--user-bg); }
+  .mb.llm { border-color: var(--llm-bd); background: var(--llm-bg); }
+  .mb.be { border-color: var(--be-bd); background: var(--be-bg); }
+  .mb.jev { border-color: var(--jev-bd); background: var(--jev-bg); }
+  .mb.none { border: 1.5px dashed var(--border); background: transparent; color: var(--muted); }
+
+  /* ---------- item cards ---------- */
+  .item { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; margin: 18px 0; overflow: hidden; scroll-margin-top: 12px; }
+  .item-h { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .item-h .tt { font-weight: 650; font-size: 16px; }
+  .item-h .sp { flex: 1; }
+  .item-b { padding: 12px 14px 14px; }
+  .kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 14px; font-size: 14.5px; line-height: 1.65; margin: 0 0 4px; }
+  .kv dt { color: var(--muted); font-weight: 600; font-size: 13.5px; }
+  .kv dd { margin: 0; }
+  .kv dd code { font-size: 12px; }
+  .io { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 0 14px; }
+  .io > div > .lab { margin-top: 12px; }
+  .notes { margin: 14px 0 0; padding: 9px 14px 9px 32px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 14px; color: var(--muted); }
+  .notes li { margin: 3px 0; line-height: 1.65; }
+  .notes b { color: var(--text); font-weight: 600; }
+  .notes code { font-size: 12px; }
+
+  /* ---------- misc ---------- */
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+  .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+  .stat .l { font-size: 13px; color: var(--muted); }
+  .stat .v { font-size: 22px; font-weight: 700; line-height: 1.4; }
+  .stat .v small { font-size: 13px; font-weight: 500; color: var(--muted); }
+  .stat .d { font-size: 13px; color: var(--muted); line-height: 1.55; }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .card .t { font-weight: 650; margin-bottom: 4px; }
+  .card .d { font-size: 14px; color: var(--muted); line-height: 1.65; }
+  .card .d code { font-size: 12px; }
+  .sw.wide1 .bg, .sw.wide1 .g { grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1.35fr) minmax(0, .85fr); }
+  td > ul:first-child, td > ol:first-child, td > p:first-child { margin-top: 0; }
+  td > ul:last-child, td > ol:last-child, td > p:last-child { margin-bottom: 0; }
+  @media (max-width: 860px) {
+    .cards, .io { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: 1fr 1fr; }
+    .kv { grid-template-columns: 1fr; gap: 0 0; }
+    .kv dt { margin-top: 8px; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Computer Use 的 Linux helper 方案</h1>
+<div class="meta">依据 upstream/main <code>a74c0277d</code>（2026-11-27）静态读代码整理，没有在 Linux 上编译或运行过 helper。这个提交新增了 Linux 桌面版（deb 和 AppImage），但没有带 computer use：helper 相关代码没有变化，Linux 打包脚本也不编译 helper。行数用 <code>wc -l</code> 统计，工作量是粗估。第三方项目的情况来自它们的 README 和博客（2026-11-27 查阅）。</div>
+
+<div class="lead">
+  <p><b>先做的是折中方案</b>：共享层用原版 Rust，平台层先用 Python 脚本顶上，见同目录 <code>computer-use-linux-hybrid-impl.zh.html</code>。本文是之后把平台层换成纯 Rust 的完整方案。</p>
+  <p><b>方案</b>：QwenPaw 的 helper 已经把调用系统接口的代码隔离在 <code>platform_windows</code> 和 <code>platform_macos</code> 两个目录里。两边实现同一组函数，上层只调用这组函数。Linux 版就是再加一个 <code>platform_linux</code> 目录。第一版只支持 X11，Wayland 桌面上经 XWayland 运行的应用也算：</p>
+  <ul>
+    <li>控件树和按钮、输入框等语义操作用 AT-SPI2；</li>
+    <li>键鼠用 XTEST；</li>
+    <li>截图读 X11 窗口图像；</li>
+    <li>窗口列表和前台窗口读 EWMH 属性。</li>
+  </ul>
+  <p><b>不用改的</b>：协议、审批、观测过期检查、输入保护、窗口切换判断和动作后的刷新观测都在共享层，原样复用。Python 插件、SKILL.md 和 Jev 的治理逻辑基本不动，Python 端只要放开平台检查。</p>
+  <p><b>要改的有三块</b>：</p>
+  <ol>
+    <li>新写 <code>platform_linux</code>，估计 2,000–2,500 行。作为对照，Windows 版是 2,493 行。</li>
+    <li>共享层里写死 Windows/macOS 的十来处条件编译，补上 Linux 分支。</li>
+    <li>解决“谁来启动 helper”。Linux 桌面版可以像 Windows 一样由外壳拉起，只要打包时带上 helper。这台机器装不了桌面版，测试时手动启动 helper、再设环境变量。服务器上要新写一个启动器。</li>
+  </ol>
+  <p><b>在这台机器上</b>：</p>
+  <ul>
+    <li>要先用 rustup 装新版 Rust。系统自带 1.75，项目要求 1.90。</li>
+    <li>要把 helper 拆成不依赖 Tauri 的独立 crate，否则编译它要先装 webkit2gtk 等一整套桌面依赖。</li>
+  </ul>
+  <p>做到能跑测试场景（第 6 节的 P0–P3）粗估 4–6 个工作日。</p>
+</div>
+
+<nav class="toc">
+  <a href="#what">1 方案是什么</a>
+  <a href="#map">2 函数对照</a>
+  <a href="#changes">3 改动清单</a>
+  <a href="#launch">4 谁来启动 helper</a>
+  <a href="#pitfalls">5 Linux 特有的坑</a>
+  <a href="#plan">6 怎么推进</a>
+  <a href="#jev">7 和测 Jev 的关系</a>
+  <a href="#decide">8 要你决定的</a>
+</nav>
+
+<!-- ======================================================= -->
+<h2 id="what">1 方案是什么</h2>
+<p>helper 是一个独立进程 <code>qwenpaw-computer-use-helper</code>。后端通过 Unix socket 给它发 JSON 请求，Windows 上则是命名管道。它内部分两层（<code>console/src-tauri/src/computer_use_server/mod.rs:1-9</code>）：</p>
+<ul>
+  <li><b>共享层</b>：<code>dispatch</code>、<code>state</code>、<code>connection</code>、<code>approval</code>、<code>app_identity</code>。负责所有动作都要过的检查，以及观测和动作之间的对应关系。</li>
+  <li><b>平台层</b>：只负责调用系统接口。<code>mod.rs:36-52</code> 按平台导入同一组函数，比如 <code>observe_window</code>、<code>click</code>、<code>active_window</code>、<code>last_input_age_ms</code>。</li>
+</ul>
+<p>Linux 版只新写平台层。下图是一次点击在 Linux 上怎么走，紫色是要新写的部分。</p>
+
+<div class="chart"><div class="chart-inner">
+<div class="sw wide1">
+  <div class="bg"><div></div><div class="llm"></div><div class="be"></div><div class="jev"></div><div class="user"></div></div>
+  <div class="g">
+    <div></div>
+    <div class="lh llm">QwenPaw 后端（不改）</div>
+    <div class="lh be">helper 共享层（复用）</div>
+    <div class="lh jev">platform_linux（新写）</div>
+    <div class="lh user">X11 + AT-SPI + 应用</div>
+
+    <div class="no sub"><span>入</span></div>
+    <div><div class="mb llm">主模型发出 <code>click</code>，插件经 Unix socket 转给 helper</div></div>
+    <div></div>
+    <div></div>
+    <div></div>
+
+    <div class="no"><span>1</span></div>
+    <div></div>
+    <div><div class="mb be">检查协议版本、观测有没有过期、应用有没有批准</div></div>
+    <div><div class="mb jev"><code>ensure_permissions</code>：确认是 X11 会话，AT-SPI 可用</div></div>
+    <div></div>
+
+    <div class="no"><span>2</span></div>
+    <div></div>
+    <div><div class="mb be">拿桌面锁。用户刚动过键鼠就拒绝</div></div>
+    <div><div class="mb jev"><code>last_input_age_ms</code> 读 XScreenSaver 扩展记录的空闲时间；<code>desktop_locked</code> 查是否锁屏</div></div>
+    <div><div class="mb user">X server、会话 D-Bus</div></div>
+
+    <div class="no"><span>3</span></div>
+    <div></div>
+    <div><div class="mb be">调用平台的 <code>click</code></div></div>
+    <div><div class="mb jev">用 <code>_NET_ACTIVE_WINDOW</code> 激活窗口，按观测里的控件位置算出坐标，核对这个点上还是目标窗口，再用 XTEST 移动并点击</div></div>
+    <div><div class="mb user">应用收到点击</div></div>
+
+    <div class="no"><span>4</span></div>
+    <div></div>
+    <div><div class="mb be">等界面稳定，再读一次前台窗口。换了窗口就返回窗口切换，不刷新</div></div>
+    <div><div class="mb jev"><code>active_window</code> 读 <code>_NET_ACTIVE_WINDOW</code></div></div>
+    <div></div>
+
+    <div class="no"><span>5</span></div>
+    <div></div>
+    <div><div class="mb be">没换窗口就重新观测，把新观测放进回执</div></div>
+    <div><div class="mb jev"><code>observe_window</code>：用 AT-SPI 遍历控件树，最多 300 个控件。刷新时不截图</div></div>
+    <div><div class="mb user">AT-SPI 的 D-Bus 调用</div></div>
+
+    <div class="no sub"><span>出</span></div>
+    <div><div class="mb llm">回执交给主模型，下一步用新的 <code>observation_id</code></div></div>
+    <div></div>
+    <div></div>
+    <div></div>
+  </div>
+</div>
+</div></div>
+
+<h3>已有的同类实现</h3>
+<div class="tablewrap"><table>
+  <tr><th>项目</th><th>做法</th><th>可以借鉴的</th></tr>
+  <tr>
+    <td class="nw">agent-sh/computer-use-linux</td>
+    <td>Rust 写的 MCP 服务。用 <code>atspi</code> crate 读控件树；X11 上用 XTEST 输入，Wayland 上走 uinput 或 RemoteDesktop portal。找前台窗口时按桌面依次尝试十几种后端</td>
+    <td>和 QwenPaw 最像：控件用“快照 id + 序号”引用，快照旧了就拒绝执行，和 <code>stale_observation</code> 是同一思路。技术选型可以直接参考</td>
+  </tr>
+  <tr>
+    <td class="nw">Cua 的 cua-driver<br><span class="note">0.5.7，2026-06</span></td>
+    <td>AT-SPI2 + XTEST，支持 X11 和 XWayland，原生 Wayland 还是预览。在 Xvfb 无头环境下运行被作者称为“still early”</td>
+    <td>启动时把会话的 <code>org.a11y.Status</code> 打开，Chromium 等已打开的应用不用重启就会建控件树。它也提醒 GTK3、GTK4、Qt5 输入文字各要特殊处理</td>
+  </tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="map">2 函数对照</h2>
+<p>平台层要实现的函数，以及 Linux 上打算用什么。Windows 是最接近的参照：它和 Linux 一样，靠激活目标窗口再发输入；macOS 还要额外管理焦点。</p>
+
+<div class="tablewrap"><table>
+  <tr><th>函数</th><th>做什么</th><th>Windows 现在用</th><th>Linux（X11）打算用</th><th>说明</th></tr>
+  <tr><td class="nw"><code>list_windows</code><br><code>list_apps</code></td><td>列出窗口和应用</td><td><code>EnumWindows</code> 加进程路径</td><td>EWMH 的 <code>_NET_CLIENT_LIST</code> 和 <code>_NET_WM_PID</code>，再读 <code>/proc/&lt;pid&gt;/exe</code>。已安装的应用读 <code>.desktop</code> 文件</td><td>Windows 版的 <code>list_apps</code> 只列有窗口的应用，Linux 可以先照做</td></tr>
+  <tr><td class="nw"><code>active_window</code></td><td>当前前台窗口</td><td><code>GetForegroundWindow</code></td><td><code>_NET_ACTIVE_WINDOW</code></td><td>判断窗口切换靠它。需要支持 EWMH 的窗口管理器，Xvfb 上要配一个，比如 openbox</td></tr>
+  <tr><td class="nw"><code>resolve_window</code></td><td>按 id 找回窗口</td><td>HWND</td><td>X 窗口 id</td><td></td></tr>
+  <tr><td class="nw"><code>observe_window</code></td><td>控件树加截图</td><td>UI Automation，Windows Graphics Capture</td><td>AT-SPI 遍历控件树；X11 <code>GetImage</code> 读窗口图像，缩放后转 JPEG</td><td>控件 id 用新前缀，比如 <code>atspi-3</code>。字段沿用 <code>role</code>、<code>name</code>、<code>actions</code>、<code>settable</code> 等，Python 端已经兼容（<code>computer_use/dispatch.py:157</code>）</td></tr>
+  <tr><td class="nw"><code>validate_observation</code></td><td>动作前确认界面没变</td><td>重读控件摘要比对</td><td>同样做法，用 AT-SPI 重读</td><td></td></tr>
+  <tr><td class="nw"><code>click</code><br><code>scroll</code><br><code>drag</code></td><td>鼠标</td><td><code>SetCursorPos</code> 加 <code>mouse_event</code></td><td>XTEST 移动和按键；滚轮是 4、5 号按钮</td><td>和 Windows 一样，先激活窗口</td></tr>
+  <tr><td class="nw"><code>type_text</code><br><code>press_key</code><br><code>input_sequence</code></td><td>键盘</td><td><code>SendInput</code>，可以直接发 Unicode 字符</td><td>XTEST 按键码。字符不在当前键盘布局里时，用 AT-SPI EditableText 插入，或临时改一个空闲键码</td><td>中文输入是难点，见第 5 节</td></tr>
+  <tr><td class="nw"><code>invoke_element</code><br><code>set_value</code></td><td>语义操作</td><td>UIA 的 Invoke 和 Value 模式</td><td>AT-SPI 的 <code>Action.DoAction</code>、<code>EditableText.SetTextContents</code>、<code>Value.SetCurrentValue</code></td><td>不需要移动鼠标</td></tr>
+  <tr><td class="nw"><code>close_window</code></td><td>关窗口</td><td>发 <code>WM_CLOSE</code></td><td>EWMH 的 <code>_NET_CLOSE_WINDOW</code></td><td></td></tr>
+  <tr><td class="nw"><code>last_input_age_ms</code></td><td>用户多久没动键鼠</td><td><code>GetLastInputInfo</code></td><td>XScreenSaver 扩展的空闲时间</td><td>和 Windows 一样，helper 自己发的输入也会重置空闲时间。共享层已经用 750 ms 宽限处理（<code>state.rs:76-81</code>）</td></tr>
+  <tr><td class="nw"><code>desktop_locked</code></td><td>是否锁屏</td><td><code>OpenInputDesktop</code> 失败就算锁屏</td><td>会话 D-Bus 上的 <code>org.freedesktop.ScreenSaver.GetActive</code>，或 logind 的 <code>LockedHint</code></td><td>Xvfb 上没有锁屏，总是“否”</td></tr>
+  <tr><td class="nw"><code>is_forbidden</code></td><td>不许操作的窗口</td><td>类名或标题里有 credential、Windows Security，或者是 QwenPaw 自己</td><td>polkit 认证框、密钥环解锁框（gcr-prompter、kwallet）、pinentry、QwenPaw 自己</td><td>要按 Linux 重列一份</td></tr>
+  <tr><td class="nw"><code>ensure_permissions</code></td><td>权限检查</td><td>不检查</td><td>检查 <code>DISPLAY</code>、AT-SPI 总线和无障碍开关。纯 Wayland 会话直接报不支持</td><td>macOS 在这里检查辅助功能和屏幕录制授权</td></tr>
+  <tr><td>应用标识和启动<br><span class="note"><code>app_identity.rs</code></span></td><td>审批按应用记；<code>launch_app</code></td><td><code>process:&lt;exe 路径&gt;</code>，只接受 <code>.exe</code></td><td><code>process:&lt;可执行文件路径&gt;</code>。<code>launch_app</code> 接受可执行文件或 <code>.desktop</code> 名</td><td>启动脚本和实际进程常常不是一个文件，见第 5 节</td></tr>
+  <tr><td>进程回收</td><td>启动方退出时 helper 跟着退</td><td>Job Object</td><td><code>prctl(PR_SET_PDEATHSIG)</code></td><td>macOS 用 kqueue 监视父进程（<code>platform_macos/mod.rs:317</code>）</td></tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="changes">3 改动清单</h2>
+<div class="tablewrap"><table>
+  <tr><th>位置</th><th>改什么</th><th>量</th></tr>
+
+  <tr class="grp"><td colspan="3">A. helper 新增 <code>platform_linux/</code></td></tr>
+  <tr><td><code>mod.rs</code></td><td>导出和另外两个平台同名的函数</td><td class="nw">约 50 行</td></tr>
+  <tr><td><code>window.rs</code></td><td>EWMH 窗口列表和前台窗口、<code>/proc</code> 进程路径、<code>.desktop</code> 应用、禁止窗口、关窗口、相关浮层</td><td class="nw">约 400 行</td></tr>
+  <tr><td><code>atspi.rs</code></td><td>遍历控件树、生成控件列表、<code>invoke_element</code>、<code>set_value</code>、<code>validate_observation</code>、焦点输入框的文本读取</td><td class="nw">约 700 行</td></tr>
+  <tr><td><code>capture.rs</code></td><td>读窗口图像、缩放到最长边 1600、转 JPEG、组装观测</td><td class="nw">约 300 行</td></tr>
+  <tr><td><code>input.rs</code></td><td>XTEST 鼠标和键盘、按键名映射、激活窗口、空闲时间、锁屏</td><td class="nw">约 700 行</td></tr>
+  <tr><td>单元测试</td><td>按键解析、坐标换算、禁止窗口判断等不依赖桌面的部分</td><td class="nw">约 300 行</td></tr>
+
+  <tr class="grp"><td colspan="3">B. helper 共享层补 Linux 分支</td></tr>
+  <tr><td><code>mod.rs:36-52</code></td><td>加 <code>#[cfg(target_os = "linux")]</code> 的模块和导入</td><td class="nw">几行</td></tr>
+  <tr><td><code>state.rs</code></td><td>
+    <ul>
+      <li><code>NativeElement</code>（<code>:47-50</code>）：Linux 存 AT-SPI 对象引用，也就是总线名加对象路径。</li>
+      <li><code>InteractionSession</code>（<code>:25-43</code>）：Linux 照 Windows 留空。</li>
+      <li>动作后的稳定等待（<code>:85-88</code>）：macOS 1.5 s，Windows 0.75 s，Linux 要实测。</li>
+      <li>测试里按平台写的字段。</li>
+    </ul>
+  </td><td class="nw">几十行</td></tr>
+  <tr><td><code>connection.rs:78</code></td><td>macOS 的 Unix socket 服务改成 <code>cfg(unix)</code> 共用。父进程监视按平台分开</td><td class="nw">几十行</td></tr>
+  <tr><td><code>dispatch.rs</code></td><td>
+    <ul>
+      <li><code>:184</code>：Windows 拒绝“开始编辑文本”的分支，Linux 照做。</li>
+      <li><code>:301</code>：<code>type_text</code> 的两个平台分支。</li>
+      <li><code>:724</code>：<code>requires_user_idle</code>。Linux 先照 Windows 的保守做法，所有改动都要求用户空闲。</li>
+    </ul>
+  </td><td class="nw">十几行</td></tr>
+  <tr><td><code>app_identity.rs</code></td><td>Linux 的应用标识、<code>launch_app</code> 路径校验和启动方式。启动时要脱离 helper 的进程组</td><td class="nw">约 80 行</td></tr>
+  <tr><td><code>bin/qwenpaw-computer-use-helper.rs:22-33</code></td><td>放开 Linux。入口和 Windows 一样直接调用 <code>run</code></td><td class="nw">几行</td></tr>
+
+  <tr class="grp"><td colspan="3">C. 构建</td></tr>
+  <tr><td><code>Cargo.toml</code></td><td>
+    <p>加 <code>[target.'cfg(target_os = "linux")'.dependencies]</code>：</p>
+    <ul>
+      <li><code>atspi</code>：基于 zbus，项目里已经有 zbus 5.19；</li>
+      <li><code>x11rb</code>：开 xtest 和 screensaver 扩展；</li>
+      <li><code>jpeg-encoder</code>：现在只给 macOS 用。</li>
+    </ul>
+  </td><td class="nw">十几行</td></tr>
+  <tr><td>拆出独立 crate<span class="chip test">建议</span></td><td>
+    <ul>
+      <li>helper 代码只用了 <code>crate::computer_use_protocol::VERSION</code> 一个常量，但它和桌面外壳在同一个 package 里（<code>Cargo.toml:13-19</code>）。</li>
+      <li>编译它会连带编译 tauri 及其 Linux 依赖：webkit2gtk-4.1、gtk3、libsoup。上游 CI 用 Ubuntu 24.04，能直接编译，不拆也行。</li>
+      <li>这台机器没有 webkit2gtk-4.1，要在这里编译就得拆。拆出来以后，服务器上也能单独编译和分发 helper。</li>
+    </ul>
+  </td><td class="nw">搬文件，几十行配置</td></tr>
+
+  <tr class="grp"><td colspan="3">D. Python 插件和规范</td></tr>
+  <tr><td><code>src/qwenpaw/app/computer_use/runtime.py:18</code></td><td><code>_SUPPORTED_PLATFORMS</code> 加 <code>"linux"</code></td><td class="nw">1 行</td></tr>
+  <tr><td><code>tests/unit/plugins/computer_use/test_runtime_availability.py:52</code></td><td>现在断言 Linux 不支持，要改</td><td class="nw">几行</td></tr>
+  <tr><td><code>computer_use/client.py:412</code></td><td>不用改。不是 win32 就已经走 Unix socket</td><td class="nw">—</td></tr>
+  <tr><td><code>SKILL.md</code></td><td>
+    <ul>
+      <li><code>:3</code>：描述里只写了 Windows 或 macOS。</li>
+      <li><code>:46</code>：<code>launch_app</code> 的路径规则。</li>
+      <li><code>:203</code>：后面加“Linux 约定”，比如 <code>WIN</code> 表示 Super 键。</li>
+    </ul>
+  </td><td class="nw">十几行</td></tr>
+  <tr><td>插件 <code>README.md</code></td><td>平台说明</td><td class="nw">几行</td></tr>
+
+  <tr class="grp"><td colspan="3">E. 启动 helper</td></tr>
+  <tr><td colspan="2">见第 4 节。测试不用改代码；服务器上要用的话，新写一个启动器</td><td class="nw">0 或约 200 行</td></tr>
+
+  <tr class="grp"><td colspan="3">F. CI</td></tr>
+  <tr><td><code>.github/workflows/</code></td><td>
+    <p><code>desktop-build.yml</code> 已经有 Linux 任务（<code>:390</code>，ubuntu-24.04）。要加：</p>
+    <ul>
+      <li>在 <code>scripts/pack-tauri/build_linux_pyinstaller.sh</code> 里编译 helper 并放进安装包，对应 Windows 的 <code>build_pyinstaller.ps1:313-331</code>；</li>
+      <li>helper 的单元测试；</li>
+      <li>一个冒烟测试，在 Xvfb + AT-SPI 下对一个 GTK 应用跑列窗口、观测、点击。</li>
+    </ul>
+  </td><td class="nw">约 100 行</td></tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="launch">4 谁来启动 helper</h2>
+<p>现在 helper 由桌面版（Tauri 外壳）启动，见 <code>console/src-tauri/src/computer_use_runtime.rs</code>：</p>
+<ol>
+  <li>外壳生成一个密钥，拉起 helper；</li>
+  <li>等 helper 打印就绪行；</li>
+  <li>把 socket 路径和密钥交给后端。</li>
+</ol>
+<p>后端拿到这两样东西有两种途径：</p>
+<ul>
+  <li>启动时从环境变量读（<code>runtime.py:205</code>）；</li>
+  <li>向桌面外壳的控制端口申请。</li>
+</ul>
+<p>插件注册工具前只检查“能不能拿到”（<code>plugin.py:121</code>、<code>runtime.py:182</code>）。</p>
+
+<div class="tablewrap"><table>
+  <tr><th>场景</th><th>怎么启动</th><th>要改什么</th><th>说明</th></tr>
+  <tr>
+    <td class="nw">测试<br><span class="note">这台机器</span></td>
+    <td>
+      <ol>
+        <li>在 Xvfb 会话里运行 <code>qwenpaw-computer-use-helper serve --pipe &lt;socket 路径&gt;</code>，密钥放在 <code>QWENPAW_CU_CAPABILITY</code>。</li>
+        <li>启动 qwenpaw 时设 <code>QWENPAW_COMPUTER_USE_PIPE</code> 和 <code>QWENPAW_COMPUTER_USE_CAPABILITY</code>。</li>
+      </ol>
+    </td>
+    <td>不用改代码</td>
+    <td>helper 和 qwenpaw 要在同一个会话里，都能连上 Xvfb 的 <code>DISPLAY</code> 和那个会话的 D-Bus</td>
+  </tr>
+  <tr>
+    <td class="nw">Linux 桌面版</td>
+    <td>由 Tauri 外壳拉起。除 macOS 正式版外，其他构建本来就直接拉起子进程，路径是 <code>resources/binaries/qwenpaw-backend/qwenpaw-computer-use-helper</code>（<code>computer_use_runtime.rs:1215</code>）</td>
+    <td>外壳侧几乎不用改。打包脚本要编译 helper 并带进安装包</td>
+    <td>桌面版要求 Ubuntu 24.04 或 Debian 13 以上（glibc 2.39+），支持 Wayland 和 X11 会话。Ubuntu 默认是 Wayland，只做 X11 的 helper 看不到原生 Wayland 应用</td>
+  </tr>
+  <tr>
+    <td class="nw">Linux 服务器</td>
+    <td>新写启动器。后端发现自己在 Linux 上、又没有桌面外壳时，自己生成密钥、拉起 helper、等就绪行</td>
+    <td>
+      <ul>
+        <li>Python 约 200 行；</li>
+        <li>要定 helper 二进制怎么分发：随 wheel、随插件包，还是单独下载。</li>
+      </ul>
+    </td>
+    <td>helper 必须跑在用户的图形会话里。qwenpaw 后端如果是系统服务，就不在图形会话里，启动器要把 <code>DISPLAY</code> 和会话 D-Bus 地址传过去</td>
+  </tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="pitfalls">5 Linux 特有的坑</h2>
+<div class="tablewrap"><table>
+  <tr><th>坑</th><th>影响</th><th>打算怎么处理</th></tr>
+  <tr><td>原生 Wayland 应用</td><td>不在 X11 窗口列表里，看不到也点不到。另外 Wayland 下应用不知道自己窗口在屏幕上的位置，AT-SPI 报的屏幕坐标不可靠</td><td>第一版只做 X11 和 XWayland。纯 Wayland 会话在 <code>ensure_permissions</code> 里报“不支持的会话”</td></tr>
+  <tr><td>应用默认不报控件树</td><td>
+    <ul>
+      <li>GTK 要无障碍桥 at-spi2-atk，本机已装；</li>
+      <li>Qt 要设 <code>QT_ACCESSIBILITY=1</code>；</li>
+      <li>Chromium 和 Electron 检测到辅助技术才建树。</li>
+    </ul>
+  </td><td>helper 启动时把会话里 <code>org.a11y.Status</code> 的 <code>IsEnabled</code> 设为 true，这是 cua-driver 的做法。<code>ensure_permissions</code> 里检查。Qt 和 Electron 的开关写进文档</td></tr>
+  <tr><td>中文和特殊字符输入</td><td>XTEST 只能发按键码，字符不在当前键盘布局里就发不出来</td><td>
+    <ol>
+      <li>优先用 AT-SPI EditableText 在光标处插入；</li>
+      <li>不行再临时把一个空闲键码改成这个字符，这是 xdotool 的做法。</li>
+    </ol>
+    <p>Xvfb 上没有输入法，测试任务尽量用英文内容。</p>
+  </td></tr>
+  <tr><td>截图</td><td>
+    <ul>
+      <li>没有合成器时，窗口被遮挡的部分读出来是错的；</li>
+      <li>菜单是窗口管理器不管理的窗口，不在 <code>_NET_CLIENT_LIST</code> 里。</li>
+    </ul>
+  </td><td>
+    <ul>
+      <li>截图前先激活窗口；</li>
+      <li>相关浮层用 <code>XQueryTree</code> 或 AT-SPI 找。这对应 Windows 版的 <code>observation_windows</code>，最多带 3 个相关窗口。</li>
+    </ul>
+  </td></tr>
+  <tr><td>控件树更新有延迟</td><td>动作后立刻读，树可能还是旧的，刷新观测就不准</td><td>设一个稳定等待。现有取值是 macOS 1.5 s、Windows 0.75 s（<code>state.rs:85-88</code>），Linux 要实测</td></tr>
+  <tr><td>应用没响应时调用会卡住</td><td>AT-SPI 每次查询都是一次同步 D-Bus 往返，zbus 默认超时 25 s</td><td>每个调用设短超时。遍历时数量和深度沿用现有上限：300 个控件、40 层</td></tr>
+  <tr><td>没有权限隔离</td><td>X11 上任何客户端都能读屏和注入输入，没有 macOS 那样的系统授权</td><td>禁止窗口列表按 Linux 重列；文档写明这个风险</td></tr>
+  <tr><td>应用标识</td><td>启动脚本和实际进程常常不是一个文件，比如 LibreOffice 的 <code>soffice</code> 和 <code>soffice.bin</code>。审批按标识记，标识对不上就会重复审批</td><td>审批按实际进程路径记；<code>launch_app</code> 接受 <code>.desktop</code> 名，启动后按进程路径识别</td></tr>
+  <tr><td>这台机器的编译环境</td><td>
+    <ul>
+      <li>系统 Rust 是 1.75，低于要求的 1.90。</li>
+      <li>Tauri 2 在 Linux 上要 webkit2gtk-4.1。本机软件源里只看到 webkit2gtk3 2.52，有没有带 4.1 接口没确认。</li>
+      <li>本机 glibc 是 2.32，低于桌面版要求的 2.39，装不了发布的桌面版。</li>
+    </ul>
+  </td><td>rustup 装用户级工具链；把 helper 拆成独立 crate，绕开 webkit2gtk</td></tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="plan">6 怎么推进</h2>
+<div class="tablewrap"><table>
+  <tr><th>阶段</th><th>做什么</th><th>怎么算做完</th><th>粗估</th></tr>
+  <tr>
+    <td class="nw"><b>P0</b> 环境和骨架</td>
+    <td>
+      <ul>
+        <li>rustup 装 Rust 1.90 以上。</li>
+        <li>dnf 装 Xvfb、python3-pyatspi 和 xdotool，后两个只用来对照检查。</li>
+        <li>起 Xvfb、会话 D-Bus、AT-SPI 和 openbox。</li>
+        <li>helper 拆 crate；<code>platform_linux</code> 先放空函数。</li>
+        <li>本地放开 <code>runtime.py:18</code>。</li>
+      </ul>
+    </td>
+    <td>helper 能起来，qwenpaw 注册了 <code>computer_use</code> 工具，<code>list_apps</code> 能来回走通</td>
+    <td class="nw">0.5–1 天</td>
+  </tr>
+  <tr>
+    <td class="nw"><b>P1</b> 只读</td>
+    <td><code>list_windows</code>、<code>list_apps</code>、<code>active_window</code>、<code>resolve_window</code>、<code>observe_window</code>（控件树和截图）、<code>validate_observation</code>、<code>ensure_permissions</code>、<code>is_forbidden</code></td>
+    <td>观测 LibreOffice Writer 和 Thunar：控件和 pyatspi 查到的对得上，截图正确</td>
+    <td class="nw">1–1.5 天</td>
+  </tr>
+  <tr>
+    <td class="nw"><b>P2</b> 动作</td>
+    <td>
+      <ul>
+        <li>动作：<code>click</code>、<code>scroll</code>、<code>drag</code>、<code>type_text</code>、<code>press_key</code>、<code>sequence</code>、<code>invoke_element</code>、<code>set_value</code>、<code>close_window</code>、<code>launch_app</code>；</li>
+        <li>安全检查：空闲时间、锁屏、进程回收。</li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>每个动作有单元测试；</li>
+        <li>一个手写脚本场景能走完；</li>
+        <li>弹出“另存为”对话框时能返回窗口切换。</li>
+      </ul>
+    </td>
+    <td class="nw">2–3 天</td>
+  </tr>
+  <tr>
+    <td class="nw"><b>P3</b> 跑场景</td>
+    <td>用真实主模型跑一个多步任务，记录每次主模型调用</td>
+    <td>得到调用次数和每次在做什么，再按 J1、J2、J3 推算 Jev 能省多少</td>
+    <td class="nw">0.5 天</td>
+  </tr>
+  <tr>
+    <td class="nw"><b>P4</b> 产品化<br><span class="chip later">可选</span></td>
+    <td>
+      <ul>
+        <li>服务器启动器；</li>
+        <li>SKILL.md 和 README；</li>
+        <li>Python 测试；</li>
+        <li>CI 的 Linux 任务；</li>
+        <li>提交到上游。</li>
+      </ul>
+    </td>
+    <td>CI 通过，评审通过</td>
+    <td class="nw">2–3 天</td>
+  </tr>
+</table></div>
+<ul class="notes">
+  <li><b>P1 做完就能先测一部分。</b>主模型已经能看到 Linux 的观测格式，可以先看控件列表的大小和质量。</li>
+  <li><b>估算的依据。</b>Windows 平台层 2,493 行，macOS 3,225 行；Linux 的功能面和 Windows 接近。估算不含 Wayland。</li>
+</ul>
+
+<!-- ======================================================= -->
+<h2 id="jev">7 和测 Jev 的关系</h2>
+<ul>
+  <li><b>为什么这个方案测得更准。</b>主模型调用多少次，主要由共享层决定：
+    <ul>
+      <li>动作后有没有带回刷新观测；</li>
+      <li>窗口切换时是不是只返回新窗口、不带内容；</li>
+      <li>观测过期后要不要重看；</li>
+      <li><code>sequence</code> 能放哪些步骤。</li>
+    </ul>
+    这个方案跑的是真实的共享层代码，这些行为和 Windows、macOS 完全一致。如果改用 Python 仿写一个 helper（上一轮说的方案 1），这些行为都要自己仿，容易偏。</li>
+  <li><b>差别在应用。</b>Linux 上测的是 LibreOffice、Thunar 这类应用，控件树的形状和 Windows 记事本、Word 不同。测出来的次数只能当作“同一套机制下的近似值”。</li>
+  <li><b>截图成本照算。</b>Linux 版观测也带截图，图片成本和另外两个平台一样计入。</li>
+</ul>
+
+<!-- ======================================================= -->
+<h2 id="decide">8 要你决定的</h2>
+<div class="cards">
+  <div class="card"><div class="t">只为测试，还是做成产品功能？</div><div class="d">只为测试的话，P4 可以不做，用环境变量启动 helper，改动留在本地分支。要提上游的话，拆 crate、启动器和 CI 都要做。</div></div>
+  <div class="card"><div class="t">Wayland 要不要支持</div><div class="d">只为测试的话不用做。要随 Linux 桌面版发布就绕不开：桌面版支持 Wayland 会话，Ubuntu 默认就是。Wayland 上输入要走 portal，第一次要用户点同意；找前台窗口每种桌面都不一样，工作量至少翻倍。</div></div>
+  <div class="card"><div class="t">服务器上 helper 怎么分发</div><div class="d">随 wheel、随插件包，还是单独下载。只在产品化时需要定。</div></div>
+  <div class="card"><div class="t">在这台机器上装东西</div><div class="d">P0 要用 sudo 从 dnf 装 Xvfb、python3-pyatspi 和 xdotool，用 rustup 在用户目录装 Rust。</div></div>
+</div>
+
+<h3>参考</h3>
+<ul class="src">
+  <li><a href="https://cdn.jsdelivr.net/gh/agent-sh/computer-use-linux@main/README.md">agent-sh/computer-use-linux README</a></li>
+  <li><a href="https://cua.ai/blog/inside-linux-computer-use">Cua：Inside Linux computer use</a></li>
+  <li><a href="https://docs.rs/crate/atspi/0.30.0">atspi crate（docs.rs）</a></li>
+  <li><a href="https://pop-os.github.io/libcosmic/atspi_proxies/accessible/struct.AccessibleProxyBlocking.html">atspi-proxies 的阻塞式代理</a></li>
+  <li><a href="https://arxiv.org/pdf/2404.07972">OSWorld 论文（pyatspi 取控件树）</a></li>
+  <li><a href="https://gitlab.gnome.org/GNOME/mutter/-/issues/2074">mutter#2074：Wayland 下无障碍工具拿不到窗口坐标</a></li>
+  <li><a href="https://blogs.gnome.org/a11y/">GNOME Newton 进展</a></li>
+  <li><a href="https://github.com/cushycush/wdotool">wdotool（libei + RemoteDesktop portal）</a></li>
+</ul>
+
+</main>
+</body>
+</html>
