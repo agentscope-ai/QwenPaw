@@ -599,6 +599,10 @@ async def test_scroll_compacts_before_existing_folding(
     if fits_budget:
         await manager.compress(agent)
         manager._batch_fold_completed_tool_results.assert_not_awaited()
+        check = manager.compaction_report.latest
+        assert check.decision == "applied"
+        assert check.before > check.trigger >= check.after
+        assert check.summary == "skipped"
     else:
         with pytest.raises(RuntimeError, match="Continue existing folding"):
             await manager.compress(agent)

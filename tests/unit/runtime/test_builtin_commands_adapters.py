@@ -798,6 +798,35 @@ class TestConversationAdapter:
             await spec.handler(ctx, "")
         assert saved["data"]["scroll"] == {"evicted": 7}
 
+    async def test_history_compact_reads_session_without_changing_scroll(self):
+        spec = bc._make_conversation_adapter("history")
+        scroll = {
+            "compaction_report": {
+                "latest": {
+                    "before": 800,
+                    "margin": 15,
+                    "after": 800,
+                    "window": 1000,
+                    "trigger": 800.9,
+                    "forced": False,
+                    "outcome": "at_or_below_trigger",
+                    "decision": "skipped",
+                    "evicted": 0,
+                    "folded": 0,
+                    "summary": "skipped",
+                    "retries": 0,
+                },
+            },
+        }
+        ctx, saved = _session_ctx(_state_payload(scroll=scroll))
+        with patch(
+            "qwenpaw.config.config.load_agent_config",
+            return_value=_cfg(),
+        ):
+            response = await spec.handler(ctx, "compact")
+        assert "785 + margin 15 = 800 <= 800" in response.get_text_content()
+        assert saved["data"]["scroll"] == scroll
+
     async def test_untouched_scroll_block_is_preserved(self):
         spec = bc._make_conversation_adapter("history")
         ctx, saved = _session_ctx(
