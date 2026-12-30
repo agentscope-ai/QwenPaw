@@ -19,7 +19,7 @@ import logging
 import re
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from inspect import isasyncgen
 from pathlib import Path
@@ -29,10 +29,14 @@ from agentscope.agent import Agent, InjectionConfig, ReActConfig
 from agentscope.event import (
     HintBlockEvent,
     ModelCallEndEvent,
+    ModelCallStartEvent,
     ReplyEndEvent,
     TextBlockDeltaEvent,
     TextBlockEndEvent,
     TextBlockStartEvent,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
 )
 from agentscope.message import (
     HintBlock,
@@ -86,6 +90,7 @@ from ..providers.fallback_chat_model import install_fallback_notice_sink
 from ..providers.model_capability_cache import get_capability_cache
 from ..providers.adapters.request_context import model_session
 from ..runtime.console_turn_state import REGENERATE_FROM
+from ..runtime.steer import GenerationPreempted
 from .._session_signals import TURN_COMMIT_KEY
 from ..utils.tool_call_extra import (
     collect_transient_tool_call_extras,
@@ -335,6 +340,40 @@ def _effective_artifact_retention_days(light_context_config: Any) -> int:
     )
 
 
+async def _defer_tool_call_ends(events: AsyncGenerator[Any, None]):
+    """Publish a tool call's end only when its model call has completed.
+
+    Arguments can end while the model still streams another call, and an
+    abandoned generation dispatches none of them. Events outside a model
+    call pass unchanged, as does the end of a call that already has a result.
+    """
+    held: dict[str, ToolCallEndEvent] | None = None
+    async with aclosing(events):
+        async for event in events:
+            if isinstance(event, ModelCallStartEvent):
+                held = {}
+            elif held is not None:
+                if isinstance(event, ToolCallEndEvent):
+                    held[event.tool_call_id] = event
+                    continue
+                call_id = getattr(event, "tool_call_id", None)
+                if isinstance(event, ToolCallStartEvent):
+                    if call_id in held:
+                        # Interleaved chunks resume the arguments of this call.
+                        continue
+                elif isinstance(event, ModelCallEndEvent):
+                    for end in held.values():
+                        yield end
+                    held = None
+                elif call_id in held and not isinstance(
+                    event,
+                    ToolCallDeltaEvent,
+                ):
+                    # A middleware exchange has run. Its result follows.
+                    yield held.pop(call_id)
+            yield event
+
+
 class ReasoningInbox(Protocol):
     """Run-owned input available to an executing agent."""
 
@@ -343,6 +382,9 @@ class ReasoningInbox(Protocol):
 
     async def apply_context(self) -> bool:
         """Append authorized passive data at a natural step."""
+
+    async def wait_for_model(self, operation: Awaitable[Any]) -> Any:
+        """Allow a user correction to interrupt a pending provider read."""
 
     async def consume_steer(
         self,
@@ -1688,11 +1730,31 @@ class QwenPawAgent(Agent):
                 **kwargs,
             )
 
-        result = await call(
-            messages=messages,
-            tools=tools,
-            tool_choice=tool_choice,
-        )
+        async def read(operation):
+            if self._inbox is None:
+                return await operation
+            return await self._inbox.wait_for_model(operation)
+
+        first_chunk = None
+
+        async def start() -> Any:
+            """Call the model and enter its stream in one interruptible read.
+
+            Closing a generator that was never entered runs none of its
+            cleanup, so a stream abandoned between two separate reads would
+            keep its rate-limit slot for good.
+            """
+            nonlocal first_chunk
+            response = await call(
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+            if self._inbox is not None and isasyncgen(response):
+                first_chunk = await anext(response, None)
+            return response
+
+        result = await read(start())
 
         def capture_completion(response: Any) -> None:
             metadata = getattr(response, f"metadata", None) or {}
@@ -1706,13 +1768,20 @@ class QwenPawAgent(Agent):
             return result
 
         async def capture_stream():
-            try:
-                async for chunk in result:
+            complete = False
+            async with aclosing(result):
+                chunk = first_chunk
+                if self._inbox is None:
+                    chunk = await anext(result, None)
+                while chunk is not None:
                     if getattr(chunk, f"is_last", False):
+                        complete = True
                         capture_completion(chunk)
                     yield chunk
-            finally:
-                await result.aclose()
+                    # Once the provider has finished, let its iterator drain
+                    # usage and cleanup without interrupting the result.
+                    pending = anext(result, None)
+                    chunk = await pending if complete else await read(pending)
 
         return capture_stream()
 
@@ -2726,17 +2795,38 @@ class QwenPawAgent(Agent):
     async def _reasoning_events(self, tool_choice: Any):
         """Apply run inputs around one SDK reasoning stream, after loop gates."""
         inbox = self._inbox
-        if inbox is not None:
-            added = await inbox.apply_context()
-            corrections = await inbox.consume_steer()
-            for event in corrections:
-                yield event
-            if added or corrections:
-                await self.compress_context()
+        resampling = False
+        while True:
+            if inbox is not None:
+                added = await inbox.apply_context()
+                corrections = await inbox.consume_steer()
+                for event in corrections:
+                    yield event
+                if added or corrections or resampling:
+                    await self.compress_context()
+            try:
+                async for event in self._sample_events(tool_choice):
+                    yield event
+                return
+            except GenerationPreempted as change:
+                # The SDK hasn't committed a model response. Resample in
+                # this same step without ending the reply or spending a tool
+                # iteration on an abandoned generation.
+                for event in change.events:
+                    yield event
+                resampling = True
+                # A provider can be slow to let go of the cancelled read and
+                # refuses calls meanwhile. A stop still cancels this wait.
+                wait = getattr(self.model, "wait_for_stream_cleanup", None)
+                if callable(wait):
+                    await wait()
 
+    async def _sample_events(self, tool_choice: Any):
+        inbox = self._inbox
         inner = super()._reasoning(tool_choice=tool_choice)
         if self._injected_events is not None:
             inner = merge_injected_events(inner, self._injected_events)
+        inner = _defer_tool_call_ends(inner)
 
         final = None
         async with aclosing(inner):

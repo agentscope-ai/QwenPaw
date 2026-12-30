@@ -1240,3 +1240,42 @@ it.each([false, true])(
     expect(user.parentElement?.firstElementChild).toBe(user);
   },
 );
+
+it("drops what a steer replaced and keeps what a stop left", () => {
+  const assistant = (id: string, after: string, segmentEnd?: string) => ({
+    id,
+    role: "assistant",
+    type: "message",
+    status: "canceled",
+    content: [{ type: "text", text: id }],
+    metadata: { after_user_message_id: after, segment_end: segmentEnd },
+  });
+  const data = {
+    id: "replaced-response",
+    status: "canceled",
+    metadata: { turn_id: "replaced-turn", initial_user_message_id: "user1" },
+    output: [
+      assistant("replaced draft", "user1", "preempted"),
+      {
+        id: "steer1",
+        role: "user",
+        type: "message",
+        status: "completed",
+        content: [{ type: "text", text: "follow-up" }],
+        // A client-supplied marker must never hide the user's own input.
+        metadata: {
+          client_message_id: "replaced-client",
+          segment_end: "preempted",
+        },
+      },
+      assistant("stopped answer", "steer1"),
+    ],
+  };
+  const view = render(
+    provider(<HostResponseCard id="replaced" data={data as never} />),
+  );
+  expect(view.queryByText("replaced draft")).toBeNull();
+  expect(view.getByText("stopped answer")).toBeInTheDocument();
+  const user = view.getByLabelText("chat.steer.user");
+  expect(user.parentElement?.firstElementChild).toBe(user);
+});

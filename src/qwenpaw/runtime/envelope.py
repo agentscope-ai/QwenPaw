@@ -139,6 +139,10 @@ class Envelope:
         self._message_started = False
 
         self._text_blocks: Dict[str, Dict[str, Any]] = {}
+        # What the model call in progress adds: content parts beyond those an
+        # earlier step left in the open message, and each text it finished.
+        self._carried_parts = 0
+        self._sampled_text: list[tuple[schemas.Message, str]] = []
         self._reasoning_blocks: Dict[str, Dict[str, Any]] = {}
         self._tool_calls: Dict[str, Dict[str, Any]] = {}
         self._data_blocks: Dict[str, Dict[str, Any]] = {}
@@ -223,9 +227,11 @@ class Envelope:
         self._completed_message.status = RunStatus.Completed
         self._response.output.append(self._completed_message)
         yield self._tag_seq(self._completed_message)
+        self._rotate_text_message()
 
+    def _rotate_text_message(self) -> None:
         self._message_id = _gen_msg_id()
-        from ..schemas import Message, MessageType, Role
+        from ..schemas import Message, MessageType, Role, RunStatus
 
         self._completed_message = Message(
             id=self._message_id,
@@ -238,9 +244,40 @@ class Envelope:
         self._completed_message.object = "message"
         self._message_started = False
         self._text_blocks = {}
+        self._carried_parts = 0
 
-    async def close_input_segment(self) -> AsyncGenerator[Any, None]:
-        """Seal text before applying an input at a completed agent step."""
+    async def close_input_segment(
+        self,
+        *,
+        preempted: bool = False,
+    ) -> AsyncGenerator[Any, None]:
+        """Seal a completed step or retire a model draft before steering."""
+        from ..schemas import RunStatus
+
+        if preempted:
+            # Close live bubbles without committing partial text or tool
+            # arguments to the response or backfilling them at finalization.
+            draft = self._completed_message
+            # Text that ended in the unpublished message is a draft as well.
+            # What an earlier step left there is sealed below as usual.
+            del draft.content[self._carried_parts :]
+            self._sampled_text = [
+                item for item in self._sampled_text if item[0] is not draft
+            ]
+            if self._message_started and not draft.content:
+                yield self._retire(draft)
+                self._rotate_text_message()
+            self._data_blocks.clear()
+            for blocks, key in (
+                (self._reasoning_blocks, "envelope"),
+                (self._tool_calls, "message"),
+            ):
+                for ident, state in list(blocks.items()):
+                    message = state.get(key)
+                    if not message or message.status != RunStatus.InProgress:
+                        continue
+                    del blocks[ident]
+                    yield self._retire(message)
         if self._should_finalize_text_message():
             self._completed_message.metadata = {
                 **(self._completed_message.metadata or {}),
@@ -248,6 +285,24 @@ class Envelope:
             }
             async for item in self._finalize_text_message():
                 yield item
+
+    def _retire(self, message):
+        """Mark a bubble as replaced, unlike content a user stop leaves."""
+        message.status = schemas.RunStatus.Cancelled
+        message.metadata = {
+            **(message.metadata or {}),
+            "segment_end": "preempted",
+        }
+        return self._tag_seq(message)
+
+    def take_published_text(self) -> list[str]:
+        """Return once the text a retired model call had completed in public.
+
+        Text an earlier step left open is already in the model context.
+        """
+        published = [text for _, text in self._sampled_text if text]
+        self._sampled_text.clear()
+        return published
 
     def prepare_steer(self, message, client_id):
         """Reserve the normal stream position for the original authored input."""
@@ -322,8 +377,12 @@ class Envelope:
         if hasattr(evt_type, "value"):
             evt_type = evt_type.value
 
+        if evt_type == EventType.MODEL_CALL_START.value:
+            self._carried_parts = len(self._completed_message.content)
+            self._sampled_text.clear()
+
         # === TEXT BLOCK ===
-        if evt_type == EventType.TEXT_BLOCK_START.value:
+        elif evt_type == EventType.TEXT_BLOCK_START.value:
             if not self._message_started:
                 yield self._tag_seq(self._completed_message)
                 self._message_started = True
@@ -380,6 +439,7 @@ class Envelope:
                 ),
             )
             state.pop("text_fragments", None)
+            self._sampled_text.append((self._completed_message, text))
 
         # === THINKING BLOCK ===
         elif evt_type == EventType.THINKING_BLOCK_START.value:

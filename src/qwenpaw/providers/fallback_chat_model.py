@@ -244,6 +244,13 @@ class FallbackChatModel(ChatModelBase):
         name = getattr(self._active_model, "model", None)
         return str(key or name or self.model)
 
+    async def wait_for_stream_cleanup(self) -> None:
+        """The active model has reset to primary by the time a stream closes."""
+        for model in self._models:
+            wait = getattr(model, "wait_for_stream_cleanup", None)
+            if callable(wait):
+                await wait()
+
     async def __call__(
         self,
         *args: Any,

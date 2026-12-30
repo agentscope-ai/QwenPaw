@@ -25,9 +25,10 @@ from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.config.config import AgentProfileConfig
+from qwenpaw.providers.retry_chat_model import RateLimitConfig, RetryChatModel
 from qwenpaw.runtime.executor import AgentExecutor
 from qwenpaw.runtime.session_input import InputReceipt, SessionInput
-from qwenpaw.runtime.steer import RunInbox
+from qwenpaw.runtime.steer import GenerationPreempted, RunInbox
 from qwenpaw.runtime.steering_history import authored_corrections
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
 
@@ -244,6 +245,211 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
         finally:
             child.close()
     store.close()
+
+
+async def pending_model_read():
+    """An inbox whose agent waits for a model, and that read."""
+    inbox = RunInbox(SimpleNamespace(ready=True, apply_steers=AsyncMock()))
+    inbox.envelope = Envelope("s")
+    inbox.agent = steering_agent(ControlledModel(inbox), inbox)
+    started, release = asyncio.Event(), asyncio.Event()
+    closed = asyncio.Event()
+
+    async def sample():
+        try:
+            started.set()
+            await release.wait()
+            return "original"
+        finally:
+            closed.set()
+
+    read = asyncio.create_task(inbox.wait_for_model(sample()))
+    await asyncio.wait_for(started.wait(), 2)
+    return inbox, read, release, closed
+
+
+@pytest.mark.parametrize("action", ["withdraw", "revoke", "stop"])
+async def test_only_a_valid_steer_replaces_a_pending_model_read(action):
+    inbox, read, release, closed = await pending_model_read()
+    if action == "stop":
+        read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await read
+        assert closed.is_set()
+        return
+
+    receipt = await submit_steer(
+        inbox,
+        "edit",
+        [{"type": "text", "text": "change"}],
+    )
+    settled = asyncio.Event()
+    entry = inbox.pending["edit"]
+    entry.on_settled = settled.set
+    entry.authorize = AsyncMock(return_value=False)
+    inbox.request_preemption("edit")
+    if action == "withdraw":
+        inbox.withdraw_offer(receipt)
+    else:
+        await asyncio.wait_for(settled.wait(), 2)
+        assert receipt.reason == "authorization_changed"
+    assert not closed.is_set()
+    release.set()
+    assert await read == "original"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [None, "ordinary withdrawn", "follow-up withdrawn", "follow-up revoked"],
+)
+async def test_inputs_stay_withdrawable_until_a_follow_up_commits(change):
+    inbox, read, release, closed = await pending_model_read()
+    text = [{"type": "text", "text": "change"}]
+    ordinary = await submit_steer(inbox, "ordinary", text)
+    follow_up = await submit_steer(inbox, "follow-up", text)
+    checking, checked = asyncio.Event(), asyncio.Event()
+
+    async def authorize():
+        checking.set()
+        await checked.wait()
+        return change != "follow-up revoked"
+
+    inbox.pending["follow-up"].authorize = authorize
+    inbox.request_preemption("follow-up")
+    await asyncio.wait_for(checking.wait(), 2)
+    # The session withdraws only an input that is still pending.
+    assert ordinary.status == follow_up.status == "pending"
+    if change == "ordinary withdrawn":
+        inbox.withdraw_offer(ordinary)
+    elif change == "follow-up withdrawn":
+        inbox.withdraw_offer(follow_up)
+    checked.set()
+
+    if change in (None, "ordinary withdrawn"):
+        with pytest.raises(GenerationPreempted) as replaced:
+            await asyncio.wait_for(read, 2)
+        assert closed.is_set() and follow_up.status == "applied"
+        applied = [event.block_id for event in replaced.value.events]
+        if change:
+            assert applied == ["follow-up:0"]
+        else:
+            assert applied == ["ordinary:0", "follow-up:0"]
+            assert ordinary.status == "applied"
+        return
+    # Nothing asks to interrupt any more, so the read goes on, and the
+    # ordinary input waits for the next step.
+    release.set()
+    assert await asyncio.wait_for(read, 2) == "original"
+    inbox.recorder.apply_steers.assert_not_awaited()
+    assert ordinary.status == "pending"
+    assert [event.block_id for event in await inbox.consume_steer()] == [
+        "ordinary:0",
+    ]
+    assert follow_up.status == (
+        "failed" if change == "follow-up revoked" else "pending"
+    )
+
+
+class StreamingModel(ChatModelBase):
+    """Replace only the remote provider with one that streams these texts."""
+
+    def __init__(self, name, *texts):
+        super().__init__(None, name, self.Parameters(), stream=True)
+        self.formatter = SimpleNamespace(supported_input_media_types=set())
+        self.texts = texts
+        self.requests = 0
+
+    async def count_tokens(self, *args, **kwargs):
+        return 1
+
+    async def __call__(self, *args, **kwargs):
+        self.requests += 1
+
+        async def stream():
+            for left, text in enumerate(self.texts, 1 - len(self.texts)):
+                yield ChatResponse(
+                    content=[TextBlock(text=text)],
+                    is_last=not left,
+                )
+
+        return stream()
+
+    @staticmethod
+    async def read(agent):
+        async with aclosing(await agent._call_model([], [])) as stream:
+            return [chunk.content[0].text async for chunk in stream]
+
+
+@pytest.mark.parametrize("texts", [(), ("one",), ("a", "ab", "abc")])
+async def test_an_interruptible_read_keeps_every_chunk(texts):
+    inbox = RunInbox(SimpleNamespace(ready=True, apply_steers=AsyncMock()))
+    agent = steering_agent(StreamingModel("chunks", *texts), inbox)
+    assert await StreamingModel.read(agent) == list(texts)
+
+
+@pytest.mark.parametrize("slow_check", [False, True])
+@pytest.mark.parametrize("reason", ["stop", "follow-up"])
+async def test_a_stream_dropped_before_use_frees_its_slot(reason, slow_check):
+    """The model has one slot, and the next run has to get it."""
+
+    class Model(RetryChatModel):
+        before_return = AsyncMock()
+
+        async def __call__(self, *args, **kwargs):
+            response = await super().__call__(*args, **kwargs)
+            await self.before_return()
+            return response
+
+    provider = StreamingModel(f"slot {reason} {slow_check}", "a", "ab")
+    limits = RateLimitConfig(max_concurrent=1, acquire_timeout=1)
+    model = Model(provider, rate_limit_config=limits)
+    inbox = RunInbox(SimpleNamespace(ready=True, apply_steers=AsyncMock()))
+    inbox.envelope = Envelope("s")
+    inbox.agent = steering_agent(model, inbox)
+    receipt = await submit_steer(
+        inbox,
+        "edit",
+        [{"type": "text", "text": "change"}],
+    )
+    checking, checked = asyncio.Event(), asyncio.Event()
+
+    async def authorize():
+        checking.set()
+        await checked.wait()
+        return True
+
+    inbox.pending["edit"].authorize = authorize
+
+    def drop():
+        if reason == "stop":
+            read.cancel()
+        else:
+            checked.set()
+            inbox.request_preemption("edit")
+
+    async def before_return():
+        if slow_check:
+            inbox.request_preemption("edit")
+            await checking.wait()
+        # This runs once the call has returned, before its caller goes on.
+        asyncio.get_running_loop().call_soon(drop)
+
+    model.before_return = before_return
+    read = asyncio.create_task(StreamingModel.read(inbox.agent))
+    stopped = reason == "stop"
+    with pytest.raises(
+        asyncio.CancelledError if stopped else GenerationPreempted,
+    ):
+        await asyncio.wait_for(read, 2)
+    assert receipt.status == ("pending" if stopped else "applied")
+
+    model.before_return = AsyncMock()
+    following = steering_agent(model, None)
+    assert await asyncio.wait_for(StreamingModel.read(following), 2) == [
+        "a",
+        "ab",
+    ]
+    assert provider.requests == 2
 
 
 @pytest.mark.asyncio
