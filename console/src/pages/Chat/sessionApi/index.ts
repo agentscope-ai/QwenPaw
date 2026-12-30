@@ -882,10 +882,14 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   private static readonly CONVERTED_CACHE_MAX = 10;
   private static readonly CONVERTED_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
-  /** LRU cache: backendId → { session, timestamp, updatedAt } */
+  /** A null entry keeps a history window in the LRU without caching messages. */
   private convertedSessionCache = new Map<
     string,
-    { session: ExtendedSession; timestamp: number; updatedAt: string | null }
+    {
+      session: ExtendedSession;
+      timestamp: number;
+      updatedAt: string | null;
+    } | null
   >();
 
   /** Durable transcript cursor state, keyed by canonical backend chat ID. */
@@ -1047,23 +1051,23 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
 
   private setCachedConvertedSession(
     backendId: string,
-    session: ExtendedSession,
+    session: ExtendedSession | null,
     updatedAt: string | null,
   ): void {
+    this.convertedSessionCache.delete(backendId);
     if (this.convertedSessionCache.size >= SessionApi.CONVERTED_CACHE_MAX) {
-      // Evict oldest (first entry in Map iteration order)
-      const oldestKey = this.convertedSessionCache.keys().next().value;
-      if (oldestKey) {
-        this.convertedSessionCache.delete(oldestKey);
-        this.forkTurnRequests.delete(oldestKey);
-        this.historyWindows.delete(oldestKey);
+      // Background refreshes must not evict the selected chat's cursor.
+      for (const id of this.convertedSessionCache.keys()) {
+        if (this.lastSelectedIds.has(id)) continue;
+        this.invalidateConvertedCache(id);
+        this.forkTurnRequests.delete(id);
+        break;
       }
     }
-    this.convertedSessionCache.set(backendId, {
-      session,
-      timestamp: Date.now(),
-      updatedAt,
-    });
+    this.convertedSessionCache.set(
+      backendId,
+      session && { session, timestamp: Date.now(), updatedAt },
+    );
   }
 
   /** Invalidate the converted cache for a session (call after sending a message). */
@@ -1071,8 +1075,11 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     backendId: string,
     preserveHistoryWindow = false,
   ): void {
+    if (preserveHistoryWindow && this.historyWindows.has(backendId)) {
+      this.setCachedConvertedSession(backendId, null, null);
+      return;
+    }
     this.convertedSessionCache.delete(backendId);
-    if (preserveHistoryWindow) return;
     this.historyPageRequests.delete(backendId);
     this.historyWindows.delete(backendId);
   }
@@ -2295,10 +2302,10 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
 
     // Cache non-generating sessions only within the epoch that fetched them,
     // so a stale load cannot write into the new agent's cache.
-    if (!generating && this.isActiveOwner(owner)) {
+    if (this.isActiveOwner(owner)) {
       this.setCachedConvertedSession(
         backendId,
-        session,
+        generating ? null : session,
         listEntry?.updatedAt ?? null,
       );
     }

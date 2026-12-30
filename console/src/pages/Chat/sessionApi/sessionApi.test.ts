@@ -2059,6 +2059,118 @@ describe("durable transcript pagination", () => {
     );
   });
 
+  describe("after a message is accepted (#9505)", () => {
+    const chatId = "33333333-3333-4333-8333-333333333333";
+    const spec = (updated: string) => ({
+      ...createdChat(chatId),
+      updated_at: updated,
+    });
+
+    beforeEach(async () => {
+      vi.spyOn(api, "listChats").mockResolvedValue([
+        spec("2026-09-09T00:00:00Z"),
+      ]);
+      vi.spyOn(api, "getChat").mockResolvedValue({
+        messages: [msg({ id: "latest-user", content: "latest" })],
+        status: "idle",
+        history: { has_more: true, next_before: "latest-cursor" },
+      });
+      await sessionApi.getSessionList();
+      await sessionApi.getSession(chatId);
+    });
+
+    it("evicts inactive history windows after sends across chats", async () => {
+      const ids = Array.from(
+        { length: 10 },
+        (_, i) => `33333333-3333-4333-8333-33333333334${i}`,
+      );
+      vi.mocked(api.listChats).mockResolvedValue(
+        [chatId, ...ids].map((id) => createdChat(id)),
+      );
+      await sessionApi.getSessionList();
+      sessionApi.invalidateConvertedCache(chatId, true);
+      for (const id of ids) {
+        await sessionApi.getSession(id);
+        sessionApi.invalidateConvertedCache(id, true);
+      }
+
+      expect(sessionApi.showLatestHistory(chatId)).toBeNull();
+      expect(sessionApi.showLatestHistory(ids[9])).toHaveLength(1);
+    });
+
+    it("keeps the selected chat's window during background refreshes", async () => {
+      const ids = Array.from(
+        { length: 11 },
+        (_, i) => `44444444-4444-4444-8444-4444444444${10 + i}`,
+      );
+      vi.mocked(api.listChats).mockResolvedValue(
+        [chatId, ...ids].map((id) => createdChat(id)),
+      );
+      await sessionApi.getSessionList();
+      sessionApi.invalidateConvertedCache(chatId, true);
+      for (const id of ids) await sessionApi.refreshSession(id);
+
+      expect(sessionApi.showLatestHistory(chatId)).toHaveLength(1);
+      expect(sessionApi.showLatestHistory(ids[0])).toBeNull();
+      expect(sessionApi.showLatestHistory(ids[10])).toHaveLength(1);
+    });
+
+    it("keeps paging from the loaded range across repeated sends", async () => {
+      const getMessages = vi.spyOn(api, "getChatMessages").mockResolvedValue({
+        messages: [msg({ id: "old-user", content: "old" })],
+        has_more: false,
+        next_before: null,
+      });
+      for (const updated of ["2026-09-09T00:01:00Z", "2026-09-09T00:02:00Z"]) {
+        sessionApi.invalidateConvertedCache(chatId, true);
+        // The new turn republishes the list, whose entries carry no cursor.
+        vi.mocked(api.listChats).mockResolvedValue([spec(updated)]);
+        await sessionApi.getSessionList();
+      }
+
+      const older = await sessionApi.loadOlderHistory(chatId);
+
+      expect(getMessages).toHaveBeenCalledExactlyOnceWith(
+        chatId,
+        expect.objectContaining({ before: "latest-cursor" }),
+      );
+      expect(older.pageMessages?.map((item) => item.id)).toEqual(["old-user"]);
+    });
+
+    it("finishes an older page that was already loading", async () => {
+      const page = deferred<Awaited<ReturnType<typeof api.getChatMessages>>>();
+      vi.spyOn(api, "getChatMessages").mockReturnValue(page.promise);
+      const load = sessionApi.loadOlderHistory(chatId);
+      sessionApi.invalidateConvertedCache(chatId, true);
+      page.resolve({
+        messages: [msg({ id: "old-user", content: "old" })],
+        has_more: true,
+        next_before: "older-cursor",
+      });
+      await expect(load).resolves.toMatchObject({
+        noMore: false,
+        nextBefore: "older-cursor",
+      });
+    });
+
+    it("still refetches the converted messages", async () => {
+      sessionApi.invalidateConvertedCache(chatId, true);
+      vi.mocked(api.getChat).mockResolvedValue({
+        messages: [
+          msg({ id: "latest-user", content: "latest" }),
+          msg({ id: "sent-user", content: "sent" }),
+        ],
+        status: "idle",
+        history: { has_more: true, next_before: "latest-cursor" },
+      });
+      const session = await sessionApi.getSession(chatId);
+      expect(session.messages.map((item) => item.id)).toEqual([
+        "latest-user",
+        "sent-user",
+      ]);
+    });
+  });
+
   it("keeps only adjacent pages in the SDK history window", async () => {
     const chatId = "55555555-5555-4555-8555-555555555555";
     vi.spyOn(api, "getChat").mockResolvedValue({
