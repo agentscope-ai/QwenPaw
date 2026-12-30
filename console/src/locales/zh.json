@@ -4410,7 +4410,7 @@
       "unchecked": "状态待核对",
       "cancelled": "已取消",
       "scopeHelp": "后台任务显示范围",
-      "elapsed": "已运行 {{seconds}}s",
+      "elapsed": "{{seconds}}s",
       "waitingOutput": "等待输出…",
       "succeeded": "成功完成",
       "cancel": {

@@ -3596,7 +3596,10 @@
       "pluginBusy": "実行中です。入力欄から指示を追加するか、完了後に再試行してください。",
       "sync_failed": "メッセージを同期できませんでした。再試行してください。",
       "retry": "同期を再試行",
-      "resolvePrevious": "前の追加指示が未確認です。先に元のテキストで再試行してください。"
+      "resolvePrevious": "前の追加指示が未確認です。先に元のテキストで再試行してください。",
+      "duplicateRisk": "すでに届いている可能性があります。再送前に履歴を確認し、必要に応じてファイルを再添付してください。",
+      "restoreText": "下書きにテキストを追加",
+      "dismissPending": "待機を終了"
     },
     "reloadSettings": "設定の読み込みを再試行",
     "modelUnconfirmed": "モデル設定が未確認です",
@@ -3648,7 +3651,7 @@
       "unchecked": "状態未確認",
       "cancelled": "キャンセル済み",
       "scopeHelp": "バックグラウンドタスクの表示範囲",
-      "elapsed": "実行時間 {{seconds}} 秒",
+      "elapsed": "{{seconds}} 秒",
       "waitingOutput": "出力を待機中…",
       "succeeded": "正常に完了",
       "cancel": {
@@ -3995,7 +3998,9 @@
       "delete": "削除",
       "file": "ファイル",
       "noChatWarning": "キューを使用する前に、まずメッセージを送信して会話を作成してください",
-      "queueFull": "キューが満杯です（最大 {{max}} 件）。メッセージを送信または削除してください"
+      "queueFull": "キューが満杯です（最大 {{max}} 件）。メッセージを送信または削除してください",
+      "add": "キューに追加",
+      "readFailed": "メッセージキューを読み込めませんでした。"
     },
     "group": {
       "pinned": "ピン留め",
@@ -4026,7 +4031,14 @@
     "regenerateUnavailable": "この過去のターンにはリクエスト ID がありません。新しいメッセージを送信してください。",
     "canceledWithoutReply": "ユーザーがキャンセルしました（返信なし）",
     "turnCanceled": "停止済み",
-    "outputTruncated": "モデルの出力が上限に達したため、この回答は不完全です。続きを回答するよう依頼するか、出力上限を引き上げてください。"
+    "outputTruncated": "モデルの出力が上限に達したため、この回答は不完全です。続きを回答するよう依頼するか、出力上限を引き上げてください。",
+    "executionTurn": "このターン",
+    "rateLimitUnavailable": "現在のモデルは利用制限中です。しばらくしてから再試行してください。",
+    "referencePasteEmpty": "読み取れるテキストがありません。プレーンテキストとしてコピーして再試行してください。",
+    "referencePasteText": "テキストとして貼り付けました。この会話の参照パスを確認してください。",
+    "referencePreviewed": "前回のプレビューは成功しました。送信時のアクセス可否は現在のエージェントによって異なります。",
+    "referenceUnchecked": "参照は未確認です。編集は入力内容にのみ反映され、元のファイルは変更されません。",
+    "usageEstimated": "推定値"
   },
   "security": {
     "parent": "設定",
@@ -5568,6 +5580,30 @@
         "emptyHiddenFinished": "完了 {{count}} 件（非表示）",
         "scrollMore": "スクロールして続きを表示",
         "noOutput": "まだ出力はありません"
+      },
+      "row": {
+        "title": "実行の操作",
+        "elapsedLabel": "経過時間",
+        "elapsed": "{{seconds}}秒",
+        "defaultPolicy": "既定の方針",
+        "settings": "バックグラウンド実行の設定",
+        "offload": "バックグラウンドに移動",
+        "offloading": "移動中…",
+        "background": {
+          "running": "バックグラウンドで実行中",
+          "completed": "バックグラウンドタスクが完了しました",
+          "failed": "バックグラウンドタスクが失敗しました",
+          "cancelled": "バックグラウンドタスクがキャンセルされました",
+          "unchecked": "バックグラウンドの状態は未確認です"
+        },
+        "autoOffload": "自動でバックグラウンドに移動",
+        "keepForeground": "フォアグラウンドで続行",
+        "delay": "{{seconds}}秒延期",
+        "delayAction": "移動を延期",
+        "extendKill": "タイムアウトを延長",
+        "cancel": "実行をキャンセル",
+        "reminder": "あと{{seconds}}秒で自動的にバックグラウンドに移動します",
+        "kept": "このツールはフォアグラウンドで実行を続けます"
       }
     },
     "readFile": "{{file}} を読み込む",

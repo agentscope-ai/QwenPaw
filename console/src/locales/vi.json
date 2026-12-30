@@ -1416,7 +1416,10 @@
       "pluginBusy": "Tác vụ đang chạy. Hãy bổ sung chỉ dẫn trong ô nhập hoặc thử lại khi tác vụ hoàn tất.",
       "sync_failed": "Không thể đồng bộ tin nhắn. Hãy thử lại.",
       "retry": "Thử đồng bộ lại",
-      "resolvePrevious": "Chỉ dẫn trước chưa được xác nhận. Hãy thử lại bằng nội dung ban đầu trước."
+      "resolvePrevious": "Chỉ dẫn trước chưa được xác nhận. Hãy thử lại bằng nội dung ban đầu trước.",
+      "duplicateRisk": "Tin nhắn có thể đã được gửi đến nơi. Hãy kiểm tra lịch sử trước khi gửi lại và đính kèm lại tệp nếu cần.",
+      "restoreText": "Thêm văn bản vào bản nháp",
+      "dismissPending": "Dừng chờ"
     },
     "reloadSettings": "Thử tải lại cài đặt",
     "modelUnconfirmed": "Chưa xác nhận cài đặt mô hình",
@@ -1470,7 +1473,7 @@
       "unchecked": "Chưa xác nhận trạng thái",
       "cancelled": "Đã hủy",
       "scopeHelp": "Tác vụ nền nào được hiển thị?",
-      "elapsed": "Đã chạy {{seconds}} giây",
+      "elapsed": "{{seconds}} giây",
       "waitingOutput": "Đang chờ kết quả đầu ra…",
       "succeeded": "Hoàn tất thành công",
       "cancel": {
@@ -1805,7 +1808,9 @@
       "delete": "Xóa",
       "file": "Tệp",
       "noChatWarning": "Vui lòng gửi một tin nhắn đầu tiên để tạo cuộc trò chuyện trước khi sử dụng hàng đợi",
-      "queueFull": "Hàng đợi đầy (tối đa {{max}} mục), vui lòng gửi hoặc xóa một số tin nhắn trước"
+      "queueFull": "Hàng đợi đầy (tối đa {{max}} mục), vui lòng gửi hoặc xóa một số tin nhắn trước",
+      "add": "Thêm vào hàng đợi",
+      "readFailed": "Không thể tải hàng đợi tin nhắn."
     },
     "group": {
       "pinned": "Đã ghim",
@@ -1831,7 +1836,14 @@
     "regenerateUnavailable": "Lượt cũ này không có mã yêu cầu. Hãy gửi tin nhắn mới để tiếp tục.",
     "canceledWithoutReply": "Người dùng đã hủy, không có phản hồi",
     "turnCanceled": "Đã dừng",
-    "outputTruncated": "Mô hình đã đạt giới hạn đầu ra. Câu trả lời này chưa đầy đủ. Hãy yêu cầu mô hình tiếp tục hoặc tăng giới hạn đầu ra."
+    "outputTruncated": "Mô hình đã đạt giới hạn đầu ra. Câu trả lời này chưa đầy đủ. Hãy yêu cầu mô hình tiếp tục hoặc tăng giới hạn đầu ra.",
+    "executionTurn": "Lượt này",
+    "rateLimitUnavailable": "Mô hình hiện tại đã đạt giới hạn yêu cầu. Vui lòng thử lại sau.",
+    "referencePasteEmpty": "Không có văn bản đọc được. Hãy sao chép dưới dạng văn bản thuần rồi thử lại.",
+    "referencePasteText": "Nội dung đã được dán dưới dạng văn bản. Hãy kiểm tra đường dẫn tham chiếu trong cuộc trò chuyện này.",
+    "referencePreviewed": "Lần xem trước gần nhất đã thành công. Quyền truy cập khi gửi tùy thuộc vào tác nhân hiện tại.",
+    "referenceUnchecked": "Tham chiếu này chưa được kiểm tra. Việc chỉnh sửa chỉ thay đổi nội dung nhập và giữ nguyên tệp nguồn.",
+    "usageEstimated": "Ước tính"
   },
   "debug": {
     "title": "Gỡ lỗi",
@@ -4688,6 +4700,30 @@
         "emptyHiddenFinished": "Đã xong và đang ẩn · {{count}}",
         "scrollMore": "Cuộn để xem thêm",
         "noOutput": "Chưa có đầu ra"
+      },
+      "row": {
+        "title": "Điều khiển thực thi",
+        "elapsedLabel": "Thời gian đã qua",
+        "elapsed": "{{seconds}} giây",
+        "defaultPolicy": "Chính sách mặc định",
+        "settings": "Cài đặt chạy nền",
+        "offload": "Chuyển sang chạy nền",
+        "offloading": "Đang chuyển sang chạy nền…",
+        "background": {
+          "running": "Đang chạy nền",
+          "completed": "Tác vụ nền đã hoàn tất",
+          "failed": "Tác vụ nền thất bại",
+          "cancelled": "Tác vụ nền đã bị hủy",
+          "unchecked": "Chưa xác nhận trạng thái tác vụ nền"
+        },
+        "autoOffload": "Tự động chuyển sang chạy nền",
+        "keepForeground": "Tiếp tục chạy ở tiền cảnh",
+        "delay": "Trì hoãn {{seconds}} giây",
+        "delayAction": "Hoãn chuyển sang chạy nền",
+        "extendKill": "Gia hạn thời gian chờ",
+        "cancel": "Hủy thực thi",
+        "reminder": "Tự động chuyển sang chạy nền sau {{seconds}} giây",
+        "kept": "Công cụ này sẽ tiếp tục chạy ở tiền cảnh"
       }
     },
     "readFile": "Đọc {{file}}",

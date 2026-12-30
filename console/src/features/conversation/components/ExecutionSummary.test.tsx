@@ -13,7 +13,8 @@ it("resumes from the supplied clock and stops ticking on terminal states", () =>
     const running = <ExecutionSummary status="running" timing={timing} />;
     const first = render(running);
     act(() => vi.advanceTimersByTime(1000));
-    expect(first.container).toHaveTextContent("3.0 s");
+    expect(first.container).toHaveTextContent(/^执行中 · 3\.0 s$/);
+    expect(first.getByTitle("本次连接观察耗时")).toHaveTextContent("3.0 s");
     first.unmount();
     expect(vi.getTimerCount()).toBe(0);
     const next = render(running);
@@ -66,3 +67,20 @@ it("renders only supplied identity and preserves the full name", () => {
     expect(view.container.querySelectorAll("img")).toHaveLength(avatar ? 1 : 0);
   }
 });
+
+it.each([
+  ["completed", "执行完成"],
+  ["interrupted", "已中断"],
+] as const)(
+  "keeps local timing provenance in the %s tooltip",
+  (status, label) => {
+    const view = render(
+      <ExecutionSummary
+        status={status}
+        timing={{ source: "local-observation", durationMs: 1300 }}
+      />,
+    );
+    expect(view.container.textContent).toBe(`${label} · 1.3 s`);
+    expect(view.getByTitle("本次连接观察耗时")).toHaveTextContent("1.3 s");
+  },
+);

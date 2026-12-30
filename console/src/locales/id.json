@@ -1400,7 +1400,10 @@
       "pluginBusy": "Tugas sedang berjalan. Tambahkan instruksi di kotak pesan atau coba lagi setelah selesai.",
       "sync_failed": "Sinkronisasi pesan gagal. Coba lagi.",
       "retry": "Coba sinkronkan lagi",
-      "resolvePrevious": "Instruksi sebelumnya belum dikonfirmasi. Coba lagi dengan teks aslinya dahulu."
+      "resolvePrevious": "Instruksi sebelumnya belum dikonfirmasi. Coba lagi dengan teks aslinya dahulu.",
+      "duplicateRisk": "Pesan mungkin sudah terkirim. Periksa riwayat sebelum mengirim ulang dan lampirkan kembali berkas jika perlu.",
+      "restoreText": "Tambahkan teks ke draf",
+      "dismissPending": "Berhenti menunggu"
     },
     "reloadSettings": "Coba muat ulang pengaturan",
     "modelUnconfirmed": "Pengaturan model belum dikonfirmasi",
@@ -1452,7 +1455,7 @@
       "unchecked": "Status belum dikonfirmasi",
       "cancelled": "Dibatalkan",
       "scopeHelp": "Tugas latar belakang apa yang ditampilkan?",
-      "elapsed": "Sudah berjalan {{seconds}} dtk",
+      "elapsed": "{{seconds}} dtk",
       "waitingOutput": "Menunggu keluaran…",
       "succeeded": "Berhasil",
       "cancel": {
@@ -1799,7 +1802,9 @@
       "delete": "Hapus",
       "file": "File",
       "noChatWarning": "Kirim pesan terlebih dahulu untuk membuat percakapan sebelum menggunakan antrean",
-      "queueFull": "Antrean penuh (maks. {{max}} item). Kirim atau hapus beberapa pesan terlebih dahulu"
+      "queueFull": "Antrean penuh (maks. {{max}} item). Kirim atau hapus beberapa pesan terlebih dahulu",
+      "add": "Tambahkan ke antrean",
+      "readFailed": "Gagal memuat antrean pesan."
     },
     "group": {
       "pinned": "Disematkan",
@@ -1825,7 +1830,14 @@
     "regenerateUnavailable": "Giliran lama ini tidak memiliki ID permintaan. Kirim pesan baru untuk melanjutkan.",
     "canceledWithoutReply": "Dibatalkan pengguna, tanpa balasan",
     "turnCanceled": "Dihentikan",
-    "outputTruncated": "Model telah mencapai batas keluaran. Jawaban ini belum lengkap. Minta model untuk melanjutkan atau tingkatkan batas keluaran."
+    "outputTruncated": "Model telah mencapai batas keluaran. Jawaban ini belum lengkap. Minta model untuk melanjutkan atau tingkatkan batas keluaran.",
+    "executionTurn": "Giliran ini",
+    "rateLimitUnavailable": "Batas permintaan model saat ini tercapai. Coba lagi nanti.",
+    "referencePasteEmpty": "Tidak ada teks yang dapat dibaca. Salin sebagai teks biasa dan coba lagi.",
+    "referencePasteText": "Konten ditempel sebagai teks. Periksa jalur referensi dalam percakapan ini.",
+    "referencePreviewed": "Pratinjau terakhir berhasil. Akses saat pengiriman bergantung pada agen saat ini.",
+    "referenceUnchecked": "Referensi ini belum diperiksa. Pengeditan hanya mengubah masukan ini. Berkas sumber tetap sama.",
+    "usageEstimated": "Perkiraan"
   },
   "modelSelector": {
     "partialLoadFailed": "Sebagian informasi model gagal dimuat.",
@@ -4221,6 +4233,30 @@
         "emptyHiddenFinished": "{{count}} selesai (tersembunyi)",
         "scrollMore": "Gulir untuk melihat lainnya",
         "noOutput": "Belum ada keluaran"
+      },
+      "row": {
+        "title": "Kontrol eksekusi",
+        "elapsedLabel": "Waktu berlalu",
+        "elapsed": "{{seconds}} dtk",
+        "defaultPolicy": "Kebijakan bawaan",
+        "settings": "Pengaturan eksekusi latar belakang",
+        "offload": "Pindahkan ke latar belakang",
+        "offloading": "Memindahkan ke latar belakang…",
+        "background": {
+          "running": "Berjalan di latar belakang",
+          "completed": "Tugas latar belakang selesai",
+          "failed": "Tugas latar belakang gagal",
+          "cancelled": "Tugas latar belakang dibatalkan",
+          "unchecked": "Status tugas latar belakang belum dikonfirmasi"
+        },
+        "autoOffload": "Pindahkan otomatis ke latar belakang",
+        "keepForeground": "Tetap di latar depan",
+        "delay": "Tunda {{seconds}} dtk",
+        "delayAction": "Tunda pemindahan ke latar belakang",
+        "extendKill": "Perpanjang batas waktu",
+        "cancel": "Batalkan eksekusi",
+        "reminder": "Otomatis pindah ke latar belakang dalam {{seconds}} dtk",
+        "kept": "Alat ini akan tetap berjalan di latar depan"
       }
     },
     "readFile": "Baca {{file}}",

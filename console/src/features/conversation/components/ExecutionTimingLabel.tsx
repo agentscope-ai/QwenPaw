@@ -3,7 +3,13 @@ import { useTranslation } from "react-i18next";
 import { hasDuration, type ExecutionTiming } from "../domain/timing";
 
 /** Refresh the duration label without rerendering message content. */
-export function ExecutionTimingLabel({ timing }: { timing?: ExecutionTiming }) {
+export function ExecutionTimingLabel({
+  timing,
+  showSource = true,
+}: {
+  timing?: ExecutionTiming;
+  showSource?: boolean;
+}) {
   const { t } = useTranslation();
   const start =
     hasDuration(timing) &&
@@ -29,7 +35,7 @@ export function ExecutionTimingLabel({ timing }: { timing?: ExecutionTiming }) {
           : t("chat.executionTiming.local", "本次连接观察耗时")
       }
     >
-      {timing.source === "local-observation"
+      {showSource && timing.source === "local-observation"
         ? start === undefined
           ? `${t("chat.executionTiming.observed", "已观察")} `
           : `${t("chat.executionTiming.observing", "观察中")} `

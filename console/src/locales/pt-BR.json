@@ -3879,7 +3879,10 @@
       "pluginBusy": "Há uma tarefa em execução. Adicione instruções no campo de mensagem ou tente novamente ao concluir.",
       "sync_failed": "Falha ao sincronizar mensagens. Tente novamente.",
       "retry": "Tentar sincronizar novamente",
-      "resolvePrevious": "A instrução anterior não foi confirmada. Tente novamente primeiro com o texto original."
+      "resolvePrevious": "A instrução anterior não foi confirmada. Tente novamente primeiro com o texto original.",
+      "duplicateRisk": "A mensagem pode já ter sido entregue. Confira o histórico antes de reenviar e anexe os arquivos novamente se necessário.",
+      "restoreText": "Adicionar texto ao rascunho",
+      "dismissPending": "Parar de aguardar"
     },
     "reloadSettings": "Tentar carregar configurações novamente",
     "modelUnconfirmed": "Configurações do modelo não confirmadas",
@@ -3931,7 +3934,7 @@
       "unchecked": "Status não confirmado",
       "cancelled": "Cancelada",
       "scopeHelp": "Quais tarefas em segundo plano são exibidas?",
-      "elapsed": "Tempo decorrido: {{seconds}} s",
+      "elapsed": "{{seconds}} s",
       "waitingOutput": "Aguardando saída…",
       "succeeded": "Concluída com sucesso",
       "cancel": {
@@ -4279,7 +4282,9 @@
       "delete": "Excluir",
       "file": "Arquivo",
       "noChatWarning": "Envie uma mensagem primeiro para criar uma conversa antes de usar a fila",
-      "queueFull": "Fila cheia (máx. {{max}} itens). Envie ou remova algumas mensagens primeiro"
+      "queueFull": "Fila cheia (máx. {{max}} itens). Envie ou remova algumas mensagens primeiro",
+      "add": "Adicionar à fila",
+      "readFailed": "Não foi possível carregar a fila de mensagens."
     },
     "group": {
       "pinned": "Fixados",
@@ -4310,7 +4315,14 @@
     "regenerateUnavailable": "Esta interação antiga não tem ID de solicitação. Envie uma nova mensagem para continuar.",
     "canceledWithoutReply": "Cancelado pelo usuário, sem resposta",
     "turnCanceled": "Interrompido",
-    "outputTruncated": "O modelo atingiu o limite de saída. Esta resposta está incompleta. Peça ao modelo para continuar ou aumente o limite de saída."
+    "outputTruncated": "O modelo atingiu o limite de saída. Esta resposta está incompleta. Peça ao modelo para continuar ou aumente o limite de saída.",
+    "executionTurn": "Turno atual",
+    "rateLimitUnavailable": "O modelo atual atingiu o limite de solicitações. Tente novamente mais tarde.",
+    "referencePasteEmpty": "Não há texto legível. Copie como texto simples e tente novamente.",
+    "referencePasteText": "O conteúdo foi colado como texto. Confira os caminhos das referências nesta conversa.",
+    "referencePreviewed": "A última prévia foi exibida com sucesso. O acesso no envio depende do agente atual.",
+    "referenceUnchecked": "Esta referência ainda não foi verificada. A edição altera apenas a entrada e mantém o arquivo original intacto.",
+    "usageEstimated": "Estimativa"
   },
   "security": {
     "parent": "Configuracoes",
@@ -5621,6 +5633,30 @@
         "emptyHiddenFinished": "Concluídas e ocultas · {{count}}",
         "scrollMore": "Role para ver mais",
         "noOutput": "Ainda não há saída"
+      },
+      "row": {
+        "title": "Controles de execução",
+        "elapsedLabel": "Tempo decorrido",
+        "elapsed": "{{seconds}} s",
+        "defaultPolicy": "Política padrão",
+        "settings": "Configurações de execução em segundo plano",
+        "offload": "Mover para segundo plano",
+        "offloading": "Movendo para segundo plano…",
+        "background": {
+          "running": "Em execução em segundo plano",
+          "completed": "Tarefa em segundo plano concluída",
+          "failed": "Falha na tarefa em segundo plano",
+          "cancelled": "Tarefa em segundo plano cancelada",
+          "unchecked": "Status da tarefa em segundo plano não confirmado"
+        },
+        "autoOffload": "Mover automaticamente para segundo plano",
+        "keepForeground": "Manter em primeiro plano",
+        "delay": "Adiar por {{seconds}} s",
+        "delayAction": "Adiar transferência para segundo plano",
+        "extendKill": "Estender tempo limite",
+        "cancel": "Cancelar execução",
+        "reminder": "A execução passará para segundo plano em {{seconds}} s",
+        "kept": "Esta ferramenta continuará em primeiro plano"
       }
     },
     "readFile": "Ler {{file}}",

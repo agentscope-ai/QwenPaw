@@ -4585,7 +4585,7 @@
       "unchecked": "Status unconfirmed",
       "cancelled": "Cancelled",
       "scopeHelp": "Which tasks are shown?",
-      "elapsed": "Elapsed {{seconds}}s",
+      "elapsed": "{{seconds}}s",
       "waitingOutput": "Waiting for output…",
       "succeeded": "Succeeded",
       "cancel": {

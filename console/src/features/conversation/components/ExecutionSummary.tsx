@@ -60,7 +60,7 @@ export function ExecutionSummary({
       {visible && (
         <span aria-live="off">
           {" "}
-          · <ExecutionTimingLabel timing={timing} />
+          · <ExecutionTimingLabel timing={timing} showSource={false} />
         </span>
       )}
     </span>

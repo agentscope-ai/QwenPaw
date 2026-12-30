@@ -3677,12 +3677,9 @@ it.each(["main", "readonly"])(
   },
 );
 
-it.each([
-  ["zh", "用时", "已观察", "观察中"],
-  ["en", "Elapsed", "Observed", "Observing"],
-])(
-  "uses one timing prefix per turn in %s",
-  async (lng, elapsed, observed, observing) => {
+it.each(["zh", "en"])(
+  "shows only status and duration in the %s turn summary",
+  async (lng) => {
     const i18n = createInstance();
     await i18n.init({
       lng,
@@ -3701,16 +3698,16 @@ it.each([
       "live",
     );
     const key = executionTurnTimingKey(scope, "one");
-    for (const [timing, prefix] of [
-      [{ source: "server", durationMs: 2000 }, elapsed],
-      [{ source: "local-observation", durationMs: 2000 }, observed],
+    for (const [timing, visible] of [
+      [{ source: "server", durationMs: 2000 }, true],
+      [{ source: "local-observation", durationMs: 2000 }, true],
       [
         {
           source: "local-observation",
           durationMs: 0,
           observingSinceMs: performance.now(),
         },
-        observing,
+        false,
       ],
     ] as const) {
       const view = render(
@@ -3718,14 +3715,9 @@ it.each([
           <ExecutionViewer records={records} timingByTurn={{ [key]: timing }} />
         </I18nextProvider>,
       );
-      expect(view.container.querySelector("summary")?.textContent).toMatch(
-        new RegExp(
-          `^${lng === "zh" ? "执行完成" : "Completed"}${
-            prefix === observing
-              ? "$"
-              : ` · ${prefix === elapsed ? "" : prefix + " "}[0-9]`
-          }`,
-        ),
+      const status = lng === "zh" ? "执行完成" : "Completed";
+      expect(view.container.querySelector("summary")?.textContent).toBe(
+        visible ? `${status} · 2.0 s` : status,
       );
       view.unmount();
     }
