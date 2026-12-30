@@ -102,14 +102,9 @@ def mark_update_restored(plugin_id: str) -> None:
 
 
 def mark_update_committed(plugin_id: str) -> None:
-    """Persist committed before leftover backups are deleted."""
+    """A directory swap can commit only with a readable update marker."""
     path = marker_path(plugin_id)
-    if not path.is_file():
-        return
-    try:
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
+    data = json.loads(path.read_text(encoding=f"utf-8"))
     data["status"] = STATUS_COMMITTED
     data["activate_committed"] = True
     write_json_atomic(path, data)

@@ -84,16 +84,23 @@ def write_install_commit(
     plugin_id: str,
     *,
     transaction: str | None = None,
+    expected_digest: str | None = None,
 ) -> None:
     """Publish only after explicit installation and post-load work commit."""
-    pending = read_install_pending(directory)
+    if expected_digest is not None:
+        state = reconcile_pending_install(
+            directory,
+            plugin_id,
+            expected_transaction=transaction,
+            expected_digest=expected_digest,
+        )
+        if state != f"cleanup_allowed":
+            raise RuntimeError(f"Install candidate changed for {plugin_id}")
     tx_id = transaction
-    if not _valid_tx_id(tx_id) and isinstance(pending, dict):
-        candidate = pending.get(f"transaction")
-        if _valid_tx_id(candidate):
-            tx_id = str(candidate)
     if not _valid_tx_id(tx_id):
-        tx_id = uuid4().hex
+        pending = read_install_pending(directory) or {}
+        candidate = pending.get(f"transaction")
+        tx_id = str(candidate) if _valid_tx_id(candidate) else uuid4().hex
     write_json_atomic(
         directory / INSTALL_COMMIT,
         {

@@ -283,8 +283,7 @@ class WorkerAdapter(SharedResponseDriver):
         self._admitting = {}
         self._stop_lock = asyncio.Lock()
         self._target_lock = asyncio.Lock()
-        self._started = False
-        self._driver_stopped = False
+        self._driver_needs_stop = False
         self.delivery = DeliveryBridge(self)
         from ._channel_runs import RunNotifications
 
@@ -389,6 +388,7 @@ class WorkerAdapter(SharedResponseDriver):
     async def prepare(self, config):
         del config
         await self._restore_responses_readonly()
+        self._driver_needs_stop = True
         await self.driver.prepare(self.ch)
         self._prepared = True
 
@@ -398,7 +398,7 @@ class WorkerAdapter(SharedResponseDriver):
             await self._flush_restored_responses()
         else:
             await self._restore_responses()
-        self._started = True
+        self._driver_needs_stop = True
         await self.driver.start(self.ch)
 
     async def stop(self):
@@ -415,10 +415,10 @@ class WorkerAdapter(SharedResponseDriver):
                 )
             await self.runs.quiesce()
             errors = []
-            if (self._started or self._prepared) and not self._driver_stopped:
+            if self._driver_needs_stop:
                 try:
                     await self.driver.stop(self.ch)
-                    self._driver_stopped = True
+                    self._driver_needs_stop = False
                 except Exception as exc:
                     errors.append(exc)
             if self.ch is not None:

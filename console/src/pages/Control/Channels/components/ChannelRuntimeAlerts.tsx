@@ -22,32 +22,31 @@ function updateOutcome(
   expected: string,
   t: TFunction,
 ): { severity: "success" | "warning" | "error"; text: string } {
-  const version = result.effective_version || result.version;
+  const failed = result.status === "failed" || result.committed === false;
   const detail = result.diagnostics?.filter(Boolean).join(" · ");
   const explain = (text: string) => (detail ? `${text} (${detail})` : text);
 
-  if (result.rolled_back) {
-    return {
-      severity: "error",
-      text: explain(
+  if (failed || result.rolled_back || result.needs_restart) {
+    const version = result.effective_version;
+    const parts = [];
+    if (result.rolled_back) {
+      parts.push(
         version
           ? t("channels.update.rolledBack", { version })
           : t("channels.update.restored"),
-      ),
-    };
-  }
-  if (result.status === "failed" || result.committed === false) {
+      );
+    } else {
+      if (failed) parts.push(t("pluginManager.installFailed"));
+      if (version) parts.push(t("channels.update.currentVersion", { version }));
+    }
+    if (result.needs_restart) parts.push(t("channels.update.needsRestart"));
+    if (failed && !detail && result.message) parts.push(result.message);
     return {
-      severity: "error",
-      text: detail || result.message || t("pluginManager.installFailed"),
+      severity: failed || result.rolled_back ? "error" : "warning",
+      text: explain(parts.join(" ")),
     };
   }
-  if (result.needs_restart) {
-    return {
-      severity: "warning",
-      text: explain(t("channels.update.needsRestart")),
-    };
-  }
+  const version = result.effective_version || result.version;
   if (!version || version !== expected) {
     return {
       severity: "error",

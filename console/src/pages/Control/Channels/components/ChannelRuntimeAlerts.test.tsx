@@ -80,6 +80,11 @@ it.each([
     "warning",
     /Restart.*residual worker/,
   ],
+  [
+    { committed: false, effective_version: undefined, rolled_back: true },
+    "error",
+    /previous version was restored/i,
+  ],
   [{ loaded: false }, "warning", /pending confirmation/],
   [{ enabled: false }, "warning", /0\.1\.4.*disabled/],
   [{}, "success", /Updated to 0\.1\.4/],
@@ -130,6 +135,28 @@ it("shows the restored version and refreshes after rollback", async () => {
   expect(message.error).toHaveBeenCalledWith(
     expect.stringMatching(/0\.1\.3.*invalid schema/),
   );
+});
+
+it("keeps the effective version and restart requirement on failure", async () => {
+  vi.spyOn(channelApi, "updateChannelPlugin").mockRejectedValue(
+    new PluginApiError("Reload failed", 400, {
+      code: "PLUGIN_RELOAD_FAILED",
+      status: "failed",
+      effective_version: "0.1.3",
+      committed: false,
+      rolled_back: false,
+      needs_restart: true,
+      diagnostics: ["activation rejected"],
+    }),
+  );
+  show({ update });
+  fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  await waitFor(() => expect(message.error).toHaveBeenCalled());
+  const text = message.error.mock.calls[0][0];
+  expect(text).toContain("0.1.3");
+  expect(text).toContain("Restart");
+  expect(text).toContain("activation rejected");
+  expect(text).not.toMatch(/rolled back/i);
 });
 
 it("localizes startup stage and elapsed time without inventing a stage", () => {

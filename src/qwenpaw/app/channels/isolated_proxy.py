@@ -227,7 +227,10 @@ class IsolatedChannelProxy(BaseChannel):
 
     @property
     def _ingress_open(self):
-        return self._endpoint_ingress_open and not self._candidate_fence
+        return (
+            self._endpoint_ingress_open
+            and not self.channel_process.activation_pending
+        )
 
     @_ingress_open.setter
     def _ingress_open(self, value):
@@ -341,7 +344,6 @@ class IsolatedChannelProxy(BaseChannel):
         self._admission_denials = OrderedDict()
         self._enqueue_async = None
         self._prepare_completed = False
-        self._candidate_fence = False
         self._ingress_open = True
         self.last_stop_result = None
         self._owner_registry = None
@@ -502,7 +504,6 @@ class IsolatedChannelProxy(BaseChannel):
             if self._text_merge:
                 raise RuntimeError("TEXT_MERGE_CLEANUP_PENDING")
             self._text_merge_stopping = False
-            self._candidate_fence = self.supports_prepare
             self._ingress_open = True
             generation = self.channel_process.health_snapshot()["generation"]
             if generation and self._owner_registry is not None:
@@ -576,9 +577,6 @@ class IsolatedChannelProxy(BaseChannel):
         async with self._lifecycle_lock:
             if not self.enabled or self._started:
                 return
-            # The host grants access before the driver can register an
-            # endpoint. A separate drain may still have paused ingress.
-            self._candidate_fence = False
             if self.supports_prepare:
                 # A lost reply does not undo activation in the worker.
                 await self.channel_process.activate(timeout=timeout)
@@ -633,7 +631,7 @@ class IsolatedChannelProxy(BaseChannel):
                 while True:
                     snapshot = self.channel_process.health_snapshot()
                     if (
-                        self._candidate_fence
+                        self.channel_process.activation_pending
                         and snapshot[f"state"] == f"ready"
                     ):
                         failed(f"not_activated")
@@ -734,8 +732,8 @@ class IsolatedChannelProxy(BaseChannel):
                     self.endpoint_service,
                     timeout=self._launch_spec.shutdown_timeout,
                 )
-            unactivated_candidate = self._candidate_fence
-            if self._candidate_fence:
+            unactivated_candidate = self.channel_process.activation_pending
+            if unactivated_candidate:
                 # Unactivated candidates must never overwrite persisted state
                 # during teardown, even if a driver's stop() attempts writes.
                 self._state_closed = True
@@ -766,7 +764,6 @@ class IsolatedChannelProxy(BaseChannel):
             if not stop_ok:
                 raise RuntimeError("CHANNEL_STOP_INCOMPLETE")
             self._prepare_completed = False
-            self._candidate_fence = False
             self._started = False
             return result
 
@@ -916,7 +913,7 @@ class IsolatedChannelProxy(BaseChannel):
                         ),
                     )
                     continue
-                if self._candidate_fence:
+                if self.channel_process.activation_pending:
                     rejected.append(
                         RejectedEvent(
                             event.event_id,
@@ -962,7 +959,7 @@ class IsolatedChannelProxy(BaseChannel):
                         ),
                     )
                     continue
-                if self._candidate_fence:
+                if self.channel_process.activation_pending:
                     rejected.append(
                         RejectedEvent(
                             event.event_id,
@@ -1043,7 +1040,7 @@ class IsolatedChannelProxy(BaseChannel):
         self._check_identity(params)
         if self._state_closed:
             raise ValueError("CHANNEL_STOPPING")
-        if write and self._candidate_fence:
+        if write and self.channel_process.activation_pending:
             raise RpcError(
                 RPC_LIFECYCLE_ERROR,
                 f"Host state write rejected before activation",

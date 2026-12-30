@@ -194,7 +194,7 @@ class PluginProcess(Generic[_Launch]):
         self._ready: asyncio.Future[Any] | None = None
         self._prepared: asyncio.Future[Any] | None = None
         self._prepare_state: str | None = None
-        self._activated = False
+        self._activation: str | None = None
         self._failure_stage: str | None = None
         self._failure_detail: str | None = None
         self._last_fault_signature: tuple[Any, ...] | None = None
@@ -385,7 +385,7 @@ class PluginProcess(Generic[_Launch]):
             "unknown_outcomes": [dict(item) for item in self._unknown],
             f"stage": self._startup_stage,
             f"prepare_state": self._prepare_state,
-            f"activated": self._activated,
+            f"activated": self._activation == f"confirmed",
             f"failure_stage": self._failure_stage,
             f"failure_detail": self._failure_detail,
             f"startup_elapsed_ms": elapsed_ms,
@@ -679,7 +679,9 @@ class PluginProcess(Generic[_Launch]):
             if self._mode == f"run" and self._supports_prepare_spec(spec)
             else None
         )
-        self._activated = False
+        self._activation = (
+            f"pending" if self._prepare_state is not None else None
+        )
         self._startup_stage = f"launch"
         self._startup_started_at = asyncio.get_running_loop().time()
         self._forced = False
@@ -1188,21 +1190,28 @@ class PluginProcess(Generic[_Launch]):
             if prepared.done() and not prepared.cancelled():
                 prepared.exception()
 
+    @property
+    def activation_pending(self) -> bool:
+        """Gate host writes and ingress until this launch is authorized."""
+        return self._activation == f"pending"
+
     async def activate(self, *, timeout: float = 5.0) -> None:
         """Release a prepared worker once; safe to retry on reply loss."""
-        if self._activated:
+        if self._activation == f"confirmed":
             return
         spec = self._spec
         if self._state != f"ready" or self._peer is None or spec is None:
             raise self.error_type(f"NOT_READY", stage=f"activate")
         if not self._supports_prepare_spec(spec):
-            self._activated = True
+            self._activation = f"confirmed"
             return
         if self._prepare_state != f"prepared":
             raise self.error_type(f"DRIVER_NOT_PREPARED", stage=f"activate")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError(f"timeout must be positive")
         payload = self._identity(spec).to_mapping()
+        # The driver can call the host before the reply reaches us.
+        self._activation = f"granted"
         self._startup_stage = f"activate"
         self._platform = self.connecting_state
         for attempt in range(2):
@@ -1247,7 +1256,7 @@ class PluginProcess(Generic[_Launch]):
                 or result.get(f"activated") is not True
             ):
                 raise self.error_type(f"ACTIVATE_REJECTED", stage=f"activate")
-            self._activated = True
+            self._activation = f"confirmed"
             self._enter_startup_stage(
                 f"driver_activated",
                 platform_state=self._platform,
@@ -1672,7 +1681,7 @@ class PluginProcess(Generic[_Launch]):
                 or self._restart_count >= spec.restart_limit
                 # Only an activated generation can transfer permission
                 # to a replacement. Candidates belong to their transaction.
-                or (self._prepare_state is not None and not self._activated)
+                or self._activation in {f"pending", f"granted"}
             ):
                 if self._restart_enabled:
                     self._state, self._last_error = "failed", "WORKER_EXITED"

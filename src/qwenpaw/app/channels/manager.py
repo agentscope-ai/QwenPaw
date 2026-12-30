@@ -1563,16 +1563,22 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         bind_existing: bool = False,
     ) -> asyncio.Task[ChannelHandle]:
         """Track startup on the generation that owns the task."""
+        resume = target.status == f"prepared"
         target.status = f"starting"
-        target.stage = f"launch"
+        target.stage = f"activate" if resume else f"launch"
         target.started_at = asyncio.get_running_loop().time()
         task = asyncio.create_task(
-            self._run_channel_start_task(target, bind_existing=bind_existing),
+            self._run_channel_start_task(
+                target,
+                bind_existing=bind_existing,
+                resume=resume,
+            ),
         )
         target.task = task
 
         def finished(done):
-            target.task = None
+            if target.task is done:
+                target.task = None
             if not done.cancelled():
                 done.exception()
 
@@ -1621,6 +1627,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         target: _ChannelTargetState,
         *,
         bind_existing: bool,
+        resume: bool,
     ) -> ChannelHandle:
         """Probe and prepare outside the lock, then publish this generation."""
         handle = target.handle
@@ -1632,6 +1639,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         def _still_current() -> bool:
             return (
                 not self._stopping
+                and self._channel_targets.get(key) is target
                 and target.status == f"starting"
                 and key not in self._prepared_stop_channels
                 and self._find_channel(key) is channel
@@ -1652,19 +1660,21 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             if not _still_current():
                 raise RuntimeError(f"CHANNEL_STOPPING")
 
-            async with asyncio.timeout_at(target.deadline):
-                await self._start_owned(channel)
-            async with lock:
-                if not _still_current():
-                    raise RuntimeError(f"CHANNEL_STOPPING")
-                context = self._start_contexts.get(channel)
-                if context is not None:
-                    context.validate(self, channel)
-                self._started_channels.add(id(channel))
-                if target.prepare_only:
-                    target.status = f"prepared"
-                    target.stage = f"driver_prepared"
-                    return handle
+            if resume:
+                self._verify_prepared_worker(channel)
+            else:
+                async with asyncio.timeout_at(target.deadline):
+                    await self._start_owned(channel)
+                async with lock:
+                    if not _still_current():
+                        raise RuntimeError(f"CHANNEL_STOPPING")
+                    context = self._start_contexts.get(channel)
+                    if context is not None:
+                        context.validate(self, channel)
+                    if target.prepare_only:
+                        target.status = f"prepared"
+                        target.stage = f"driver_prepared"
+                        return handle
 
             if (
                 isinstance(channel, IsolatedChannelProxy)
@@ -1738,23 +1748,31 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
 
     def _mark_running(self, key: str, handle: ChannelHandle) -> None:
         self._start_contexts.pop(handle.channel, None)
+        self._started_channels.add(id(handle.channel))
         self._failed_channels.discard(key)
         target = self._channel_targets[key]
         target.status = target.stage = f"running"
         if target.config_snapshot is not None:
             self._applied_channel_configs[key] = target.config_snapshot
 
-    def verify_prepared_channel(
-        self,
-        key: str,
-        handle: ChannelHandle,
-    ) -> None:
-        """Re-check a prepared candidate right before business commit."""
-        if self._stopping:
-            raise RuntimeError(f"CHANNEL_STOPPING")
-        channel = self._find_channel(key)
-        if channel is not handle.channel:
+    def _prepared_target(self, key: str, handle: ChannelHandle):
+        target = self._channel_targets.get(key)
+        if (
+            self._stopping
+            or target is None
+            or target.handle is not handle
+            or target.status != f"prepared"
+            or self._find_channel(key) is not handle.channel
+        ):
             raise RuntimeError(f"CHANNEL_PREPARATION_STALE")
+        return target
+
+    def verify_prepared_channel(self, key: str, handle: ChannelHandle) -> None:
+        """Re-check a prepared candidate right before business commit."""
+        self._prepared_target(key, handle)
+        self._verify_prepared_worker(handle.channel)
+
+    def _verify_prepared_worker(self, channel):
         context = self._start_contexts.get(channel)
         if context is not None:
             context.validate(self, channel)
@@ -1778,37 +1796,16 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         key: str,
         handle: ChannelHandle,
     ) -> None:
-        """Release a prepared candidate after its outer transaction commits."""
-        channel = self._find_channel(key)
-        if channel is not handle.channel:
-            raise RuntimeError(f"CHANNEL_PREPARATION_STALE")
-        target = self._channel_targets.get(key)
+        """Resume startup under the same ownership and stop rules."""
+        async with self._channel_lifecycle_locks[key]:
+            target = self._prepared_target(key, handle)
+            task = self._spawn_channel_start_task(target)
         try:
-            self.verify_prepared_channel(key, handle)
-            if isinstance(channel, IsolatedChannelProxy):
-                if target is not None and target.handle is handle:
-                    target.stage = f"activate"
-                await channel.activate()
-            lock = self._channel_lifecycle_locks.setdefault(
-                key,
-                asyncio.Lock(),
-            )
-            async with lock:
-                if self._find_channel(key) is not channel:
-                    return
-                self._mark_running(key, handle)
-        except BaseException as exc:
-            # A lost activation reply can leave a live consumer.
-            receipt = await self.stop_one(key, expected=handle)
-            if self._find_channel(key) in (None, channel):
-                self._record_target_failure(
-                    key,
-                    exc,
-                    stage=f"activate",
-                    generation=target.generation if target else None,
-                    status=f"failed" if receipt.stopped else f"residual",
-                    handle=None if receipt.stopped else handle,
-                )
+            await task
+        except asyncio.CancelledError:
+            # A local stop must not cancel release of other workspaces.
+            if target.status in {f"stopping", f"residual"}:
+                raise RuntimeError(f"CHANNEL_STOPPING") from None
             raise
 
     def _log_drain_timeout(self, key, stage, pending=None):
@@ -2338,6 +2335,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         if target is not None and target.handle is self._channel_handle(
             channel,
         ):
+            allow_rebind = allow_rebind and target.status == f"running"
             target.status = f"stopping"
             task = target.task
             if task is not None and not task.done():

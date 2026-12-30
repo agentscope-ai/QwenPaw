@@ -111,7 +111,12 @@ def _report_install_http_error(
     if isinstance(detail, dict):
         code = detail.get("code", "")
         if code == f"PLUGIN_RELOAD_FAILED":
-            raise click.ClickException(detail[f"message"]) from exc
+            lines = [detail[f"message"]]
+            if version := detail.get(f"effective_version"):
+                lines.append(f"Current version: {version}")
+            if detail.get(f"needs_restart"):
+                lines.append(f"Backend restart required.")
+            raise click.ClickException(f"\n".join(lines)) from exc
         operation = detail.get("operation")
         if code == "DEPENDENCY_UPGRADE_REQUIRED" and isinstance(
             operation,

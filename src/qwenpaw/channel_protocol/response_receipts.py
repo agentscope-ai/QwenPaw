@@ -6,12 +6,20 @@ from __future__ import annotations
 from contextlib import closing
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePath
 import re
 import sqlite3
 import time
 
 from .response_lifecycle import ResponseCleanupState, ResponseRouteSnapshot
+
+
+def _readonly_uri(path: PurePath) -> str:
+    """Keep UNC hosts in the filename since SQLite rejects URI authorities."""
+    uri = path.as_uri()
+    if not uri.startswith(f"file:///"):
+        uri = uri.replace(f"file://", f"file:////", 1)
+    return f"{uri}?mode=ro"
 
 
 def receipt_key(namespace: str, handle: str) -> str:
@@ -124,7 +132,7 @@ class ResponseReceiptStore:
         _namespace(key)
         if not self.path.exists():
             return None
-        uri = f"{self.path.resolve().as_uri()}?mode=ro"
+        uri = _readonly_uri(self.path.resolve())
         with closing(sqlite3.connect(uri, uri=True, timeout=30)) as connection:
             if not connection.execute(
                 f"SELECT 1 FROM sqlite_master WHERE name='receipts'",

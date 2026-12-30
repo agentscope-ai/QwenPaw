@@ -2047,13 +2047,14 @@
       "action": "更新",
       "available": "发现新版本：{{version}}",
       "installedDisabled": "已安装版本 {{version}}（当前未启用）。",
-      "needsRestart": "重启后端后更新将生效。",
+      "needsRestart": "请重启后端服务。",
       "pendingConfirmation": "更新结果待确认。",
       "rolledBack": "更新失败，已回滚至 {{version}}。",
       "versionMismatch": "期望版本 {{expected}}，但当前生效版本为 {{actual}}。",
       "updated": "已更新至 {{version}}。",
       "restored": "更新失败，已恢复之前的版本。",
-      "versionMissing": "未能确认目标版本 {{expected}} 是否已生效。"
+      "versionMissing": "未能确认目标版本 {{expected}} 是否已生效。",
+      "currentVersion": "当前版本为 {{version}}。"
     },
     "runtime": {
       "missing_code": "插件未安装",

@@ -324,7 +324,7 @@ def _attach_channel_runtime(row, channel, target):
     state = worker if starting or failed else health.get(f"state", worker)
     row[f"worker_state"] = state
     row[f"runtime_state"] = platform
-    details = target if failed else health
+    details = target if failed or health.get(f"state") == f"idle" else health
     for field in (
         f"stage",
         f"startup_elapsed_ms",

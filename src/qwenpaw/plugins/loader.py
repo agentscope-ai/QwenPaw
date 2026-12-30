@@ -31,6 +31,7 @@ from ..memory.registry import memory_registry
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..utils.runtime_environment import CERTIFI_REQUIREMENT, require_pip
 
+from . import updates as plugin_updates
 from .architecture import PluginManifest, PluginRecord, PluginType
 from .discovery import (
     PAWPORT_MARKER as _PAWPORT_MARKER,
@@ -271,6 +272,40 @@ _LIFECYCLE_HELD: ContextVar[Optional[_LifecycleHoldKey]] = ContextVar(
 
 
 @dataclass
+class _InstallAttempt:
+    """Evidence for the directory published by this call, if any."""
+
+    plugin_id: str
+    directory: Path | None = None
+    transaction: str | None = None
+    digest: str | None = None
+
+    def publish(self, staged: Path, directory: Path) -> None:
+        pending = write_install_pending(staged, self.plugin_id)
+        os.rename(staged, directory)
+        self.directory = directory
+        self.transaction = str(pending[f"transaction"])
+        self.digest = str(pending[f"digest"])
+
+    def rollback(self) -> None:
+        if self.directory is None:
+            return
+        state = reconcile_pending_install(
+            self.directory,
+            self.plugin_id,
+            expected_transaction=self.transaction,
+            expected_digest=self.digest,
+        )
+        if state == f"cleanup_allowed":
+            safe_remove(
+                self.directory,
+                purpose=f"rollback uncommitted first install",
+            )
+        elif state == f"conflict":
+            logger.warning(f"Retained changed plugin at {self.directory}")
+
+
+@dataclass
 class _DependencyAdmission:
     """Transaction custody until an exact declaration reaches a new ledger."""
 
@@ -345,7 +380,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         self._lifecycle_locks: Dict[str, asyncio.Lock] = {}
         self._lifecycle_locks_mu = threading.Lock()
         self._dependency_installs: dict[asyncio.Task, threading.Event] = {}
-        self._pending_first_installs: dict[str, tuple[Path, str, str]] = {}
         self._closing = False
         self.registry.set_plugin_lifecycle_waiter(self.wait_plugin_lifecycle)
 
@@ -3403,6 +3437,12 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 )
             ):
                 raise RuntimeError("New plugin instance did not activate")
+            # Inactive plugins skip the activation transaction entirely.
+            if swapped is not None and new_record.status == f"inactive":
+                await run_sync_io(
+                    plugin_updates.mark_update_committed,
+                    plugin_id,
+                )
             activated_new = True
             cleanup_errors = await self._finish_committed_reload(
                 plugin_id,
@@ -3424,6 +3464,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 previous_instance=inst,
                 generation=old_generation + 1,
             )
+            if not committed and swapped is not None:
+                committed = await run_sync_io(
+                    plugin_updates.update_is_committed,
+                    plugin_id,
+                )
             restore: ReloadReport | None = None
             if not committed and not old_unloaded:
                 if isinstance(exc, asyncio.CancelledError):
@@ -3537,16 +3582,14 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             current is not None and current.status == "active"
         ):
             return True
-        from .updates import STATUS_COMMITTED, update_marker_status
-
-        return update_marker_status(plugin_id) == STATUS_COMMITTED
+        return plugin_updates.update_is_committed(plugin_id)
 
     async def _finish_committed_reload(
         self,
         plugin_id: str,
         swapped: Path | None,
     ) -> list[str]:
-        """Persist committed and drop leftovers. Never rolls back.
+        """Clean up a committed swap without changing its outcome.
 
         Prepared provision rows must be finished before the update
         marker is unlinked. Otherwise boot recovery treats leftover
@@ -3554,15 +3597,9 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         """
         from ..utils.io_utils import run_sync_io
         from .provision import commit_prepared_migrations
-        from .updates import clear_updating_marker, mark_update_committed
-        from .updates import preserved_update_backup
+        from .updates import clear_updating_marker, preserved_update_backup
 
         errors: list[str] = []
-        try:
-            await run_sync_io(mark_update_committed, plugin_id)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"mark committed failed: {exc}")
-            return errors
         try:
             await run_sync_io(commit_prepared_migrations, plugin_id)
         except Exception as exc:  # noqa: BLE001
@@ -4174,52 +4211,25 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     allow_install=allow_install,
                     probe=False,
                 )
-                record = await self._load_plugin_from_path_unlocked(
-                    source_path,
-                    manifest,
-                    replace_files=force,
-                    enabled=False,
-                    install_origin=install_origin,
-                    installation_source=installation_source,
-                )
-                first_install_meta = self._pending_first_installs.pop(
-                    manifest.id,
-                    None,
-                )
-                tx_id = (
-                    first_install_meta[1]
-                    if first_install_meta is not None
-                    else None
-                )
+                attempt = _InstallAttempt(manifest.id)
                 try:
-                    if user_requested:
+                    record = await self._load_plugin_from_path_unlocked(
+                        source_path,
+                        manifest,
+                        attempt=attempt,
+                        replace_files=force,
+                        enabled=False,
+                        install_origin=install_origin,
+                        installation_source=installation_source,
+                    )
+                    if user_requested or attempt.directory is not None:
                         await self._commit_explicit_install(
                             record,
-                            transaction=tx_id,
-                        )
-                    elif first_install_meta is not None:
-                        await run_sync_io(
-                            write_install_commit,
-                            record.source_path,
-                            record.manifest.id,
-                            transaction=tx_id,
+                            attempt=attempt,
+                            user_requested=user_requested,
                         )
                 except BaseException:
-                    if first_install_meta is not None:
-                        t_dir, f_tx, f_dig = first_install_meta
-                        state = await run_sync_io(
-                            reconcile_pending_install,
-                            t_dir,
-                            manifest.id,
-                            expected_transaction=f_tx,
-                            expected_digest=f_dig,
-                        )
-                        if state == f"cleanup_allowed":
-                            await run_sync_io(
-                                safe_remove,
-                                t_dir,
-                                purpose=f"rollback uncommitted first install",
-                            )
+                    await run_sync_io(attempt.rollback)
                     raise
                 return record
 
@@ -4227,31 +4237,44 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         self,
         record: PluginRecord,
         *,
-        transaction: str | None = None,
+        attempt: _InstallAttempt | None = None,
+        user_requested: bool = True,
     ) -> None:
-        """Publish explicit intent only after the installed record commits."""
-        from ..utils.io_utils import run_sync_io
+        """Commit the installed source before clearing user intent."""
         from .settings import clear_plugin_intent, clear_channel_tombstone
 
         plugin_id = record.manifest.id
 
         def commit():
-            managed = any(
-                same_location(record.source_path, Path(base) / plugin_id)
+            directory = record.source_path
+            published = attempt.directory if attempt else None
+            if published is not None and not same_location(
+                directory,
+                published,
+            ):
+                raise RuntimeError(f"Install path changed for {plugin_id}")
+            managed = published is not None or any(
+                same_location(directory, Path(base) / plugin_id)
                 for base in self.plugin_dirs
             )
+            transaction = attempt.transaction if attempt else None
             try:
                 if managed:
                     write_install_commit(
-                        record.source_path,
+                        directory,
                         plugin_id,
                         transaction=transaction,
+                        expected_digest=attempt.digest if attempt else None,
                     )
-                clear_plugin_intent(plugin_id, plugins_dir=self.plugin_dirs[0])
-                clear_channel_tombstone(plugin_id)
+                if user_requested:
+                    clear_plugin_intent(
+                        plugin_id,
+                        plugins_dir=self.plugin_dirs[0],
+                    )
+                    clear_channel_tombstone(plugin_id)
             except Exception as exc:
                 if not managed or not has_install_commit(
-                    record.source_path,
+                    directory,
                     plugin_id,
                     transaction=transaction,
                 ):
@@ -4261,7 +4284,8 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 record.diagnostics.append(message)
 
         await run_sync_io(commit)
-        self.startup_blocked_plugins.discard(plugin_id)
+        if user_requested:
+            self.startup_blocked_plugins.discard(plugin_id)
 
     @staticmethod
     async def _write_installation_origin(
@@ -4437,7 +4461,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     return record
                 record = None
                 pending_batch = None
-                first_install_meta: tuple[Path, str, str] | None = None
+                attempt = _InstallAttempt(plugin_id)
                 from ..config import load_config
                 from .settings import is_plugin_enabled, runtime_config
 
@@ -4455,6 +4479,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         manifest,
                         incoming,
                         install_dir,
+                        attempt=attempt,
                         installation_source=installation_source,
                         replace_files=force,
                         pawport_owner=pawport_owner,
@@ -4462,15 +4487,12 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         enabled=enabled,
                         wheels=wheels,
                     )
-                    first_install_meta = self._pending_first_installs.pop(
-                        plugin_id,
-                        None,
-                    )
-                    is_first_install = first_install_meta is not None
                     if record.status in {"active", "registered"}:
                         pending_batch = await self.activate_plugin_unlocked(
                             plugin_id,
-                            defer_channel_activate=is_first_install,
+                            defer_channel_activate=(
+                                attempt.directory is not None
+                            ),
                         )
                     if after_load is not None:
                         maybe_loaded = after_load(record)
@@ -4485,11 +4507,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         )
                     await self._commit_explicit_install(
                         record,
-                        transaction=(
-                            first_install_meta[1]
-                            if first_install_meta is not None
-                            else None
-                        ),
+                        attempt=attempt,
                     )
                     if pending_batch is not None:
                         await self.release_prepared_channels(
@@ -4498,19 +4516,14 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         )
                     return record
                 except BaseException:
-                    if first_install_meta is None:
-                        first_install_meta = self._pending_first_installs.pop(
-                            plugin_id,
-                            None,
-                        )
                     already_committed = (
                         await run_sync_io(
                             has_install_commit,
-                            first_install_meta[0],
+                            attempt.directory,
                             plugin_id,
-                            transaction=first_install_meta[1],
+                            transaction=attempt.transaction,
                         )
-                        if first_install_meta is not None
+                        if attempt.directory is not None
                         else self._install_already_committed(plugin_id)
                     )
                     if already_committed and pending_batch is not None:
@@ -4530,29 +4543,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                             delete_files=False,
                         )
                     if (
-                        first_install_meta is not None
+                        attempt.directory is not None
                         and not already_committed
                         and not self._has_runtime_custody(plugin_id)
                     ):
-                        target_dir, tx_id, expected_digest = first_install_meta
-                        state = await asyncio.to_thread(
-                            reconcile_pending_install,
-                            target_dir,
-                            plugin_id,
-                            expected_transaction=tx_id,
-                            expected_digest=expected_digest,
-                        )
-                        if state == f"cleanup_allowed":
-                            await asyncio.to_thread(
-                                safe_remove,
-                                target_dir,
-                                purpose=f"rollback uncommitted first install",
-                            )
-                        elif state == f"conflict":
-                            logger.warning(
-                                f"Retained directory with unproven ownership "
-                                f"after failed install: {target_dir}",
-                            )
+                        await run_sync_io(attempt.rollback)
                     elif (
                         record is not None
                         and pawport_owner is not None
@@ -4572,6 +4567,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         config: Optional[Dict] = None,
         install_dir: Optional[Path] = None,
         *,
+        attempt: _InstallAttempt | None = None,
         replace_files: bool = False,
         pawport_owner: Optional[dict[str, Any]] = None,
         recover_incomplete: bool = False,
@@ -4700,7 +4696,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         purpose="recover incomplete pawport plugin",
                     )
 
-            def _first_install(stage_root: Path) -> tuple[str, str] | None:
+            def _first_install(stage_root: Path) -> None:
                 stage_dir = stage_root / plugin_id
                 try:
                     shutil.copytree(source_path, stage_dir)
@@ -4722,15 +4718,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                             ),
                             encoding="utf-8",
                         )
-                    pending_info = None
-                    if not _bundled_seed:
-                        payload = write_install_pending(stage_dir, plugin_id)
-                        pending_info = (
-                            str(payload[f"transaction"]),
-                            str(payload[f"digest"]),
-                        )
-                    os.rename(stage_dir, target_dir)
-                    return pending_info
+                    if attempt is None:
+                        os.rename(stage_dir, target_dir)
+                    else:
+                        attempt.publish(stage_dir, target_dir)
                 finally:
                     if stage_root.exists():
                         safe_remove(
@@ -4784,16 +4775,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         ),
                     )
                     with self.registry.runtime_owners.mutation(stage_root):
-                        pending_info = await run_sync_io(
-                            _first_install,
-                            stage_root,
-                        )
-                    if pending_info is not None:
-                        self._pending_first_installs[plugin_id] = (
-                            target_dir,
-                            pending_info[0],
-                            pending_info[1],
-                        )
+                        await run_sync_io(_first_install, stage_root)
             logger.info(
                 f"Copied plugin '{plugin_id}' to {target_dir}",
             )
@@ -4862,6 +4844,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     message = f"Existing files preserved at: {retained}"
                     record.diagnostics.append(message)
                     logger.warning("%s", message)
+                if record.status != f"active":
+                    await run_sync_io(
+                        plugin_updates.mark_update_committed,
+                        plugin_id,
+                    )
                 files_committed = True
                 cleanup_errors = await self._finish_committed_reload(
                     plugin_id,
@@ -4872,15 +4859,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             await self._write_installation_origin(record, installation_source)
             return record
         except BaseException:
-            if files_committed:
-                from .updates import marker_path, update_is_committed
-
-                # A failed commit checkpoint still owns a prepared backup.
-                # Preserve the new files only after durable commit or cleanup.
-                files_committed = await asyncio.to_thread(
-                    lambda: update_is_committed(plugin_id)
-                    or not marker_path(plugin_id).is_file(),
-                )
             instance = self.lifecycle.get_instance(plugin_id)
             current = self._loaded_plugins.get(plugin_id)
             committed = files_committed or self._install_already_committed(

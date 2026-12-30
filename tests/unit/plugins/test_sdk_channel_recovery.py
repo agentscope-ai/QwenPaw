@@ -110,6 +110,7 @@ async def test_callbacks_recover_with_durable_host_state_and_no_duplicate_effect
     tmp_path,
     scenario,
     prepared,
+    monkeypatch,
 ):
     effects = []
 
@@ -181,6 +182,15 @@ async def test_callbacks_recover_with_durable_host_state_and_no_duplicate_effect
     )
     process = proxy.channel_process
     pids = []
+    if prepared:
+        wait_prepared = process.wait_prepared
+
+        async def verify_read_only(**kwargs):
+            await wait_prepared(**kwargs)
+            with pytest.raises(RpcError, match=f"before activation"):
+                proxy._check_state_open(proxy._identity(), write=True)
+
+        monkeypatch.setattr(process, f"wait_prepared", verify_read_only)
 
     async def call(method, values):
         return await process.call(

@@ -2239,13 +2239,14 @@
       "action": "Update",
       "available": "New version available: {{version}}",
       "installedDisabled": "Installed version {{version}} (currently disabled).",
-      "needsRestart": "Restart the backend to finish applying the update.",
+      "needsRestart": "Restart the backend.",
       "pendingConfirmation": "Update result is pending confirmation.",
       "rolledBack": "Update failed and rolled back to {{version}}.",
       "versionMismatch": "Expected version {{expected}}, but active version is {{actual}}.",
       "updated": "Updated to {{version}}.",
       "restored": "Update failed. The previous version was restored.",
-      "versionMissing": "Could not verify that version {{expected}} is active."
+      "versionMissing": "Could not verify that version {{expected}} is active.",
+      "currentVersion": "Current version: {{version}}."
     },
     "runtime": {
       "missing_code": "Plugin not installed",

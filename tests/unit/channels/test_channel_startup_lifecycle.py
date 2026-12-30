@@ -13,7 +13,7 @@ import asyncio
 from dataclasses import replace
 import json
 import logging
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 import threading
@@ -35,12 +35,15 @@ from qwenpaw.app.routers import plugins as plugins_router
 from qwenpaw.channel_protocol.models import EventBatchParams
 from qwenpaw.channel_protocol.response_receipts import (
     ResponseReceiptStore,
+    _readonly_uri,
     receipt_key,
 )
 from qwenpaw.channel_protocol.shared import SharedChannelDescriptor
 from qwenpaw.cli import plugin_commands as pc
 from qwenpaw.config.config import load_agent_config, save_agent_config
-from qwenpaw.plugins import provision, settings
+from qwenpaw.config.utils import load_config, save_config
+from qwenpaw.plugins import provision, settings, updates
+from qwenpaw.plugins._channel_worker import WorkerAdapter
 from qwenpaw.plugins.activity import PluginBusyError
 from qwenpaw.plugins.architecture import PluginManifest
 from qwenpaw.plugins.dependency_gate import admit_shared_dependencies
@@ -305,6 +308,14 @@ async def test_a1_shared_dep_site_concurrent_and_independent_serve_first(
             await proc.stop()
 
 
+async def _wait_worker_pid(path: Path) -> int:
+    await eventually(
+        lambda: path.exists() and path.stat().st_size > 0,
+        timeout=60.0,
+    )
+    return int(path.read_text(encoding=f"utf-8"))
+
+
 @pytest.mark.asyncio
 async def test_a1_real_subprocess_crosses_10s_boundary_without_kill(
     host,
@@ -313,13 +324,16 @@ async def test_a1_real_subprocess_crosses_10s_boundary_without_kill(
     """A1: Real cold-start subprocess exceeding 10s is not killed by host."""
     caplog.set_level(logging.WARNING, logger=f"qwenpaw.plugins.startup")
     ws = await host.workspace(f"slow-10s")
+    started_file = host.root / f"preparing-pid.txt"
     source = host.artifact(f"1.0.0")
     # Delay inside driver.prepare() for 10.6s to genuinely cross the 10s mark.
     _patch_sample(
         source,
         f"    async def prepare(self, config):\n",
         f"    async def prepare(self, config):\n"
-        f"        import asyncio as _a\n"
+        f"        import asyncio as _a, pathlib as _p\n"
+        f"        _p.Path({str(started_file)!r})."
+        f"write_text(str(os.getpid()))\n"
         f"        await _a.sleep(10.6)\n",
     )
     await host.loader.install_plugin_files(source, force=True)
@@ -332,21 +346,9 @@ async def test_a1_real_subprocess_crosses_10s_boundary_without_kill(
     await host.loader.load_all_plugins()
     await host.loader.activate_all_loaded()
 
-    await eventually(
-        lambda: any(ch.channel == KEY for ch in ws.channel_manager.channels),
-        timeout=5.0,
-    )
+    pid = await _wait_worker_pid(started_file)
+    assert alive(pid)
     channel = await ws.channel_manager.get_channel(KEY)
-    await eventually(
-        lambda: (
-            channel.channel_process.health_snapshot()[f"pid"] is not None
-            and channel.channel_process.health_snapshot()[f"prepare_state"]
-            in {f"pending", f"preparing", f"prepared"}
-        ),
-        timeout=5.0,
-    )
-    pid = channel.channel_process.health_snapshot()[f"pid"]
-    assert pid is not None and alive(pid)
 
     # Wait until connected (>10.6s) and verify the exact same PID survived!
     await eventually(
@@ -390,8 +392,7 @@ async def test_a2_never_ready_cancelled_without_waiting_and_no_residual_child(
     await host.loader.load_all_plugins()
     await host.loader.activate_all_loaded()
 
-    await eventually(lambda: started_file.exists(), timeout=10.0)
-    hung_pid = int(started_file.read_text(encoding=f"utf-8").strip())
+    hung_pid = await _wait_worker_pid(started_file)
     assert alive(hung_pid)
 
     # Unload must cancel without waiting for Ready and reap the child.
@@ -876,8 +877,6 @@ async def test_t1_install_lifecycle_variants_preserve_enabled_and_targets(
     v1 = host.artifact(f"1.0.0")
 
     # 1) Disabled first install (enabled=False in plugin settings):
-    from qwenpaw.config.utils import load_config, save_config
-
     cfg_root = load_config()
     cfg_root.plugins = {**(cfg_root.plugins or {}), KEY: {f"enabled": False}}
     save_config(cfg_root)
@@ -1170,7 +1169,7 @@ async def test_t7_crash_consistency_recovery_is_idempotent(host, monkeypatch):
         f"mark_update_committed",
         lambda _pid: (_ for _ in ()).throw(PermissionError(f"crash-commit")),
     )
-    with pytest.raises(RuntimeError, match=f"crash-commit"):
+    with pytest.raises(PermissionError, match=f"crash-commit"):
         await host.loader.install_plugin_files(v2, force=True)
     assert (
         json.loads(
@@ -1374,25 +1373,9 @@ async def test_c2_pre_commit_inbound_rejected_and_offline_send_bounded(host):
     offline send fails fast with CHANNEL_NOT_CONNECTED."""
     ws = await host.workspace(f"c2-ws")
     v1 = host.artifact(f"1.0.0", fail_connect=True)
-    await host.loader.load_plugin_from_path(v1)
-    channel = await ws.channel_manager.get_channel(KEY)
-    assert channel is not None
-    await eventually(
-        lambda: channel.channel_process.health_snapshot()[f"platform_state"]
-        == f"failed",
-        timeout=10.0,
-    )
 
-    # 1) Offline send is bounded and fails fast with CHANNEL_NOT_CONNECTED.
-    with pytest.raises(RuntimeError, match=f"CHANNEL_NOT_CONNECTED"):
-        await asyncio.wait_for(
-            channel.send(f"room-c2", f"hello offline"),
-            timeout=3.0,
-        )
-
-    # 2) Pre-commit inbound batch is rejected retryably when fenced.
-    channel._candidate_fence = True
-    try:
+    async def before_commit(_record):
+        channel = await ws.channel_manager.get_channel(KEY)
         ident = channel._identity().to_mapping()
         batch = EventBatchParams.from_mapping(
             {
@@ -1425,27 +1408,14 @@ async def test_c2_pre_commit_inbound_rejected_and_offline_send_bounded(host):
         )
         assert res[f"rejected_events"][0][f"retryable"] is True
 
-        # 3) Stale generation event is rejected non-retryably.
-        stale_ident = {**ident, f"generation": ident[f"generation"] + 99}
         stale_batch = EventBatchParams.from_mapping(
             {
                 f"batch_id": f"b-stale",
                 f"events": [
                     {
-                        **stale_ident,
+                        **batch.to_mapping()[f"events"][0],
+                        f"generation": ident[f"generation"] + 99,
                         f"event_id": f"ev-stale",
-                        f"event_kind": f"message",
-                        f"conversation": {f"id": f"r1", f"type": f"dm"},
-                        f"sender_id": f"alice",
-                        f"acl_sender_id": f"alice",
-                        f"sender_name": f"alice",
-                        f"content_parts": [{f"type": f"text", f"text": f"hi"}],
-                        f"metadata": {
-                            f"session_id": f"r1",
-                            f"user_id": f"alice",
-                            f"debounce_key": f"r1",
-                        },
-                        f"response_handle": f"h1",
                     },
                 ],
             },
@@ -1456,8 +1426,22 @@ async def test_c2_pre_commit_inbound_rejected_and_offline_send_bounded(host):
             == f"STALE_GENERATION"
         )
         assert res_stale[f"rejected_events"][0][f"retryable"] is False
-    finally:
-        channel._candidate_fence = False
+
+    await host.loader.load_plugin_from_path(v1, after_load=before_commit)
+    channel = await ws.channel_manager.get_channel(KEY)
+    assert channel is not None
+    await eventually(
+        lambda: channel.channel_process.health_snapshot()[f"platform_state"]
+        == f"failed",
+        timeout=10.0,
+    )
+
+    # Offline send is bounded and fails fast with CHANNEL_NOT_CONNECTED.
+    with pytest.raises(RuntimeError, match=f"CHANNEL_NOT_CONNECTED"):
+        await asyncio.wait_for(
+            channel.send(f"room-c2", f"hello offline"),
+            timeout=3.0,
+        )
 
 
 # ── C3: Zero residual processes after rollback & shutdown ────────────────
@@ -1910,8 +1894,151 @@ def test_pending_cannot_borrow_an_old_install_receipt(tmp_path):
     assert (tmp_path / INSTALL_PENDING).exists()
 
 
+@pytest.mark.asyncio
+async def test_custom_install_directory_gets_receipt(host):
+    source = host.root / f"ordinary"
+    source.mkdir()
+    manifest = {
+        f"id": f"demo",
+        f"version": f"1.0.0",
+        f"entry": {f"backend": f"main.py"},
+    }
+    (source / f"plugin.json").write_text(json.dumps(manifest))
+    (source / f"main.py").write_text(
+        f"class Plugin:\n    def register(self, api): pass\n"
+        f"plugin = Plugin()\n",
+    )
+    base = host.root / f"custom"
+    await host.loader.load_plugin_from_path(source, install_dir=base)
+    await host.loader.unload_plugin(f"demo")
+    target = base / f"demo"
+    assert has_install_commit(target, f"demo")
+    assert reconcile_pending_install(target, f"demo") == f"none"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"change", [f"source", f"transaction"])
+async def test_first_install_rejects_changed_candidate(host, change):
+    def modify(record):
+        if change == f"transaction":
+            write_install_pending(record.source_path, KEY)
+        else:
+            (record.source_path / f"sample.py").write_text(f"# modified")
+
+    with pytest.raises(RuntimeError, match=f"changed"):
+        await host.loader.load_plugin_from_path(
+            host.artifact(),
+            after_load=modify,
+        )
+    assert host.installed.is_dir()
+    assert not has_install_commit(host.installed, KEY)
+    assert (host.installed / INSTALL_PENDING).exists()
+
+
+@pytest.mark.asyncio
+async def test_disabled_update_requires_durable_commit(host, monkeypatch):
+    config = load_config()
+    config.plugins = {KEY: {f"enabled": False}}
+    save_config(config)
+    await host.loader.load_plugin_from_path(host.artifact())
+    await host.loader.load_all_plugins()
+    monkeypatch.setattr(
+        updates,
+        f"mark_update_committed",
+        Mock(side_effect=PermissionError(f"marker locked")),
+    )
+    with pytest.raises(PluginReloadError, match=f"marker locked") as error:
+        await host.loader.load_plugin_from_path(
+            host.artifact(f"2.0.0"),
+            force=True,
+        )
+    assert error.value.report.rolled_back
+    assert not updates.recover_interrupted_updates(plugin_id=KEY)
+    manifest = host.installed / f"plugin.json"
+    assert json.loads(manifest.read_text())[f"version"] == f"1.0.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"failure", [ValueError, asyncio.CancelledError])
+async def test_partial_driver_prepare_is_stopped_without_writes(failure):
+    driver = AsyncMock()
+    driver.prepare.side_effect = failure()
+    adapter = WorkerAdapter(driver, {})
+    adapter.ch = AsyncMock()
+    adapter._restore_responses_readonly = AsyncMock()
+    adapter._checkpoint = AsyncMock()
+    with pytest.raises(failure):
+        await adapter.prepare({})
+    await adapter.stop()
+    await adapter.stop()
+    driver.stop.assert_awaited_once_with(adapter.ch)
+    adapter._checkpoint.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stop_wins_over_prepared_activation(host, monkeypatch):
+    ws = await host.workspace(f"stop-prepared")
+    manager = ws.channel_manager
+    activate = manager.activate_prepared_channel
+
+    async def stop_first(key, handle):
+        with monkeypatch.context() as patch:
+            drain = AsyncMock(return_value=False)
+            patch.setattr(manager, f"_drain_channel", drain)
+            receipt = await manager.stop_one(key)
+        assert not receipt.stopped
+        await activate(key, handle)
+
+    monkeypatch.setattr(manager, f"activate_prepared_channel", stop_first)
+    await host.loader.load_plugin_from_path(host.artifact())
+    status = manager.get_channel_target_status(KEY)
+    assert status[f"worker_state"] == f"residual"
+    assert status[f"failure_stage"] == f"stop"
+    assert not rows(host.ledger, f"connected")
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_pending_activation(host, monkeypatch):
+    ws = await host.workspace(f"stop-activating")
+    manager = ws.channel_manager
+    entered = asyncio.Event()
+
+    async def blocked_activate(self):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(IsolatedChannelProxy, f"activate", blocked_activate)
+    install = asyncio.create_task(
+        host.loader.load_plugin_from_path(host.artifact()),
+    )
+    await asyncio.wait_for(entered.wait(), 60)
+    receipt = await asyncio.wait_for(manager.stop_one(KEY), 15)
+    assert receipt.stopped
+    await asyncio.wait_for(install, 15)
+    assert await manager.get_channel(KEY) is None
+    assert not rows(host.ledger, f"connected")
+
+
+def test_probe_stage_precedes_idle_process():
+    row = {}
+    config_router._attach_channel_runtime(
+        row,
+        SimpleNamespace(channel_process=ChannelProcess()),
+        {f"worker_state": f"starting", f"stage": f"probe"},
+    )
+    assert row[f"stage"] == f"probe"
+
+
+def test_readonly_receipt_uri_preserves_windows_paths():
+    unc = PureWindowsPath(f"//server/share/user #1.db")
+    expected = f"file:////server/share/user%20%231.db?mode=ro"
+    assert _readonly_uri(unc) == expected
+    drive = PureWindowsPath(f"D:/path/db.sqlite")
+    assert _readonly_uri(drive) == f"file:///D:/path/db.sqlite?mode=ro"
+
+
 def test_reading_candidate_receipts_never_initializes_database(tmp_path):
-    path = tmp_path / f"prior account #1.sqlite3"
+    path = tmp_path / f"账号 #1%.sqlite3"
     store = ResponseReceiptStore(path)
     key = receipt_key(f"test", f"pending")
     assert store.get(key) is None
