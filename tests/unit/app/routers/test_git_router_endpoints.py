@@ -348,6 +348,39 @@ class TestCommitDiffAndRevert:
         )
         assert response.status_code == 400
 
+    def test_option_like_commit_hash_rejected_on_commit_diff(
+        self,
+        repo_client,
+        tmp_path,
+    ):
+        client, _ = repo_client
+        sentinel = tmp_path / "should_not_exist"
+        response = client.get(
+            "/api/workspace/git/commit-diff",
+            params={"commit_hash": f"--output={sentinel}"},
+        )
+        assert response.status_code == 400
+        assert "Invalid commit_hash" in response.json()["detail"]
+        assert not sentinel.exists()
+
+    def test_option_like_commit_hash_rejected_on_revert(self, repo_client):
+        client, _ = repo_client
+        response = client.post(
+            "/api/workspace/git/revert",
+            json={"commit_hash": "--strategy=ours"},
+        )
+        assert response.status_code == 400
+        assert "Invalid commit_hash" in response.json()["detail"]
+
+    def test_option_like_branch_rejected_on_checkout(self, repo_client):
+        client, _ = repo_client
+        response = client.post(
+            "/api/workspace/git/checkout",
+            json={"branch": "--detach"},
+        )
+        assert response.status_code == 400
+        assert "Invalid branch" in response.json()["detail"]
+
 
 class TestLog:
     def test_log_lists_commits_newest_first(self, repo_client):

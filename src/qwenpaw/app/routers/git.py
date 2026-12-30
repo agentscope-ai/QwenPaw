@@ -388,19 +388,31 @@ async def list_branches(request: Request) -> list[BranchInfo]:
     return branches
 
 
+def _validate_git_ref_arg(value: str, label: str) -> str:
+    """Reject empty, option-like, whitespace, or control-char git refs."""
+    if (
+        not value
+        or value.startswith("-")
+        or any(ch.isspace() or ch == "\x00" for ch in value)
+    ):
+        raise HTTPException(status_code=400, detail=f"Invalid {label}")
+    return value
+
+
 @router.post("/checkout", summary="Switch (or create) branch")
 async def checkout_branch(body: CheckoutRequest, request: Request) -> dict:
+    branch = _validate_git_ref_arg(body.branch, "branch")
     workspace = await get_agent_for_request(request)
     cwd = await get_project_dir_for_request(request, workspace)
     args = ["checkout"]
     if body.create:
-        args += ["-b", body.branch]
+        args += ["-b", branch]
     else:
-        args.append(body.branch)
+        args.append(branch)
     rc, _, err = await _git(cwd, *args)
     if rc != 0:
         raise HTTPException(status_code=400, detail=err.strip())
-    return {"branch": body.branch}
+    return {"branch": branch}
 
 
 @router.get(
@@ -519,6 +531,7 @@ async def discard_changes(body: DiscardRequest, request: Request) -> dict:
 @router.get("/commit-diff", summary="Show diff introduced by a commit")
 async def get_commit_diff(request: Request, commit_hash: str) -> dict:
     """Return ``git show`` output (stat + unified patch) for *commit_hash*."""
+    commit_hash = _validate_git_ref_arg(commit_hash, "commit_hash")
     workspace = await get_agent_for_request(request)
     cwd = await get_project_dir_for_request(request, workspace)
     rc, out, err = await _git(cwd, "show", "--stat", "--patch", commit_hash)
@@ -536,6 +549,7 @@ async def revert_commit(body: RevertRequest, request: Request) -> dict:
 
     Creates a new commit that reverses the changes introduced by *hash*.
     """
+    commit_hash = _validate_git_ref_arg(body.commit_hash, "commit_hash")
     workspace = await get_agent_for_request(request)
     cwd = await get_project_dir_for_request(request, workspace)
     rc, out, err = await _git(
@@ -543,11 +557,11 @@ async def revert_commit(body: RevertRequest, request: Request) -> dict:
         *_GIT_IDENTITY_ARGS,
         "revert",
         "--no-edit",
-        body.commit_hash,
+        commit_hash,
     )
     if rc != 0:
         raise HTTPException(status_code=400, detail=err.strip() or out.strip())
-    return {"reverted": body.commit_hash, "output": out.strip()}
+    return {"reverted": commit_hash, "output": out.strip()}
 
 
 @router.get(
