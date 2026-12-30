@@ -277,7 +277,7 @@ class FallbackChatModel(ChatModelBase):
         model: ChatModelBase,
         error: Exception | ModelErrorDecision,
     ) -> None:
-        """Cool down a leaf candidate the chain already decided to skip."""
+        """Cool down a leaf candidate after an eligible failure."""
         key = self._key_for(model)
         if key is None:
             return
@@ -365,7 +365,12 @@ class FallbackChatModel(ChatModelBase):
                     last_error = exc
                     errors[index] = exc
                     if not self._can_try_next(position, plan, exc):
-                        selected = self._select_final_error(errors, exc)
+                        selected = self._finish_failed_attempt(
+                            model,
+                            index,
+                            errors,
+                            exc,
+                        )
                         if selected is exc:
                             raise
                         raise selected
@@ -444,7 +449,12 @@ class FallbackChatModel(ChatModelBase):
                         plan,
                         exc,
                     ):
-                        selected = self._select_final_error(errors, exc)
+                        selected = self._finish_failed_attempt(
+                            current_model,
+                            current_index,
+                            errors,
+                            exc,
+                        )
                         if selected is exc:
                             raise
                         raise selected
@@ -514,7 +524,12 @@ class FallbackChatModel(ChatModelBase):
                 last_error = exc
                 errors[next_index] = exc
                 if not self._can_try_next(next_position, plan, exc):
-                    selected = self._select_final_error(errors, exc)
+                    selected = self._finish_failed_attempt(
+                        next_model,
+                        next_index,
+                        errors,
+                        exc,
+                    )
                     if selected is exc:
                         raise
                     raise selected
@@ -548,21 +563,38 @@ class FallbackChatModel(ChatModelBase):
                 return exc
         return selected if selected is not None else last_error
 
+    def _finish_failed_attempt(
+        self,
+        model: ChatModelBase,
+        index: int,
+        errors: dict[int, Exception],
+        exc: Exception,
+    ) -> Exception:
+        """Record terminal candidate health and select the error to raise."""
+        if self._allows_fallback(index, exc):
+            self._record_failure(model, exc)
+        return self._select_final_error(errors, exc)
+
+    def _allows_fallback(self, index: int, exc: Exception) -> bool:
+        """Return whether *exc* on candidate *index* permits skipping it."""
+        # Only the configured primary's error class gates fallback; secondary
+        # candidates never block healthy models behind them, regardless of
+        # where cooldown placed them in the plan.
+        return (
+            self._fallback_on_any_error
+            or index > 0
+            or is_fallback_eligible(exc)
+        )
+
     def _can_try_next(
         self,
         position: int,
         plan: tuple[int, ...],
         exc: Exception,
     ) -> bool:
-        if position + 1 >= len(plan):
-            return False
-        # Only the configured primary's error class gates fallback; secondary
-        # candidates never block healthy models behind them, regardless of
-        # where cooldown placed them in the plan.
-        return (
-            self._fallback_on_any_error
-            or plan[position] > 0
-            or is_fallback_eligible(exc)
+        return position + 1 < len(plan) and self._allows_fallback(
+            plan[position],
+            exc,
         )
 
     def _record_fallback(
@@ -708,7 +740,12 @@ class FallbackChatModel(ChatModelBase):
                     last_error = exc
                     errors[index] = exc
                     if not self._can_try_next(position, plan, exc):
-                        selected = self._select_final_error(errors, exc)
+                        selected = self._finish_failed_attempt(
+                            model,
+                            index,
+                            errors,
+                            exc,
+                        )
                         if selected is exc:
                             raise
                         raise selected

@@ -1537,6 +1537,88 @@ async def test_fallback_stream_success_does_not_clear_newer_backup_cooldown(
     assert model_cooldown.is_on_cooldown(f"p:backup") is True
 
 
+@pytest.mark.parametrize(
+    f"mode",
+    [f"unary", f"stream", f"stream-fallback", f"structured"],
+)
+async def test_last_candidate_availability_failure_enters_cooldown(
+    cooldown_clock,
+    mode: str,
+) -> None:
+    """Exhausting a chain still cools the failing terminal candidate."""
+    _ = cooldown_clock
+    first_behavior: Any = (
+        (lambda: _stream(error=HttpError(503)))
+        if mode in {f"stream", f"stream-fallback"}
+        else HttpError(503)
+    )
+    second_behavior: Any = (
+        (lambda: _stream(error=HttpError(429)))
+        if mode == f"stream"
+        else HttpError(429)
+    )
+    model_a = FakeModel(f"a", first_behavior, provider_id=f"p")
+    model_b = FakeModel(f"b", second_behavior, provider_id=f"p")
+    chain_ab = FallbackChatModel([model_a, model_b])
+
+    with pytest.raises(HttpError) as exc_info:
+        if mode == f"structured":
+            await chain_ab.generate_structured_output(messages=[], tools=[])
+        elif mode == f"unary":
+            await chain_ab(messages=[], tools=[])
+        else:
+            await _drain_stream(chain_ab)
+
+    assert exc_info.value.status_code == 429
+    assert model_cooldown.is_on_cooldown(f"p:a") is True
+    assert model_cooldown.is_on_cooldown(f"p:b") is True
+    # Both candidates are cooling, so A -> B restores configured primary order.
+    assert chain_ab._request_plan() == (0, 1)
+
+    # Another chain B -> C immediately skips the cooling B and serves from C.
+    other_b = FakeModel(f"b", HttpError(429), provider_id=f"p")
+    model_c = (
+        FakeModel(
+            f"c",
+            lambda: StructuredResponse(content={f"answer": f"c-ok"}),
+            provider_id=f"p",
+        )
+        if mode == f"structured"
+        else _ok_stream_model(f"c", f"c-ok", provider_id=f"p")
+        if mode in {f"stream", f"stream-fallback"}
+        else FakeModel(f"c", lambda: _response(f"c-ok"), provider_id=f"p")
+    )
+    chain_bc = FallbackChatModel([other_b, model_c])
+    if mode == f"structured":
+        result = await chain_bc.generate_structured_output(
+            messages=[],
+            tools=[],
+        )
+        assert result.content[f"answer"] == f"c-ok"
+    elif mode == f"unary":
+        result = await chain_bc(messages=[], tools=[])
+        assert result.content[0][f"text"] == f"c-ok"
+    else:
+        chunks = await _drain_stream(chain_bc)
+        assert chunks[-1].content[0][f"text"] == f"c-ok"
+    assert (other_b.calls, model_c.calls) == (0, 1)
+
+
+async def test_primary_auth_failure_does_not_cool_or_bypass_next_request() -> None:
+    """Primary 401 must not enter cooldown and skip primary on the next hop."""
+    primary = FakeModel(f"a", HttpError(401), provider_id=f"p")
+    backup = _ok_stream_model(f"b", f"b-ok", provider_id=f"p")
+    model = FallbackChatModel([primary, backup])
+
+    for _ in range(2):
+        with pytest.raises(HttpError) as exc_info:
+            await model(messages=[], tools=[])
+        assert exc_info.value.status_code == 401
+
+    assert (primary.calls, backup.calls) == (2, 0)
+    assert model_cooldown.is_on_cooldown(f"p:a") is False
+
+
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
     primary = FakeModel(
         "primary",
