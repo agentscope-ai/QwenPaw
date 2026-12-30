@@ -77,6 +77,15 @@ type BroadcastConflict =
 
 const BUILTIN_NOTICE_ACK_STORAGE_KEY = "qwenpaw.skill-pool.builtin-notice.ack";
 
+// get_skill_mtime emits UTC ISO strings and omits the fraction at whole
+// seconds. Compare fixed-width fractions so sub-millisecond updates survive.
+function updatedSortKey(value?: string): string {
+  if (!value || Number.isNaN(Date.parse(value))) return "";
+  const utc = value.endsWith("Z") ? value : new Date(value).toISOString();
+  const [seconds, fraction = ""] = utc.slice(0, -1).split(".");
+  return seconds + "." + fraction.padEnd(6, "0");
+}
+
 function countAutomationAttentionItems(
   result: SkillAutomationResponse,
 ): number {
@@ -143,6 +152,24 @@ function writeBuiltinNoticeAcknowledgement(fingerprint: string): void {
   }
 }
 
+const sortKey = "qwenpaw.skillPool.sort";
+type SortOrder = "name-asc" | "name-desc" | "updated-asc" | "updated-desc";
+
+function readSortOrder(): SortOrder {
+  try {
+    const value = localStorage.getItem(sortKey);
+    if (
+      value === "name-desc" ||
+      value === "updated-asc" ||
+      value === "updated-desc"
+    )
+      return value;
+  } catch {
+    // Storage can be blocked in an embedded console.
+  }
+  return "name-asc";
+}
+
 export function useSkillPool() {
   const { t, i18n } = useTranslation();
   const [downloadState, setDownloadState] = useState<PoolDownloadState | null>(
@@ -205,10 +232,38 @@ export function useSkillPool() {
     ? "zh"
     : "en";
 
-  const sortedSkills = useMemo(
-    () => filteredSkills.slice().sort((a, b) => a.name.localeCompare(b.name)),
-    [filteredSkills],
-  );
+  const [sortOrder, setOrder] = useState<SortOrder>(readSortOrder);
+  const setSortOrder = (value: SortOrder) => {
+    setOrder(value);
+    try {
+      localStorage.setItem(sortKey, value);
+    } catch {
+      // Keep the current view usable without persistence.
+    }
+  };
+  const sortedSkills = useMemo(() => {
+    const direction = sortOrder.endsWith("-desc") ? -1 : 1;
+    if (sortOrder.startsWith("name-")) {
+      return filteredSkills
+        .slice()
+        .sort((a, b) => direction * a.name.localeCompare(b.name));
+    }
+
+    return filteredSkills
+      .map((skill) => ({
+        skill,
+        timestamp: updatedSortKey(skill.last_updated),
+      }))
+      .sort((a, b) => {
+        if (a.timestamp === b.timestamp) {
+          return a.skill.name.localeCompare(b.skill.name);
+        }
+        if (!a.timestamp) return 1;
+        if (!b.timestamp) return -1;
+        return direction * (a.timestamp < b.timestamp ? -1 : 1);
+      })
+      .map(({ skill }) => skill);
+  }, [filteredSkills, sortOrder]);
   const hasUnseenBuiltinNotice = useMemo(
     () =>
       Boolean(
@@ -1345,6 +1400,8 @@ export function useSkillPool() {
     loading,
     skills,
     sortedSkills,
+    sortOrder,
+    setSortOrder,
     workspaces,
     mode,
     activeSkill,

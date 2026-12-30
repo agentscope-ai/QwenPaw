@@ -126,6 +126,20 @@
 }
 
 /* ─── Toolbar (search + view toggle) ─────────────────────────────────────── */
+.sortSelect {
+  flex: 0 1 160px;
+  width: 160px;
+  min-width: 0;
+  height: 40px;
+
+  :global(.ant-select-selector),
+  :global(.qwenpaw-select-selector) {
+    min-height: 40px;
+    height: 40px !important;
+    border-radius: 10px;
+  }
+}
+
 /* ─── List Mode ─────────────────────────────────────────────────────────── */
 .skillsList {
   display: flex;

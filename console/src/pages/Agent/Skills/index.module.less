@@ -1869,6 +1869,33 @@
   max-width: none;
   min-width: 0;
 }
+
+// Wrap the two groups as units when the Settings sidebar leaves too little
+// room for the search field, tag filter and their 8px gap. Below 769px the
+// shared toolbar already stacks the groups, then the inputs at 600px.
+@media (min-width: 769px) {
+  .toolbarWithExtra {
+    flex-wrap: wrap;
+    row-gap: 10px;
+
+    .searchContainer {
+      flex: 1 1 368px;
+      flex-wrap: wrap;
+    }
+
+    .searchInput {
+      flex: 1 1 180px;
+    }
+
+    .tagSelect {
+      flex: 0 0 180px;
+    }
+
+    .toolbarRight {
+      margin-left: auto;
+    }
+  }
+}
 .searchInput {
   min-height: 40px;
   border-radius: 10px;
