@@ -179,6 +179,7 @@ vi.mock("./components/ACPDrawer", () => ({
               command: "new-agent-command",
               argsText: "--serve",
               envText: "TOKEN=value",
+              model: "mock-model",
               trusted: true,
               tool_parse_mode: "call_title",
             })
@@ -223,6 +224,7 @@ const submittedAgent = {
   command: "new-agent-command",
   argsText: "--serve",
   envText: "TOKEN=value",
+  model: "mock-model",
   trusted: true,
   tool_parse_mode: "call_title",
 };
@@ -326,6 +328,7 @@ describe("ACP load guard", () => {
           "new-agent": expect.objectContaining({
             enabled: true,
             command: "new-agent-command",
+            model: "mock-model",
           }),
         },
       },
