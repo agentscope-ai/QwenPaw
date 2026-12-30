@@ -993,6 +993,45 @@ describe("history message window store", () => {
     vi.useRealTimers();
   });
 
+  it("keeps a fractional bottom offset but clamps scrolling into unloaded space", () => {
+    historyMessageWindow.begin({
+      sessionId: "fractional-bottom",
+      turnRows: [[storedUser("last")]],
+      canLoadOlder: true,
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+    });
+    historyMessageWindow.setLoading("fractional-bottom", false);
+    const { container } = render(
+      createElement(
+        "div",
+        { className: "qwenpaw-chat-anywhere-message-list" },
+        createElement(HistoryMessageWindowCard),
+      ),
+    );
+    const scroll = container.querySelector<HTMLElement>(
+      "[data-history-message-window]",
+    )!;
+    const page = scroll.firstElementChild as HTMLElement;
+    page.style.setProperty("--history-space-before", "528px");
+    Object.defineProperties(scroll, {
+      clientHeight: { value: 500 },
+      scrollHeight: { value: 1500 },
+    });
+
+    // At fractional display scales the native bottom can exceed the
+    // difference of the two integer heights by a fraction of a CSS pixel.
+    const bottom = 1000 + 1 / 3;
+    scroll.scrollTop = bottom;
+    fireEvent.scroll(scroll);
+    expect(scroll.scrollTop).toBe(bottom);
+
+    page.style.setProperty("--history-space-after", "100px");
+    scroll.scrollTop = 950;
+    fireEvent.scroll(scroll);
+    expect(scroll.scrollTop).toBe(900);
+  });
+
   it("fills another page when the history viewport is not scrollable", () => {
     vi.useFakeTimers();
     const clientHeight = vi
