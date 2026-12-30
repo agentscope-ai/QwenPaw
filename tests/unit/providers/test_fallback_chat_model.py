@@ -206,6 +206,7 @@ def test_excluding_models_retains_cooldown_policy() -> None:
 
     assert isinstance(filtered, FallbackChatModel)
     assert filtered._cooldown == custom_cooldown
+    assert set(filtered._cooldown_epochs) == {f"p:A", f"p:B"}
 
 
 def _without_cooldown() -> CooldownPolicy:

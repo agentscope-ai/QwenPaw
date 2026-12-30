@@ -587,8 +587,6 @@ class ProviderManagerPersistenceMixin(
         """Install a rebuilt instance and retain the shared billing guard."""
         if clear_cooldowns:
             clear_provider_cooldowns(snapshot.id)
-            if snapshot.id != provider_id:
-                clear_provider_cooldowns(provider_id)
         if provider_id in self.plugin_providers:
             registration = self.plugin_providers[provider_id]
             registration["info"] = snapshot.configuration_snapshot()

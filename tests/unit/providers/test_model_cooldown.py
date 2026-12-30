@@ -123,6 +123,17 @@ def test_keys_isolation_format_and_reset() -> None:
     assert is_on_cooldown(f"provider:one") is False
 
 
+def test_reset_preserves_failure_order_for_inflight_requests() -> None:
+    record_model_failure(_KEY, _HttpError(503), _POLICY)
+    attempt_seq = cooldown_failure_seq()
+
+    reset_model_cooldowns()
+    record_model_failure(_KEY, _HttpError(503), _POLICY)
+    record_model_success(_KEY, max_failure_seq=attempt_seq)
+
+    assert is_on_cooldown(_KEY)
+
+
 def test_registry_evicts_earliest_expiry_at_cap(cooldown_clock) -> None:
     newest = model_cooldown._MAX_TRACKED + 9
     for index in range(newest + 1):

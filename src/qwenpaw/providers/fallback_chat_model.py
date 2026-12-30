@@ -134,7 +134,9 @@ class FallbackChatModel(ChatModelBase):
             cooldown=self._cooldown,
         )
         # Filtering reuses the original candidates, not new connections.
-        filtered._cooldown_epochs.update(self._cooldown_epochs)
+        for key in filtered._cooldown_epochs:
+            if key in self._cooldown_epochs:
+                filtered._cooldown_epochs[key] = self._cooldown_epochs[key]
         return filtered
 
     def inherit_cooldown_epoch(

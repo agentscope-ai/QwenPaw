@@ -203,11 +203,8 @@ def clear_provider_cooldowns(provider_id: str) -> int:
 
 
 def reset_model_cooldowns() -> None:
-    """Drop every tracked candidate (test and diagnostics helper)."""
-    global _failure_seq
+    """Clear cooldowns while preserving provider epochs and failure order."""
     _states.clear()
-    _provider_epochs.clear()
-    _failure_seq = 0
 
 
 def _cooldown_seconds(failures: int, policy: CooldownPolicy) -> float:

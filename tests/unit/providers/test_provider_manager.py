@@ -4661,6 +4661,7 @@ async def test_provider_connection_update_clears_only_that_providers_cooldown(
 
     # Fixing the API key clears MixedGateway's cooldowns without touching
     # unrelated providers.
+    before = model_cooldown.provider_cooldown_epoch(f"mixedgateway")
     if update_path == f"sync":
         assert manager.update_provider(
             f"MIXEDGATEWAY",
@@ -4673,6 +4674,7 @@ async def test_provider_connection_update_clears_only_that_providers_cooldown(
         )
     assert model_cooldown.is_on_cooldown(f"MixedGateway:m1") is False
     assert model_cooldown.is_on_cooldown(f"openai:gpt-4o") is True
+    assert model_cooldown.provider_cooldown_epoch(f"mixedgateway") == before
 
 
 @pytest.mark.parametrize(f"removal", [f"sync", f"async", f"plugin"])
@@ -4824,6 +4826,8 @@ async def test_provider_update_advances_instance_cooldown_epoch(
     assert isinstance(after._cooldown_epoch, int)
     assert before._cooldown_epoch < after._cooldown_epoch
 
+    # A reset must keep the installed connection valid and the old one stale.
+    model_cooldown.reset_model_cooldowns()
     key = f"MixedGateway:m1"
     assert (
         model_cooldown.record_model_failure(
