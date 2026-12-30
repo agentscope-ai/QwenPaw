@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>ai.qwenpaw.plugin.record-and-replay</string>
+  <key>CFBundleExecutable</key><string>qwenpaw-recorder</string>
+  <key>CFBundleName</key><string>QwenPaw Recorder</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSInputMonitoringUsageDescription</key><string>Record desktop actions when you start a recording.</string>
+  <key>NSAccessibilityUsageDescription</key><string>Identify the controls you interact with in a recording.</string>
+</dict></plist>
