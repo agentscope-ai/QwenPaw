@@ -1021,6 +1021,85 @@ async def test_nested_fallback_chain_manages_its_own_cooldowns() -> None:
     assert (sink["actual_model"] or {})["model_id"] == f"main-backup"
 
 
+async def test_nested_fallback_all_cooling_uses_configured_order() -> None:
+    """When every leaf in a nested chain is cooling, keep configured order."""
+    order: list[str] = []
+
+    class _TracingModel(FakeModel):
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            order.append(self.model)
+            return await super().__call__(*args, **kwargs)
+
+    memory_model = _TracingModel(f"memory", HttpError(503), provider_id=f"mem")
+    main_primary = _TracingModel(
+        f"main-primary",
+        HttpError(503),
+        provider_id=f"main",
+    )
+    main_backup = _TracingModel(
+        f"main-backup",
+        HttpError(503),
+        provider_id=f"backup",
+    )
+    outer = FallbackChatModel(
+        [memory_model, FallbackChatModel([main_primary, main_backup])],
+        fallback_on_any_error=True,
+    )
+    for key in (f"mem:memory", f"main:main-primary", f"backup:main-backup"):
+        model_cooldown.record_model_failure(
+            key,
+            HttpError(503),
+            CooldownPolicy(),
+        )
+
+    assert outer._request_plan() == (0, 1)
+    sink = install_fallback_notice_sink()
+    with pytest.raises(HttpError):
+        await outer(messages=[], tools=[])
+
+    assert order == [f"memory", f"main-primary", f"main-backup"]
+    assert all(
+        event[f"reason_kind"] != f"cooldown" for event in sink[f"events"]
+    )
+
+
+async def test_nested_fallback_all_cooling_moves_behind_ready_sibling() -> None:
+    """A nested chain with no ready leaves yields to a healthy sibling."""
+    main_primary = FakeModel(
+        f"main-primary",
+        HttpError(503),
+        provider_id=f"main",
+    )
+    main_backup = FakeModel(
+        f"main-backup",
+        HttpError(503),
+        provider_id=f"backup",
+    )
+    ready_sibling = _ok_stream_model(
+        f"sibling",
+        f"from-sibling",
+        provider_id=f"sib",
+    )
+    outer = FallbackChatModel(
+        [FallbackChatModel([main_primary, main_backup]), ready_sibling],
+    )
+    for key in (f"main:main-primary", f"backup:main-backup"):
+        model_cooldown.record_model_failure(
+            key,
+            HttpError(503),
+            CooldownPolicy(),
+        )
+
+    assert outer._request_plan() == (1, 0)
+    chunks = await _drain_stream(outer)
+    assert chunks[-1].content[0][f"text"] == f"from-sibling"
+    assert (main_primary.calls, main_backup.calls, ready_sibling.calls) == (
+        0,
+        0,
+        1,
+    )
+
+
 async def test_forced_fallback_non_availability_error_does_not_cool() -> None:
     """fallback_on_any_error still avoids cooling request-level errors."""
     memory_model = FakeModel(

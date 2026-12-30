@@ -259,14 +259,35 @@ class FallbackChatModel(ChatModelBase):
             return None
         return model_cooldown_key(*get_model_identity(model))
 
+    def _is_candidate_cooling(
+        self,
+        model: ChatModelBase,
+        key: str | None,
+    ) -> bool:
+        """Return whether a leaf or nested candidate has no ready leaves."""
+        if isinstance(model, FallbackChatModel):
+            return model._is_all_cooling()
+        return key is not None and is_on_cooldown(key, self._cooldown)
+
+    def _is_all_cooling(self) -> bool:
+        """Return whether every candidate in this chain is cooling down."""
+        if not self._cooldown.enabled:
+            return False
+        return all(
+            self._is_candidate_cooling(model, key)
+            for model, key in zip(self._models, self._cooldown_keys)
+        )
+
     def _request_plan(self) -> tuple[int, ...]:
         """Return candidate indexes: healthy first, cooling as last resort."""
         if not self._cooldown.enabled:
             return tuple(range(len(self._models)))
         ready: list[int] = []
         cooling: list[int] = []
-        for index, key in enumerate(self._cooldown_keys):
-            if key is not None and is_on_cooldown(key, self._cooldown):
+        for index, (model, key) in enumerate(
+            zip(self._models, self._cooldown_keys),
+        ):
+            if self._is_candidate_cooling(model, key):
                 cooling.append(index)
             else:
                 ready.append(index)
@@ -530,34 +551,6 @@ class FallbackChatModel(ChatModelBase):
                     raise selected
         raise AssertionError(f"Unreachable fallback loop exit")
 
-    def _select_final_error(
-        self,
-        errors: dict[int, Exception],
-        last_error: Exception,
-    ) -> Exception:
-        """Resolve the terminal error in configured candidate order.
-
-        Cooldown moves cooling candidates to the back of the plan so ready
-        models run first while cooling models remain a last resort.  When
-        every attempted candidate fails before output, replaying the
-        configured gating rule over recorded errors prevents a trailing
-        cooling candidate's availability error from masking an earlier
-        ready candidate's recoverable failure.
-        """
-        selected: Exception | None = None
-        for index in range(len(self._models)):
-            exc = errors.get(index)
-            if exc is None:
-                continue
-            selected = exc
-            if (
-                index == 0
-                and not self._fallback_on_any_error
-                and not is_fallback_eligible(exc)
-            ):
-                return exc
-        return selected if selected is not None else last_error
-
     def _finish_failed_attempt(
         self,
         model: ChatModelBase,
@@ -566,9 +559,12 @@ class FallbackChatModel(ChatModelBase):
         exc: Exception,
     ) -> Exception:
         """Record terminal candidate health and select the error to raise."""
-        if self._allows_fallback(index, exc):
-            self._record_failure(model, exc)
-        return self._select_final_error(errors, exc)
+        if not self._allows_fallback(index, exc):
+            return exc
+        self._record_failure(model, exc)
+        # Every earlier hop was fallback-eligible, so configured order ends
+        # on the highest-indexed attempted candidate.
+        return errors[max(errors)]
 
     def _allows_fallback(self, index: int, exc: Exception) -> bool:
         """Return whether *exc* on candidate *index* permits skipping it."""
