@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from glob import escape
 from pathlib import Path
 from typing import Any, Iterator, Literal, cast
 from uuid import uuid4
@@ -30,6 +32,7 @@ from .context_revisions import (
 from .harness_session import (
     CLEAR_SEQ,
     TURN_ORIGIN,
+    QUOTA_WITHOUT_OUTPUT_SQL,
     HarnessResumeState,
     delivery_key,
     delivery_key_sql,
@@ -98,6 +101,19 @@ def _content_hash(codec: str, payload: bytes) -> str:
     digest.update(b"\0")
     digest.update(payload)
     return digest.hexdigest()
+
+
+def handoff_files(database: Path) -> Iterator[Path]:
+    """Return only the private dialogue snapshots owned by this database."""
+    return database.parent.glob(f"{escape(database.name)}.handoff-*.txt")
+
+
+def unlink_transcript_file(path: Path) -> None:
+    # Windows cannot unlink a read-only snapshot until its attribute is reset.
+    if os.name == "nt" and ".handoff-" in path.name and path.is_file():
+        if not path.is_symlink():
+            path.chmod(0o600)
+    path.unlink(missing_ok=True)
 
 
 # pylint: disable=too-many-public-methods
@@ -386,6 +402,7 @@ class TranscriptStore:
             session_id=session_id,
             harness=harness,
             storage_id=self._storage_id,
+            store_path=self.path,
         )
 
     def harness_thread_account(self, *, session_id, **thread) -> str | None:
@@ -439,6 +456,7 @@ class TranscriptStore:
                 session_id,
                 harness,
                 self._storage_id,
+                self.path,
             )
             if state.revision != revision:
                 raise ValueError("The chat changed. Review the thread again.")
@@ -459,6 +477,15 @@ class TranscriptStore:
                 idempotency_key=f"harness:replace:{revision}:{cwd}",
                 recorded_at=_utc_now(),
             )
+
+    def handoff_document(self, **arguments):
+        from .harness_history import handoff_document
+
+        return self._read_snapshot(
+            handoff_document,
+            store_path=self.path,
+            **arguments,
+        )
 
     def public_handoff(self, **arguments):
         from .harness_history import public_handoff
@@ -573,7 +600,8 @@ class TranscriptStore:
             turn = self._conn.execute(
                 "SELECT turn_id FROM (SELECT * FROM transcript_turns "
                 "WHERE session_id=? ORDER BY turn_seq DESC LIMIT 1) t "
-                "WHERE status IN ('cancelled','failed') AND EXISTS("
+                "WHERE status IN ('cancelled','failed') "
+                f"AND NOT {QUOTA_WITHOUT_OUTPUT_SQL} AND EXISTS("
                 "SELECT 1 FROM event_log WHERE idempotency_key="
                 f"{delivery_key_sql('t.turn_id', 'prepared')} "
                 "AND json_extract(payload_json,'$.harness')!='qwenpaw') "
@@ -1328,6 +1356,9 @@ class TranscriptStore:
                     recorded_at=timestamp,
                     turn_id=turn_id,
                 )
+            if reset_context:
+                for path in handoff_files(self.path):
+                    unlink_transcript_file(path)
             return generation, True
 
     def replace_runtime_state(

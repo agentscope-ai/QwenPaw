@@ -574,9 +574,8 @@ async def test_switching_capability_requires_preparation_before_first_send(
     from qwenpaw.plugins.errors import SDKError
 
     root = package(tmp_path)
-    switching = "session_handoff=True, verified_resume=True"
     (root / "main.py").write_text(
-        SOURCE.replace("external_history=True", switching),
+        SOURCE.replace("external_history=True", "session_handoff=True"),
     )
     async with PluginTestHost(tmp_path / "host") as host:
         assert (await host.install(root)).ok
@@ -585,6 +584,39 @@ async def test_switching_capability_requires_preparation_before_first_send(
             await workspace.backend_runtime.call("codex", "status")
         [instance] = plugin(host).created
         assert instance.closed and not instance.calls
+
+
+async def test_public_provider_error_reaches_failed_response(
+    host,
+    monkeypatch,
+):
+    from qwenpaw.plugins.harnesses import HarnessEvent, HarnessEventKind
+
+    workspace = await host._workspace("one")
+    await host.harness_status("codex", workspace_id="one")
+
+    async def fail(*_args):
+        yield HarnessEvent(
+            HarnessEventKind.ERROR,
+            text="private upstream body",
+            data={
+                "error": {
+                    "code": "harness_provider_refusal",
+                    "reason": "reasoning_extraction",
+                    "request_id": "req_Public123",
+                    "details": "private diagnostics",
+                },
+            },
+        )
+
+    monkeypatch.setattr(plugin(host).created[0], "run_turn", fail)
+    events = await collect(workspace.backend_runtime)
+    response = events[-1]
+    assert response.status == "failed"
+    assert response.error["code"] == "harness_provider_refusal"
+    assert response.error["request_id"] == "req_Public123"
+    assert "req_Public123" in response.error["message"]
+    assert "private" not in str(response.error)
 
 
 @pytest.mark.parametrize("close_fails", [False, True])

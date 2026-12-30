@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...utils.io_utils import run_sync_io
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
+from ...plugins.harnesses import public_harness_error
 from ..._session_signals import (
     TRANSCRIPT_RECORDING_READY_KEY,
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -459,7 +460,7 @@ class TranscriptRecorder:
         if not value:
             return None
         if isinstance(value, dict):
-            return {
+            return public_harness_error(value) or {
                 "code": str(value.get("code") or "error"),
                 "message": "",
             }

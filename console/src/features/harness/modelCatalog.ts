@@ -2,7 +2,13 @@ import type { HarnessModel } from "@/api/modules/harness";
 
 /** Find a model by ID, or the one the plugin recommends if there is no ID. */
 export function findHarnessModel(models: HarnessModel[], id?: string | null) {
-  return models.find((model) => (id ? model.id === id : model.is_default));
+  const found = models.find((row) => (id ? row.id === id : row.is_default));
+  return models.find((row) => row.id === found?.alias_for) ?? found;
+}
+
+/** A resolved alias is only a saved name, so it is not offered as a choice. */
+export function harnessModelChoices(models: HarnessModel[]) {
+  return models.filter((row) => findHarnessModel(models, row.id) === row);
 }
 
 /** Compact names for the picker and the two ends of a chat handoff. */

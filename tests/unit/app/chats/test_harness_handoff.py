@@ -1128,15 +1128,18 @@ def test_the_work_to_read_a_chat_grows_with_its_length(chat, tmp_path):
                 **again,
             )
 
+    write(1, 9)
+    storage_id = chat.storage_id_for()
     readers = {
         "resume": partial(
             read_harness_resume_state,
             harness="codex",
-            storage_id="any",
+            storage_id=storage_id,
+            store_path=chat.catalog._store_path(storage_id),
         ),
         "search": partial(
             read_public_history,
-            storage_id="any",
+            storage_id=storage_id,
             query="absent",
             include_harness=True,
         ),
@@ -1151,7 +1154,6 @@ def test_the_work_to_read_a_chat_grows_with_its_length(chat, tmp_path):
             name: _read_steps(tmp_path, read) for name, read in readers.items()
         }
 
-    write(1, 9)
     short = steps()
     write(9, 33)
     for name, count in steps().items():
@@ -1340,6 +1342,40 @@ def test_a_turn_taken_up_from_a_correction_keeps_what_came_before(chat):
     for kept in ("Q2-own", "A2-draft", "Q2-corrected", "A3-new"):
         assert kept in handed
     assert "A2-replaced" not in handed
+
+
+@pytest.mark.parametrize("output", [None, "tool", "partial"])
+def test_quota_warning_requires_output_but_keeps_delivery_guard(chat, output):
+    chat.write("ok", "qwenpaw", "Book club", "Six people")
+    replies = {"tool": [called("write", {}, "call")], "partial": ["Writing…"]}
+    chat.begin(
+        "limited",
+        "claude-agent",
+        "Make a note",
+        *replies.get(output, ()),
+        dispatch={},
+        claim_delivery=True,
+    )
+    error = {"code": "harness_provider_quota"}
+    chat.end("limited", "failed", error=error)
+    assert chat.latest_delivery_notice() == ("unknown" if output else None)
+    assert chat.delivery_status(turn_id="limited") == "unknown"
+    state = chat.resume("qwenpaw")
+    assert state.needs_handoff is bool(output)
+    delta = chat.public_handoff(
+        budget=4096,
+        after_turn=state.covered,
+        form="built_in",
+    )
+    assert bool(delta) is bool(output)
+    assert chat.resume().needs_handoff
+    packet = chat.public_handoff(budget=4096)
+    assert "Six people" in packet
+    for history in (str(delta), packet):
+        assert ("Not confirmed finished: turn 2." in history) is bool(output)
+        assert "Make a note" not in history
+    page = chat.read_public_history(ref="#2.0.0")
+    assert page["text"] == "Make a note"
 
 
 def test_built_in_agent_is_handed_only_the_turns_it_missed(chat, tmp_path):

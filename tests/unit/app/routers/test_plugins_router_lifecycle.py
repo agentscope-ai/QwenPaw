@@ -1322,6 +1322,69 @@ class TestUninstallPluginRoute:
         assert "disk on fire" in response.json()["detail"]
 
 
+class TestHarnessRuntimeReview:
+    @pytest.mark.parametrize("runtime", ["claude-agent", "codex"])
+    def test_review_precedes_install_even_for_renamed_zip(self, runtime):
+        from qwenpaw.plugins.architecture import PluginManifest
+
+        def read(path):
+            manifest = path / "plugin.json"
+            return manifest, PluginManifest.model_validate_json(
+                manifest.read_text(encoding="utf-8"),
+            )
+
+        loader = _loader_stub([])
+        loader.read_source_manifest.side_effect = read
+        client = _client(loader)
+        root = Path(__file__).resolve().parents[4] / "plugins/harness"
+        source = root / runtime / "plugin.json"
+        payload = _zip_bytes({"plugin.json": source.read_text("utf-8")})
+
+        def upload(review):
+            return client.post(
+                "/api/plugins/upload",
+                files={"file": ("renamed.zip", payload, "application/zip")},
+                headers={"X-QwenPaw-Runtime-Review": review},
+            )
+
+        response = upload("check")
+        if runtime == "claude-agent":
+            assert response.status_code == 409
+            detail = response.json()["detail"]
+            assert detail["code"] == "HARNESS_RUNTIME_CONFIRMATION_REQUIRED"
+            assert detail["runtime"] == runtime
+            loader.load_plugin_from_path.assert_not_awaited()
+            response = upload(runtime)
+        assert response.status_code == 200, response.text
+        loader.load_plugin_from_path.assert_awaited_once()
+
+    def test_claude_install_and_repair_wait_for_confirmation(self):
+        loader = _loader_stub([])
+        source = (
+            Path(__file__).resolve().parents[4]
+            / "plugins/harness/claude-agent"
+        )
+        plugin_id = "qwenpaw-harness-claude-agent"
+        loader.read_source_manifest.return_value = (
+            source,
+            _record(plugin_id).manifest,
+        )
+        client = _client(loader)
+        for route, body in (
+            ("install", {"source": str(source), "force": True}),
+            (f"{plugin_id}/repair-dependencies", None),
+        ):
+            response = client.post(
+                "/api/plugins/" + route,
+                json=body,
+                headers={"X-QwenPaw-Runtime-Review": "check"},
+            )
+            assert response.status_code == 409, response.text
+            assert response.json()["detail"]["runtime"] == "claude-agent"
+        loader.load_plugin_from_path.assert_not_awaited()
+        loader.repair_dependencies.assert_not_called()
+
+
 class TestUploadPluginRoute:
     @pytest.mark.parametrize(
         "diagnostics",

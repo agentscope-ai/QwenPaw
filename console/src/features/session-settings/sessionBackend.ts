@@ -5,7 +5,14 @@ import { getQueueKey } from "@/stores/messageQueueStore";
 import type { HarnessBackendDescriptor } from "@/plugins/harnesses";
 import type { ToolExecutionLevel } from "@/utils/approval";
 
+interface SessionMode {
+  mode?: string | null;
+  id: string;
+  name: string;
+}
+
 export interface HarnessPreferences {
+  session_mode?: SessionMode;
   model?: string | null;
   reasoning_effort?: string | null;
   approval_preset?: string | null;
@@ -32,12 +39,17 @@ interface SwitchExpectation {
 }
 
 export interface SwitchPreview {
+  session_modes?: (SessionMode & {
+    description: string;
+    is_default: boolean;
+  })[];
   expected_switch: SwitchExpectation;
 }
 
 /** A preview as the picker showed it. The level of the built-in agent may
  * come from this browser, which the server does not know. */
 export type HarnessChoice = SwitchPreview & {
+  sessionMode?: SessionMode;
   nativeLevel?: ToolExecutionLevel;
 };
 
@@ -47,16 +59,22 @@ export function previewBackend(
   view: SessionBackendView,
   source: string,
   target: string,
+  discoverModes = false,
 ) {
+  const modes = Object.entries(view.settings).flatMap(([id, prefs]) =>
+    prefs.session_mode ? [[id, prefs.session_mode]] : [],
+  );
   return request<SwitchPreview>("/chats/harness/preview", {
     method: "POST",
     headers: { "X-Agent-Id": agent },
     body: JSON.stringify({
       source,
       target,
+      ...(discoverModes && { discover_modes: true }),
       ...(chat
         ? { chat_id: chat }
         : {
+            ...(modes.length && { draft_modes: Object.fromEntries(modes) }),
             draft_presets: Object.fromEntries(
               Object.entries(view.settings).flatMap(([name, prefs]) =>
                 prefs.approval_preset ? [[name, prefs.approval_preset]] : [],
@@ -75,6 +93,8 @@ export function displayedApproval(
 ) {
   if (view.effective_approval !== undefined)
     return view.effective_approval ?? undefined;
+  const mode = view.settings[backend]?.session_mode;
+  if (mode) return mode.id;
   const explicit = view.settings[backend]?.approval_preset;
   if (explicit)
     return presets.length && !presets.some((p) => p.id === explicit)
@@ -303,11 +323,12 @@ export async function loadBackend(
   const confirmed =
     saved.backend_id === draft.backend_id &&
     Object.entries(draft.settings).every(([backend, prefs]) =>
-      Object.entries(prefs).every(
-        ([field, value]) =>
-          // The server keeps no null: a cleared level is absent from its view.
-          (saved.settings[backend]?.[field as keyof HarnessPreferences] ??
-            null) === value,
+      Object.entries(prefs).every(([field, value]) =>
+        field === "session_mode"
+          ? saved.settings[backend]?.session_mode?.id === prefs.session_mode?.id
+          : // The server keeps no null: a cleared level is absent from its view.
+            (saved.settings[backend]?.[field as keyof HarnessPreferences] ??
+              null) === value,
       ),
     );
   // The first request can allocate the chat just before its selection is
@@ -358,7 +379,9 @@ function saveDraft(
     backend_id: update.preferences_only ? current.backend_id : backend,
     settings,
   };
-  if (update.expected_switch) {
+  if (changes?.session_mode) {
+    next.effective_approval = changes.session_mode.id;
+  } else if (update.expected_switch) {
     next.effective_approval = update.expected_switch.target_approval;
   } else if (changes && "approval_preset" in changes) {
     delete next.effective_approval;

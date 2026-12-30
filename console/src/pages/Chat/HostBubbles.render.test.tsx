@@ -451,6 +451,53 @@ describe("response rendering continuity", () => {
 });
 
 describe("merged host bubbles behavior", () => {
+  it("shows one actionable quota notice for an empty failed reply", () => {
+    const data = {
+      id: "quota",
+      metadata: { harness: "claude-agent" },
+      object: "response",
+      status: "failed",
+      output: [],
+      error: {
+        code: "harness_provider_quota",
+        reset_at: "8:30pm (Asia/Singapore)",
+        message: "private diagnostics",
+      },
+    };
+    const view = render(
+      provider(<HostResponseCard id="quota" data={data as never} />),
+    );
+    expect(view.getByText("chat.providerQuota")).toBeTruthy();
+    expect(view.container.textContent).toContain("chat.providerQuotaReset");
+    expect(view.container.textContent).toContain("chat.providerQuotaNextStep");
+    expect(view.container.textContent).not.toContain("private diagnostics");
+  });
+
+  it("explains provider refusals even without an assistant message", () => {
+    const data = {
+      id: "declined",
+      object: "response",
+      status: "failed",
+      output: [],
+      error: {
+        code: "harness_provider_refusal",
+        reason: "reasoning_extraction",
+        request_id: "req_Public123",
+        message: "provider diagnostics",
+      },
+    };
+    const view = render(
+      provider(<HostResponseCard id="declined" data={data as never} />),
+    );
+    expect(view.getByText("chat.providerRefusal")).toBeTruthy();
+    expect(view.container.textContent).toContain("chat.providerReasoningFlag");
+    expect(view.container.textContent).toContain(
+      "chat.providerRefusalNextStep",
+    );
+    expect(view.container.textContent).toContain("chat.providerRequestId");
+    expect(view.container.textContent).not.toContain("provider diagnostics");
+  });
+
   it("bounds mounted reasoning steps inside a large assistant response", () => {
     const output = Array.from({ length: 200 }, (_, index) => ({
       id: `reason-${index}`,

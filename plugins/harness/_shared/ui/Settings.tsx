@@ -21,6 +21,7 @@ export interface HarnessStatus {
   installed: boolean;
   authenticated: boolean;
   runtime_path?: string | null;
+  runtime_source?: string | null;
   error?: string | null;
   account?: { type?: string; email?: string; username?: string } | null;
   capabilities?: {
@@ -36,6 +37,7 @@ export interface HarnessText {
   binaryHelp: string;
   binaryPlaceholder: string;
   detected: string;
+  runtimeSources?: Record<string, string>;
   notFound: string;
   authHint: string;
   notSupported: string;
@@ -65,7 +67,7 @@ export interface SharedSettingsProps extends HarnessSettingsProps {
   backendId: string;
   providerName: string;
   text: HarnessText;
-  loginMode: "browser" | "external";
+  loginMode: "browser" | "external" | "cli";
   canDisconnect?: (status: HarnessStatus) => boolean;
 }
 
@@ -97,6 +99,8 @@ export function Settings({
     text,
     loginMode,
   });
+  const [showCliHelp, setShowCliHelp] = React.useState(false);
+  const helpId = React.useId();
   const binaryId = React.useId();
   const identity = status?.account?.email ?? status?.account?.username;
   const kind = status?.account?.type;
@@ -157,6 +161,10 @@ export function Settings({
           <strong className="binaryStatusLabel">
             <Check size={14} aria-hidden="true" focusable="false" />
             {text.detected}
+            {status.runtime_source &&
+            text.runtimeSources?.[status.runtime_source]
+              ? " · " + text.runtimeSources[status.runtime_source]
+              : ""}
           </strong>{" "}
           <Tooltip title={status.runtime_path}>
             <code className="binaryPath">{status.runtime_path}</code>
@@ -198,7 +206,18 @@ export function Settings({
           </span>
         </div>
         <div className="accountAction">
-          {!status?.authenticated && (
+          {loginMode === "cli" &&
+            status?.installed &&
+            !status.authenticated && (
+              <Button
+                aria-expanded={showCliHelp}
+                aria-controls={helpId}
+                onClick={() => setShowCliHelp(!showCliHelp)}
+              >
+                {text.connect}
+              </Button>
+            )}
+          {loginMode !== "cli" && !status?.authenticated && (
             <Button
               icon={
                 <ExternalLink size={14} aria-hidden="true" focusable="false" />
@@ -220,7 +239,12 @@ export function Settings({
           )}
         </div>
       </div>
-      {!status?.authenticated && status?.installed && (
+      {loginMode === "cli" && !status?.authenticated && showCliHelp && (
+        <p className="authHint" id={helpId}>
+          {text.authHint}
+        </p>
+      )}
+      {loginMode !== "cli" && !status?.authenticated && status?.installed && (
         <p className="authHint">{text.authHint}</p>
       )}
       {status?.authenticated && (

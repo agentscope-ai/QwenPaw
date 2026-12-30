@@ -197,8 +197,10 @@ export function usePluginManager() {
       setUpdatingId(plugin.id);
       try {
         const result = await runPluginInstall(
-          () => installPlugin(update.source, { force: true }),
+          (runtimeReview) =>
+            installPlugin(update.source, { force: true, runtimeReview }),
           t,
+          message,
         );
         if (result === null) return;
         await reloadInstalledPluginRuntime(plugin);
@@ -228,8 +230,10 @@ export function usePluginManager() {
         setUpdatingId(plugin.id);
         try {
           const result = await runPluginInstall(
-            () => installPlugin(update.source, { force: true }),
+            (runtimeReview) =>
+              installPlugin(update.source, { force: true, runtimeReview }),
             t,
+            message,
           );
           if (result === null) {
             cancelled = true;
@@ -287,8 +291,10 @@ export function usePluginManager() {
       try {
         if (action === "repair") {
           const result = await runPluginInstall(
-            () => repairPluginDependencies(plugin.id),
+            (runtimeReview) =>
+              repairPluginDependencies(plugin.id, runtimeReview),
             t,
+            message,
           );
           if (result === null) return;
           const active =

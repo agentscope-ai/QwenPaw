@@ -118,7 +118,11 @@ export function useInstallModal(
         });
       }
 
-      const result = await runPluginInstall(() => uploadPlugin(uploadFile), t);
+      const result = await runPluginInstall(
+        (runtimeReview) => uploadPlugin(uploadFile, runtimeReview),
+        t,
+        message,
+      );
       if (result === null) return;
       notifyInstallResult(message, t, result);
       setInstallOpen(false);
@@ -143,7 +147,11 @@ export function useInstallModal(
     const source = values.source.trim();
     setUrlInstalling(true);
     try {
-      const result = await runPluginInstall(() => installPlugin(source), t);
+      const result = await runPluginInstall(
+        (runtimeReview) => installPlugin(source, { runtimeReview }),
+        t,
+        message,
+      );
       if (result === null) return;
       notifyInstallResult(message, t, result);
       setInstallOpen(false);

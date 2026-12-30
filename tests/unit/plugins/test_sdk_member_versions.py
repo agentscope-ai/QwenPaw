@@ -278,7 +278,7 @@ def test_existing_prompt_text_remains_compatible(tmp_path):
         "1.0",
     )
     assert report.ok, report.findings
-    assert report.rules_version == report.sdk_version == "1.4.0"
+    assert report.rules_version == report.sdk_version == "1.5.0"
 
 
 def test_app_inject_requires_sdk_13(tmp_path):

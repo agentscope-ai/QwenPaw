@@ -26,6 +26,8 @@ class BackendDescriptor:
     registered: bool = False
     status: str = "disabled"
     config_fields: tuple[ConfigField, ...] = ()
+    settings_only: bool = False
+    instance_of: str | None = None
 
 
 @dataclass
@@ -51,7 +53,7 @@ class _BackendRegistration:
         )
 
     def device_settings(self):
-        if not self.device_fields:
+        if not self.device_fields and self.spec.create is not None:
             return {}
         defaults = (self._context._instance.config or {}).get(
             "harness_defaults",
@@ -61,7 +63,9 @@ class _BackendRegistration:
             defaults.get(self.spec.id) if isinstance(defaults, dict) else None
         )
         if not isinstance(values, dict):
-            return {}
+            values = {}
+        if self.spec.create is None:
+            return {"instances": deepcopy(values.get("instances", []))}
         return {
             field["name"]: deepcopy(values[field["name"]])
             for field in self.device_fields
@@ -161,7 +165,15 @@ class BackendRegistry:
         self._validate(entry, owner=owner)
         return entry
 
-    def _descriptor(self, backend_id, label, plugin_id, entry=None):
+    def _descriptor(
+        self,
+        backend_id,
+        label,
+        plugin_id,
+        entry=None,
+        *,
+        settings_only=False,
+    ):
         status = "disabled"
         if entry is not None:
             try:
@@ -183,6 +195,10 @@ class BackendRegistry:
                 else None
             ),
             registered=entry is not None,
+            settings_only=entry.spec.create is None
+            if entry
+            else settings_only,
+            instance_of=entry.spec.instance_of if entry else None,
             status=status,
             config_fields=(
                 deepcopy(entry.spec.config_fields) if entry is not None else ()
@@ -220,6 +236,8 @@ class BackendRegistry:
                         backend_id,
                         declared.get("label", backend_id),
                         declared_plugin,
+                        settings_only=declared.get("manages_instances")
+                        is True,
                     )
         return None
 
@@ -248,6 +266,8 @@ class BackendRegistry:
                         declared["id"],
                         declared.get("label", declared["id"]),
                         plugin_id,
+                        settings_only=declared.get("manages_instances")
+                        is True,
                     )
         return tuple(rows[key] for key in sorted(rows))
 
@@ -261,6 +281,12 @@ class BackendRegistry:
     def validate_manifest(self, owner: ResourceOwner, manifest: dict) -> None:
         declared = (manifest.get("meta") or {}).get("harnesses")
         if declared is None:
+            if any(
+                entry.owner == owner
+                and (entry.spec.create is None or entry.spec.instance_of)
+                for entry in self._entries.values()
+            ):
+                raise SDKError("Harness instance managers require a manifest")
             return
         if not isinstance(declared, list) or not all(
             isinstance(row, dict) and isinstance(row.get("id"), str)
@@ -268,11 +294,25 @@ class BackendRegistry:
         ):
             raise SDKError("meta.harnesses must declare harness IDs")
         expected = {row["id"] for row in declared}
-        actual = {
-            entry.spec.id
-            for entry in self._entries.values()
-            if entry.owner == owner
+        managers = {
+            row["id"]
+            for row in declared
+            if row.get("manages_instances") is True
         }
+        actual = set()
+        for entry in self._entries.values():
+            if entry.owner != owner:
+                continue
+            spec = entry.spec
+            if spec.instance_of is not None:
+                if spec.instance_of not in managers:
+                    raise SDKError("Undeclared Harness instance manager")
+                continue
+            if (spec.create is None) != (spec.id in managers):
+                raise SDKError(
+                    "Harness instance manager does not match manifest",
+                )
+            actual.add(spec.id)
         if len(expected) != len(declared) or expected != actual:
             raise SDKError(
                 "Harness registrations do not match manifest for "

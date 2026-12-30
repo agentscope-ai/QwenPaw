@@ -30,6 +30,8 @@ from .transcript import (
     TranscriptPage,
     TranscriptStore,
     TranscriptUserMessagePage,
+    handoff_files,
+    unlink_transcript_file,
 )
 
 if TYPE_CHECKING:
@@ -39,7 +41,6 @@ logger = logging.getLogger(__name__)
 
 _BUSY_TIMEOUT_MS = 5_000
 _CATALOG_SCHEMA_VERSION = 1
-_DELETING_PREFIX = ".deleting-"
 
 
 @dataclass(frozen=True)
@@ -251,6 +252,14 @@ class TranscriptCatalog:
                     ),
                 )
             )
+            staged = self._staged_path(self._store_path(storage_id))
+            files += tuple(
+                (
+                    path.with_name(path.name.removeprefix(DELETING_PREFIX)),
+                    path,
+                )
+                for path in handoff_files(staged)
+            )
             if retained is None or storage_id in retained:
                 for original, staged_path in files:
                     if not staged_path.exists():
@@ -262,7 +271,7 @@ class TranscriptCatalog:
                     staged_path.replace(original)
                 continue
             for _original, staged_path in files:
-                staged_path.unlink(missing_ok=True)
+                unlink_transcript_file(staged_path)
             with self._conn:
                 self._conn.execute(
                     "DELETE FROM transcript_files WHERE storage_id = ?",
@@ -697,6 +706,11 @@ class TranscriptCatalog:
     authorize_harness_replacement = partialmethod(
         _on_store,
         "authorize_harness_replacement",
+        "Conversation history is unavailable.",
+    )
+    handoff_document = partialmethod(
+        _on_store,
+        "handoff_document",
         "Conversation history is unavailable.",
     )
 
@@ -1682,7 +1696,7 @@ class TranscriptCatalog:
                     (deletion.storage_id,),
                 )
             for _original, staged in reversed(deletion.files):
-                staged.unlink(missing_ok=True)
+                unlink_transcript_file(staged)
         except BaseException:
             self.restore_staged_session_deletion(deletion)
             with self._condition, self._conn:
@@ -1738,6 +1752,7 @@ class TranscriptCatalog:
                     f"{storage_id}.db-shm",
                 ),
             )
+            originals += tuple(handoff_files(self._store_path(storage_id)))
             files = tuple(
                 (path, self._staged_path(path))
                 for path in originals
@@ -1789,7 +1804,7 @@ class TranscriptCatalog:
         cleanup_complete = True
         for _original, staged in deletion.files:
             try:
-                staged.unlink(missing_ok=True)
+                unlink_transcript_file(staged)
             except OSError:
                 cleanup_complete = False
                 logger.warning(
@@ -1871,7 +1886,9 @@ class TranscriptCatalog:
                     staged = self._staged_path(
                         path.with_name(path.name + suffix),
                     )
-                    staged.unlink(missing_ok=True)
+                    unlink_transcript_file(staged)
+                for archive in handoff_files(self._staged_path(path)):
+                    unlink_transcript_file(archive)
 
     def mark_deletion_mapping_deleted(self, operation_id: str) -> None:
         """Record the logical commit after the chat mapping is removed."""

@@ -15,6 +15,7 @@ import { harnessApi } from "@/api/modules/harness";
 import { renderWithProviders } from "@/test/common_setup";
 import type { BackendModelSettings } from "./useBackendModelSettings";
 import { SessionModelPicker } from "./SessionModelPicker";
+import type { HarnessPreferences } from "@/features/session-settings/sessionBackend";
 
 const { mockUpdateAgent, mockUseAgentStore } = vi.hoisted(() => ({
   mockUpdateAgent: vi.fn(),
@@ -160,6 +161,7 @@ describe("SessionModelPicker", () => {
     vi.mocked(harnessApi.status).mockResolvedValue({
       installed: true,
       authenticated: false,
+      requires_authentication: true,
     });
     const choose = vi.fn();
     const configure = vi.fn();
@@ -167,9 +169,7 @@ describe("SessionModelPicker", () => {
       <Picker
         backendChoices={
           <Choices
-            catalog={[
-              harness("codex", { session_handoff: true, authentication: true }),
-            ]}
+            catalog={[harness("codex")]}
             selected="codex"
             setupHarness="codex"
             onSelect={choose}
@@ -439,6 +439,110 @@ describe("SessionModelPicker", () => {
     expect(save).toHaveBeenCalledWith({ reasoning_effort: null });
   });
 
+  it.each([null, "sonnet"])(
+    "lists the Claude recommendation once and restores the inherited choice (agent model %s)",
+    async (agentModel) => {
+      const recommended = {
+        ...models[1],
+        id: "default",
+        name: "Default (recommended)",
+        alias_for: "opus",
+      };
+      const opus = { ...models[0], id: "opus", name: "Opus 5.5" };
+      const sonnet = { ...models[0], id: "sonnet", name: "Sonnet" };
+      vi.mocked(harnessApi.listModels).mockResolvedValue({
+        models: [recommended, opus, sonnet],
+      });
+      mockUseAgentStore.mockReturnValue({
+        selectedAgent: "a",
+        agents: [
+          {
+            id: "a",
+            backend: "qwenpaw",
+            backend_model_defaults: { "claude-agent": { model: agentModel } },
+          },
+        ],
+      });
+      const save = vi.fn();
+      function Chat() {
+        const [values, setValues] = useState<HarnessPreferences>({
+          model: "default",
+        });
+        return (
+          <Picker
+            backendId="claude-agent"
+            sessionControl={{
+              values,
+              save: async (change) => {
+                save(change);
+                setValues(change);
+              },
+            }}
+          />
+        );
+      }
+      renderWithProviders(<Chat />);
+      const inheritedName = agentModel ? sonnet.name : opus.name;
+      const { ui: dialog } = await openPicker();
+      const list = within(dialog.getByRole("group", { name: "agent.model" }));
+      const option = (name: string) => list.getByRole("button", { name });
+      expect(list.getAllByRole("button")).toHaveLength(2);
+      expect(list.queryByText(recommended.name)).not.toBeInTheDocument();
+      expect(option(opus.name)).toHaveAccessibleDescription(
+        "agent.backend.defaultBadge",
+      );
+      expect(option(opus.name)).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(option(sonnet.name));
+      await waitFor(() =>
+        expect(option(opus.name)).toHaveAttribute("aria-disabled", "false"),
+      );
+      fireEvent.click(option(opus.name));
+      expect(save).toHaveBeenLastCalledWith({ model: "opus" });
+      await waitFor(() =>
+        expect(option(opus.name)).toHaveAttribute("aria-pressed", "true"),
+      );
+      const reset = dialog.getByRole("button", {
+        name: new RegExp(
+          (agentModel
+            ? "agent.backend.modelDefault"
+            : "thinkingControl.resetModel") + " · ",
+        ),
+      });
+      await waitFor(() => expect(reset).toBeEnabled());
+      fireEvent.click(reset);
+      expect(save).toHaveBeenLastCalledWith({ model: null });
+      await waitFor(() =>
+        expect(option(inheritedName)).toHaveAttribute("aria-pressed", "true"),
+      );
+      expect(reset).not.toBeInTheDocument();
+    },
+  );
+  it("restores the Claude alias label and explicit effort without starting the CLI on reload", async () => {
+    const settings = {
+      backendId: "claude-agent",
+      sessionControl: {
+        values: { model: "opus", reasoning_effort: "high" },
+        save: vi.fn(),
+      },
+    };
+    vi.mocked(harnessApi.listModels).mockResolvedValue({
+      models: [
+        { ...models[1], id: "opus", alias_for: "opus-5-5" },
+        { ...models[1], id: "opus-5-5", name: "Opus 5.5" },
+      ],
+    });
+    const first = renderWithProviders(<Picker {...settings} />);
+    const { trigger: button } = await openPicker();
+    await waitFor(() => expect(button).toHaveTextContent("Opus 5.5 High"));
+    first.unmount();
+    sessionStorage.clear(); // A second tab has a separate session store.
+    renderWithProviders(<Picker {...settings} />);
+    expect(screen.getByRole("button", { expanded: false })).toHaveTextContent(
+      "Opus 5.5 High",
+    );
+    expect(harnessApi.listModels).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the Codex mark and compact model and effort, keeping the catalog name in the picker", async () => {
     const model = {
       ...models[1],
@@ -546,6 +650,8 @@ describe("SessionModelPicker", () => {
       for (const control of [trigger, button]) {
         const icon = control.querySelector(`[data-harness-icon="${id}"]`);
         expect(icon).toBeInTheDocument();
+        if (id === "claude-agent")
+          expect(icon).toHaveAttribute("data-icon", "claude");
       }
       expect(trigger).not.toHaveTextContent(id + " · ");
       expect(trigger).toHaveAttribute("aria-expanded", "true");
@@ -593,4 +699,39 @@ describe("SessionModelPicker", () => {
     expect(screen.getByRole("textbox", { name: "composer" })).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
+});
+
+it("offers each saved instance separately and keeps its manager out of chat selection", () => {
+  const select = vi.fn();
+  const configure = vi.fn();
+  const row = {
+    status: "available" as const,
+    plugin_id: "acp-plugin",
+    capabilities: { session_handoff: true },
+    config_fields: [],
+  };
+  renderWithProviders(
+    <SessionBackendChoices
+      catalog={[
+        { ...row, id: "acp", label: "ACP", settings_only: true },
+        { ...row, id: "acp-a", label: "OpenCode", instance_of: "acp" },
+        { ...row, id: "acp-b", label: "Gemini", instance_of: "acp" },
+      ]}
+      selected="acp-a"
+      disabled={false}
+      saving={false}
+      onConfigure={configure}
+      onSelect={select}
+    />,
+  );
+  const choices = within(screen.getByRole("group", { name: "Harness" }));
+  expect(choices.queryByRole("button", { name: "ACP" })).toBeNull();
+  expect(choices.getByRole("button", { name: "OpenCode" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  fireEvent.click(choices.getByRole("button", { name: "Gemini" }));
+  expect(select).toHaveBeenCalledWith("acp-b");
+  fireEvent.click(screen.getByRole("button", { name: /manageInstances/ }));
+  expect(configure).toHaveBeenCalledWith("acp");
 });

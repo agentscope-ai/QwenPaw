@@ -24,6 +24,8 @@ export interface HarnessBackendDescriptor {
     approval_presets?: HarnessApprovalPreset[];
   };
   config_fields: ToolConfigField[];
+  settings_only?: boolean;
+  instance_of?: string;
 }
 
 interface Registration {

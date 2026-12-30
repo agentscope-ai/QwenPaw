@@ -6623,6 +6623,80 @@ describe("ChatPage coverage", () => {
     );
   });
 
+  it.each(["native", "managed"])(
+    "keeps a read-only draft while selecting a %s session mode",
+    async (kind) => {
+      const { withPendingBackend } = await import(
+        "@/features/session-settings/sessionBackend"
+      );
+      const confirm = spyConfirm();
+      mockRequiresQwenPawModel.mockReturnValue(false);
+      harnessRegistry.syncCatalog([
+        harness("codex", {
+          session_handoff: true,
+          approval_presets: [
+            { id: "read", name: "Read only", description: "", settings: {} },
+          ],
+        }),
+        harness("local", { session_handoff: true, session_modes: true }),
+      ]);
+      const managed = kind === "managed";
+      const selected = { id: "chosen", name: managed ? "" : "Plan" };
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        if (!String(url).endsWith("/chats/harness/preview"))
+          return Response.json({});
+        const body = JSON.parse(String(init?.body));
+        return Response.json({
+          expected_switch: {
+            source: "codex",
+            target: "local",
+            source_approval: "read",
+            target_approval: "unavailable",
+          },
+          session_modes: !body.discover_modes
+            ? undefined
+            : managed
+            ? [selected]
+            : [{ id: "other", name: "Code", is_default: true }, selected],
+        });
+      });
+      await saveDraft({
+        backend_id: "codex",
+        settings: { approval_preset: "read" },
+      });
+      try {
+        await openPage("/chat");
+        await clickHarness("local");
+        await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        expect(pendingBackend("default", "new")?.backend_id).toBe("codex");
+        const dialog = renderWithProviders(
+          <>{confirm.mock.calls[0][0].content}</>,
+        );
+        if (managed) expect(dialog.queryByRole("radio")).toBeNull();
+        else fireEvent.click(dialog.getByRole("radio", { name: "Plan" }));
+        await act(async () => {
+          await confirm.mock.calls[0][0].onOk?.();
+        });
+        dialog.unmount();
+        await waitFor(() => expect(draft()?.backend_id).toBe("local"));
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(withPendingBackend({}, "default", "new")).toMatchObject({
+          request_context: {
+            session_backend: {
+              backend_id: "local",
+              settings: { session_mode: selected },
+              draft_settings: { codex: { approval_preset: "read" } },
+            },
+          },
+        });
+      } finally {
+        confirm.mockRestore();
+        startBackendDraft("default");
+        act(() => harnessRegistry.syncCatalog([]));
+      }
+    },
+  );
+
   it.each(["explicit", "inherited"])(
     "keeps a draft's read-only choice on an %s Harness when switching",
     async (origin) => {

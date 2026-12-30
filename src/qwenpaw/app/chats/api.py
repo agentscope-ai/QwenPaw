@@ -29,6 +29,7 @@ from ..sessions.registry import RunUnavailableError
 from .session import DatabaseSession, LegacyConversationSnapshot
 from .harness_settings import (
     SessionBackendUpdate,
+    SessionModeChoice,
     chat_harness_view,
     check_harness_admission,
     save_session_backend,
@@ -2066,6 +2067,8 @@ class HarnessSwitchPreview(BaseModel):
     source: str = Field(min_length=1, max_length=128)
     target: str = Field(min_length=1, max_length=128)
     draft_presets: dict[str, str] = Field(default_factory=dict)
+    draft_modes: dict[str, SessionModeChoice] = Field(default_factory=dict)
+    discover_modes: bool = False
 
 
 @router.post("/harness/preview")
@@ -2085,12 +2088,48 @@ async def preview_chat_harness(
                 for name, preset in body.draft_presets.items()
             },
         }
+        for name, value in body.draft_modes.items():
+            runtime["harness_settings"].setdefault(name, {})[
+                "session_mode"
+            ] = value.model_dump()
+    backend = workspace.backend_runtime
+    modes = ()
+    if body.discover_modes:
+        from ...plugins.errors import SDKError
+
+        caps = backend.approval_capabilities(body.target)
+        if not caps or not caps.session_modes:
+            raise HTTPException(409, "Session modes are unavailable")
+        try:
+            cwd = await workspace.harness_project(
+                workspace.config,
+                chat if body.chat_id is not None else None,
+                body.target,
+            )
+            result = await backend.call(
+                body.target,
+                "status",
+                {"check_connection": True},
+                cwd=cwd,
+            )
+        except (SDKError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if result.error or not result.session_modes:
+            raise HTTPException(
+                409,
+                {
+                    "code": "harness_modes_unavailable",
+                    "reason": result.error,
+                },
+            )
+        modes = result.session_modes
     return preview_switch(
         workspace.config,
-        workspace.backend_runtime.approval_capabilities,
+        backend.approval_capabilities,
         runtime,
         source,
         body.target,
+        session_modes=modes,
     )
 
 

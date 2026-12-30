@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Check, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -31,7 +31,7 @@ export function navigateChoices(event: KeyboardEvent<HTMLElement>) {
 }
 
 export function SessionBackendChoices({
-  catalog,
+  catalog: entries,
   selected: effective,
   existingChat,
   disabled,
@@ -56,6 +56,10 @@ export function SessionBackendChoices({
   lockReason?: string;
 }) {
   const { t } = useTranslation();
+  const catalog = useMemo(
+    () => entries.filter((row) => !row.settings_only),
+    [entries],
+  );
   const effectiveRow = catalog.find((row) => row.id === effective);
   const candidate = catalog.find(
     (row) =>
@@ -107,7 +111,8 @@ export function SessionBackendChoices({
         status &&
         (!status.installed ||
           (!status.error &&
-            candidate.capabilities.authentication &&
+            (status.requires_authentication ??
+              candidate.capabilities.authentication) &&
             !status.authenticated));
       setNeedsSetup(missing ? candidate.id : undefined);
     };
@@ -190,6 +195,20 @@ export function SessionBackendChoices({
             {t("harnessSettings.continueSetup", { name: candidate.label })}
           </button>
         )}
+        {onConfigure &&
+          entries
+            .filter((row) => row.settings_only && row.status === "available")
+            .map((manager) => (
+              <button
+                key={manager.id}
+                type="button"
+                className={styles.addChoice}
+                onClick={() => onConfigure(manager.id)}
+              >
+                <Plus size={15} />
+                {t("harnessSettings.manageInstances", { name: manager.label })}
+              </button>
+            ))}
         {onOpenPluginMarket && (
           <button
             className={styles.addChoice}

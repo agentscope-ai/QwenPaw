@@ -43,6 +43,7 @@ from qwenpaw.plugins.harnesses import (
     HarnessModel,
     HarnessRuntimeCapabilities,
     HarnessSpec,
+    HarnessStatus,
 )
 from qwenpaw.runtime.backends.approval import (
     resolve_approval,
@@ -60,7 +61,7 @@ def specs():
     api = SimpleNamespace(
         register_harness=lambda spec: registered.update({spec.id: spec}),
     )
-    for name in ("codex", "qoder"):
+    for name in ("codex", "qoder", "claude-agent"):
         run_path(str(root / name / "main.py"))["Plugin"]().register(api)
     registered["reviewer"] = HarnessSpec(
         id="reviewer",
@@ -485,6 +486,8 @@ async def test_switch_previews_the_gap_until_the_target_catches_up(
     "source,preset,target,result",
     [
         ("codex", "full-access", "reviewer", "ask"),
+        ("codex", "read-only", "claude-agent", "ask"),
+        ("claude-agent", "acceptEdits", "codex", "ask"),
         ("codex", "ask", "qwenpaw", None),
         ("reviewer", "read-only", "codex", "ask"),
         ("qwenpaw", "STRICT", "codex", "ask"),
@@ -569,6 +572,40 @@ async def test_chat_permissions_round_trip_and_reset_independently(
     with pytest.raises(HTTPException) as blocked:
         await chat.admit("inherited")
     assert blocked.value.status_code == 409
+
+
+@pytest.mark.parametrize("declared", ["read-only", None])
+async def test_native_mode_keeps_chat_permission_on_round_trip(
+    chat,
+    specs,
+    declared,
+):
+    instance = "acp-" + "a" * 32
+    peer = {"name": "Local", "id": instance, "command": "peer", "args": []}
+    root = Path(__file__).resolve().parents[4] / "plugins" / "harness"
+    register = run_path(str(root / "acp_agent" / "main.py"))["instances"]
+    [specs[instance]] = register([peer])
+    mode = HarnessApprovalPreset("native", "Plan", mode=declared)
+    chat.workspace.backend_runtime.call = AsyncMock(
+        return_value=HarnessStatus(session_modes=(mode,)),
+    )
+
+    await chat.choose("codex", approval_preset="read-only")
+    preview = await chat.preview(instance)
+    chat.workspace.backend_runtime.call.assert_not_awaited()
+    plan = await chat.preview(instance, discover_modes=True)
+    assert plan["expected_switch"] == preview["expected_switch"]
+    assert plan["session_modes"][0]["id"] == mode.id
+    with pytest.raises(HTTPException):
+        await chat.choose(instance)
+    selected = {"id": mode.id, "name": mode.name, "mode": declared}
+    view = await chat.choose(instance, session_mode=selected)
+    assert view["effective_approval"] == mode.id
+    assert view["settings"]["codex"]["approval_preset"] == "read-only"
+    assert (await chat.choose("codex"))["effective_approval"] == "read-only"
+    view = await chat.choose("codex", approval_preset="ask")
+    assert view["settings"][instance]["session_mode"] == selected
+    assert (await chat.choose(instance))["effective_approval"] == mode.id
 
 
 async def test_switch_requires_the_previewed_chat_permissions(chat):

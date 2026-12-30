@@ -17,6 +17,7 @@ import {
   useHarnessCatalog,
   type HarnessBackendDescriptor,
 } from "@/plugins/harnesses";
+import { notifyPluginChange } from "@/utils/pluginChangeEvents";
 import { parseErrorDetail } from "@/utils/error";
 import harnessTheme from "../Settings/Agents/components/AgentBackendFields.module.less";
 import styles from "./HarnessSettingsPage.module.less";
@@ -63,6 +64,39 @@ function DeviceDetails({
     ) : (
       <p role="status">{t("common.loading")}</p>
     );
+
+  if (harness.settings_only) {
+    const Panel = harnessRegistry.getSettings(harness.id)?.SettingsComponent;
+    if (!Panel)
+      return <p role="alert">{t("harnessSettings.panelUnavailable")}</p>;
+    const saveInstances = async (instances: Values[]) => {
+      try {
+        await harnessApi.saveDeviceSettings(
+          harness.id,
+          { instances },
+          device.settings.instances,
+        );
+      } catch (cause) {
+        const detail = parseErrorDetail(cause);
+        if (detail?.code === "plugin_busy")
+          throw new Error(t("harnessSettings.busy"));
+        if (detail?.code === "harness_instances_changed")
+          throw new Error(t("harnessSettings.instancesChanged"));
+        throw cause;
+      }
+      setDevice({ ...device, settings: { instances } });
+      notifyPluginChange();
+    };
+    return (
+      <Panel
+        backendId={harness.id}
+        value={device.settings}
+        onChange={setDraft}
+        saveInstances={saveInstances}
+        open={active}
+      />
+    );
+  }
 
   const changes: Values = {};
   for (const { name } of device.fields) {
@@ -148,13 +182,17 @@ export default function HarnessSettingsPage() {
   const { t } = useTranslation();
   const { state } = useLocation();
   const [params, setParams] = useSearchParams();
-  const harnesses = useHarnessCatalog();
+  const catalog = useHarnessCatalog();
   const { loading, error, refresh } = useRequest(refreshHarnessCatalog);
+  const harnesses = catalog.filter((row) => !row.instance_of);
+  const requested = catalog.find((row) => row.id === params.get("harness"));
   const installed = harnesses.filter(
     (row) => row.id !== "qwenpaw" && row.status === "available",
   );
   const selected =
-    harnesses.find((row) => row.id === params.get("harness")) ??
+    harnesses.find(
+      (row) => row.id === (requested?.instance_of ?? requested?.id),
+    ) ??
     installed[0] ??
     harnesses[0];
   return (
@@ -172,7 +210,11 @@ export default function HarnessSettingsPage() {
           <Plus size={16} />
           {t("harnessSettings.add")}
         </Link>
-        {state?.fromChat && <HarnessReturnLink setupHarness={selected?.id} />}
+        {state?.fromChat && (
+          <HarnessReturnLink
+            setupHarness={selected?.settings_only ? undefined : selected?.id}
+          />
+        )}
       </header>
       {!loading && error && (
         <p role="alert">

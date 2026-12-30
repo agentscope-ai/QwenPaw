@@ -59,15 +59,22 @@ beforeAll(async () => {
   const modules = import.meta.glob<{
     Settings: React.ComponentType<HarnessSettingsProps>;
   }>("../../../../../../plugins/harness/*/frontend/src/Settings.tsx");
-  const [codex, qoder] = await Promise.all([
+  const [codex, qoder, claude] = await Promise.all([
     modules[
       "../../../../../../plugins/harness/codex/frontend/src/Settings.tsx"
     ](),
     modules[
       "../../../../../../plugins/harness/qoder/frontend/src/Settings.tsx"
     ](),
+    modules[
+      "../../../../../../plugins/harness/claude-agent/frontend/src/Settings.tsx"
+    ](),
   ]);
-  vendorSettings = { codex: codex.Settings, qoder: qoder.Settings };
+  vendorSettings = {
+    codex: codex.Settings,
+    qoder: qoder.Settings,
+    "claude-agent": claude.Settings,
+  };
 });
 
 afterAll(() => {
@@ -298,6 +305,67 @@ describe("AgentBackendFields", () => {
       screen.getByRole("button", { name: "Executable /opt/codex" }),
     ).toBeVisible();
   });
+
+  it.each([true, false])(
+    "shows the shared Claude settings and CLI account controls (signed in: %s)",
+    async (signedIn) => {
+      const Settings = vendorSettings["claude-agent"];
+      vendorFetch.mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              installed: true,
+              authenticated: signedIn,
+              runtime_path: "/sdk/claude",
+              runtime_source: "bundled",
+              account: signedIn ? { email: "user@example.org" } : null,
+              capabilities: {
+                qwenpaw_mcp_projection: true,
+                mcp_tool_allowlist: true,
+              },
+            }),
+          ),
+      );
+      renderWithProviders(
+        <Settings
+          backendId="claude-agent"
+          value={{}}
+          onChange={vi.fn()}
+          open
+        />,
+      );
+      const path = await screen.findByText("/sdk/claude");
+      expect(screen.getByText(/proprietary Claude Code CLI/)).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "Anthropic terms" }),
+      ).toHaveAttribute(
+        "href",
+        "https://code.claude.com/docs/en/legal-and-compliance",
+      );
+      expect(path).toBeVisible();
+      expect(
+        screen.getByText(/Claude Code detected · Bundled with SDK/),
+      ).toBeVisible();
+      expect(screen.getByText("QwenPaw capabilities")).toBeVisible();
+      expect(screen.getByText("Tool allowlist supported")).toBeVisible();
+      expect(
+        screen.getByText(signedIn ? /user@example.org/ : "Not connected"),
+      ).toBeVisible();
+      if (signedIn) {
+        expect(
+          screen.queryByRole("button", { name: "View sign-in steps" }),
+        ).toBeNull();
+      } else {
+        fireEvent.click(
+          screen.getByRole("button", { name: "View sign-in steps" }),
+        );
+        expect(screen.getByText(/claude auth login/)).toBeVisible();
+      }
+      expect(vendorFetch.mock.calls.map(([path]) => path)).toEqual([
+        "/harnesses/claude-agent/status",
+      ]);
+    },
+  );
 
   it.each([
     ["codex", "Codex executable", "Connect with ChatGPT"],

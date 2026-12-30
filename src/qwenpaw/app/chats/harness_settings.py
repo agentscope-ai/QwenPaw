@@ -44,7 +44,15 @@ from .models import chat_identity
 from .resolver import is_app_owned_chat
 
 
+class SessionModeChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=128)
+    name: str = Field(max_length=128)
+    mode: str | None = Field(default=None, max_length=64)
+
+
 class SessionHarnessSettings(BaseModel):
+    session_mode: SessionModeChoice | None = None
     model_config = ConfigDict(extra="forbid")
     model: str | None = Field(default=None, min_length=1, max_length=256)
     reasoning_effort: str | None = Field(
@@ -319,6 +327,12 @@ async def _prepare_preferences(
         require = workspace.backend_runtime.require_session_handoff
         try:
             capabilities = require(backend)
+            if "session_mode" in patch and (
+                not capabilities.session_modes
+                or not patch["session_mode"]
+                or "approval_preset" in patch
+            ):
+                raise HTTPException(422, "Invalid native Harness mode")
             for field, offered, label in (
                 ("model", capabilities.model_selection, "model selection"),
                 (
@@ -449,6 +463,15 @@ def _merge_choice(workspace, choice, runtime, source, effective, prepared):
         for backend, change in prepared.items()
         if change.patch
     }
+    if not choice.preferences_only and effective != "qwenpaw":
+        caps = workspace.backend_runtime.approval_capabilities(effective)
+        if (
+            caps
+            and getattr(caps, "session_modes", False)
+            and not patches.get(effective, {}).get("session_mode")
+            and not saved.get(effective, {}).get("session_mode")
+        ):
+            raise HTTPException(409, "Select a Harness mode first")
     if choice.preferences_only:
         return merge_harness_settings(runtime, patches)
     return merge_harness_settings(
@@ -647,7 +670,14 @@ async def _migrate_approval(workspace, chat, choice):
 async def _switch_harness(workspace, chat, choice):
     """Give a chat another Harness, or its Agent's when none is named."""
     target = choice.backend_id
-    change = await _prepare_preferences(workspace, target, choice.settings)
+    # A mode for the Agent default belongs to the previewed Harness.
+    # Keep the chat following the Agent when the default changes.
+    named = target
+    if not named and choice.settings and choice.settings.session_mode:
+        if not choice.expected_switch:
+            raise HTTPException(422, "Missing session mode target")
+        named = choice.expected_switch.target
+    change = await _prepare_preferences(workspace, named, choice.settings)
     async with _editable_chat(workspace, chat) as current:
         source = await workspace.chat_harness(workspace.config, current)
         effective = await _selected_harness(workspace, current, source, target)
@@ -662,7 +692,7 @@ async def _switch_harness(workspace, chat, choice):
                 runtime,
                 source,
                 effective,
-                {target: change},
+                {named: change},
             )
 
         return await _write_selection(workspace, current, edit)

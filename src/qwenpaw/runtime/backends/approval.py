@@ -114,6 +114,16 @@ def chat_approval(
     expected: str | None = None,
 ) -> Approval | None:
     """An expectation can stop a dispatch, never grant or restore permissions."""
+    if capabilities and getattr(capabilities, "session_modes", False):
+        saved = (runtime or {}).get("harness_settings") or {}
+        selection = saved.get(backend, {}).get("session_mode")
+        if not selection:
+            return Approval("unavailable", {})
+        # No implicit ordering between an agent's native modes. On every
+        # dispatch the plugin rechecks the opaque ID against the live session.
+        if expected is not None and expected != selection["id"]:
+            raise ApprovalChanged(selection["id"])
+        return Approval(selection["id"], {"session_mode": selection})
     if backend == "qwenpaw":
         presets = NATIVE_PRESETS
     elif capabilities is None:
@@ -151,7 +161,15 @@ def shown_by_older_client(capabilities, controls) -> str | None:
     return "unavailable"
 
 
-def preview_switch(config, capabilities_for, runtime, source, target):
+def preview_switch(
+    config,
+    capabilities_for,
+    runtime,
+    source,
+    target,
+    *,
+    session_modes=(),
+):
     """Resolve both sides without starting a CLI or modifying a chat."""
 
     def resolve(backend):
@@ -163,7 +181,7 @@ def preview_switch(config, capabilities_for, runtime, source, target):
         )
         return approval.key if approval else None
 
-    return {
+    preview: dict = {
         "expected_switch": {
             "source": source,
             "source_approval": resolve(source),
@@ -171,3 +189,15 @@ def preview_switch(config, capabilities_for, runtime, source, target):
             "target_approval": resolve(target),
         },
     }
+    if session_modes:
+        preview["session_modes"] = [
+            {
+                "id": p.id,
+                "name": p.name,
+                "description": p.description,
+                "is_default": p.is_default,
+                "mode": p.mode,
+            }
+            for p in session_modes
+        ]
+    return preview

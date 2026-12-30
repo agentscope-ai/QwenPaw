@@ -22,9 +22,10 @@ class _Settings(BaseModel):
     # ``settings`` is an unsaved draft of the device settings. A field that it
     # leaves empty is cleared, where an Agent's inherits the saved value.
     device_preview: bool = False
+    expected_instances: list[dict[str, Any]] | None = None
 
 
-def _merge_device_settings(entry, config, changes):
+def _merge_device_settings(entry, config, changes, expected_instances=None):
     fields = {field["name"]: field for field in entry.device_fields}
     defaults = config.setdefault("harness_defaults", {})
     if not isinstance(defaults, dict) or not isinstance(
@@ -33,6 +34,14 @@ def _merge_device_settings(entry, config, changes):
     ):
         raise HTTPException(409, "Existing harness defaults must be an object")
     values = defaults.setdefault(entry.spec.id, {})
+    if entry.spec.create is None:
+        instances = changes.get("instances")
+        if set(changes) != {"instances"} or not isinstance(instances, list):
+            raise HTTPException(422, "Expected a list of Harness instances")
+        if expected_instances != values.get("instances", []):
+            raise HTTPException(409, {"code": "harness_instances_changed"})
+        values["instances"] = instances
+        return config
     for name, value in changes.items():
         if name not in fields:
             raise HTTPException(422, f"Unknown device setting: {name}")
@@ -57,6 +66,13 @@ def _merge_device_settings(entry, config, changes):
     return config
 
 
+def _console_capabilities(caps):
+    result = asdict(caps)
+    # A local file reader can receive upload paths in its prompt.
+    result["attachments"] = caps.attachments or caps.attachment_paths
+    return result
+
+
 def backend_catalog(registry):
     """Describe backends without discovery, status calls or factories."""
     rows = [
@@ -77,11 +93,19 @@ def backend_catalog(registry):
                 "plugin_id": descriptor.plugin_id,
                 "status": descriptor.status,
                 "capabilities": (
-                    asdict(descriptor.capabilities)
+                    _console_capabilities(descriptor.capabilities)
                     if descriptor.capabilities
                     else {}
                 ),
                 "config_fields": list(descriptor.config_fields),
+                **(
+                    {"settings_only": True} if descriptor.settings_only else {}
+                ),
+                **(
+                    {"instance_of": descriptor.instance_of}
+                    if descriptor.instance_of
+                    else {}
+                ),
             },
         )
     return rows
@@ -140,7 +164,12 @@ class _Gateway:
 
             def merge(config):
                 current = owner(provider_id, entry.owner)
-                return _merge_device_settings(current, config, body.settings)
+                return _merge_device_settings(
+                    current,
+                    config,
+                    body.settings,
+                    body.expected_instances,
+                )
 
             try:
                 report = await request.app.state.plugin_loader.lifecycle.update_config(
@@ -233,7 +262,7 @@ class _Gateway:
                 "available": True,
                 "id": entry.spec.id,
                 "name": entry.spec.label,
-                "capabilities": asdict(entry.spec.capabilities),
+                "capabilities": _console_capabilities(entry.spec.capabilities),
             }
 
         @router.post("/{provider_id}/login")
