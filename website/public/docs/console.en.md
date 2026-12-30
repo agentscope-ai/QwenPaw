@@ -158,6 +158,21 @@ first, then send text to the model).
 You can attach **files** such as documents, images, and audio/video (follow
 on-screen limits; per-file size caps apply).
 
+**File cards:**
+Click a file card below a reply to preview the file. Each reply can show a
+new card for the same file. For inline `run_tool_batch` calls, the Console
+shows writes, edits and appends with an explicit path and a successful step
+result. With `last_only`, only the final step is reported. Cards require an
+intact, parseable batch summary. If adjacent text is coalesced in transit and
+loses the JSON boundary, or a saved tool result is truncated, the Console
+omits the corresponding cards rather than guessing changes from partial output.
+
+Shell commands alone do not create cards. In a direct Console chat, ask the
+agent to show you the updated file in the chat. If it edited the file in the
+shell, the agent can use `send_file_to_user` to share it, subject to the
+usual permissions. Look for a file card marked **Sent** below the reply.
+A text confirmation alone does not mean the file was attached.
+
 **Create a new session:**
 Click the **New Chat** button at the top-right of the chat page to start a new
 conversation. Each session keeps separate history.

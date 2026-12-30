@@ -421,6 +421,8 @@ QwenPaw 内置五层核心安全防护：
 
 在控制台聊天中，选中助手回复并点击 **引用并追问**，即可在草稿中追加可编辑的引用内容。详见[控制台](https://qwenpaw.agentscope.io/docs/console)。
 
+点击控制台回复下方的文件卡片即可预览文件，包括 `run_tool_batch` 报告已编辑的文件。
+
 在控制台中，执行 `/clear` 或成功执行 `/new` 后，重新打开聊天或刷新页面仍会显示空会话。详见[魔法命令](https://qwenpaw.agentscope.io/docs/commands)。
 
 完整文档：[qwenpaw.agentscope.io/docs](https://qwenpaw.agentscope.io/docs)
