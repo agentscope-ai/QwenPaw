@@ -55,6 +55,17 @@ def overlay_local_keys(backup_cfg: dict, current_cfg: dict) -> dict:
     return merged
 
 
+def _validate_restore_agent_id(aid: str) -> None:
+    """Reject empty or path-traversal agent identifiers in restore flows."""
+    if (
+        not aid
+        or aid in (".", "..")
+        or any(ch in aid for ch in ("/", "\\", "\x00"))
+        or Path(aid).name != aid
+    ):
+        raise ValueError(f"Invalid agent_id for restore: {aid!r}")
+
+
 def collect_workspace_agents_from_zip(zf: zipfile.ZipFile) -> set[str]:
     """Return the set of agent IDs whose workspaces are stored in *zf*."""
     agents: set[str] = set()
@@ -62,7 +73,12 @@ def collect_workspace_agents_from_zip(zf: zipfile.ZipFile) -> set[str]:
         if info.filename.startswith(PREFIX_WORKSPACES) and not info.is_dir():
             parts = info.filename.split("/", 3)
             if len(parts) >= 4:
-                agents.add(parts[2])
+                aid = parts[2]
+                try:
+                    _validate_restore_agent_id(aid)
+                except ValueError:
+                    continue
+                agents.add(aid)
     return agents
 
 
@@ -87,6 +103,8 @@ def resolve_workspace_dst(
     All returned paths are fully resolved (absolute, symlinks expanded) so
     that ``str(dst)`` is always canonical regardless of which branch is taken.
     """
+    _validate_restore_agent_id(aid)
+
     if ref is not None:
         dst = Path(ref.workspace_dir).expanduser()
         if dst.exists():
@@ -95,18 +113,28 @@ def resolve_workspace_dst(
         # restore or manually deleted directory) – fall through to defaults.
 
     if default_workspace_dir:
-        dst = Path(default_workspace_dir).expanduser() / aid
+        base = Path(default_workspace_dir).expanduser()
     else:
-        dst = Path(WORKING_DIR) / "workspaces" / aid
+        base = Path(WORKING_DIR) / "workspaces"
+    dst = base / aid
 
     # Resolve even when the directory does not yet exist so that the returned
     # path string is always in fully-qualified, canonical form.
     try:
-        return dst.resolve(), ref is None
+        resolved_base = base.resolve()
+        resolved_dst = dst.resolve()
     except OSError:
         # resolve() can fail on some platforms when parts of the path don't
         # exist; fall back to absolute path without symlink expansion.
-        return dst.absolute(), ref is None
+        resolved_base = base.absolute()
+        resolved_dst = dst.absolute()
+
+    if not resolved_dst.is_relative_to(resolved_base):
+        raise ValueError(
+            f"Resolved workspace path for agent '{aid}' escapes base "
+            f"directory: {resolved_dst}",
+        )
+    return resolved_dst, ref is None
 
 
 def rewrite_agent_workspace_dir(dst: Path, aid: str) -> None:

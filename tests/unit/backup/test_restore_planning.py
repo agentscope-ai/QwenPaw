@@ -146,6 +146,21 @@ class TestCollectAgentIds:
         assert ids == ["a1", "ghost"]
         assert ws == {"a1"}
 
+    def test_traversal_agent_id_ignored_and_dotted_id_kept(self):
+        zf = zipfile.ZipFile(
+            io.BytesIO(
+                _zip_bytes(
+                    {
+                        "data/workspaces/../escape/agent.json": "{}",
+                        "data/workspaces/QwenPaw_QA_Agent_0.2/agent.json": "{}",
+                    },
+                ),
+            ),
+        )
+        assert rh.collect_workspace_agents_from_zip(zf) == {
+            "QwenPaw_QA_Agent_0.2",
+        }
+
 
 # ---------------------------------------------------------------------------
 # resolve_workspace_dst
@@ -178,6 +193,21 @@ class TestResolveWorkspaceDst:
         monkeypatch.setattr(rh, "WORKING_DIR", tmp_path / "wd")
         dst, is_new = rh.resolve_workspace_dst("a1", None, None)
         assert dst == (tmp_path / "wd" / "workspaces" / "a1").resolve()
+        assert is_new is True
+
+    @pytest.mark.parametrize("bad_id", ["..", ".", "../escape", "a/b", "a\\b"])
+    def test_invalid_agent_id_rejected(self, tmp_path, bad_id):
+        with pytest.raises(ValueError, match="Invalid agent_id"):
+            rh.resolve_workspace_dst(bad_id, None, str(tmp_path / "ws_root"))
+
+    def test_dotted_builtin_agent_id_allowed(self, tmp_path):
+        default = tmp_path / "ws_root"
+        dst, is_new = rh.resolve_workspace_dst(
+            "QwenPaw_QA_Agent_0.2",
+            None,
+            str(default),
+        )
+        assert dst == (default / "QwenPaw_QA_Agent_0.2").resolve()
         assert is_new is True
 
 
