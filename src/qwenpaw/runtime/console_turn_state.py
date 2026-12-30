@@ -89,11 +89,58 @@ def stamp_console_turn(
             return
 
 
-def prepare_console_regeneration(data: dict, request: Any) -> None:
+def _handoff(message: dict) -> str | None:
+    """The hand-off that a saved message was written with, if any."""
+    from ..agents.react_agent import HARNESS_HANDOFF_KEY
+
+    return (message.get("metadata") or {}).get(HARNESS_HANDOFF_KEY)
+
+
+def _remove_handoff(context: list[dict]) -> None:
+    """Remove the hand-off written for the turn just cut off the end."""
+    # The turn was handed what other Harnesses had done before it. The
+    # built-in agent is handed that again with the replacement, so the copy
+    # written for this turn goes with the turn. What a plugin put in front of
+    # the turn's input was saved after that copy. It stays.
+    end = len(context)
+    while end and (
+        context[end - 1].get("name") == "system"
+        and context[end - 1].get("role") == "user"
+    ):
+        end -= 1
+    batch = _handoff(context[end - 1]) if end else None
+    start = end
+    while batch and start and _handoff(context[start - 1]) == batch:
+        start -= 1
+    del context[start:end]
+
+
+def drop_handoff(data: dict, batch: str) -> None:
+    """Take the hand-off a turn was written with out of the state it saved.
+
+    A turn that did not complete has passed nothing on: the built-in agent
+    is handed the same turns again with its next one.
+    """
+    state = data.get("state") or {}
+    context = state.get("context") or []
+    kept = [message for message in context if _handoff(message) != batch]
+    if len(kept) < len(context):
+        state["context"] = kept
+        # The scroll is rebuilt, as it is when a turn is regenerated.
+        data.pop("scroll", None)
+
+
+def prepare_console_regeneration(
+    data: dict,
+    request: Any,
+    whole_turn: bool = False,
+) -> None:
     """Rewind only the explicitly requested last user turn, in memory.
 
     Nothing is written until the replacement succeeds. Never infer a target
     from matching text: identical consecutive user messages are legitimate.
+    With ``whole_turn`` the target is the turn's question, also where a
+    correction followed it: a Harness answers the turn again from there.
     """
     target = (getattr(request, "request_context", None) or {}).get(
         REGENERATE_FROM,
@@ -109,7 +156,7 @@ def prepare_console_regeneration(data: dict, request: Any) -> None:
         metadata = message.get("metadata") or {}
         authored = authored_corrections(metadata)
         content = message.get("content") or []
-        if message.get("role") == "assistant" and authored:
+        if message.get("role") == "assistant" and authored and not whole_turn:
             for offset in range(len(content) - 1, -1, -1):
                 block = content[offset]
                 original = (
@@ -153,11 +200,46 @@ def prepare_console_regeneration(data: dict, request: Any) -> None:
                 "The regeneration target is no longer the last turn",
             )
         state["context"] = context[:index]
+        # Only a turn the built-in agent saved itself was handed history.
+        if not metadata.get("third_party_backend"):
+            _remove_handoff(state["context"])
         # Scroll bookkeeping is derived from the context. Rebuild it rather
         # than retaining removed response IDs or a summary of that response.
         data.pop("scroll", None)
         return
     raise ValueError("The regeneration target was not found")
+
+
+def rewind_legacy_harness_turn(data: dict, turn: list[dict] | None) -> bool:
+    """Take a Harness turn saved before questions kept their ids off the end.
+
+    ``turn`` is what that turn added to the context when it ended. False, with
+    the context unchanged, when it is no such turn or no longer ends it.
+    """
+    if not turn:
+        return False
+
+    def backend(message):
+        return (message.get("metadata") or {}).get("third_party_backend")
+
+    # Such a turn is the question, then only what its Harness answered.
+    asked, *replies = turn
+    legacy = (
+        asked.get("role") == "user"
+        and backend(asked)
+        and not asked["metadata"].get(CLIENT_ID)
+        and all(
+            reply.get("role") != "user" and backend(reply) == backend(asked)
+            for reply in replies
+        )
+    )
+    context = (data.get("state") or {}).get("context") or []
+    if not legacy or context[-len(turn) :] != turn:
+        return False
+    del context[-len(turn) :]
+    # The scroll is rebuilt, as it is when ids find the turn.
+    data.pop("scroll", None)
+    return True
 
 
 def _matches_regeneration_target(message, target):

@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from qwenpaw._session_signals import TURN_COMMIT_KEY
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -334,6 +335,7 @@ async def test_regeneration_replaces_original_only_after_success(
     recorder = TranscriptRecorder(
         store=store,
         request=request,
+        harness="codex",
     )
     assistant = Message(
         id="assistant-replacement",
@@ -364,6 +366,10 @@ async def test_regeneration_replaces_original_only_after_success(
     )
     assert page is not None
     assert [message.id for message in page.messages] == expected_ids
+    if status == RunStatus.Completed:
+        for message in (assistant, page.messages[-1]):
+            position = message.metadata["qwenpaw_transcript_position"]
+            assert position["harness"] == "codex"
     if with_prefix and status == RunStatus.Completed:
         store.rebuild_projections()
         assert (
@@ -393,4 +399,50 @@ async def test_regeneration_replaces_original_only_after_success(
             assert [m.id for m in fork.messages] == expected_ids
         finally:
             child.close()
+    store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target, replaces",
+    [("first", "first"), ("missing", None)],
+)
+async def test_a_recorder_without_a_harness_regenerates_as_it_always_did(
+    tmp_path: Path,
+    target: str,
+    replaces: str | None,
+) -> None:
+    """Its target is any turn or none. A failed attempt commits its context."""
+    store = TranscriptStore(tmp_path / "session.db")
+    chat = dict(session_id="session-1", user_id="user-1", channel="dingtalk")
+    for turn in ("first", "last"):
+        asked = Message(id=turn, role=Role.USER, content=[]).completed()
+        store.start_turn(**chat, turn_id=turn)
+        store.upsert_message(
+            session_id="session-1",
+            turn_id=turn,
+            message=asked,
+            ordinal=0,
+        )
+        store.finish_turn(
+            session_id="session-1",
+            turn_id=turn,
+            status="completed",
+        )
+    request = AgentRequest(
+        **chat,
+        request_context={REGENERATE_FROM: {"message_id": target}},
+        input=[Message(role=Role.USER, content=[TextContent(text="again")])],
+    )
+    recorder = TranscriptRecorder(store=store, request=request)
+    await recorder.start()
+    row = store._conn.execute(  # pylint: disable=protected-access
+        "SELECT replaces_turn_id FROM transcript_turns WHERE turn_id = ?",
+        (request.request_context[TRANSCRIPT_TURN_ID_CONTEXT_KEY],),
+    ).fetchone()
+    assert row[0] == replaces
+    staged = {"agent": {"state": {"context": []}}}
+    request.request_context[TURN_COMMIT_KEY]["runtime"] = {"state": staged}
+    await recorder.finish("failed")
+    assert store.read_runtime_state(**chat).state == staged
     store.close()

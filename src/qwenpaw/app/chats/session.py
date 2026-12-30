@@ -755,15 +755,19 @@ class DatabaseSession:
         )
         if self._backend_runtime is not None:
             try:
-                await recover_codex_boundaries(
-                    self._catalog,
-                    dict(
-                        session_id=session_id,
-                        user_id=user_id,
-                        channel=channel,
-                    ),
-                    self._backend_runtime(),
-                )
+                runtime = self._backend_runtime()
+                # A chat that a user opened in the Console matches its turns
+                # when it is continued or a fork is asked for.
+                if not await runtime.own_chat(session_id, user_id, channel):
+                    await recover_codex_boundaries(
+                        self._catalog,
+                        dict(
+                            session_id=session_id,
+                            user_id=user_id,
+                            channel=channel,
+                        ),
+                        runtime,
+                    )
             except (OSError, ValueError, RuntimeError):
                 logger.warning(
                     "Cannot recover Codex boundaries",

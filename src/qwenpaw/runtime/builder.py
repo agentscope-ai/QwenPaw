@@ -16,6 +16,11 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
+from .backends.history_reader import (
+    HistoryReadArguments,
+    chat_record_reader,
+    chat_record_tool,
+)
 from .steer import RunInbox
 
 from .._session_request import is_ephemeral_request
@@ -373,7 +378,10 @@ class AgentBuilder:
             ensure_skills_initialized,
             resolve_effective_skills,
         )
-        from ..config.config import load_agent_config
+        from ..config.config import (
+            get_model_max_input_length,
+            load_agent_config,
+        )
         from ..constant import WORKING_DIR
         from ..providers.provider_manager import ProviderManager
 
@@ -483,6 +491,19 @@ class AgentBuilder:
             request_context,
             governor,
         )
+        extras = getattr(ctx, "extras", {}) or {}
+        # The chat record also holds the turns other Harnesses ran. It is
+        # read through ``recall_history``: the scroll tool when there is one,
+        # otherwise a tool of the same name that reads only this record.
+        read_chat_record = None
+        incoming = extras.get("harness_handoff")
+        if incoming is not None and incoming.has_external_history:
+            read_chat_record = chat_record_reader(
+                ctx.workspace.transcript_store,
+                ctx.session_id,
+                ctx.request.user_id or ctx.session_id,
+                ctx.request.channel,
+            )
         (
             driver_tools,
             driver_prompt_hints,
@@ -517,6 +538,14 @@ class AgentBuilder:
             active = resolved_slot
             agent_config = _with_effective_model(agent_config, resolved_slot)
             ctx.agent_config = agent_config
+        if incoming is not None and incoming.parts is None:
+            # What other Harnesses ran is cut for the window of the model
+            # this turn runs with, which is only known from here on.
+            await run_sync_io(
+                lambda: incoming.prepare(
+                    get_model_max_input_length(agent_config),
+                ),
+            )
 
         ctx.extras[f"active_model_display_name"] = getattr(
             model,
@@ -539,6 +568,7 @@ class AgentBuilder:
             agent_config,
             model,
             offloader=offloader,
+            read_chat_record=read_chat_record,
         )
         # Eviction and recall must live or die together. The structured
         # recall_history tool reads history in-process (no sandbox needed),
@@ -566,6 +596,15 @@ class AgentBuilder:
                 request_context,
                 governor,
             )
+        elif read_chat_record is not None:
+            reader = self._wrap_tool(
+                chat_record_tool(read_chat_record),
+                agent_id,
+                request_context,
+                governor,
+            )
+            reader.input_schema = HistoryReadArguments.model_json_schema()
+            extra_tools.append(reader)
 
         memory_manager = self._get_memory_manager(ctx)
         toolkit = await self.build_toolkit(
@@ -622,6 +661,9 @@ class AgentBuilder:
             workspace_dir=workspace_dir,
             request_context=request_context,
             offloader=offloader,
+            # Filter bridge copies even after the last external reply was
+            # replaced. Only an active external history needs a reader.
+            harness_handoff=None if incoming is None else incoming.parts,
             context_config=self._build_context_config(agent_config),
             context_manager=(
                 scroll.context_manager if scroll is not None else None
@@ -1152,6 +1194,7 @@ class AgentBuilder:
         agent_config: Any,
         model: Any,
         offloader: Any = None,
+        read_chat_record: Any = None,
     ) -> Any:
         """Build the scroll context strategy, or None when not selected.
 
@@ -1207,6 +1250,7 @@ class AgentBuilder:
                 ephemeral=is_ephemeral_request(request),
                 agent_id=agent_id,
                 offloader=offloader,
+                read_chat_record=read_chat_record,
             )
             return components
 
