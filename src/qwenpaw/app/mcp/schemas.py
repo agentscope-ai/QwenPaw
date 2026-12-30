@@ -4,9 +4,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+
+from ...drivers.context_arguments import ContextArgumentField
+
+ContextArguments = Dict[
+    Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)],
+    ContextArgumentField,
+]
 
 
 class MCPClientOAuthStatus(BaseModel):
@@ -81,6 +88,12 @@ class MCPClientInfo(BaseModel):
         description="Tool whitelist. Only listed tools will be loaded. "
         "None means load all tools.",
     )
+    context_arguments: ContextArguments = Field(
+        default_factory=dict,
+        description="Tool arguments that QwenPaw fills from the request "
+        "context. Maps an argument name to a context field. The model "
+        "cannot see or set these arguments.",
+    )
     oauth_status: Optional[MCPClientOAuthStatus] = Field(
         default=None,
         description="OAuth token status (None if OAuth not configured)",
@@ -140,6 +153,12 @@ class MCPClientCreateRequest(BaseModel):
         description="Tool whitelist. Only listed tools will be loaded. "
         "None means load all tools.",
     )
+    context_arguments: ContextArguments = Field(
+        default_factory=dict,
+        description="Tool arguments that QwenPaw fills from the request "
+        "context. Maps an argument name to a context field. The model "
+        "cannot see or set these arguments.",
+    )
 
 
 class MCPClientUpdateRequest(BaseModel):
@@ -191,6 +210,11 @@ class MCPClientUpdateRequest(BaseModel):
         None,
         description="Tool whitelist (omit to leave unchanged). "
         "Set to null to remove the whitelist.",
+    )
+    context_arguments: Optional[ContextArguments] = Field(
+        None,
+        description="Tool arguments that QwenPaw fills from the request "
+        "context (omit to leave unchanged, set to {} to remove).",
     )
 
 

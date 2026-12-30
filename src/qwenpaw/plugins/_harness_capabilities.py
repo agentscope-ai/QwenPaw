@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -26,6 +27,7 @@ from ..drivers.constants import (
     PROTOCOL_MCP,
     SUBJECT_UNKNOWN_USER,
 )
+from ..drivers.context_arguments import parse_context_arguments
 from ..drivers.contracts import CredentialRef, DriverCard, DriverCardError
 from ..drivers.credentials.bindings import (
     implicit_auth_headers,
@@ -42,6 +44,8 @@ from .harnesses import (
     MCPTransport,
     MCPToolPolicy,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class HarnessCapabilityResolver:
@@ -121,6 +125,15 @@ class HarnessCapabilityResolver:
             protocol=PROTOCOL_MCP,
         ):
             if not card.enabled:
+                continue
+            if parse_context_arguments(card.config):
+                # A harness calls the server directly, so nothing would stop
+                # its model from choosing the identity arguments itself.
+                logger.warning(
+                    "MCP server %r is not available to this harness because "
+                    "it uses context_arguments",
+                    card.name,
+                )
                 continue
             result.append(
                 await self._resolve_mcp_server(card, request_context),

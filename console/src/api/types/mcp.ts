@@ -14,6 +14,13 @@ export interface MCPClientOAuthStatus {
   client_id: string;
 }
 
+/** Request identity fields that QwenPaw can pass to MCP tools */
+export type MCPContextArgumentField =
+  | "user_id"
+  | "session_id"
+  | "channel"
+  | "agent_id";
+
 export type MCPAccessEffect = "allow" | "ask" | "deny";
 
 export interface MCPAccessSummary {
@@ -59,6 +66,8 @@ export interface MCPClientInfo {
   http_timeout: number | null;
   /** Tool whitelist (null means all tools enabled) */
   tools: string[] | null;
+  /** Tool arguments filled from the request; the model cannot set them */
+  context_arguments?: Record<string, MCPContextArgumentField>;
   /** OAuth status (null if OAuth not configured) */
   oauth_status: MCPClientOAuthStatus | null;
   /** Summarised MCP access policy */
@@ -123,6 +132,8 @@ export interface MCPClientCreateRequest {
      * Omit for the client default (30s / 300s); HTTP/SSE only.
      */
     http_timeout?: number;
+    /** Tool arguments filled from the request; the model cannot set them */
+    context_arguments?: Record<string, MCPContextArgumentField>;
   };
 }
 
@@ -226,4 +237,6 @@ export interface MCPClientUpdateRequest {
    * Omit to leave unchanged; HTTP/SSE only.
    */
   http_timeout?: number;
+  /** Tool arguments filled from the request; the model cannot set them */
+  context_arguments?: Record<string, MCPContextArgumentField>;
 }

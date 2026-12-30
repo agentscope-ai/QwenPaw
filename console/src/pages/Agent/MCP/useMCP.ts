@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBackendCapabilities } from "../../../utils/agentBackend";
 import { useAppMessage } from "../../../hooks/useAppMessage";
 import api from "../../../api";
-import type { MCPAccessPolicy, MCPClientInfo } from "../../../api/types";
+import type {
+  MCPAccessPolicy,
+  MCPClientInfo,
+  MCPContextArgumentField,
+} from "../../../api/types";
 import { useTranslation } from "react-i18next";
 import { useAgentStore } from "../../../stores/agentStore";
 import {
@@ -264,6 +268,7 @@ export function useMCP() {
         env?: Record<string, string>;
         cwd?: string;
         http_timeout?: number;
+        context_arguments?: Record<string, MCPContextArgumentField>;
       },
     ) => {
       const owner = captureMutationOwner();
@@ -306,6 +311,7 @@ export function useMCP() {
         env?: Record<string, string>;
         cwd?: string;
         http_timeout?: number;
+        context_arguments?: Record<string, MCPContextArgumentField>;
       },
     ) => {
       const owner = captureMutationOwner();
