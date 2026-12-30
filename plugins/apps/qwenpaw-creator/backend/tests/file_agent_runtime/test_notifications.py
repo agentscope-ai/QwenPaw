@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 # pylint: disable=protected-access,use-implicit-booleaness-not-comparison
 """Runtime notification bus: steer/inject delivery and idempotency."""
+
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -379,9 +381,11 @@ def test_outbox_survives_reopen_and_marks_injected_once(
     assert second == []
 
 
+@pytest.mark.parametrize("human_act", ["typed", "upload"])
 def test_hard_cap_parks_steer_until_human_resets_streak(
     tmp_path,
     monkeypatch,
+    human_act,
 ) -> None:
     services = _services(tmp_path, monkeypatch)
     bus, wakes = _bus(services)
@@ -407,14 +411,33 @@ def test_hard_cap_parks_steer_until_human_resets_streak(
         record.request_id for record in bus.store.pending_records(PROJECT_ID)
     ] == ["graphdone-g5"]
 
-    services.sessions.append_message(
-        PROJECT_ID,
-        SESSION_ID,
-        CONVERSATION_ID,
-        role="user",
-        content_parts=[{"type": "text", "text": "请继续"}],
-        source="user",
-    )
+    if human_act == "typed":
+        services.sessions.append_message(
+            PROJECT_ID,
+            SESSION_ID,
+            CONVERSATION_ID,
+            role="user",
+            content_parts=[{"type": "text", "text": "请继续"}],
+            source="user",
+        )
+    else:
+        # An upload is a human act carried by the bus (CR 2026-09-11): it
+        # must bypass the exhausted cap and reset the streak like a typed
+        # message, or a user who only uploads (never types) locks their own
+        # understanding pipeline out.
+        assert (
+            asyncio.run(
+                bus.steer(
+                    PROJECT_ID,
+                    kind=RuntimeEventKind.SOURCE_ASSETS_UPLOADED,
+                    request_id="assets-uploaded-task-1",
+                    text="用户刚上传了 1 个素材：lulu.png。",
+                    payload={"assetVersionRefs": ["asset-version:v1"]},
+                ),
+            )
+            is True
+        )
+        assert _user_messages(services)[-1].source == NOTIFICATION_SOURCE
 
     delivered = asyncio.run(
         bus.steer(
@@ -427,6 +450,7 @@ def test_hard_cap_parks_steer_until_human_resets_streak(
 
     assert delivered is True
     assert _user_messages(services)[-1].source == NOTIFICATION_SOURCE
+    assert len(wakes.calls) == (1 if human_act == "typed" else 2)
     # The earlier parked NEXT_STEP event keeps its own delivery identity
     # and must not be folded into the later steer.
     assert [
@@ -624,10 +648,12 @@ def test_idle_flush_lifecycle_delivers_parked_terminals(
     assert bus.store.undelivered_records(PROJECT_ID) == []
 
 
+@pytest.mark.parametrize("human_act", ["typed", "upload"])
 def test_idle_flush_budget_exhausts_and_resets_on_human(
     tmp_path,
     monkeypatch,
     caplog,
+    human_act,
 ) -> None:
     services = _services(tmp_path, monkeypatch)
     bus, _wakes = _bus(services)
@@ -635,6 +661,20 @@ def test_idle_flush_budget_exhausts_and_resets_on_human(
         notifications_module,
         "NOTIFY_IDLE_FLUSH_COOLDOWN_SECONDS",
         0.0,
+    )
+    # setup_logger parks this logger behind ``propagate = False``, and
+    # caplog only reaches the root handler. Whether the assertion below
+    # held used to depend on which earlier test in the run happened to
+    # flip propagation back -- order-sensitive green. Pin it explicitly so
+    # the capture is deterministic in any order (surfaced by the merge with
+    # dev/interactive-video reordering collection; not a behaviour change
+    # to the code under test). pytest >= 9.1 *also* captures a
+    # non-propagating logger directly, so with this pin the same record
+    # arrives twice; the count below therefore dedupes by record identity.
+    monkeypatch.setattr(
+        logging.getLogger("creator.notifications"),
+        "propagate",
+        True,
     )
     for index in range(notifications_module.NOTIFY_IDLE_FLUSH_BUDGET):
         services.sessions.append_message(
@@ -660,22 +700,43 @@ def test_idle_flush_budget_exhausts_and_resets_on_human(
         # attempt may scan and log — later ticks short-circuit silently.
         for _ in range(3):
             assert asyncio.run(bus.flush_pending_on_idle(PROJECT_ID)) is False
-    assert (
-        sum(
-            "idle flush skipped" in record.message for record in caplog.records
-        )
-        == 1
-    )
+    # Same LogRecord instance twice is a pytest artefact, not a second log
+    # statement: count distinct records so a genuine duplicate still fails.
+    skipped: list[logging.LogRecord] = []
+    for record in caplog.records:
+        if "idle flush skipped" not in record.message:
+            continue
+        if any(record is prior for prior in skipped):
+            continue
+        skipped.append(record)
+    assert len(skipped) == 1
     assert len(bus.store.pending_records(PROJECT_ID)) == 1
 
-    services.sessions.append_message(
-        PROJECT_ID,
-        SESSION_ID,
-        CONVERSATION_ID,
-        role="user",
-        content_parts=[{"type": "text", "text": "请继续"}],
-        source="user",
-    )
+    if human_act == "typed":
+        services.sessions.append_message(
+            PROJECT_ID,
+            SESSION_ID,
+            CONVERSATION_ID,
+            role="user",
+            content_parts=[{"type": "text", "text": "请继续"}],
+            source="user",
+        )
+    else:
+        # A delivered upload replenishes the budget like a typed message
+        # (CR 2026-09-11: it only reset the hard cap, so pending terminals
+        # stayed parked until the user happened to type).
+        assert (
+            asyncio.run(
+                bus.steer(
+                    PROJECT_ID,
+                    kind=RuntimeEventKind.SOURCE_ASSETS_UPLOADED,
+                    request_id="assets-uploaded-flush-1",
+                    text="用户刚上传了 1 个素材：budget.png。",
+                    payload={"assetVersionRefs": ["asset-version:v9"]},
+                ),
+            )
+            is True
+        )
 
     assert asyncio.run(bus.flush_pending_on_idle(PROJECT_ID)) is True
     assert bus.store.undelivered_records(PROJECT_ID) == []

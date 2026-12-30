@@ -20,6 +20,8 @@ Commands for controlling conversation context.
 
 Manually trigger context compaction (**requires waiting**). Under Scroll, eligible older turns are archived while the configured recent tail and active turn remain live. If turns are archived, the continuation summary is updated. Long-term-memory saving can also run in the background when enabled.
 
+Both Scroll and native compaction use the conversation's effective model, including a model selected in the chat UI. An explicit request model takes precedence over the conversation selection, followed by the agent default and then the global default. Scroll summary generation still requests thinking off using the selected model's supported parameters.
+
 ```
 /compact
 ```
@@ -82,6 +84,8 @@ Optionally, add a one-shot instruction to guide which supported information the 
 ```
 
 > ⚠️ **Warning**: `/clear` is **irreversible**! Unlike `/new`, cleared content will not be saved.
+
+After `/clear` or a successful `/new`, reopening the cleared chat or reloading the Console shows the empty-state greeting instead of restoring the command as a user message.
 
 ---
 
@@ -475,6 +479,8 @@ Commands for viewing and managing conversation history.
 
 Display a list of all uncompressed messages in the current conversation, along with detailed **context usage information**.
 
+The maximum input length and context-usage percentage use the conversation's effective model, including conversation and request overrides.
+
 ```
 /history
 ```
@@ -510,7 +516,7 @@ Display a list of all uncompressed messages in the current conversation, along w
 
 > 💡 **Tip**: Use `/history` frequently to monitor your context usage.
 >
-> When `Context usage` approaches 75%, the conversation is about to trigger auto-`compact`.
+> Auto-compaction may run when `Context usage` reaches the configured automatic compaction threshold.
 >
 > If context exceeds the maximum limit, please report the model and `/history` logs to the community, then use `/compact` or `/new` to manage context.
 >
@@ -693,15 +699,15 @@ Commands for managing and switching AI models. These commands execute directly w
 | `/model`                         | Show current active model                        | ✅   |
 | `/model -h` or `/model help`     | Show help information                            | ✅   |
 | `/model list`                    | List all available models                        | ✅   |
-| `/model <provider>:<model>`      | Switch to specified model                        | ✅   |
-| `/model reset`                   | Reset to global default model                    | ✅   |
+| `/model <provider>:<model>`      | Switch the current conversation's model          | ✅   |
+| `/model reset`                   | Restore the default model and thinking           | ✅   |
 | `/model info <provider>:<model>` | Show detailed information about a specific model | ✅   |
 
 ---
 
 ### /model - Show Current Model
 
-Display the currently active model for this agent.
+Display the model currently selected for this conversation, including any request or conversation override. The response identifies whether the model comes from a request override, a conversation override, the agent default, or the global default.
 
 **Usage:**
 
@@ -739,14 +745,14 @@ Display help information for all `/model` commands.
 ```
 **Model Management Commands**
 
-Manage and switch AI models for the current agent.
+Manage the model for this conversation.
 
 **Available Commands:**
 
 `/model` - Show current active model
 `/model list` - List all available models
-`/model <provider>:<model>` - Switch to specified model
-`/model reset` - Reset to global default model
+`/model <provider>:<model>` - Switch this conversation's model
+`/model reset` - Restore the default model and thinking
 `/model info <provider>:<model>` - Show model information
 `/model help` or `/model -h` - Show this help message
 
@@ -754,8 +760,8 @@ Manage and switch AI models for the current agent.
 
 `/model` - Show current model
 `/model list` - List all models
-`/model openai:gpt-4o` - Switch to GPT-4o
-`/model reset` - Reset to global default
+`/model openai:gpt-4o` - Use GPT-4o in this conversation
+`/model reset` - Inherit the default model again
 `/model info openai:gpt-4o` - Show GPT-4o information
 
 **Capability Indicators:**
@@ -769,6 +775,8 @@ Manage and switch AI models for the current agent.
 ### /model list - List All Models
 
 Display all configured providers and their available models. The currently active model is marked with **[ACTIVE]**.
+
+`/model` and the **[ACTIVE]** marker reflect the model active in the current conversation. Using `/model <provider>:<model>` or `/model reset` updates only the current conversation without changing the agent or global default.
 
 **Usage:**
 
@@ -809,9 +817,9 @@ Example: `/model openai:gpt-4o`
 
 ---
 
-### /model <provider>:<model> - Switch Model
+### /model <provider>:<model> - Switch Conversation Model
 
-Switch the current agent to use a different model.
+Switch and persist the model for the current conversation without affecting other conversations or the agent default.
 
 **Usage:**
 
@@ -835,16 +843,16 @@ Switch the current agent to use a different model.
 Provider: `anthropic`
 Model: `claude-3-5-sonnet-20241022`
 
-The new model will be used for subsequent messages.
+Saved as the model for this conversation.
 ```
 
-> 💡 **Tip**: Model changes only affect the current agent. Other agents continue using their configured models.
+> 💡 **Tip**: Model changes only affect the current conversation. To edit the agent default model, go to **Runtime Configuration → Primary Model** in the web console.
 
 ---
 
-### /model reset - Reset to Global Default
+### /model reset - Restore Default Model
 
-Reset the current agent's model to the global default model configured in the web UI.
+Clear the current conversation's model and thinking overrides so it inherits the agent default (or the global default if no agent default is set).
 
 **Usage:**
 
@@ -857,15 +865,12 @@ Reset the current agent's model to the global default model configured in the we
 ```
 **Model Reset**
 
-Agent model has been reset to global default:
+This conversation now inherits the default model and thinking.
 
-Provider: `openai`
-Model: `gpt-4o`
-
-The global default model will be used for subsequent messages.
+Current model (global default): `openai:gpt-4o`
 ```
 
-> 💡 **Tip**: Use this command to revert agent-specific model overrides.
+> 💡 **Tip**: Use this command to revert conversation-specific model and thinking overrides, matching Console's restore action.
 
 ---
 
@@ -931,7 +936,30 @@ Send `/daemon <subcommand>` or short names (e.g., `/status`) in chat, or run `qw
 
 ### /stop - Stop Task
 
-Immediately terminate the task currently executing in the session. Highest priority command that processes concurrently even when tasks are running.
+In native messaging channels, messages sent while the agent is busy wait in order. Each newly queued message gets a number and a short list of commands. Only confirmed private chats include a short preview. Use `/queue` to see your full queue. Each conversation can hold up to 20 waiting messages. Large messages may fill the queue sooner. The bot tells you if it cannot accept a message. Pending work is held in memory and does not survive a restart.
+
+Each chat has its own numbering sequence. In a new workspace, numbers start at `#1`. After `#999`, they run from `#A1` to `#A99`, then continue at `#B1`. After `#Z99` comes `#AA1`. Letters are case-insensitive. Existing items keep their numbers. Clearing the queue or restarting the service does not reset the sequence.
+
+For example, `#999` and `#A1` can both be waiting. Use `/cancel #999` to remove the first message and `/sendnow #A1` to start the second one now. Use the full number from the confirmation or `/queue`.
+
+In Console, pressing Enter or clicking Send while a task is running tries to update that task. If it cannot accept the message, the message waits in the queue. Press Ctrl + Enter (⌘ + Enter on Mac) to queue a separate task.
+
+You can also type the commands below in Console. Console and IM share a numbering sequence per chat. When you run `/queue` in Console, it assigns numbers to any unnumbered web messages, including those stored only in this browser. Each side lists and manages its own queue.
+
+Example confirmation in a private chat
+
+```text
+Message #12 “Dinner ideas?” is in your queue.
+
+/queue View queue | /sendnow #12 Send now | /cancel #12 Cancel message | /stop Stop current task | /stop all Stop current task and clear your queue
+```
+
+- Use `/queue` to list the waiting messages you control in this conversation. Use `/queue write a summary` for a separate task.
+- Use `/steer focus on tech stocks` to update the current task. The bot confirms receipt and reads the update at the next opportunity. If the task ends before it can use the update, the bot lets you know.
+- Use `/sendnow #12` to bring waiting message #12 forward or `/sendnow what's for dinner?` to switch to a new question. Successful requests proceed without a separate confirmation. When two selections target the same run, both inputs are kept and may share one answer. `/sendnow 2026` sends the text “2026”.
+- Use `/cancel #12` to remove one waiting message or `/cancel all` to clear your waiting messages. Current work continues.
+- Use `/stop` to stop the current task. In Console this works like the Stop button. Web messages pause until you resume them, and IM messages continue. Sending `/stop` from IM lets both queues continue.
+- Use `/stop all` to also clear the queue on the side that sends the command. For example, stopping an active IM task this way from Console clears the web queue and lets the next IM message run. Only IM supports targeting another session with `/stop session=...`.
 
 **Usage:**
 
@@ -1079,6 +1107,21 @@ Set an objective, and the Agent works autonomously across multiple turns until i
 ```
 
 For a full guide, see [Loop Engineering](./loop-engineering).
+
+---
+
+## Advisor Mode — Plan and Step In
+
+Run the conversation in Advisor Mode: a stronger model writes a plan before the agent starts and steps in when it keeps failing, while the agent itself does the work.
+
+```
+/advisor <task description>
+/advisor on
+/advisor off
+/advisor status
+```
+
+For a full guide, see [Advisor Mode](./advisor-mode).
 
 ---
 

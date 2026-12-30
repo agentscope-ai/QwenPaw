@@ -1,3 +1,4 @@
+import { MCPFeatureStatus } from "@/components/MCPFeatureStatus";
 import { useRef, useState } from "react";
 import { Alert, Button, Modal, Space } from "antd";
 import { useRequest } from "ahooks";
@@ -6,18 +7,21 @@ import {
   mailAccessControlApi,
   type MailProcessingPause,
 } from "../../../api/modules/mailAccessControl";
+import { ApiError } from "../../../api/request";
 import { useAppMessage } from "../../../hooks/useAppMessage";
 
 /** Live safety controls remain available even if the inbox alert was deleted. */
 export function MailProcessingPauses() {
   const { t } = useTranslation();
   const { message } = useAppMessage();
+  const [mcpRecovery, setMcpRecovery] = useState<string | null>(null);
   const [selected, setSelected] = useState<MailProcessingPause | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const {
     data: pauses = [],
     error,
+    mutate,
     refresh,
   } = useRequest(mailAccessControlApi.getMailProcessingPauses, {
     pollingInterval: 6000,
@@ -35,10 +39,27 @@ export function MailProcessingPauses() {
         selected.pause_id,
       );
       message.success(t("inbox.mailProcessingResumed"));
-    } catch {
+      setSelected(null);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) {
+        setSelected(null);
+        mutate(
+          (current) =>
+            current?.filter(
+              (pause) =>
+                pause.agent_id !== selected.agent_id ||
+                pause.pause_id !== selected.pause_id,
+            ),
+        );
+      }
+      if (
+        failure instanceof Error &&
+        failure.message.includes("mcp_plugin_unavailable")
+      ) {
+        setMcpRecovery(selected.agent_id);
+      }
       message.error(t("inbox.mailProcessingResumeFailed"));
     } finally {
-      setSelected(null);
       submittingRef.current = false;
       setSubmitting(false);
       refresh();
@@ -47,6 +68,9 @@ export function MailProcessingPauses() {
 
   return (
     <>
+      {mcpRecovery && (
+        <MCPFeatureStatus key={mcpRecovery} agentId={mcpRecovery} />
+      )}
       <Space direction="vertical" style={{ width: "100%" }}>
         {error && (
           <Alert

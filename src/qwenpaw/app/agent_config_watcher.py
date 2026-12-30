@@ -111,6 +111,7 @@ class AgentConfigWatcher:
     async def stop(self) -> None:
         """Stop the polling task (no-op if already disabled)."""
         if self._disabled:
+            self._task = None
             logger.info(
                 f"AgentConfigWatcher already disabled for agent "
                 f"{self._agent_id}, skipping cancel",
@@ -118,11 +119,12 @@ class AgentConfigWatcher:
             return
         self._disabled = True
         if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+            if self._task is not asyncio.current_task():
+                self._task.cancel()
+                try:
+                    await self._task
+                except asyncio.CancelledError:
+                    pass
             self._task = None
         logger.info(f"AgentConfigWatcher stopped for agent {self._agent_id}")
 
@@ -224,6 +226,44 @@ class AgentConfigWatcher:
             )
             return
 
+        apply_change = getattr(manager, "apply_agent_config_change", None)
+        if callable(apply_change):
+            logger.info(
+                f"AgentConfigWatcher ({self._agent_id}): "
+                f"config changed, dispatching unified config apply "
+                f"(channels: {old_channels_hash} -> {new_channels_hash}, "
+                f"heartbeat: {old_heartbeat_hash} -> {new_heartbeat_hash})",
+            )
+
+            def _on_reload_complete(reloaded: bool) -> None:
+                if (
+                    not reloaded
+                    and not self._disabled
+                    and manager.get_loaded_agent(self._agent_id)
+                    is self._workspace
+                ):
+                    self._last_channels_hash = old_channels_hash
+                    self._last_heartbeat_hash = old_heartbeat_hash
+
+            outcome = "failed"
+            try:
+                outcome = await apply_change(
+                    self._agent_id,
+                    reason="watcher",
+                    wait_for_reload=False,
+                    on_reload_complete=_on_reload_complete,
+                )
+            except Exception:
+                logger.exception(
+                    f"AgentConfigWatcher ({self._agent_id}): "
+                    f"apply_agent_config_change failed",
+                )
+            if outcome == "reloaded":
+                self._disabled = True
+            elif outcome == "failed":
+                _on_reload_complete(False)
+            return
+
         self._disabled = True
 
         logger.info(
@@ -232,14 +272,25 @@ class AgentConfigWatcher:
             f"(channels: {old_channels_hash} -> {new_channels_hash}, "
             f"heartbeat: {old_heartbeat_hash} -> {new_heartbeat_hash})",
         )
+        reloaded = False
         try:
             # The on-disk config changed: bump the generation so a
             # reload already mid-build cannot re-install the pre-change
             # snapshot after this one delivers the fresh state.
             manager.note_agent_config_changed(self._agent_id)
-            await manager.reload_agent(self._agent_id)
+            reloaded = await manager.reload_agent(self._agent_id)
         except Exception:
             logger.exception(
                 f"AgentConfigWatcher ({self._agent_id}): "
                 f"reload_agent failed",
             )
+        if (
+            not reloaded
+            and self._task is asyncio.current_task()
+            and manager.get_loaded_agent(self._agent_id) is self._workspace
+        ):
+            # The failed candidate never took ownership. Keep observing the
+            # next disk edit against the settings last applied by this owner.
+            self._last_channels_hash = old_channels_hash
+            self._last_heartbeat_hash = old_heartbeat_hash
+            self._disabled = False

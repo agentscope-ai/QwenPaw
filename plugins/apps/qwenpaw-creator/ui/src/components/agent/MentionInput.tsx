@@ -1,4 +1,10 @@
-import { forwardRef, useImperativeHandle, useRef, useState } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import type {
   ClipboardEvent as ReactClipboardEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -16,18 +22,26 @@ export interface MentionRef {
   thumbnailUrl?: string;
 }
 
+export type MentionInputDraft = Array<
+  string | { mention: MentionRef } | { selection: SelectionAttachment }
+>;
+
+export interface MentionInputContent {
+  text: string;
+  refs: MentionRef[];
+  selections: SelectionAttachment[];
+}
+
 export interface MentionInputHandle {
-  getContent: () => {
-    text: string;
-    refs: MentionRef[];
-    selections: SelectionAttachment[];
-  };
+  getContent: () => MentionInputContent;
   insertMention: (obj: MentionRef) => void;
   insertSelection: (selection: SelectionAttachment) => void;
   clear: () => void;
   clearMentions: () => void;
   focus: () => void;
   setText: (text: string) => void;
+  getDraft: () => MentionInputDraft;
+  setDraft: (draft: MentionInputDraft) => void;
 }
 
 interface MentionInputProps {
@@ -35,11 +49,23 @@ interface MentionInputProps {
   disabled?: boolean;
   onQueryChange?: (query: string | null) => void;
   onSubmit?: () => void;
-  onChange?: (value: string) => void;
+  /**
+   * Fires with the freshly serialized content. The second argument lets callers
+   * read refs/selections without walking the contentEditable a second time:
+   * a per-keystroke `getContent()` was a full extra DOM traversal.
+   */
+  onChange?: (value: string, content: MentionInputContent) => void;
   mentionOpen?: boolean;
   onMentionNavigate?: (direction: 1 | -1) => void;
   onMentionConfirm?: () => void;
   onMentionClose?: () => void;
+  /**
+   * Fires once, as the editor unmounts, with its structured draft (null when
+   * empty). The parent cannot read the handle from its own cleanup: passive
+   * effect teardown runs after refs are detached, so only the editor itself
+   * can serialize its content on the way out.
+   */
+  onUnmountDraft?: (draft: MentionInputDraft | null) => void;
 }
 
 // Kept as complete literals so Tailwind includes classes injected into the editor DOM.
@@ -118,41 +144,49 @@ function serialize(root: HTMLElement) {
   let text = "";
   const refs: MentionRef[] = [];
   const selections: SelectionAttachment[] = [];
+  const draft: MentionInputDraft = [];
+  const appendText = (value: string) => {
+    text += value;
+    draft.push(value);
+  };
   const walk = (node: Node) => {
     node.childNodes.forEach((child) => {
       if (child.nodeType === Node.TEXT_NODE) {
-        text += child.textContent ?? "";
+        appendText(child.textContent ?? "");
         return;
       }
       if (child.nodeType !== Node.ELEMENT_NODE) return;
       const element = child as HTMLElement;
       if (element.dataset.ref) {
         text += `@${element.dataset.name ?? ""}`;
-        refs.push({
+        const mention = {
           ref: element.dataset.ref,
           name: element.dataset.name ?? "",
           type: element.dataset.type || undefined,
           thumbnailUrl: element.dataset.thumb || undefined,
-        });
+        };
+        refs.push(mention);
+        draft.push({ mention });
         return;
       }
       if (element.dataset.sel) {
         const selection = selectionFromElement(element);
         text += `「${i18n.t("agent.refText")}${selection.label}」`;
         selections.push(selection);
+        draft.push({ selection });
         return;
       }
       if (element.tagName === "BR") {
-        text += "\n";
+        appendText("\n");
         return;
       }
       const block = element.tagName === "DIV" || element.tagName === "P";
-      if (block && text && !text.endsWith("\n")) text += "\n";
+      if (block && text && !text.endsWith("\n")) appendText("\n");
       walk(element);
     });
   };
   walk(root);
-  return { text: text.replace(/\u00a0/g, " "), refs, selections };
+  return { text: text.replace(/\u00a0/g, " "), refs, selections, draft };
 }
 
 const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(
@@ -167,12 +201,17 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(
       onMentionNavigate,
       onMentionConfirm,
       onMentionClose,
+      onUnmountDraft,
     },
     ref,
   ) {
     const { t } = useTranslation();
     const resolvedPlaceholder = placeholder ?? t("agent.inputPlaceholder");
     const editorRef = useRef<HTMLDivElement>(null);
+    // The draft as of the last serialization. Unmount reporting must not read
+    // the DOM: React detaches refs before the passive cleanup runs, so the
+    // editor is already gone by the time this component is torn down.
+    const latestDraft = useRef<MentionInputDraft>([]);
     const savedRange = useRef<Range | null>(null);
     const composing = useRef(false);
     const [empty, setEmpty] = useState(true);
@@ -193,13 +232,21 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(
       const editor = editorRef.current;
       const content = editor
         ? serialize(editor)
-        : { text: "", refs: [], selections: [] };
+        : { text: "", refs: [], selections: [], draft: [] };
+      // Derived from the same serialization instead of a second textContent
+      // read plus a querySelector: `refs`/`selections` are exactly the
+      // [data-ref]/[data-sel] pills serialize already collected.
       setEmpty(
-        !editor ||
-          ((editor.textContent ?? "").trim() === "" &&
-            !editor.querySelector("[data-ref], [data-sel]")),
+        content.text.trim() === "" &&
+          content.refs.length === 0 &&
+          content.selections.length === 0,
       );
-      onChange?.(content.text);
+      latestDraft.current = content.draft;
+      onChange?.(content.text, {
+        text: content.text,
+        refs: content.refs,
+        selections: content.selections,
+      });
     };
 
     const saveRange = () => {
@@ -385,11 +432,53 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(
       saveRange();
     };
 
+    // The editor is the only layer that can still serialize its content when
+    // the dock folds. Keying this cleanup off the callback identity would also
+    // fire on every parent re-render that hands down a fresh callback, writing
+    // a stale draft back into the store mid-edit. Keep the latest callback in
+    // a ref and report solely on the real unmount.
+    const reportUnmountDraft = useRef(onUnmountDraft);
+    reportUnmountDraft.current = onUnmountDraft;
+    useEffect(
+      () => () => {
+        const report = reportUnmountDraft.current;
+        if (!report) return;
+        const draft = latestDraft.current;
+        report(draft.length ? draft : null);
+      },
+      [],
+    );
+
     useImperativeHandle(ref, () => ({
-      getContent: () =>
-        editorRef.current
+      getContent: () => {
+        const content = editorRef.current
           ? serialize(editorRef.current)
-          : { text: "", refs: [], selections: [] },
+          : { text: "", refs: [], selections: [] };
+        return {
+          text: content.text,
+          refs: content.refs,
+          selections: content.selections,
+        };
+      },
+      getDraft: () =>
+        editorRef.current ? serialize(editorRef.current).draft : [],
+      setDraft: (draft) => {
+        if (!editorRef.current) return;
+        editorRef.current.replaceChildren();
+        savedRange.current = null;
+        const fragment = document.createDocumentFragment();
+        for (const part of draft) {
+          fragment.append(
+            typeof part === "string"
+              ? document.createTextNode(part)
+              : "mention" in part
+              ? createMentionPill(part.mention)
+              : createSelectionPill(part.selection),
+          );
+        }
+        insertFragmentAtCaret(fragment);
+        refresh();
+      },
       insertMention: (obj) => {
         const editor = editorRef.current;
         if (!editor) return;

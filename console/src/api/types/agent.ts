@@ -1,3 +1,5 @@
+import type { ModelSlotConfig } from "./provider";
+
 export interface AgentRequest {
   input: unknown;
   session_id?: string | null;
@@ -37,6 +39,18 @@ export interface VisualCompactConfig {
   effort: "low" | "medium" | "high";
 }
 
+export interface DecisionCompactConfig {
+  enabled: boolean;
+  drop_threshold: number;
+  preserve_recent_messages: number;
+  preview_chars: number;
+  total_timeout_seconds: number;
+  max_state_tokens: number;
+  max_request_tokens: number;
+  evidence_chars: number;
+  max_concurrency: number;
+}
+
 export interface LightContextConfig {
   strategy: ContextStrategy;
   dialog_path: string;
@@ -44,6 +58,7 @@ export interface LightContextConfig {
   context_compact_config: ContextCompactConfig;
   scroll_config: ScrollConfig;
   tool_result_pruning_config: ToolResultPruningConfig;
+  decision_compact_config: DecisionCompactConfig;
   visual_compact_config: VisualCompactConfig;
 }
 
@@ -78,6 +93,8 @@ export interface ReMeLightMemoryConfig {
   daily_paper_inbox_push_enabled: boolean;
   auto_fin_inbox_push_enabled: boolean;
   auto_memory_interval: number;
+  auto_memory_include_images: boolean;
+  auto_memory_generate_tags: boolean;
   dream_cron_enabled: boolean;
   dream_cron: string;
   daily_paper_cron_enabled: boolean;
@@ -91,6 +108,17 @@ export interface ReMeLightMemoryConfig {
   memory_search_enabled: boolean;
   auto_memory_search_config: AutoMemorySearchConfig;
   embedding_model_config: EmbeddingModelConfig;
+  reranker_config: RerankerConfig;
+  memory_model?: ModelSlotConfig | null;
+}
+
+export interface RerankerConfig {
+  enabled: boolean;
+  api_key: string;
+  base_url: string;
+  model_name: string;
+  candidate_multiplier: number;
+  timeout: number;
 }
 
 export interface AutoTitleConfig {
@@ -118,6 +146,7 @@ export interface IterationGateConfig {
 
 export interface RubricGateConfig {
   enabled: boolean;
+  use_decision_model?: boolean;
   prompt: string;
   max_interventions: number;
   in_loop_modes: boolean;

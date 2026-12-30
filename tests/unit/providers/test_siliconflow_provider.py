@@ -40,6 +40,30 @@ def test_siliconflow_provider_configs() -> None:
     assert PROVIDER_SILICONFLOW_INTL.support_model_discovery is True
 
 
+@pytest.mark.parametrize(
+    "builtin",
+    [PROVIDER_SILICONFLOW_CN, PROVIDER_SILICONFLOW_INTL],
+    ids=["china", "international"],
+)
+@pytest.mark.parametrize("prefix", ["pk-", "sk-"])
+@pytest.mark.asyncio
+async def test_siliconflow_key_prefixes_and_masking(builtin, prefix) -> None:
+    """Expose both key formats to Console and mask their secret suffixes."""
+    provider = builtin.model_copy(deep=True)
+    provider.api_key = prefix + "test-secret-value"
+
+    info = (await provider.get_info(include_candidates=False)).model_dump()
+
+    assert info["api_key_prefixes"] == ["pk-", "sk-"]
+    assert any(
+        provider.api_key.startswith(allowed)
+        for allowed in info["api_key_prefixes"]
+    )
+    assert info["api_key_prefix"] == "sk-"
+    assert provider.masked_api_key() == prefix + "******"
+    assert "test-secret-value" not in str(info)
+
+
 def test_siliconflow_models_list() -> None:
     """Verify Siliconflow has no preset models (empty list)."""
     assert not PROVIDER_SILICONFLOW_CN.models

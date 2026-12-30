@@ -64,6 +64,7 @@ const EXTEND_KILL_SECS = 30;
 interface OffloadBannerProps {
   sessionId: string;
   toolCallId: string;
+  runId?: string;
   toolName: string;
   offloadRemaining: number | null;
   killRemaining: number | null;
@@ -79,6 +80,7 @@ interface OffloadBannerProps {
 export const OffloadBanner: React.FC<OffloadBannerProps> = ({
   sessionId,
   toolCallId,
+  runId,
   toolName,
   offloadRemaining,
   killRemaining,
@@ -100,6 +102,14 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
   const timerRef = useRef<ReturnType<typeof setInterval>>();
   const [busy, setBusy] = useState<string | null>(null);
 
+  const activeCall = useRef<AbortController>();
+  useEffect(() => {
+    const controller = new AbortController();
+    activeCall.current = controller;
+    setBusy(null);
+    return () => controller.abort();
+  }, [sessionId, runId, toolCallId]);
+
   const hasCountdown = offloadRemaining !== null && offloadRemaining > 0;
   // Policy may still be "offload", but after "don't auto-offload" the deadline
   // is cleared — switch copy/buttons to foreground mode.
@@ -119,13 +129,16 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
       // Countdown reached 0: only toast/register after backend confirms
       // offloaded (local timer alone can race policy changes).
       if (isOffloadPolicy) {
+        const signal = activeCall.current?.signal;
         void toolCallsApi
-          .getInfo(sessionId, toolCallId)
+          .getInfo(sessionId, toolCallId, runId)
           .then((info) => {
+            if (signal?.aborted) return;
             // Fast bg finish may already be "completed" — only register when
             // the call was actually backgrounded (offload_reason set).
             if (info.status === "offloaded") {
               registerBackgroundTask({
+                runId: info.run_id ?? runId,
                 sessionId,
                 toolCallId,
                 toolName: toolName || toolCallId,
@@ -140,6 +153,7 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
             }
             if (info.status === "completed" && info.offload_reason != null) {
               registerBackgroundTask({
+                runId: info.run_id ?? runId,
                 sessionId,
                 toolCallId,
                 toolName: toolName || toolCallId,
@@ -202,23 +216,30 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
     };
   }, [offloadRemaining, isOffloadPolicy]);
 
-  const withGuard = async (action: string, fn: () => Promise<void>) => {
-    if (busy) return;
+  const withGuard = async (
+    action: string,
+    fn: (signal: AbortSignal) => Promise<void>,
+  ) => {
+    const signal = activeCall.current?.signal;
+    if (busy || !signal || signal.aborted) return;
     setBusy(action);
     try {
-      await fn();
+      await fn(signal);
     } catch (e) {
+      if (signal.aborted) return;
       console.error(`[OffloadBanner] ${action} failed:`, e);
       message.error(controlActionErrorMessage(e, t));
     } finally {
-      setBusy(null);
+      if (!signal.aborted) setBusy(null);
     }
   };
 
   const handleBackground = () =>
-    withGuard("offload", async () => {
-      await toolCallsApi.offload(sessionId, toolCallId);
+    withGuard("offload", async (signal) => {
+      await toolCallsApi.offload(sessionId, toolCallId, runId);
+      if (signal.aborted) return;
       registerBackgroundTask({
+        runId,
         sessionId,
         toolCallId,
         toolName: toolName || toolCallId,
@@ -230,16 +251,27 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
     });
 
   const handlePreventOffload = () =>
-    withGuard("keep", async () => {
-      const res = await toolCallsApi.preventOffload(sessionId, toolCallId);
+    withGuard("keep", async (signal) => {
+      const res = await toolCallsApi.preventOffload(
+        sessionId,
+        toolCallId,
+        runId,
+      );
+      if (signal.aborted) return;
       onUpdateRemaining(res.offload_remaining, res.kill_remaining);
       message.info(t("tool.control.toast.keepWaiting", "Continuing to wait…"));
       // Stay open so title/footer switch to "won't auto-offload" in place.
     });
 
   const handleDelayOffload = () =>
-    withGuard("extendOffload", async () => {
-      const res = await toolCallsApi.extendOffload(sessionId, toolCallId, 30);
+    withGuard("extendOffload", async (signal) => {
+      const res = await toolCallsApi.extendOffload(
+        sessionId,
+        toolCallId,
+        30,
+        runId,
+      );
+      if (signal.aborted) return;
       onUpdateRemaining(res.offload_remaining, res.kill_remaining);
       message.info(
         t(
@@ -250,12 +282,14 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
     });
 
   const handleExtendKill = () =>
-    withGuard("extendKill", async () => {
+    withGuard("extendKill", async (signal) => {
       const res = await toolCallsApi.extendKill(
         sessionId,
         toolCallId,
         EXTEND_KILL_SECS,
+        runId,
       );
+      if (signal.aborted) return;
       onUpdateRemaining(res.offload_remaining, res.kill_remaining);
       message.info(
         t("tool.control.toast.killExtended", "Timeout extended by 30s"),
@@ -263,8 +297,9 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
     });
 
   const handleCancel = () =>
-    withGuard("cancel", async () => {
-      await toolCallsApi.cancel(sessionId, toolCallId);
+    withGuard("cancel", async (signal) => {
+      await toolCallsApi.cancel(sessionId, toolCallId, runId);
+      if (signal.aborted) return;
       message.info(t("tool.control.toast.cancelled", "Tool call cancelled"));
       dismiss();
     });

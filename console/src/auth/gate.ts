@@ -1,5 +1,7 @@
 import { authApi, type AuthStatusResponse } from "../api/modules/auth";
 import { clearAuthToken, getApiToken, getApiUrl } from "../api/config";
+import { configurePlatformAccess } from "../features/platform-access/mode";
+import { isPlatformWebApp } from "../features/platform-web/client";
 
 export type AuthGateState = "ok" | "auth-required";
 export type BackendMode = "standard" | "hub";
@@ -11,6 +13,7 @@ export interface BackendInfo {
 
 export async function resolveBackendInfo(): Promise<BackendInfo> {
   const authStatus = await authApi.getStatus();
+  configurePlatformAccess(authStatus);
   return {
     mode: authStatus.mode === "hub" ? "hub" : "standard",
     authStatus,
@@ -24,6 +27,7 @@ export async function resolveBackendMode(): Promise<BackendMode> {
 export async function resolveAuthGate(
   knownStatus?: AuthStatusResponse,
 ): Promise<AuthGateState> {
+  if (isPlatformWebApp) return "ok";
   const status = knownStatus ?? (await authApi.getStatus());
   if (!status.enabled) {
     return "ok";

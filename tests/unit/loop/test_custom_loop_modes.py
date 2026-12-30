@@ -34,6 +34,7 @@ from qwenpaw.modes.custom_loop import (
     LoopModeActivationStore,
     load_custom_loop_modes,
 )
+from qwenpaw.providers import typesafe_provider
 from qwenpaw.app.workspace.workspace_plugins import WorkspacePlugins
 from qwenpaw.runtime.slash_command_registry import SlashCommandRegistry
 
@@ -288,6 +289,28 @@ async def test_qualitative_rubric_only_revises_text_responses() -> None:
     assert gate.build_continuation() == "Check every explicit requirement."
     assert finished.action == StopAction.BYPASS
     assert still_finished.action == StopAction.BYPASS
+
+
+@pytest.mark.parametrize("limit_first", [False, True])
+async def test_iteration_limit_skips_decision_model(limit_first, monkeypatch):
+    rubric = _gate(
+        "rubric",
+        "qualitative_rubric",
+        {"use_decision_model": True},
+    )
+    limit = _gate("limit", "iteration", {"max_iterations": 1})
+    gates = [limit, rubric] if limit_first else [rubric, limit]
+    handler = compile_loop_mode(_mode(*gates))
+    handler.reset_turn()
+    ctx, _ = _rubric_context()
+    ctx["agent"]._agent_config = SimpleNamespace(decision_model=None)
+    resolve = MagicMock()
+    monkeypatch.setattr(typesafe_provider, "resolve_decision_model", resolve)
+
+    result = await handler(ctx)
+
+    assert result.action == StopAction.TERMINATE
+    resolve.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -580,3 +603,52 @@ async def test_tool_call_budget_enforces_per_tool_limit() -> None:
 
     assert result.action == StopAction.TERMINATE
     assert "search" in result.reason
+
+
+def _tool_call(call_id: str, name: str) -> dict:
+    return {"type": "tool_call", "id": call_id, "name": name, "input": "{}"}
+
+
+@pytest.mark.asyncio
+async def test_tool_call_budget_counts_calls_appended_to_one_message() -> None:
+    """agentscope appends every iteration's calls to one reply message.
+
+    Each call must be counted once, not once per later iteration.
+    """
+    gate = ToolCallBudgetGate(max_calls=5)
+    gate.reset_turn()
+    message = SimpleNamespace(id="reply-1", role="assistant", content=[])
+    agent = SimpleNamespace(state=SimpleNamespace(context=[message]))
+
+    actions = []
+    for iteration in range(1, 5):
+        message.content.append(_tool_call(f"call-{iteration}", "search"))
+        result = await gate.check({"iteration": iteration, "agent": agent})
+        actions.append(result.action)
+
+    assert actions == [StopAction.BYPASS] * 4
+
+    message.content.append(_tool_call("call-5", "search"))
+    result = await gate.check({"iteration": 5, "agent": agent})
+    assert result.action == StopAction.TERMINATE
+    assert "5 calls" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_tool_call_budget_ignores_old_calls_on_final_iteration() -> None:
+    """A text-only final step must not re-count earlier calls."""
+    gate = ToolCallBudgetGate(per_tool={"search": 2})
+    gate.reset_turn()
+    message = SimpleNamespace(
+        id="reply-1",
+        role="assistant",
+        content=[_tool_call("call-1", "search")],
+    )
+    agent = SimpleNamespace(state=SimpleNamespace(context=[message]))
+
+    first = await gate.check({"iteration": 1, "agent": agent})
+    message.content.append({"type": "text", "text": "done"})
+    final = await gate.check({"iteration": 2, "agent": agent})
+
+    assert first.action == StopAction.BYPASS
+    assert final.action == StopAction.BYPASS

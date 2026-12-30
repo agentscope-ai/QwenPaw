@@ -3,6 +3,7 @@
 
 import logging
 import logging.handlers
+import json
 import os
 import platform
 import re
@@ -131,6 +132,20 @@ def _enable_windows_ansi() -> None:
 _enable_windows_ansi()
 
 
+def _sdk_log_suffix(record: logging.LogRecord) -> str:
+    identity = getattr(record, "sdk_context", None)
+    if not isinstance(identity, dict):
+        return ""
+    return " | " + json.dumps(
+        {
+            "sdk_context": identity,
+            "sdk_fields": getattr(record, "sdk_fields", {}),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 class ColorFormatter(logging.Formatter):
     COLORS = {
         logging.DEBUG: "\033[34m",
@@ -158,7 +173,9 @@ class ColorFormatter(logging.Formatter):
             # Different drives on Windows (e.g., C: vs D:) are not comparable.
             pass
 
-        prefix = f"{level} {full_path}:{record.lineno}"
+        prefix = f"{level} {full_path}:{record.lineno}" + _sdk_log_suffix(
+            record,
+        )
         original_msg = super().format(record)
 
         return f"{prefix} | {original_msg}"
@@ -194,7 +211,12 @@ class PlainFormatter(logging.Formatter):
         except ValueError:
             pass
 
-        prefix = f"{record.levelname} | {full_path}:{record.lineno}"
+        prefix = (
+            f"{record.levelname} | {full_path}:{record.lineno}"
+            + _sdk_log_suffix(
+                record,
+            )
+        )
         formatted_time = self.formatTime(record, self.datefmt)
         msg = f"{formatted_time} | {prefix} | {record.getMessage()}"
 
@@ -267,19 +289,50 @@ def setup_logger(level: int | str = logging.INFO):
     return logger
 
 
+class _FrameworkWarningFilter(logging.Filter):
+    """Keep framework INFO out of the shared project log file.
+
+    The file handler is also attached to the qwenpaw logger, so its level
+    stays at INFO. AgentScope writes to the ``as`` logger and disables
+    propagation; WARNING+ must still reach qwenpaw.log without raising
+    that logger's level (its own stderr handler stays at INFO).
+    """
+
+    _prefixes = ("as", "agentscope", "apscheduler")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        name = record.name
+        for prefix in self._prefixes:
+            if name == prefix or name.startswith(prefix + "."):
+                return record.levelno >= logging.WARNING
+        return True
+
+
+def _ensure_framework_warning_filter(handler: logging.Handler) -> None:
+    if any(
+        isinstance(item, _FrameworkWarningFilter) for item in handler.filters
+    ):
+        return
+    handler.addFilter(_FrameworkWarningFilter())
+
+
 def _attach_logger_file_handler(
     logger_name: str,
     file_handler: logging.Handler,
     *,
     level: int,
+    adjust_level: bool = True,
 ) -> None:
     """Attach a shared file handler to another logger namespace.
 
-    Keeps ``propagate`` enabled so records still reach the root logger
-    (stderr / journald) while also being written to ``qwenpaw.log``.
+    Keeps ``propagate`` as the target logger left it so records still reach
+    that logger's own handlers. ``adjust_level`` is for loggers that should
+    move to ``level`` (apscheduler). AgentScope's ``as`` logger must keep
+    the level it configured for its stderr handler.
     """
     target = logging.getLogger(logger_name)
-    target.setLevel(level)
+    if adjust_level:
+        target.setLevel(level)
     base = getattr(file_handler, "baseFilename", None)
     for handler in target.handlers:
         handler_base = getattr(handler, "baseFilename", None)
@@ -292,7 +345,37 @@ def _attach_logger_file_handler(
     target.addHandler(file_handler)
 
 
-def add_project_file_handler(log_path: Path) -> None:
+def _attach_framework_file_handlers(file_handler: logging.Handler) -> None:
+    """Copy WARNING+ from framework loggers into the project log file."""
+    _ensure_framework_warning_filter(file_handler)
+    _attach_logger_file_handler(
+        "apscheduler",
+        file_handler,
+        level=logging.WARNING,
+    )
+    for logger_name in ("agentscope", "as"):
+        _attach_logger_file_handler(
+            logger_name,
+            file_handler,
+            level=logging.WARNING,
+            adjust_level=False,
+        )
+
+
+def create_rotating_file_handler(
+    log_path: Path,
+) -> logging.handlers.RotatingFileHandler:
+    """Create a rotating file handler with the configured rotation limits."""
+    max_bytes, backup_count = _resolve_log_rotation_settings()
+    return _SafeRotatingFileHandler(
+        log_path,
+        encoding="utf-8",
+        maxBytes=max_bytes,
+        backupCount=backup_count,
+    )
+
+
+def add_project_file_handler(log_path: Path) -> logging.FileHandler:
     """Add a rotating file handler to the project logger for daemon logs.
 
     Uses _SafeRotatingFileHandler on all platforms with automatic log
@@ -306,27 +389,22 @@ def add_project_file_handler(log_path: Path) -> None:
 
     Args:
         log_path: Path to the log file.
+
+    Returns:
+        The file handler that owns ``log_path``.
     """
     log_path = Path(log_path).resolve()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(LOG_NAMESPACE)
     for handler in logger.handlers:
-        base = getattr(handler, "baseFilename", None)
-        if base is not None and Path(base).resolve() == log_path:
-            _attach_logger_file_handler(
-                "apscheduler",
-                handler,
-                level=logging.WARNING,
-            )
-            return
+        if (
+            isinstance(handler, logging.FileHandler)
+            and Path(handler.baseFilename).resolve() == log_path
+        ):
+            _attach_framework_file_handlers(handler)
+            return handler
 
-    max_bytes, backup_count = _resolve_log_rotation_settings()
-    file_handler = _SafeRotatingFileHandler(
-        log_path,
-        encoding="utf-8",
-        maxBytes=max_bytes,
-        backupCount=backup_count,
-    )
+    file_handler = create_rotating_file_handler(log_path)
 
     file_handler.setLevel(logger.level or logging.INFO)
 
@@ -334,8 +412,5 @@ def add_project_file_handler(log_path: Path) -> None:
         PlainFormatter("%(asctime)s | %(message)s", "%Y-%m-%d %H:%M:%S"),
     )
     logger.addHandler(file_handler)
-    _attach_logger_file_handler(
-        "apscheduler",
-        file_handler,
-        level=logging.WARNING,
-    )
+    _attach_framework_file_handlers(file_handler)
+    return file_handler

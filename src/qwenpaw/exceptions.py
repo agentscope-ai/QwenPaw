@@ -261,6 +261,10 @@ class ProviderError(AgentRuntimeErrorException):
         super().__init__("PROVIDER_ERROR", message, details)
 
 
+class ModelAdditionError(ProviderError):
+    """The provider rejected a requested model addition."""
+
+
 class ModelFormatterError(AgentRuntimeErrorException):
     """Exception raised when there's an error with model message formatting."""
 
@@ -281,6 +285,10 @@ class SystemCommandException(AgentRuntimeErrorException):
         details: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__("SYSTEM_COMMAND_ERROR", message, details)
+
+
+class ReplyDeliveryError(RuntimeError):
+    """A native reply could not be delivered after publication."""
 
 
 class ChannelError(ExternalServiceException):
@@ -320,6 +328,16 @@ class AgentStateError(AgentRuntimeErrorException):
         # Add session_id to details for better debugging
         details["session_id"] = session_id
         super().__init__("AGENT_STATE_ERROR", message, details)
+
+
+class LegacyMigrationError(AgentStateError):
+    """Legacy session data could not be migrated before agent execution."""
+
+    def __init__(self, session_id: str) -> None:
+        super().__init__(
+            session_id=session_id,
+            message=f"Failed to migrate legacy session {session_id}",
+        )
 
 
 class SkillsError(AgentRuntimeErrorException):
@@ -676,6 +694,7 @@ def _is_model_related_error(exc: Exception) -> bool:
         "rate limit",
         "quota",
         "context length",
+        f"context_length",
         "authentication",
         "unauthorized",
         "forbidden",
@@ -803,7 +822,9 @@ def convert_model_exception(  # pylint: disable=too-many-return-statements
     if any(
         kw in error_message
         for kw in [
-            "context",
+            f"context length",
+            f"context_length",
+            f"context limit",
             "maximum context",
             "context window",
             "too many tokens",

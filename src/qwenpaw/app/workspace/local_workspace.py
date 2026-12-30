@@ -79,8 +79,9 @@ class QwenPawLocalWorkspace(AgentScopeLocalWorkspace):
         protocol and returns every default-enabled tool.  When
         *agent_config* (and optional filter sets) are supplied the
         result is narrowed by config gates and four-dimensional
-        filtering.
+        filtering. The mail monitor can also expose tools for its request.
         """
+        from ...config.context import is_mail_wake
         from ...governance import PolicyGuardedTool
 
         if agent_config is not None:
@@ -109,10 +110,18 @@ class QwenPawLocalWorkspace(AgentScopeLocalWorkspace):
             }
             denied -= self_authorizing
 
+        features = set(enabled_features)
+        features.discard("mail_triage")
+        ctx = request_context or {}
+        if ctx.get("source") == "mail_monitor" and is_mail_wake(
+            ctx.get("session_id"),
+        ):
+            features.add("mail_triage")
+
         descs = self._tool_registry.filter(
             active_modes=set(active_modes),
             active_skills=set(active_skills),
-            enabled_features=set(enabled_features),
+            enabled_features=features,
             allowed=allowed,
             denied=denied,
         )

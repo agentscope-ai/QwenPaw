@@ -49,6 +49,21 @@ export interface FileProjectReviewState {
   decisionInFlight: boolean;
   polling: boolean;
   consecutiveFailures: number;
+  /**
+   * Set when a failed decision was reconciled by a later poll and actually
+   * committed server-side. Consumers show a "decision took effect"
+   * correction and then clear it.
+   */
+  reconciledDecision: { reviewId: string; at: string } | null;
+  /**
+   * Set when a failed decision left the pending list without a recorded
+   * decision value proving it landed. Consumers show a "result pending
+   * confirmation" notice and then clear it; nothing here may be credited
+   * as kept.
+   */
+  unconfirmedDecision: { reviewId: string; at: string } | null;
+  clearReconciledDecision: () => void;
+  clearUnconfirmedDecision: () => void;
   reset: (projectId?: string | null) => void;
   pollOnce: (projectId: string) => Promise<void>;
   decide: (
@@ -84,6 +99,8 @@ const reviewBase = (projectId: string | null = null) => ({
   decisionInFlight: false,
   polling: false,
   consecutiveFailures: 0,
+  reconciledDecision: null as { reviewId: string; at: string } | null,
+  unconfirmedDecision: null as { reviewId: string; at: string } | null,
 });
 
 function semanticEtag(value: string): string {
@@ -273,7 +290,12 @@ export const useFileProjectReviewStore = create<FileProjectReviewState>(
           });
         } catch (error) {
           const notFound =
-            error instanceof CreatorHttpError && error.status === 404;
+            error instanceof CreatorHttpError &&
+            error.status === 404 &&
+            error.code === "NOT_FOUND";
+          // A host can return an unstructured 404 while loading the Creator
+          // plugin. Only the API's explicit missing-project response is final;
+          // keep last-good decisions and retry temporary routing failures.
           set((state) => {
             if (epoch !== projectEpoch || state.projectId !== projectId)
               return {};
@@ -307,6 +329,94 @@ export const useFileProjectReviewStore = create<FileProjectReviewState>(
           inFlightByProject.delete(projectId);
       });
       return request;
+    };
+
+    const reconcileDecision = async (
+      projectId: string,
+      reviewId: string,
+      decisions: FileProjectReviewDecisionItem[],
+      epoch: number,
+    ): Promise<boolean> => {
+      // The decision endpoint commits before its response can still fail
+      // (e.g. follow-up publication errors on older builds, network reset).
+      // A lost response proves nothing about what was committed, so only a
+      // recorded decision value may credit the submit as kept: the review
+      // can leave the pending list because another tab rejected it.
+      try {
+        const fresh = await getActiveFileProjectReview(projectId);
+        if (epoch !== projectEpoch || get().projectId !== projectId)
+          return false;
+        if (fresh.kind === "not_modified") return false;
+        const reviews = fresh.kind === "updated" ? fresh.reviews : [];
+        const target = reviews.find((r) => r.review_id === reviewId);
+        // Verify the decision this caller requested, not merely that the
+        // operations left the pending state: another tab may have recorded
+        // the opposite outcome for them.
+        const expected = new Map(
+          decisions.map((item) => [
+            item.operation_id,
+            item.decision === "ACCEPT" ? "ACCEPTED" : "REJECTED",
+          ]),
+        );
+        const decidedOperations =
+          target?.operations.filter((operation) =>
+            expected.has(operation.operation_id),
+          ) ?? [];
+        const confirmed =
+          decidedOperations.length === expected.size &&
+          decidedOperations.every(
+            (operation) =>
+              operation.decision === expected.get(operation.operation_id),
+          );
+        const pendingReviews = reviews.filter((r) => r.status === "PENDING");
+        const compositeToken =
+          pendingReviews.length > 0
+            ? pendingReviews.map((r) => r.decision_token).join("|")
+            : null;
+        if (!confirmed) {
+          // Still pending means the submit has not landed yet: keep the
+          // error state so the caller may retry the same idempotent request.
+          if (
+            decidedOperations.some(
+              (operation) => operation.decision === "PENDING",
+            )
+          )
+            return false;
+          set({
+            reviews: pendingReviews,
+            etag: compositeToken ? quotedEtag(compositeToken) : null,
+            syncStatus: "healthy",
+            syncError: null,
+            consecutiveFailures: 0,
+            lastGoodAt: new Date().toISOString(),
+            // A different recorded decision is authoritative; absence is
+            // not. Only that absence has to be reported as unconfirmed.
+            ...(target == null
+              ? {
+                  unconfirmedDecision: {
+                    reviewId,
+                    at: new Date().toISOString(),
+                  },
+                }
+              : {}),
+          });
+          return false;
+        }
+        set({
+          reviews: pendingReviews,
+          etag: compositeToken ? quotedEtag(compositeToken) : null,
+          syncStatus: "healthy",
+          syncError: null,
+          consecutiveFailures: 0,
+          lastGoodAt: new Date().toISOString(),
+          reconciledDecision: { reviewId, at: new Date().toISOString() },
+          unconfirmedDecision: null,
+        });
+        return true;
+      } catch {
+        // Keep the degraded state; the next scheduled poll retries.
+        return false;
+      }
     };
 
     const decide = async (
@@ -344,25 +454,25 @@ export const useFileProjectReviewStore = create<FileProjectReviewState>(
       }
 
       const epoch = projectEpoch;
-      const decisionToken = review.decision_token;
+      let decisionToken = review.decision_token;
       const canonicalDecisions = [...decisions].sort(
         (left, right) =>
           left.operation_id.localeCompare(right.operation_id) ||
           left.decision.localeCompare(right.decision),
       );
-      const retryKey = decisionRetryKey(
+      let retryKey = decisionRetryKey(
         projectId,
         reviewId,
         decisionToken,
         canonicalDecisions,
         rejectionFeedback,
       );
-      const decisionId =
+      let decisionId =
         retryDecisionIds.get(retryKey) ?? newClientId("file-review-decision");
       retryDecisionIds.set(retryKey, decisionId);
       set({ decisionInFlight: true, syncError: null });
-      try {
-        const result = await decideFileProjectReview(
+      const submit = () =>
+        decideFileProjectReview(
           projectId,
           reviewId,
           {
@@ -373,6 +483,71 @@ export const useFileProjectReviewStore = create<FileProjectReviewState>(
           },
           decisionId,
         );
+      try {
+        let result: FileProjectReviewRecord;
+        try {
+          result = await submit();
+        } catch (error) {
+          // New background results can rotate a round's token while its
+          // existing operations remain identical. Retry only explicit keeps
+          // of those exact values, never broaden "keep all" to new results.
+          if (
+            !(error instanceof CreatorHttpError) ||
+            error.status !== 409 ||
+            error.code !== "CAS_CONFLICT" ||
+            canonicalDecisions.some((item) => item.decision !== "ACCEPT") ||
+            epoch !== projectEpoch ||
+            get().projectId !== projectId
+          )
+            throw error;
+          const fresh = await getActiveFileProjectReview(projectId);
+          if (
+            fresh.kind !== "updated" ||
+            epoch !== projectEpoch ||
+            get().projectId !== projectId
+          )
+            throw error;
+          const updated = fresh.reviews.find((r) => r.review_id === reviewId);
+          set({ reviews: fresh.reviews, etag: fresh.etag });
+          if (
+            !updated ||
+            updated.status !== "PENDING" ||
+            updated.decision_token === decisionToken ||
+            !canonicalDecisions.every(({ operation_id }) => {
+              const before = review.operations.find(
+                (op) => op.operation_id === operation_id,
+              );
+              const after = updated.operations.find(
+                (op) => op.operation_id === operation_id,
+              );
+              return (
+                before &&
+                after?.decision === "PENDING" &&
+                after.kind === before.kind &&
+                after.json_pointer === before.json_pointer &&
+                after.file_id === before.file_id &&
+                after.target_ref === before.target_ref &&
+                after.before_hash === before.before_hash &&
+                after.after_hash === before.after_hash
+              );
+            })
+          )
+            throw error;
+          retryDecisionIds.delete(retryKey);
+          decisionToken = updated.decision_token;
+          retryKey = decisionRetryKey(
+            projectId,
+            reviewId,
+            decisionToken,
+            canonicalDecisions,
+            rejectionFeedback,
+          );
+          decisionId =
+            retryDecisionIds.get(retryKey) ??
+            newClientId("file-review-decision");
+          retryDecisionIds.set(retryKey, decisionId);
+          result = await submit();
+        }
         retryDecisionIds.delete(retryKey);
         set((current) => {
           if (epoch !== projectEpoch || current.projectId !== projectId)
@@ -414,6 +589,21 @@ export const useFileProjectReviewStore = create<FileProjectReviewState>(
               }
             : {},
         );
+        // A CAS conflict is a definite pre-commit rejection: the decision was
+        // not applied, so a reconciliation poll would only add latency.
+        // Awaited, so the caller observes the reconciliation outcome (the
+        // ``reconciledDecision`` stamp) before it handles the failure: a
+        // batch caller must not credit a keep from anything weaker.
+        const casConflict =
+          error instanceof CreatorHttpError && error.status === 409;
+        if (!casConflict) {
+          await reconcileDecision(
+            projectId,
+            reviewId,
+            canonicalDecisions,
+            epoch,
+          );
+        }
         throw error;
       }
     };
@@ -460,6 +650,8 @@ export const useFileProjectReviewStore = create<FileProjectReviewState>(
 
     return {
       ...reviewBase(),
+      clearReconciledDecision: () => set({ reconciledDecision: null }),
+      clearUnconfirmedDecision: () => set({ unconfirmedDecision: null }),
       reset: (projectId = null) => {
         stopController();
         projectEpoch += 1;

@@ -5,7 +5,9 @@ import click
 import pytest
 from click.testing import CliRunner
 
+from qwenpaw.app.crons.models import CronJobSpec
 from qwenpaw.cli.cron_cmd import (
+    _base_url,
     _build_spec_from_cli,
     _resolve_update_spec,
     cron_group,
@@ -34,6 +36,16 @@ def _agent_spec(**overrides):
     }
     values.update(overrides)
     return _build_spec_from_cli(**values)
+
+
+def test_base_url_includes_runtime_base_path(monkeypatch):
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/app")
+    ctx = click.Context(
+        click.Command("cron"),
+        obj={"host": "127.0.0.1", "port": 8088},
+    )
+
+    assert _base_url(ctx, None) == "http://127.0.0.1:8088/app/api"
 
 
 def test_build_agent_spec_includes_silent_delivery():
@@ -247,6 +259,32 @@ def test_update_once_schedule_survives_rename():
     result = _update(spec, name="renamed")
 
     assert result["schedule"] == spec["schedule"]
+
+
+def test_update_text_to_agent_builds_request_from_prompt() -> None:
+    """GET returns an explicit null request on text jobs."""
+    spec = CronJobSpec.model_validate(_text_job_spec()).model_dump(mode="json")
+    snapshot = copy.deepcopy(spec)
+
+    result = _update(spec, task_type="agent", text="  new prompt  ")
+
+    assert spec == snapshot
+    assert result["task_type"] == "agent"
+    assert result["request"]["input"] == [
+        {
+            "role": "user",
+            "type": "message",
+            "content": [{"type": "text", "text": "new prompt"}],
+        },
+    ]
+    for field in ("schedule", "dispatch", "runtime", "meta"):
+        assert result[field] == spec[field]
+
+
+@pytest.mark.parametrize("text", [None, "", "   "])
+def test_update_text_to_agent_requires_prompt(text: str | None) -> None:
+    with pytest.raises(click.UsageError, match="--text"):
+        _update(_text_job_spec(), task_type="agent", text=text)
 
 
 def test_update_agent_text_replaces_prompt_keeps_extensions():

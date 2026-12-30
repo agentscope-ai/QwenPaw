@@ -9,17 +9,13 @@ from typing import Any, Callable
 
 from .._utils.constants import META_FILE, zip_path
 from .._utils.meta import finalize_backup_meta
-from .._utils.signing import replace_meta_with_local_signature
+from .._utils.signing import compute_signature
 from ..models import BackupMeta
 from ...config.utils import load_config
 from ...constant import BACKUP_DIR
-from .create_helpers import add_files_to_zip
+from .create_helpers import BackupCancelled, add_files_to_zip
 
 logger = logging.getLogger(__name__)
-
-
-class BackupCancelled(Exception):
-    """Raised when cooperative cancellation stops archive creation."""
 
 
 def _compute_initial_agents(
@@ -41,20 +37,6 @@ def _compute_initial_agents(
         else:
             missing.append(aid)
     return valid, missing
-
-
-def _write_meta_and_finalize(
-    zf: zipfile.ZipFile,
-    meta: BackupMeta,
-    agent_count: int,
-    progress: Callable[[dict[str, Any]], None],
-) -> None:
-    """Finalize *meta*, emit a saving event, and write meta.json into *zf*."""
-    finalize_backup_meta(meta, agent_count)
-    meta.accepted_via_trust = False
-    meta.signature = None
-    progress({"type": "saving", "percent": 90})
-    zf.writestr(META_FILE, meta.model_dump_json(indent=2))
 
 
 def create_backup(
@@ -136,15 +118,21 @@ def _compress_to_tmp(
 
         if stop_event.is_set():
             raise BackupCancelled()
-        _write_meta_and_finalize(zf, meta, len(backed_up_agents), progress)
+        finalize_backup_meta(meta, len(backed_up_agents))
+        meta.accepted_via_trust = False
+        progress({"type": "saving", "percent": 90})
+        if stop_event.is_set():
+            raise BackupCancelled()
+
+        # The signature covers the finalized metadata and all other entries.
+        # Write meta.json last so the payload never needs recompressing.
+        meta.signature = compute_signature(zf, meta)
+        zf.writestr(META_FILE, meta.model_dump_json(indent=2))
 
     if stop_event.is_set():
         raise BackupCancelled()
 
-    signed_meta = replace_meta_with_local_signature(tmp, meta, dest_zip=dest)
+    tmp.replace(dest)
     if stop_event.is_set():
         dest.unlink(missing_ok=True)
         raise BackupCancelled()
-    meta.signature = signed_meta.signature
-    meta.accepted_via_trust = signed_meta.accepted_via_trust
-    tmp.unlink(missing_ok=True)

@@ -10,6 +10,12 @@ import { installHostSdk } from "./install";
 import { installHostExternals } from "../hostExternals";
 import { chatExtensions } from "../registry/chatExtensions";
 import { auditStore } from "../registry/audit";
+import type { ThemeTokenOverrides } from "../registry/types";
+import { EXTENDED_THEME_TOKENS } from "../registry/slotKeys";
+import {
+  clearPluginSdkDeclarations,
+  setPluginSdkDeclaration,
+} from "../registry/pluginSdk";
 
 beforeEach(() => {
   // Reset the window.QwenPaw namespace before each test so installHostSdk
@@ -19,6 +25,7 @@ beforeEach(() => {
   installHostExternals();
   installHostSdk();
   chatExtensions.__resetForTests();
+  clearPluginSdkDeclarations();
   auditStore.clear();
 });
 
@@ -94,6 +101,195 @@ describe("window.QwenPaw.chat.theme / sender", () => {
     expect(
       chatExtensions.getScalarSnapshot()["theme.colorPrimary"]?.value,
     ).toBe("#123456");
+  });
+
+  it("theme.overrideTokens(pluginId, tokens) is exposed", () => {
+    expect(typeof window.QwenPaw.chat!.theme.overrideTokens).toBe("function");
+  });
+
+  it("theme.overrideTokens writes both schemes per token", () => {
+    window.QwenPaw.chat!.theme.overrideTokens("p1", {
+      surface: { light: "#fff", dark: "#111" },
+      "surface-raised": { light: "#fafafa", dark: "#222" },
+    });
+    const snap = chatExtensions.getThemeTokenSnapshot();
+    expect(snap.surface).toEqual({
+      pluginId: "p1",
+      value: { light: "#fff", dark: "#111" },
+    });
+    expect(snap["surface-raised"]?.value.dark).toBe("#222");
+    expect(snap.bg).toBeUndefined();
+  });
+
+  it("theme.overrideTokens dispose reverts only that plugin's tokens", () => {
+    const d = window.QwenPaw.chat!.theme.overrideTokens("p1", {
+      border: { light: "#ccc", dark: "#333" },
+    });
+    d.dispose();
+    expect(chatExtensions.getThemeTokenSnapshot().border).toBeUndefined();
+  });
+
+  it("theme.overrideTokens stacks per token and falls back on dispose", () => {
+    const first = window.QwenPaw.chat!.theme.overrideTokens("p1", {
+      text: { light: "#111", dark: "#eee" },
+    });
+    const second = window.QwenPaw.chat!.theme.overrideTokens("p2", {
+      text: { light: "#222", dark: "#ddd" },
+    });
+    expect(chatExtensions.getThemeTokenSnapshot().text?.value.light).toBe(
+      "#222",
+    );
+    second.dispose();
+    expect(chatExtensions.getThemeTokenSnapshot().text?.value.light).toBe(
+      "#111",
+    );
+    first.dispose();
+    expect(chatExtensions.getThemeTokenSnapshot().text).toBeUndefined();
+  });
+
+  it("theme.overrideTokens rejects a token missing one scheme", () => {
+    const partial = { bg: { light: "#fff" } } as unknown as ThemeTokenOverrides;
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p1", partial),
+    ).toThrow(/both "light" and "dark"/);
+  });
+
+  it("theme.overrideTokens rejects unknown token names", () => {
+    const unknown = {
+      "not-a-role": { light: "#fff", dark: "#000" },
+    } as unknown as ThemeTokenOverrides;
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p1", unknown),
+    ).toThrow(/unknown token "not-a-role"/);
+  });
+
+  it("theme.overrideTokens accepts the semantic colour roles", () => {
+    setPluginSdkDeclaration("p1", {
+      version: "1.2.0",
+      capabilities: ["themeTokens"],
+    });
+    const d = window.QwenPaw.chat!.theme.overrideTokens("p1", {
+      "surface-subtle": { light: "#fafafa", dark: "#1a1a1a" },
+      accent: { light: "#ff6600", dark: "#ffaa00" },
+      "success-bg": { light: "#e8f5e9", dark: "#134e1f" },
+    });
+    const snap = chatExtensions.getThemeTokenSnapshot();
+    expect(snap["surface-subtle"]?.value.dark).toBe("#1a1a1a");
+    expect(snap.accent?.value.light).toBe("#ff6600");
+    expect(snap["success-bg"]?.value.dark).toBe("#134e1f");
+    d.dispose();
+    expect(chatExtensions.getThemeTokenSnapshot().accent).toBeUndefined();
+  });
+
+  it("accepts every extended role in one call", () => {
+    setPluginSdkDeclaration("p1", {
+      version: "1.2.0",
+      capabilities: ["themeTokens"],
+    });
+    const all = Object.fromEntries(
+      Object.values(EXTENDED_THEME_TOKENS).map((role) => [
+        role,
+        { light: "#123456", dark: "#654321" },
+      ]),
+    ) as ThemeTokenOverrides;
+    window.QwenPaw.chat!.theme.overrideTokens("p1", all);
+    const snap = chatExtensions.getThemeTokenSnapshot();
+    expect(Object.keys(snap)).toHaveLength(
+      Object.values(EXTENDED_THEME_TOKENS).length,
+    );
+    for (const role of Object.values(EXTENDED_THEME_TOKENS)) {
+      expect(snap[role]?.value.light).toBe("#123456");
+    }
+  });
+
+  it("rejects a role whose case does not match", () => {
+    const wrong = {
+      Accent: { light: "#fff", dark: "#000" },
+    } as unknown as ThemeTokenOverrides;
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p1", wrong),
+    ).toThrow(/unknown token "Accent"/);
+  });
+
+  it("rejects a role written with the --app- prefix", () => {
+    const prefixed = {
+      "app-accent": { light: "#fff", dark: "#000" },
+    } as unknown as ThemeTokenOverrides;
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p1", prefixed),
+    ).toThrow(/unknown token "app-accent"/);
+  });
+
+  it("rejects an extended role when the plugin declares no SDK at all", () => {
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p-undeclared", {
+        accent: { light: "#ffffff", dark: "#000000" },
+      }),
+    ).toThrow(/requires the "themeTokens" capability/);
+  });
+
+  it("accepts a PEP 440 epoch version the backend already validated", () => {
+    // The backend treats `0!1.2.0` as the same release as `1.2.0` and returns
+    // the capability for both. Re-parsing the raw string here rejected the
+    // epoch spelling, so only the capability is consulted now.
+    setPluginSdkDeclaration("p-epoch", {
+      version: "0!1.2.0",
+      capabilities: ["themeTokens"],
+    });
+    const d = window.QwenPaw.chat!.theme.overrideTokens("p-epoch", {
+      accent: { light: "#ffffff", dark: "#000000" },
+    });
+    d.dispose();
+  });
+
+  it("rejects an extended role when the SDK is new enough but undeclared", () => {
+    setPluginSdkDeclaration("p-nocap", { version: "1.2.0", capabilities: [] });
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p-nocap", {
+        accent: { light: "#ffffff", dark: "#000000" },
+      }),
+    ).toThrow(/themeTokens/);
+  });
+
+  it("accepts an extended role when both the version and capability match", () => {
+    setPluginSdkDeclaration("p-ok", {
+      version: "1.2.0",
+      capabilities: ["themeTokens"],
+    });
+    const d = window.QwenPaw.chat!.theme.overrideTokens("p-ok", {
+      accent: { light: "#ffffff", dark: "#000000" },
+    });
+    expect(chatExtensions.getThemeTokenSnapshot().accent?.value.light).toBe(
+      "#ffffff",
+    );
+    d.dispose();
+  });
+
+  it("keeps the original six roles usable without any declaration", () => {
+    const d = window.QwenPaw.chat!.theme.overrideTokens("p-legacy", {
+      surface: { light: "#ffffff", dark: "#111111" },
+    });
+    expect(chatExtensions.getThemeTokenSnapshot().surface?.value.dark).toBe(
+      "#111111",
+    );
+    d.dispose();
+  });
+
+  it("rejects an empty scheme value on an extended role", () => {
+    const empty = {
+      accent: { light: "", dark: "#000" },
+    } as unknown as ThemeTokenOverrides;
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p1", empty),
+    ).toThrow(/must provide both "light" and "dark"/);
+  });
+
+  it("disposeAll(pluginId) clears theme tokens too", () => {
+    window.QwenPaw.chat!.theme.overrideTokens("p1", {
+      bg: { light: "#fff", dark: "#000" },
+    });
+    window.QwenPaw.chat!.disposeAll("p1");
+    expect(chatExtensions.getThemeTokenSnapshot().bg).toBeUndefined();
   });
 
   it("sender.set(partial) writes placeholder and disclaimer", () => {
@@ -220,11 +416,8 @@ describe("window.QwenPaw.chat.request / response", () => {
   it("response.prepend / append from multiple plugins coexist", () => {
     window.QwenPaw.chat!.response.prepend("p1", () => null, { id: "a" });
     window.QwenPaw.chat!.response.prepend("p2", () => null, { id: "b" });
-    expect(
-      chatExtensions
-        .getListSnapshot()
-        ["response.prepend"].map((e) => e.pluginId),
-    ).toEqual(["p1", "p2"]);
+    const prepended = chatExtensions.getListSnapshot()["response.prepend"];
+    expect(prepended.map((e) => e.pluginId)).toEqual(["p1", "p2"]);
   });
 
   it("returned Disposables actually clean up the slots", () => {

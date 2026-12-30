@@ -13,8 +13,13 @@ from agentscope.message import TextBlock, ToolResultBlock, ToolResultState
 from agentscope.tool import ToolChunk, ToolResponse
 
 from qwenpaw.tool_calls import ToolCoordinator, ToolCoordinatorMiddleware
-from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
+from qwenpaw.tool_calls._context import (
+    CancelReason,
+    ForegroundChat,
+    ToolCallContext,
+)
 from qwenpaw.tool_calls._entry import ToolCallEntry, ToolCallStatus
+from qwenpaw.tool_calls._hint import BackgroundToolResults
 from qwenpaw.tool_calls._stream import ToolStream
 
 
@@ -120,6 +125,7 @@ async def test_parent_cancel_cooperatively_stops_background_tool():
     assert entry.status.value == "completed"
     assert entry.end_state == "interrupted"
     assert entry.final_response.state == ToolResultState.INTERRUPTED
+    assert "cancelled by the user" in entry.final_response.content[0].text
 
 
 @pytest.mark.asyncio
@@ -495,11 +501,221 @@ async def test_kill_deadline_terminates_execution():
     final = events[-1]
     assert isinstance(final, ToolResponse)
     assert "should not reach" not in final.content[0].text
+    assert final.state == ToolResultState.ERROR
+    assert final.metadata["cancel_reason"] == "timeout"
+    assert "cancelled due to timeout" in final.content[0].text
+    assert "by the user" not in final.content[0].text
 
     entry = coordinator.get("call-kill")
     if entry is not None:
         assert entry.ctx.cancel_event.is_set()
         assert entry.ctx.cancel_reason == CancelReason.TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_timeout_persists_reason_without_streaming_cancel_text():
+    """Timeout reason is persisted without adding a live output chunk."""
+    coordinator = ToolCoordinator(
+        default_timeout_secs=0.01,
+        offload_on_deadline=False,
+        cancel_grace_period_secs=0.2,
+    )
+    tool_call = _ToolCall(id="call-wrapper-timeout", name="chat_with_agent")
+
+    async def next_handler(
+        tool_call: _ToolCall,
+    ) -> AsyncGenerator[Any, None]:
+        from qwenpaw.tool_calls import cancellable_wait
+
+        tool_response = ToolResponse(id=tool_call.id)
+        try:
+            await cancellable_wait(
+                asyncio.sleep(10),
+                fallback_secs=0.04,
+                as_kill_deadline=True,
+            )
+        except asyncio.CancelledError:
+            chunk = ToolChunk(
+                content=[
+                    TextBlock(
+                        type="text",
+                        text=(
+                            "<system-reminder>The tool call has been "
+                            "interrupted by the user.</system-reminder>"
+                        ),
+                    ),
+                ],
+                state=ToolResultState.INTERRUPTED,
+                id=tool_call.id,
+            )
+            tool_response.append_chunk(chunk)
+            yield chunk
+        finally:
+            yield tool_response
+
+    events = await asyncio.wait_for(
+        _collect(
+            coordinator.execute(
+                tool_call=tool_call,
+                next_handler=next_handler,
+                session_id="session-wrapper-timeout",
+                agent_id="agent-1",
+                root_session_id="root-1",
+            ),
+        ),
+        timeout=2,
+    )
+
+    final = events[-1]
+    assert isinstance(final, ToolResponse)
+    assert final.state == ToolResultState.ERROR
+    assert final.metadata["cancel_reason"] == "timeout"
+    assert "cancelled due to timeout" in final.content[-1].text
+    assert all("by the user" not in block.text for block in final.content)
+    assert not any(isinstance(item, ToolChunk) for item in events)
+
+
+@pytest.mark.asyncio
+async def test_task_timeout_cancel_interrupts_without_duplicate_text():
+    """Outer task timeout must interrupt the parent reply exactly once."""
+    coordinator = ToolCoordinator(
+        default_timeout_secs=30.0,
+        offload_on_deadline=False,
+        cancel_grace_period_secs=0.05,
+    )
+    tool_call = _ToolCall(id="call-task-timeout", name="ignore_task_cancel")
+    started = asyncio.Event()
+
+    async def next_handler(
+        tool_call: _ToolCall,
+    ) -> AsyncGenerator[Any, None]:
+        started.set()
+        await asyncio.sleep(10)
+        yield _text_response(tool_call.id, "should not reach")
+
+    task = asyncio.create_task(
+        _collect(
+            coordinator.execute(
+                tool_call=tool_call,
+                next_handler=next_handler,
+                session_id="session-task-timeout",
+                agent_id="agent-1",
+                root_session_id="root-1",
+            ),
+        ),
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    assert (
+        await coordinator.cancel_running_for_session(
+            "session-task-timeout",
+            agent_id="agent-1",
+            reason=CancelReason.TASK_TIMEOUT,
+        )
+        == 1
+    )
+
+    events = await asyncio.wait_for(task, timeout=2)
+    final = events[-1]
+    assert isinstance(final, ToolResponse)
+    assert final.state == ToolResultState.INTERRUPTED
+    assert final.metadata["cancel_reason"] == "task_timeout"
+    texts = [
+        block.text for block in final.content if isinstance(block, TextBlock)
+    ]
+    assert len(texts) == 1
+    assert "task timed out" in texts[0]
+    assert "consider a longer timeout" not in texts[0]
+    entry = coordinator.get(tool_call.id)
+    assert entry is not None
+    assert entry.ctx.cancel_reason == CancelReason.TASK_TIMEOUT
+    assert entry.end_state == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_normalize_task_timeout_rewrites_wrapper_result_once():
+    coordinator = ToolCoordinator()
+    ctx = ToolCallContext(
+        tool_call_id="call-normalize-task-timeout",
+        tool_name="wrapper_tool",
+        session_id="session-normalize",
+        agent_id="agent-1",
+        root_session_id="root-1",
+        started_at=0.0,
+        offload_deadline=None,
+        cancel_event=asyncio.Event(),
+        cancel_reason=CancelReason.TASK_TIMEOUT,
+    )
+    wrapped = ToolResponse(
+        content=[
+            TextBlock(
+                type="text",
+                text=(
+                    "<system-reminder>The tool call has been "
+                    "interrupted by the user.</system-reminder>"
+                ),
+            ),
+        ],
+        id=ctx.tool_call_id,
+        state=ToolResultState.INTERRUPTED,
+    )
+
+    normalized = coordinator._normalize_interrupted_result(wrapped, ctx)
+    assert isinstance(normalized, ToolResponse)
+    assert normalized.state == ToolResultState.INTERRUPTED
+    assert normalized.metadata["cancel_reason"] == "task_timeout"
+    assert "task timed out" in normalized.content[-1].text
+    assert all("by the user" not in block.text for block in normalized.content)
+
+    once = coordinator._normalize_interrupted_result(normalized, ctx)
+    assert once is normalized
+    cancel_response = coordinator._cancel_response(ctx)
+    assert (
+        coordinator._normalize_interrupted_result(cancel_response, ctx)
+        is cancel_response
+    )
+    assert len(cancel_response.content) == 1
+
+
+@pytest.mark.asyncio
+async def test_error_chunk_drains_final_response_without_generator_exit():
+    coordinator = ToolCoordinator(offload_on_deadline=False)
+    tool_call = _ToolCall(id="call-error-final", name="error_tool")
+    closed_at_error_chunk = asyncio.Event()
+
+    async def next_handler(
+        tool_call: _ToolCall,
+    ) -> AsyncGenerator[Any, None]:
+        tool_response = ToolResponse(id=tool_call.id)
+        chunk = ToolChunk(
+            content=[TextBlock(type="text", text="expected error")],
+            state=ToolResultState.ERROR,
+            is_last=True,
+            id=tool_call.id,
+        )
+        tool_response.append_chunk(chunk)
+        try:
+            try:
+                yield chunk
+            except GeneratorExit:
+                closed_at_error_chunk.set()
+                raise
+        finally:
+            yield tool_response
+
+    events = await _collect(
+        coordinator.execute(
+            tool_call=tool_call,
+            next_handler=next_handler,
+            session_id="session-error-final",
+            agent_id="agent-1",
+            root_session_id="root-1",
+        ),
+    )
+
+    assert not closed_at_error_chunk.is_set()
+    assert isinstance(events[-1], ToolResponse)
+    assert events[-1].state == ToolResultState.ERROR
+    assert events[-1].content[0].text == "expected error"
 
 
 @pytest.mark.asyncio
@@ -1163,6 +1379,7 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
         *,
         agent_id: str = "agent-1",
         root_agent_id: str = "",
+        run_id: str = "run-a",
     ) -> asyncio.Task[list[Any]]:
         task = asyncio.create_task(
             _collect(
@@ -1173,11 +1390,13 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
                     agent_id=agent_id,
                     root_session_id=root_session_id,
                     root_agent_id=root_agent_id,
+                    run_id=run_id,
                 ),
             ),
         )
-        while coordinator.get(call_id) is None:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(2):
+            while coordinator.get(call_id, run_id) is None:
+                await asyncio.sleep(0)
         return task
 
     direct = await start("call-direct", "session-a", "session-a")
@@ -1187,6 +1406,41 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
         "session-a",
         agent_id="child-agent",
         root_agent_id="agent-1",
+        run_id="child-run",
+    )
+    successor = await start(
+        "call-direct",
+        "session-a",
+        "session-a",
+        run_id="run-b",
+    )
+    parent = coordinator.get("call-direct", "run-a")
+    delegation = ForegroundChat("child-agent", "session-a-child")
+    parent.ctx.foreground_chats[delegation.client_message_id] = delegation
+    assert (
+        coordinator.claim_foreground_chat(
+            delegation.client_message_id,
+            "other-agent",
+            "session-a-child",
+        )
+        is None
+    )
+    assert (
+        coordinator.claim_foreground_chat(
+            delegation.client_message_id,
+            "child-agent",
+            "session-a-child",
+        )
+        is delegation
+    )
+    delegation.run_id = "child-run"
+    child_successor = await start(
+        "call-child",
+        "session-a-child",
+        "session-a",
+        agent_id="child-agent",
+        root_agent_id="agent-1",
+        run_id="child-next",
     )
     other = await start("call-other", "session-b", "session-b")
     same_session = await start(
@@ -1209,12 +1463,16 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
     count = await coordinator.cancel_running_for_session(
         "session-a",
         agent_id="agent-1",
+        run_id="run-a",
     )
     assert count == 2
     await asyncio.wait_for(asyncio.gather(direct, child), timeout=2)
 
-    direct_entry = coordinator.get("call-direct")
-    child_entry = coordinator.get("call-child")
+    direct_entry = coordinator.get("call-direct", "run-a")
+    successor_entry = coordinator.get("call-direct", "run-b")
+    assert successor_entry is not None and not successor_entry.ctx.is_cancelled
+    assert not coordinator.get("call-child", "child-next").ctx.is_cancelled
+    child_entry = coordinator.get("call-child", "child-run")
     other_entry = coordinator.get("call-other")
     offloaded_entry = coordinator.get("call-offloaded")
     assert direct_entry is not None and direct_entry.force_cancelled is True
@@ -1230,7 +1488,13 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
 
     release.set()
     await asyncio.wait_for(
-        asyncio.gather(other, same_session, other_child),
+        asyncio.gather(
+            other,
+            same_session,
+            other_child,
+            successor,
+            child_successor,
+        ),
         timeout=2,
     )
     assert offloaded_entry.background_task is not None
@@ -1629,5 +1893,175 @@ async def test_drain_logs_handler_exception(_coordinator_caplog, caplog):
         and "Tool handler failed" in record.getMessage()
     ]
     assert len(error_records) == 1
-    assert error_records[0].exc_info is not None
-    assert error_records[0].exc_info[0] is RuntimeError
+    assert "RuntimeError: handler exploded" in caplog.text
+
+
+@pytest.mark.parametrize("result_ready_first", [True, False])
+async def test_completed_run_forwards_unread_background_result_once(
+    result_ready_first,
+):
+    coordinator = ToolCoordinator(default_timeout_secs=30)
+    results = BackgroundToolResults()
+    started, completed = asyncio.Queue(), asyncio.Queue()
+    releases = {name: asyncio.Event() for name in ("old", "new")}
+
+    async def tool(tool_call):
+        started.put_nowait(tool_call.name)
+        await releases[tool_call.name].wait()
+        yield _text_response(tool_call.id, tool_call.name)
+
+    async def on_completion(entry):
+        completed.put_nowait(entry.ctx.tool_name)
+
+    coordinator.on_completion(on_completion)
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        try:
+            # A later step can reuse the same tool ID before the old call exits.
+            for name in releases:
+                response = tasks.create_task(
+                    _collect(
+                        coordinator.execute(
+                            _ToolCall(id="sales", name=name),
+                            tool,
+                            session_id="shared",
+                            agent_id="owner",
+                            root_session_id="shared",
+                            run_id="A",
+                            background_results=results,
+                        ),
+                    ),
+                )
+                assert await started.get() == name
+                assert await coordinator.request_offload("sales")
+                await response
+
+            if not result_ready_first:
+                results.finish_run("A", "completed")
+                assert results.pop_hints("B") == []
+            order = ("old", "new") if result_ready_first else ("new", "old")
+            for name in order:
+                releases[name].set()
+                assert await completed.get() == name
+                assert coordinator.get("sales", "A").ctx.tool_name == "new"
+                if result_ready_first:
+                    assert results.pop_hints("B") == []
+            if result_ready_first:
+                results.finish_run("A", "completed")
+        finally:
+            for release in releases.values():
+                release.set()
+
+    [hint] = results.pop_hints("B")
+    assert hint.content[-1].text == "new"
+    assert results.pop_hints("B") == []
+
+
+@pytest.mark.asyncio
+async def test_late_offloaded_result_is_delivered_only_to_its_run():
+    coordinator = ToolCoordinator(default_timeout_secs=30.0)
+    started, release, completed = (asyncio.Event() for _ in range(3))
+
+    async def tool(tool_call):
+        started.set()
+        await release.wait()
+        yield _text_response(tool_call.id, "result from first run")
+
+    async def on_completion(entry):
+        completed.set()
+
+    coordinator.on_completion(on_completion)
+    async with asyncio.timeout(3):
+        response = asyncio.create_task(
+            _collect(
+                coordinator.execute(
+                    _ToolCall(id="late"),
+                    tool,
+                    session_id="shared",
+                    agent_id="owner",
+                    root_session_id="shared",
+                    run_id="first",
+                ),
+            ),
+        )
+        try:
+            await started.wait()
+            assert await coordinator.request_offload("late")
+            await response
+            assert (
+                await coordinator.cancel_running_for_session(
+                    "shared",
+                    agent_id="owner",
+                    run_id="first",
+                )
+                == 0
+            )
+            release.set()
+            await completed.wait()
+            assert (
+                await coordinator.pop_pending_hints("shared", run_id="second")
+                == []
+            )
+            assert await coordinator.pop_pending_hints("shared") == []
+            [hint] = await coordinator.pop_pending_hints(
+                "shared",
+                run_id="first",
+            )
+            assert "result from first run" in str(hint.content)
+            assert (
+                await coordinator.pop_pending_hints("shared", run_id="first")
+                == []
+            )
+        finally:
+            release.set()
+            await asyncio.gather(response, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_call_id_reuse_requires_a_run_when_active_calls_overlap():
+    coordinator = ToolCoordinator(default_timeout_secs=30)
+    started = asyncio.Queue()
+    release = asyncio.Event()
+
+    async def settled(tool_call):
+        yield _text_response(tool_call.id, "previous result")
+
+    async def blocked(tool_call):
+        started.put_nowait(None)
+        await release.wait()
+        yield _text_response(tool_call.id, "current result")
+
+    async def execute(run_id, handler):
+        return await _collect(
+            coordinator.execute(
+                _ToolCall(id="reused"),
+                handler,
+                session_id="shared",
+                agent_id="owner",
+                root_session_id="shared",
+                run_id=run_id,
+            ),
+        )
+
+    await execute("settled", settled)
+    async with asyncio.timeout(3):
+        calls = [
+            asyncio.create_task(execute(run_id, blocked))
+            for run_id in ("first", "second")
+        ]
+        try:
+            await started.get()
+            await started.get()
+            assert coordinator.get("reused", session_id="shared") is None
+            assert not await coordinator.cancel("reused", session_id="shared")
+            assert coordinator.get("reused", "settled").status == (
+                ToolCallStatus.COMPLETED
+            )
+            assert coordinator.get("reused", "first").status == (
+                ToolCallStatus.RUNNING
+            )
+            assert coordinator.get("reused", "second").status == (
+                ToolCallStatus.RUNNING
+            )
+        finally:
+            release.set()
+            await asyncio.gather(*calls, return_exceptions=True)

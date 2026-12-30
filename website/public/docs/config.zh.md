@@ -76,28 +76,31 @@ $QWENPAW_SECRET_DIR/                       # 默认 ~/.qwenpaw.secret
 
 **其他配置：**
 
-| 变量                                   | 默认值         | 说明                                                                                                             |
-| -------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `QWENPAW_LOG_LEVEL`                    | `info`         | 日志级别（`debug` / `info` / `warning` / `error` / `critical`）                                                  |
-| `QWENPAW_LOG_MAX_SIZE`                 | `5MiB`         | 当前日志文件大小上限，支持字节数及 `10MB`、`1GiB` 等后缀                                                         |
-| `QWENPAW_LOG_MAX_BACKUPS`              | `3`            | 保留的轮转日志份数；设为 `0` 时不保留备份                                                                        |
-| `QWENPAW_MEMORY_COMPACT_THRESHOLD`     | `100000`       | 触发记忆压缩的字符阈值                                                                                           |
-| `QWENPAW_MEMORY_COMPACT_KEEP_RECENT`   | `3`            | 压缩后保留的最近消息数                                                                                           |
-| `QWENPAW_MEMORY_COMPACT_RATIO`         | `0.7`          | 触发压缩的阈值比例（相对于上下文窗口大小）                                                                       |
-| `QWENPAW_REMOTE_IMAGE_DOWNLOAD_MAX_MB` | `50`           | `view_image` 远程图片下载上限（MiB）。接受任意正整数；非法值、`0` 或负数回退到默认值                             |
-| `QWENPAW_MAX_IMAGE_PIXELS`             | 未设置         | 请求时等比例缩放内联图片所使用的最大像素数（`宽 × 高`）。未设置、空值或 `0` 表示关闭；非法值或负数会返回配置错误 |
-| `QWENPAW_CONSOLE_STATIC_DIR`           | _（自动检测）_ | 控制台前端静态文件路径                                                                                           |
+| 变量                                   | 默认值             | 说明                                                                                                             |
+| -------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `QWENPAW_LOG_LEVEL`                    | `info`             | 日志级别（`debug` / `info` / `warning` / `error` / `critical`）                                                  |
+| `QWENPAW_LOG_MAX_SIZE`                 | `5MiB`             | 当前日志文件大小上限，支持字节数及 `10MB`、`1GiB` 等后缀                                                         |
+| `QWENPAW_LOG_MAX_BACKUPS`              | `3`                | 保留的轮转日志份数；设为 `0` 时不保留备份                                                                        |
+| `QWENPAW_MEMORY_COMPACT_THRESHOLD`     | `100000`           | 触发记忆压缩的字符阈值                                                                                           |
+| `QWENPAW_MEMORY_COMPACT_KEEP_RECENT`   | `3`                | 压缩后保留的最近消息数                                                                                           |
+| `QWENPAW_MEMORY_COMPACT_RATIO`         | `0.7`              | 触发压缩的阈值比例（相对于上下文窗口大小）                                                                       |
+| `QWENPAW_REMOTE_IMAGE_DOWNLOAD_MAX_MB` | `50`               | `view_image` 远程图片下载上限（MiB）。接受任意正整数；非法值、`0` 或负数回退到默认值                             |
+| `QWENPAW_MAX_IMAGE_PIXELS`             | 未设置             | 请求时等比例缩放内联图片所使用的最大像素数（`宽 × 高`）。未设置、空值或 `0` 表示关闭；非法值或负数会返回配置错误 |
+| `QWENPAW_CONSOLE_STATIC_DIR`           | _（自动检测）_     | 控制台前端静态文件路径                                                                                           |
+| `QWENPAW_QUERY_ERROR_DUMP_DIR`         | _（系统临时目录）_ | 保存 `qwenpaw_query_error_*.json` 的目录，按需创建。                                                             |
+
+每次查询失败都会单独写一份快照，包含异常、调用栈、会话、用户、渠道、模型和请求参数，不含消息内容和智能体状态；需要会话内容时可用 `/dump_history` 导出。每次写入新快照后，QwenPaw 只保留最新的快照，最多 1000 份，总计最多 50 MiB。
 
 启用图片缩放后，如果需要缩放的图片无法处理，请求会返回明确错误，不会回退为发送原图。
 
 **LLM 流式超时：**
 
-| 变量                                       | 默认值 | 说明                                                                               |
-| ------------------------------------------ | ------ | ---------------------------------------------------------------------------------- |
-| `QWENPAW_LLM_STREAM_FIRST_CONTENT_TIMEOUT` | `30`   | 等待首个携带内容的 chunk 时，累计等待上游流的最长秒数；设为 `0` 时禁用首段超时     |
-| `QWENPAW_LLM_STREAM_IDLE_TIMEOUT`          | `30`   | 首个内容到达后，连续携带内容的 chunk 之间累计等待上游流的最长秒数；设为 `0` 时禁用 |
+| 变量                                       | 默认值 | 说明                                                                                       |
+| ------------------------------------------ | ------ | ------------------------------------------------------------------------------------------ |
+| `QWENPAW_LLM_STREAM_FIRST_CONTENT_TIMEOUT` | `30`   | 每次尝试中，建立上游请求与等待首个携带内容的 chunk 共用的最长秒数；设为 `0` 时禁用首段超时 |
+| `QWENPAW_LLM_STREAM_IDLE_TIMEOUT`          | `30`   | 首个内容到达后，连续携带内容的 chunk 之间累计等待上游流的最长秒数；设为 `0` 时禁用         |
 
-这两个超时只累计等待上游流的时间，不包含下游消费者背压造成的暂停。空控制 chunk 不会切换阶段或刷新预算。环境变量在进程启动时读取，修改后需要重启 QwenPaw。
+两个流式超时只累计等待上游的时间，不包含限流排队或下游消费者背压造成的暂停。限流排队约 10 秒仍未结束时，会记录一次包含模型、等待时长和限流状态的告警。空控制 chunk 不会切换阶段或刷新预算。环境变量在进程启动时读取，修改后需要重启 QwenPaw。
 
 **安全与认证：**
 
@@ -442,6 +445,25 @@ ADBPG 和 PowerContext 插件配置见[长期记忆](./memory)。
 | `compact_threshold_ratio` | float | `0.8`  | 触发压缩的阈值比例（相对于 `max_input_length`） |
 | `reserve_threshold_ratio` | float | `0.1`  | 压缩时保留的最近上下文比例                      |
 
+**决策模型压缩（`light_context_config.decision_compact_config` 对象）：**
+
+同时增强 Scroll 和原生压缩。使用智能体决策模型，未选择时回退到全局默认决策模型。
+独立于长期记忆和聊天决策开关，需要开启自动上下文压缩。
+
+| 字段                       | 类型  | 默认值  | 说明                                   |
+| -------------------------- | ----- | ------- | -------------------------------------- |
+| `enabled`                  | bool  | `false` | 启用按相关性生成工具结果预览           |
+| `drop_threshold`           | float | `0.1`   | 允许缩短结果的相关性概率上限，范围 0–1 |
+| `preserve_recent_messages` | int   | `6`     | 保留最近消息数；当前完整轮次始终受保护 |
+| `preview_chars`            | int   | `300`   | 预览字符数，不含恢复指令               |
+| `total_timeout_seconds`    | float | `30`    | 整次增强超时，大于 0 且不超过 300 秒   |
+| `max_state_tokens`         | int   | `25000` | 决策状态的 ReMe token 估算正数上限     |
+| `max_request_tokens`       | int   | `30000` | 每次完整请求的 ReMe token 估算正数上限 |
+| `evidence_chars`           | int   | `2000`  | 每条工具结果的正数证据字符上限         |
+| `max_concurrency`          | int   | `4`     | 决策请求并发数，范围 1–32              |
+
+恢复及兜底行为见[可选的决策模型压缩](./context#可选的决策模型压缩)。
+
 **Light 工具结果修剪配置（`light_context_config.tool_result_pruning_config` 对象）：**
 
 | 字段                           | 类型 | 默认值  | 说明                                                                |
@@ -454,33 +476,45 @@ ADBPG 和 PowerContext 插件配置见[长期记忆](./memory)。
 
 **ReMeLight 记忆配置（`reme_light_memory_config` 对象）：**
 
-| 字段                             | 类型        | 默认值                           | 说明                                                                                              |
-| -------------------------------- | ----------- | -------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `metadata_dir`                   | string      | `"mem_metadata"`                 | ReMe 持久状态子目录                                                                               |
-| `session_dir`                    | string      | `"mem_session"`                  | ReMe auto-memory 使用的来源对话日志子目录                                                         |
-| `mem_session_dir`                | string      | `"mem_agent"`                    | ReMe 内部 memory-agent 会话子目录                                                                 |
-| `resource_dir`                   | string      | `"resource"`                     | Daily Paper 与未来知识工作流使用的原始资源目录                                                    |
-| `daily_dir`                      | string      | `"memory"`                       | 每日记忆子目录                                                                                    |
-| `digest_dir`                     | string      | `"digest"`                       | digest 记忆子目录                                                                                 |
-| `auto_memory_inbox_push_enabled` | bool        | `true`                           | 是否在 Auto-Memory 实际改变记忆或执行失败时推送到收件箱                                           |
-| `auto_dream_inbox_push_enabled`  | bool        | `true`                           | 是否在 Auto-Dream 实际改变记忆或执行失败时推送到收件箱                                            |
-| `daily_paper_inbox_push_enabled` | bool        | `true`                           | 是否将 Daily Paper 结果推送到收件箱                                                               |
-| `auto_fin_inbox_push_enabled`    | bool        | `true`                           | 是否将实际生成的 Auto Fin 报告或失败结果推送到收件箱；成功跳过时不推送                            |
-| `auto_memory_interval`           | int \| null | `5`                              | 每隔 N 次用户查询触发自动记忆。`None` 或 `<= 0` 表示禁用周期自动记忆                              |
-| `dream_cron_enabled`             | bool        | `true`                           | 是否启用按 Cron 定时执行的梦境记忆优化任务                                                        |
-| `dream_cron`                     | string      | `"0 23 * * *"`                   | 梦境记忆优化任务的有效 5 段 Cron 表达式（启用时必填）；触发后随机延迟 0–60 秒启动，以避免集中调用 |
-| `daily_paper_cron_enabled`       | bool        | `false`                          | 是否启用按 Cron 定时执行的每日论文任务                                                            |
-| `daily_paper_cron`               | string      | `"0 9 * * *"`                    | 每日论文任务的有效 5 段 Cron 表达式（启用时必填）                                                 |
-| `daily_paper_use_hf_mirror`      | bool        | `false`                          | 是否通过 Hugging Face 镜像站获取每日论文信息                                                      |
-| `daily_paper_topics`             | string      | `""`                             | 每日论文筛选时优先关注的主题                                                                      |
-| `auto_fin_cron_enabled`          | bool        | `false`                          | 是否启用按 Cron 定时执行的 Auto Fin 任务                                                          |
-| `auto_fin_cron`                  | string      | `"0 18 * * *"`                   | Auto Fin 的有效 5 段 Cron 表达式（启用时必填）                                                    |
-| `auto_fin_topics`                | string      | `"gold,robotics,semiconductors"` | 用逗号分隔的财联社新闻筛选主题                                                                    |
-| `auto_fin_window_hours`          | float       | `24`                             | 每次向前抓取财联社电报的滚动小时数，范围为 1–168                                                  |
-| `memory_search_enabled`          | bool        | `true`                           | 是否向智能体提供 `memory_search` 工具；不影响自动记忆搜索                                         |
-| `auto_memory_search_config`      | object      | _（见下方）_                     | 自动记忆搜索配置                                                                                  |
-| `embedding_model_config`         | object      | _（见下方）_                     | Embedding 模型配置                                                                                |
-| `needs_reindex`                  | bool        | `false`                          | 运行时维护的标记，表示已保存的向量空间发生变化，需要手动重建索引                                  |
+| 字段                             | 类型                     | 默认值                           | 说明                                                                                                                                                                                                                                              |
+| -------------------------------- | ------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `metadata_dir`                   | string                   | `"mem_metadata"`                 | ReMe 持久状态子目录                                                                                                                                                                                                                               |
+| `session_dir`                    | string                   | `"mem_session"`                  | ReMe auto-memory 使用的来源对话日志子目录                                                                                                                                                                                                         |
+| `mem_session_dir`                | string                   | `"mem_agent"`                    | ReMe 内部 memory-agent 会话子目录                                                                                                                                                                                                                 |
+| `resource_dir`                   | string                   | `"resource"`                     | Daily Paper 与未来知识工作流使用的原始资源目录                                                                                                                                                                                                    |
+| `daily_dir`                      | string                   | `"memory"`                       | 每日记忆子目录                                                                                                                                                                                                                                    |
+| `digest_dir`                     | string                   | `"digest"`                       | digest 记忆子目录                                                                                                                                                                                                                                 |
+| `auto_memory_inbox_push_enabled` | bool                     | `true`                           | 是否在 Auto-Memory 实际改变记忆或执行失败时推送到收件箱                                                                                                                                                                                           |
+| `auto_dream_inbox_push_enabled`  | bool                     | `true`                           | 是否在 Auto-Dream 实际改变记忆或执行失败时推送到收件箱                                                                                                                                                                                            |
+| `daily_paper_inbox_push_enabled` | bool                     | `true`                           | 是否将 Daily Paper 结果推送到收件箱                                                                                                                                                                                                               |
+| `auto_fin_inbox_push_enabled`    | bool                     | `true`                           | 是否将实际生成的 Auto Fin 报告或失败结果推送到收件箱；成功跳过时不推送                                                                                                                                                                            |
+| `auto_memory_interval`           | int \| null              | `5`                              | 每隔 N 次用户查询触发自动记忆。`None` 或 `<= 0` 表示禁用周期自动记忆                                                                                                                                                                              |
+| `auto_memory_include_images`     | bool                     | `false`                          | 记忆模型已确认支持图片输入时，在 Auto-Memory 中包含对话图片                                                                                                                                                                                       |
+| `auto_memory_generate_tags`      | bool                     | `false`                          | Auto-Memory 保存笔记后生成实体标签，会增加模型调用；无需重启，对后续记忆任务生效                                                                                                                                                                  |
+| `dream_cron_enabled`             | bool                     | `true`                           | 是否启用按 Cron 定时执行的梦境记忆优化任务                                                                                                                                                                                                        |
+| `dream_cron`                     | string                   | `"0 23 * * *"`                   | 梦境记忆优化任务的有效 5 段 Cron 表达式（启用时必填）；触发后随机延迟 0–60 秒启动，以避免集中调用                                                                                                                                                 |
+| `daily_paper_cron_enabled`       | bool                     | `false`                          | 是否启用按 Cron 定时执行的每日论文任务                                                                                                                                                                                                            |
+| `daily_paper_cron`               | string                   | `"0 9 * * *"`                    | 每日论文任务的有效 5 段 Cron 表达式（启用时必填）                                                                                                                                                                                                 |
+| `daily_paper_use_hf_mirror`      | bool                     | `false`                          | 是否通过 Hugging Face 镜像站获取每日论文信息                                                                                                                                                                                                      |
+| `daily_paper_topics`             | string                   | `""`                             | 每日论文筛选时优先关注的主题                                                                                                                                                                                                                      |
+| `auto_fin_cron_enabled`          | bool                     | `false`                          | 是否启用按 Cron 定时执行的 Auto Fin 任务                                                                                                                                                                                                          |
+| `auto_fin_cron`                  | string                   | `"0 18 * * *"`                   | Auto Fin 的有效 5 段 Cron 表达式（启用时必填）                                                                                                                                                                                                    |
+| `auto_fin_topics`                | string                   | `"gold,robotics,semiconductors"` | 用逗号分隔的财联社新闻筛选主题                                                                                                                                                                                                                    |
+| `auto_fin_window_hours`          | float                    | `24`                             | 每次向前抓取财联社电报的滚动小时数，范围为 1–168                                                                                                                                                                                                  |
+| `memory_search_enabled`          | bool                     | `true`                           | 是否向智能体提供 `memory_search` 工具；不影响自动记忆搜索                                                                                                                                                                                         |
+| `auto_memory_search_config`      | object                   | _（见下方）_                     | 自动记忆搜索配置                                                                                                                                                                                                                                  |
+| `embedding_model_config`         | object                   | _（见下方）_                     | Embedding 模型配置                                                                                                                                                                                                                                |
+| `memory_model`                   | object \| string \| null | `null`                           | 记忆写入（auto-memory / auto-dream / Daily Paper / Auto Fin）使用的可选模型槽。规范格式为 `{"provider_id": "...", "model": "..."}`；字符串始终视为继承主模型 provider 的纯模型名，包括 `qwen2.5:7b` 等带版本标签的名称。未配置时使用 Agent 主模型 |
+| `needs_reindex`                  | bool                     | `false`                          | 运行时维护的标记，表示已保存的向量空间发生变化，需要手动重建索引                                                                                                                                                                                  |
+
+显式配置 `memory_model` 后，即使主模型构造失败，独立记忆模型仍可运行，此时主模型不会加入回退链。两个模型均无法构造时，记忆任务会报错。未配置或设为 `null` 时，保留原有主模型行为。
+
+在智能体的记忆设置中开启**在自动记忆中包含图片**，即可记住图片中的视觉信息，默认关闭。ReMe 优先使用 `memory_model`，
+未配置时使用 Agent 主模型（或继承的全局模型）；聊天会话中临时选择的模型不会改变记忆模型。模型必须已识别为支持图片输入
+（`supports_image: true`），能力未知时不启用图片；处理图片时也只保留已确认支持图片的回退模型，包括作为 `memory_model` 回退的 Agent 主模型。
+ReMe wrapper 默认限制为**单次 Auto-Memory 最多 5 张图**，
+包含该次一并提交的所有对话轮次。
+需要模型的记忆任务按顺序运行，因此较长的 Dream 或 Daily Paper 任务可能延后 Auto-Memory；记忆检索仍可独立执行。
 
 > `rebuild_memory_index_on_start` 已不再支持。仅在确有需要时通过控制台或维护 API 重建索引，详见
 > [重建记忆搜索索引](./memory#状态与重建索引)。
@@ -636,13 +670,14 @@ QwenPaw 需要 LLM 提供商才能运行。配置存储在 `$QWENPAW_SECRET_DIR/
 
 - **`qwenpaw init`** — 交互式向导，最简单
 - **控制台 UI** — 在设置 → 模型页面配置
-- **API** — `PUT /providers/{id}` 和 `PUT /providers/active_llm`
+- **API** — `PUT /api/models/{id}/config` 和 `PUT /api/models/active`
+
+`qwenpaw-local` 由可选插件 `local-llamacpp` 注册，不属于内置提供商。详见[QwenPaw Local 配置](./models#QwenPaw-Local-llamacpp-配置)。
 
 **内置提供商列表：**
 
 | 提供商                                  | ID                       | 说明                          |
 | --------------------------------------- | ------------------------ | ----------------------------- |
-| QwenPaw Local                           | `qwenpaw-local`          | 本地 llama.cpp 后端           |
 | Ollama                                  | `ollama`                 | 本地 Ollama 服务              |
 | LM Studio                               | `lmstudio`               | 本地 LM Studio 服务           |
 | OpenRouter                              | `openrouter`             | OpenRouter 模型聚合平台       |
@@ -676,7 +711,7 @@ QwenPaw 需要 LLM 提供商才能运行。配置存储在 `$QWENPAW_SECRET_DIR/
 
 ## 工具环境变量
 
-部分工具和 MCP 服务需要额外的 API Key（如网络搜索用的 `TAVILY_API_KEY`）。有三种管理方式：
+部分工具和 MCP 服务需要额外的 API Key（如 Tavily MCP 客户端使用的 `TAVILY_API_KEY`）。有三种管理方式：
 
 - **`qwenpaw init`** — 初始化时会问 "Configure environment variables?"
 - **控制台 UI** — 在设置页面编辑

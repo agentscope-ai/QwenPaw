@@ -36,13 +36,19 @@ import { useAppMessage } from "@/hooks/useAppMessage";
 import { pawappApi } from "../../api/modules/pawapp";
 import type { InstallPluginResult } from "../../api/modules/plugin";
 import { useRoutes } from "../../plugins/registry/hooks";
-import { loadPawApp, reloadPawApp } from "../../plugins/usePluginLoader";
+import { PawAppAccessGate } from "../../plugins/PawAppAccessGate";
+import {
+  loadPawApp,
+  PawAppStartingError,
+  reloadPawApp,
+} from "../../plugins/usePluginLoader";
 import { removePluginAppState } from "../../os/osCleanup";
 import {
   getPawAppIdFromPath,
   setActivePawAppId,
 } from "../../plugins/pawapp-sdk/context";
-import { AppCard, pickAppDescription, type AppCardData } from "./AppCard";
+import { AppCard, type AppCardData } from "./AppCard";
+import { pickAppDescription } from "./appDescription";
 import { ChunkErrorBoundary } from "@/components/ChunkErrorBoundary";
 import {
   addRouterBasename,
@@ -119,6 +125,7 @@ export default function AppCenterPage() {
           entry_page: app.entry_page ?? "",
           launch_scope: app.launch_scope ?? "page",
           status: app.status,
+          installation_origin: app.installation_origin,
         })),
       );
     } catch (err) {
@@ -200,12 +207,14 @@ export default function AppCenterPage() {
     try {
       await loadPawApp(app.id, target);
     } catch (error) {
-      message.error(
-        error instanceof Error
-          ? error.message
-          : t("appCenter.appLoadFailed", "Failed to load app"),
-      );
-      return;
+      if (!(error instanceof PawAppStartingError)) {
+        message.error(
+          error instanceof Error
+            ? error.message
+            : t("appCenter.appLoadFailed", "Failed to load app"),
+        );
+        return;
+      }
     }
     if (isOsPath(window.location.pathname)) {
       window.history.pushState(
@@ -258,7 +267,8 @@ export default function AppCenterPage() {
           `This will delete the app directory of "${app.name}". ` +
           "This cannot be undone.",
       }),
-      okText: t("appCenter.uninstall", "卸载"),
+      okText: t("confirmation.uninstallApp"),
+      autoFocusButton: "cancel",
       okButtonProps: { danger: true },
       cancelText: t("common.cancel", "Cancel"),
       onOk: async () => {
@@ -388,20 +398,25 @@ export default function AppCenterPage() {
         </div>
 
         <div className={styles.embedFrame}>
-          {AppComponent ? (
-            <ChunkErrorBoundary resetKey={activeApp.id}>
-              <AppComponent />
-            </ChunkErrorBoundary>
-          ) : (
-            <Empty
-              image={<AppWindow size={48} strokeWidth={1} />}
-              description={t(
-                "appCenter.appNotLoaded",
-                "This app is not loaded yet.",
-              )}
-              style={{ marginTop: 48 }}
-            />
-          )}
+          <PawAppAccessGate
+            appId={activeApp.id}
+            entryPage={appTarget(activeApp)}
+          >
+            {AppComponent ? (
+              <ChunkErrorBoundary resetKey={activeApp.id}>
+                <AppComponent />
+              </ChunkErrorBoundary>
+            ) : (
+              <Empty
+                image={<AppWindow size={48} strokeWidth={1} />}
+                description={t(
+                  "appCenter.appNotLoaded",
+                  "This app is not loaded yet.",
+                )}
+                style={{ marginTop: 48 }}
+              />
+            )}
+          </PawAppAccessGate>
         </div>
       </div>
     );

@@ -13,6 +13,7 @@ Request processing is handled by ``Runtime`` (see ``stream_query``).
 
 import asyncio
 import logging
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -23,35 +24,57 @@ from typing import (
     Optional,
 )
 
+from ..._session_request import is_ephemeral_request
 from ...config.timezone import normalize_tz
+from ..._session_signals import TURN_COMMIT_KEY
+from ...schemas import AgentRequest, AgentResponse, RunStatus
+from ...tool_calls import CancelReason
+from ...runtime import Runtime
+from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...config.utils import load_config
 from ...constant import WORKING_DIR
-from ...utils.io_utils import run_async_to_completion
+from ...token_usage.turn_usage import (
+    add_session_cache_usage,
+    resolve_turn_usage,
+)
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 
 from .service_manager import ServiceDescriptor, ServiceManager
 from .workspace_plugins import WorkspacePlugins
 from .service_factories import (
     create_driver_service,
-    create_driver_config_watcher,
     create_chat_service,
     create_channel_service,
     create_agent_config_watcher,
     create_mail_monitor_service,
 )
 from .local_workspace import QwenPawLocalWorkspace
-from ..task_tracker import TaskTracker
-from ..chats.session import SafeJSONSession
+from ..visible_output import VisibleOutput
+from ..sessions import SessionRegistry
+from ..sessions.registry import RunUnavailableError
+from ..sessions.runtime import current_run, foreground_tool_cancellation
+from ..chats.session import DatabaseSession
+from ..chats.transcript_catalog import TranscriptCatalog
+from ..chats.history_store import TranscriptHistoryStore
+from ..chats.transcript_recorder import (
+    TRANSCRIPT_TURN_ID_CONTEXT_KEY,
+    TranscriptRecorder,
+)
+from ..chats.utils import session_state_to_messages
 from ..crons.manager import CronManager
 from ..crons.repo.json_repo import JsonJobRepository
-from ...config.config import load_agent_config
+from ...config.config import load_agent_config, load_agent_config_async
 from ...utils.logging import sanitize_log_value
+from ...plugins._events import observe_stream as _sdk_observe_stream
 
 if TYPE_CHECKING:
     from ...memory import MemoryBackendContext
+    from ..driver_connection import DriverConnection
 
 logger = logging.getLogger(__name__)
 
 _MEMORY_BACKEND_FALLBACK = "remelight"
+_TURN_USAGE_SNAPSHOT_CONTEXT_KEY = "_qwenpaw_turn_usage_snapshot"
 
 
 def _configured_memory_backend_id(ws: "Workspace") -> str:
@@ -134,7 +157,7 @@ def _memory_manager_reuse_compatible(
     )
 
 
-class Workspace:
+class Workspace:  # pylint: disable=too-many-public-methods
     """Single agent workspace with complete runtime components.
 
     Each Workspace is an independent agent instance with its own:
@@ -148,14 +171,26 @@ class Workspace:
     to ``Runtime.run()``.
     """
 
-    def __init__(self, agent_id: str, workspace_dir: str):
+    def __init__(
+        self,
+        agent_id: str,
+        workspace_dir: str,
+        *,
+        mode_config_overrides: dict[str, dict[str, Any]] | None = None,
+    ):
         """Initialize agent instance.
 
         Args:
             agent_id: Unique agent identifier
             workspace_dir: Path to agent's workspace directory
+            mode_config_overrides: Process-local mode settings, never saved.
         """
+        self.mode_config_overrides = {
+            name: dict(values)
+            for name, values in (mode_config_overrides or {}).items()
+        }
         self.agent_id = agent_id
+        self.driver_connections: dict[str, DriverConnection] = {}
         self.workspace_dir = Path(workspace_dir).expanduser()
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
 
@@ -175,12 +210,14 @@ class Workspace:
         # Non-service state
         self._config = None  # Loaded before start()
         self._config_mtime: float | None = None
+        self.cron_start_paused = False
         self._started = False
+        self._mcp_feature_lock = asyncio.Lock()
         self._start_attempted = False
         self._manager = None  # Reference to MultiAgentManager
-        self._task_tracker = TaskTracker()
-        self._app_services: Any = None
-        self._harness_runtime = None
+        self._sessions = SessionRegistry()
+        self.app_services: Any = None
+        self._backend_runtime = None
 
         # Register all services
         self._register_services()
@@ -192,7 +229,7 @@ class Workspace:
 
     # Service access via properties (delegates to ServiceManager)
     @property
-    def session(self) -> Optional[SafeJSONSession]:
+    def session(self) -> Optional[DatabaseSession]:
         """Get session instance from ServiceManager."""
         return self._service_manager.services.get("session")
 
@@ -212,6 +249,19 @@ class Workspace:
         return self._service_manager.services.get("chat_manager")
 
     @property
+    def transcript_store(self) -> Optional[TranscriptCatalog]:
+        """Get the durable transcript store, when available."""
+        return self._service_manager.services.get("transcript_store")
+
+    @property
+    def history_store(self) -> Optional[TranscriptHistoryStore]:
+        """Get the storage-independent conversation history reader."""
+        transcript = self.transcript_store
+        if transcript is None:
+            return None
+        return TranscriptHistoryStore(transcript)
+
+    @property
     def channel_manager(self):
         """Get channel manager instance from ServiceManager."""
         return self._service_manager.services.get("channel_manager")
@@ -228,18 +278,24 @@ class Workspace:
 
     # Non-service state
     @property
-    def task_tracker(self) -> TaskTracker:
-        """Get task tracker for background chat and reconnect."""
-        return self._task_tracker
+    def sessions(self) -> SessionRegistry:
+        """Get the execution owners and output streams for this agent."""
+        return self._sessions
 
-    def set_task_tracker(self, task_tracker: TaskTracker) -> None:
-        """Reuse an agent task tracker before this workspace starts."""
+    async def deliver(self, envelope, native_request=None, context_grant=None):
+        """Deliver authenticated input, optionally with a context-only grant."""
+        from ..sessions.delivery import deliver
+
+        return await deliver(self, envelope, native_request, context_grant)
+
+    def set_sessions(self, sessions: SessionRegistry) -> None:
+        """Retain existing sessions across a workspace replacement."""
         if self._started:
             raise RuntimeError(
-                f"Cannot replace task tracker for started workspace "
+                f"Cannot replace sessions for started workspace "
                 f"'{self.agent_id}'",
             )
-        self._task_tracker = task_tracker
+        self._sessions = sessions
 
     @property
     def config(self):
@@ -272,18 +328,18 @@ class Workspace:
         return self._local_workspace
 
     @property
-    def harness_runtime(self):
-        """Return the lazily-created third-party agent runtime."""
-        if self._harness_runtime is None:
-            from ...harnesses import HarnessRuntime
+    def backend_runtime(self):
+        """Create plugin backend execution for an actual operation."""
+        if self._backend_runtime is None:
+            from ...runtime.backends.execution import BackendExecution
 
-            self._harness_runtime = HarnessRuntime(
+            self._backend_runtime = BackendExecution(
                 self.workspace_dir,
                 self.session,
                 self.agent_id,
                 self,
             )
-        return self._harness_runtime
+        return self._backend_runtime
 
     def bootstrap_plugins(  # pylint: disable=too-many-branches
         self,
@@ -409,7 +465,16 @@ class Workspace:
 
     def set_app_services(self, app_services: Any) -> None:
         """Inject the cross-workspace AppServiceManager reference."""
-        self._app_services = app_services
+        self.app_services = app_services
+
+    async def wait_execution_ready(self) -> None:
+        manager = getattr(self, "_manager", None)
+        available = getattr(manager, "assert_agent_available", None)
+        if available is not None:
+            available(self.agent_id)
+        wait_ready = getattr(manager, "wait_workspace_ready", None)
+        if wait_ready is not None:
+            await wait_ready(self)
 
     async def stream_query(
         self,
@@ -419,7 +484,91 @@ class Workspace:
 
         Drop-in replacement for the old ``Runner.stream_query()``.
         """
-        config = load_agent_config(self.agent_id)
+        await self.wait_execution_ready()
+
+        request = Runtime.normalize_request(request)
+        if (
+            isinstance(request, AgentRequest)
+            and not request._channel_control
+            and current_run.get() is None
+        ):
+            stream = self.sessions.stream_direct(
+                self,
+                request,
+                self._stream_as_writer,
+                self.wait_execution_ready,
+                foreground_tool_cancellation(
+                    getattr(self, "app_services", None),
+                    self,
+                    request.session_id,
+                ),
+            )
+        else:
+            stream = self._stream_as_writer(request)
+        async with aclosing(stream):
+            async for event in stream:
+                yield event
+
+    async def _stream_as_writer(self, request):
+        session_id = str(getattr(request, "session_id", "") or "")
+        identity = (
+            session_id,
+            str(getattr(request, "user_id", "") or session_id),
+            str(getattr(request, "channel", "") or ""),
+        )
+
+        run = current_run.get()
+        owner = None
+        if isinstance(request, AgentRequest):
+            # Session-owned adapters either pass the original request or
+            # build it in their stream (app tasks and cron).
+            owner = (
+                run
+                if run is not None
+                and not request._channel_control
+                and (
+                    run.request.payload is request
+                    or run.request.payload is None
+                )
+                else None
+            )
+            request._run_id = owner.run_id if owner else None
+            request._background_tool_results = (
+                owner.background_results if owner else None
+            )
+        token = current_run.set(None)
+        try:
+            writer = (
+                self.sessions.state_writer(identity)
+                if isinstance(request, AgentRequest)
+                and not request._channel_control
+                else nullcontext()
+            )
+            with self.sessions.session_execution(self) as bind:
+                bind(identity)
+                if self.transcript_store is not None and await run_sync_io(
+                    self.transcript_store.has_pending_session_deletion,
+                    *identity,
+                ):
+                    raise RunUnavailableError(
+                        "conversation deletion is pending",
+                    )
+                async with writer, aclosing(
+                    self._stream_query(request),
+                ) as stream:
+                    async for event in stream:
+                        if owner is not None:
+                            owner.observe_response(event)
+                        yield event
+        finally:
+            if isinstance(request, AgentRequest):
+                request._run_id = None
+                request._background_tool_results = None
+            current_run.reset(token)
+
+    @_sdk_observe_stream
+    async def _stream_query(self, request: Any) -> AsyncGenerator[Any, None]:
+        config = await load_agent_config_async(self.agent_id)
         backend = config.backend
         if backend != "qwenpaw":
             request_context = dict(
@@ -437,27 +586,327 @@ class Workspace:
             )
             if isinstance(backend_controls, dict):
                 settings.update(backend_controls)
-            settings["_request_context"] = {
-                **request_context,
-                "agent_id": self.agent_id,
-                "session_id": getattr(request, "session_id", None),
-                "user_id": getattr(request, "user_id", None),
-                "channel": getattr(request, "channel", None) or "console",
+            stream = self.backend_runtime.stream(
+                backend,
+                request,
+                settings,
+                cwd=self.workspace_dir,
+            )
+        else:
+            rt = Runtime(workspace=self, app_services=self.app_services)
+            stream = rt.run(request)
+        # ACP uses the empty channel to keep its existing storage partition.
+        request_channel = str(getattr(request, "channel", "") or "")
+        transcript_store = (
+            None if is_ephemeral_request(request) else self.transcript_store
+        )
+        legacy_messages = []
+        if (
+            transcript_store is not None
+            and self.session is not None
+            and getattr(request, "session_id", None)
+        ):
+            identity = {
+                "session_id": str(getattr(request, "session_id", "") or ""),
+                "user_id": str(
+                    getattr(request, "user_id", "") or request.session_id,
+                ),
+                "channel": request_channel,
             }
-            async for item in self.harness_runtime.stream(
-                backend=backend,
-                request=request,
-                cwd=self.workspace_dir.resolve(),
-                settings=settings,
+            try:
+                if await asyncio.to_thread(
+                    transcript_store.has_incomplete_legacy_migration,
+                    **identity,
+                ):
+                    await self.session.ensure_legacy_migrated(**identity)
+                    if await asyncio.to_thread(
+                        transcript_store.has_incomplete_legacy_migration,
+                        **identity,
+                    ):
+                        raise RuntimeError("Legacy migration is incomplete")
+                has_transcript = await asyncio.to_thread(
+                    transcript_store.has_session,
+                    **identity,
+                )
+                if not has_transcript:
+                    state = await self.session.get_session_state_dict(
+                        identity["session_id"],
+                        identity["user_id"],
+                        identity["channel"],
+                    )
+                    legacy_messages = await asyncio.to_thread(
+                        session_state_to_messages,
+                        state,
+                    )
+                    del state
+            except Exception:
+                logger.warning(
+                    "Legacy transcript migration skipped for session %s",
+                    sanitize_log_value(identity["session_id"]),
+                    exc_info=True,
+                )
+                raise
+        recorder = TranscriptRecorder(
+            store=transcript_store,
+            request=request,
+            legacy_messages=legacy_messages,
+        )
+        del legacy_messages
+        inbox = None
+        failure = None
+        lease = None
+        lease_entered = False
+        cancelled_errors = (
+            asyncio.CancelledError,
+            GeneratorExit,
+            KeyboardInterrupt,
+        )
+
+        def acquire_lease() -> None:
+            nonlocal lease_entered
+            lease.__enter__()
+            lease_entered = True
+
+        async def settle() -> None:
+            nonlocal failure
+            if inbox is not None:
+                # Stop admission without waiting on an in-flight commit.
+                inbox.closed = True
+            try:
+                await stream.aclose()
+            except BaseException as exc:
+                if not recorder.finished and (
+                    failure is None or isinstance(failure, cancelled_errors)
+                ):
+                    failure = exc
+                else:
+                    logger.warning("Stream cleanup failed", exc_info=True)
+            if inbox is not None:
+                await inbox.close()
+            try:
+                if failure is None:
+                    await recorder.finish("completed")
+                elif isinstance(failure, cancelled_errors):
+                    await recorder.finish("cancelled")
+            except BaseException as exc:
+                if failure is None or isinstance(failure, cancelled_errors):
+                    failure = exc
+                else:
+                    logger.warning("Turn settlement failed", exc_info=True)
+            if failure is not None and not isinstance(
+                failure,
+                cancelled_errors,
             ):
-                yield item
-            return
+                try:
+                    await recorder.finish_failed(
+                        {"code": type(failure).__name__, "message": ""},
+                    )
+                except BaseException:
+                    logger.warning("Failure settlement failed", exc_info=True)
 
-        from ...runtime import Runtime
+        try:
+            if transcript_store is not None:
+                lease = transcript_store.recording_lease(
+                    session_id=recorder._session_id,
+                    user_id=recorder._user_id,
+                    channel=recorder._channel,
+                    turn_id=recorder.turn_id,
+                )
+                await run_sync_io(acquire_lease)
+            await recorder.start()
+            if backend == "qwenpaw" and recorder.ready:
+                inbox = getattr(request, "_run_inbox", None)
+            if inbox is not None:
+                inbox.recorder = recorder
+            output = VisibleOutput()
+            async for item in stream:
+                terminal = isinstance(item, AgentResponse) and item.status in (
+                    RunStatus.Completed,
+                    RunStatus.Cancelled,
+                    RunStatus.Failed,
+                )
+                try:
+                    if terminal:
+                        await self.finalize_turn_usage(request)
+                    await recorder.observe(item)
+                except Exception:
+                    # A failed final commit must not publish its staged state
+                    # through either the error path or channel usage cleanup.
+                    pending = request.request_context.get(TURN_COMMIT_KEY, {})
+                    post_response = pending.pop("post_response", None)
+                    pending.clear()
+                    if post_response is not None:
+                        try:
+                            await post_response(False)
+                        except Exception:
+                            logger.exception("Post-save failure hook failed")
+                    request.request_context[
+                        _TURN_USAGE_SNAPSHOT_CONTEXT_KEY
+                    ] = {
+                        "resolved": True,
+                        "usage": None,
+                        "context_usage": None,
+                    }
+                    raise
+                if terminal:
+                    pending = request.request_context.get(TURN_COMMIT_KEY, {})
+                    post_response = pending.pop("post_response", None)
+                    if post_response is not None:
+                        await post_response("runtime" in pending)
+                    pending = request.request_context.pop(TURN_COMMIT_KEY, {})
+                    checkpoint = pending.get("checkpoint")
+                    if checkpoint is not None:
+                        try:
+                            await CHECKPOINT_RUNTIME.schedule_auto_snapshot(
+                                self,
+                                **checkpoint,
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Auto checkpoint scheduling failed",
+                            )
+                # Record the original before exposing display text to any reader.
+                for visible in output.events(item):
+                    yield visible
+        except BaseException as exc:
+            failure = exc
+        finally:
+            try:
+                await run_async_to_completion(settle())
+            except asyncio.CancelledError as exc:
+                if failure is None or isinstance(failure, cancelled_errors):
+                    failure = exc
+            finally:
+                if lease_entered:
+                    try:
+                        await run_async_to_completion(
+                            run_sync_io(lease.__exit__, None, None, None),
+                        )
+                    except asyncio.CancelledError as exc:
+                        if failure is None or isinstance(
+                            failure,
+                            cancelled_errors,
+                        ):
+                            failure = exc
+        if failure is not None:
+            raise failure
 
-        rt = Runtime(workspace=self, app_services=self._app_services)
-        async for item in rt.run(request):
-            yield item
+    async def finalize_turn_usage(
+        self,
+        request: Any,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Resolve and persist one turn's usage across durable stores."""
+        if is_ephemeral_request(request):
+            return None, None
+        request_context = getattr(request, "request_context", None)
+        if not isinstance(request_context, dict):
+            request_context = {}
+            request.request_context = request_context
+
+        cached = request_context.get(_TURN_USAGE_SNAPSHOT_CONTEXT_KEY)
+        if isinstance(cached, dict) and cached.get("resolved") is True:
+            return cached.get("usage"), cached.get("context_usage")
+
+        session_id = str(getattr(request, "session_id", "") or "")
+        user_id = str(getattr(request, "user_id", "") or session_id)
+        channel = str(getattr(request, "channel", "") or "")
+        is_command = bool(request_context.get(f"conversation_command"))
+        pending = request_context.get(TURN_COMMIT_KEY)
+        runtime_state = (
+            (pending.get("runtime") or {}).get("state")
+            if pending is not None
+            else None
+        )
+        turn, context_usage, _agent_state = await resolve_turn_usage(
+            session_id=session_id,
+            agent_id=self.agent_id,
+            session=self.session,
+            user_id=user_id,
+            channel=channel,
+            estimate_missing_usage=not is_command,
+            **({"runtime_state": runtime_state} if runtime_state else {}),
+        )
+        session = self.session
+        previous_usage = None
+        if session is not None and (turn is not None or is_command):
+            _, previous = await session.get_current_usage(
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+            previous_usage = (previous or {}).get(f"usage")
+            if isinstance(previous_usage, dict) and turn is not None:
+                turn = add_session_cache_usage(
+                    turn,
+                    None,
+                    previous_usage=previous_usage,
+                )
+        request_context[_TURN_USAGE_SNAPSHOT_CONTEXT_KEY] = {
+            "resolved": True,
+            "usage": turn,
+            "context_usage": context_usage,
+        }
+        if turn is None and context_usage is None:
+            return None, None
+
+        if pending is not None:
+            pending["usage"] = {
+                "usage": (
+                    previous_usage if is_command and turn is None else turn
+                ),
+                "context_usage": context_usage,
+            }
+            return turn, context_usage
+
+        session = self.session
+        if session is not None:
+            try:
+                await session.set_current_usage(
+                    session_id=session_id,
+                    user_id=user_id,
+                    channel=channel,
+                    usage=(
+                        previous_usage if is_command and turn is None else turn
+                    ),
+                    context_usage=context_usage,
+                )
+            except Exception:
+                logger.warning(
+                    "Current context usage persist skipped for session %s",
+                    sanitize_log_value(session_id),
+                    exc_info=True,
+                )
+                raise
+
+        store = self.transcript_store
+        transcript_turn_id = request_context.get(
+            TRANSCRIPT_TURN_ID_CONTEXT_KEY,
+        )
+        if store is not None and transcript_turn_id:
+            try:
+                attached = await asyncio.to_thread(
+                    store.attach_turn_usage,
+                    session_id=session_id,
+                    user_id=user_id,
+                    channel=channel,
+                    turn_id=str(transcript_turn_id),
+                    usage=turn,
+                    context_usage=context_usage,
+                )
+                if not attached:
+                    logger.warning(
+                        "Transcript turn usage target missing for session %s",
+                        sanitize_log_value(session_id),
+                    )
+            except Exception:
+                logger.warning(
+                    "Transcript turn usage persist skipped for session %s",
+                    sanitize_log_value(session_id),
+                    exc_info=True,
+                )
+                raise
+
+        return turn, context_usage
 
     def _register_services(  # pylint: disable=too-many-statements
         self,
@@ -515,15 +964,37 @@ class Workspace:
             ),
         )
 
-        # Priority 10: Session (replaces old Runner init)
+        # Runtime snapshots and display transcripts share one per-session DB.
+        sm.register(
+            ServiceDescriptor(
+                name="transcript_store",
+                service_class=TranscriptCatalog,
+                init_args=lambda ws: {
+                    "workspace_dir": ws.workspace_dir,
+                    "recover_on_open": False,
+                },
+                start_method="recover_startup_state",
+                stop_method="close",
+                reusable=True,
+                priority=10,
+                concurrent_init=False,
+            ),
+        )
+
         sm.register(
             ServiceDescriptor(
                 name="session",
-                service_class=SafeJSONSession,
+                service_class=DatabaseSession,
                 init_args=lambda ws: {
-                    "save_dir": str(ws.workspace_dir / "sessions"),
+                    "catalog": ws.transcript_store,
+                    "backend_runtime": lambda: ws.backend_runtime,
+                    "legacy_save_dir": str(ws.workspace_dir / "sessions"),
+                    "history_db_filename": (
+                        ws.config.running.light_context_config.scroll_config.db_filename
+                    ),
                 },
-                priority=10,
+                dependencies=["transcript_store"],
+                priority=15,
                 concurrent_init=False,
             ),
         )
@@ -557,6 +1028,7 @@ class Workspace:
                 service_class=None,
                 post_init=create_driver_service,
                 stop_method="shutdown_all",
+                require_clean_stop=True,
                 priority=20,
                 concurrent_init=True,
                 optional=True,
@@ -582,6 +1054,7 @@ class Workspace:
                 post_init=create_channel_service,
                 start_method="start_all",
                 stop_method="stop_all",
+                require_clean_stop=True,
                 priority=30,
                 concurrent_init=False,
             ),
@@ -605,6 +1078,7 @@ class Workspace:
                     )
                     or "UTC",
                     "agent_id": ws.agent_id,
+                    "start_paused": ws.cron_start_paused,
                 },
                 start_method="start",
                 stop_method="stop",
@@ -640,19 +1114,6 @@ class Workspace:
             ),
         )
 
-        # Priority 51: Driver Card Watcher (conditional)
-        sm.register(
-            ServiceDescriptor(
-                name="driver_config_watcher",
-                service_class=None,
-                post_init=create_driver_config_watcher,
-                start_method="start",
-                stop_method="stop",
-                priority=51,
-                concurrent_init=False,
-            ),
-        )
-
     async def set_reusable_components(self, components: dict) -> None:
         """Set components to reuse from previous instance.
 
@@ -677,13 +1138,54 @@ class Workspace:
         if self._started:
             logger.warning(
                 f"Cannot set reusable components for already started "
-                f"workspace: {self.agent_id}",
+                f"workspace: {sanitize_log_value(self.agent_id)}",
             )
             return
 
         # Delegate to ServiceManager
         for name, component in components.items():
             await self._service_manager.set_reusable(name, component)
+
+    async def sync_mcp_features(self, available: bool) -> None:
+        """Align Mail/ACP producers with protocol availability in this instance."""
+        async with self._mcp_feature_lock:
+            if not available:
+                if self.mail_monitor is not None:
+                    await self.mail_monitor.stop()
+                from ...agents.acp.service import get_acp_service
+                from ..mcp.feature_gate import is_mcp_ready
+
+                service = get_acp_service(self.agent_id)
+                if service is not None:
+                    # ACP is agent-scoped: retiring this instance alone must
+                    # not clear sessions used by its successor.
+                    await service.close_all_sessions(
+                        only_if=lambda: get_acp_service(self.agent_id)
+                        is service
+                        and not is_mcp_ready(workspace_id=self.agent_id),
+                    )
+            elif self._started:
+                from ...plugins.registry import PluginRegistry
+                from ...plugins._drivers import workspace_is_current
+
+                registry = PluginRegistry()
+                if not workspace_is_current(
+                    registry,
+                    self,
+                ) or not registry.projector.start_allowed(
+                    "driver_protocol",
+                    "mcp",
+                    "qwenpaw-mcp",
+                    self,
+                ):
+                    return
+                if self.mail_monitor is not None:
+                    await self.mail_monitor.start()
+                else:
+                    descriptor = self._service_manager.descriptors[
+                        "mail_monitor"
+                    ]
+                    await self._service_manager._start_service(descriptor)
 
     async def start(self):
         """Start workspace and initialize all components."""
@@ -695,6 +1197,9 @@ class Workspace:
             return
 
         self._start_attempted = True
+        from ...plugins.registry import PluginRegistry
+
+        PluginRegistry().projector.track_workspace(self)
 
         logger.info(
             f"Starting workspace: {sanitize_log_value(self.agent_id)}",
@@ -708,7 +1213,8 @@ class Workspace:
             ensure_skill_pool_initialized()
         except Exception as e:
             logger.warning(
-                f"Skill pool initialization failed (non-fatal): {e}",
+                "Skill pool initialization failed (non-fatal): "
+                f"{sanitize_log_value(e)}",
             )
 
         try:
@@ -725,6 +1231,20 @@ class Workspace:
 
             # 3. Start all services via ServiceManager
             await self._service_manager.start_all()
+
+            from ..chats.api import (
+                recover_pending_deletions,
+                recover_pending_forks,
+            )
+
+            try:
+                await recover_pending_deletions(self)
+            except Exception:
+                logger.exception("Pending conversation cleanup failed")
+            try:
+                await recover_pending_forks(self)
+            except Exception:
+                logger.exception("Pending native fork recovery failed")
 
             self._started = True
             logger.info(
@@ -816,12 +1336,22 @@ class Workspace:
                 sanitize_log_value(exc),
             )
 
+    async def cancel_active_requests(self) -> None:
+        """Cancel this workspace's runs and close any queue it still owns."""
+        await self.sessions.stop_owned_runs(self, CancelReason.SHUTDOWN)
+        manager = self._manager
+        if manager is None or manager.get_loaded_agent(self.agent_id) is self:
+            self.sessions.discard_retained_work()
+
     async def stop(
         self,
         final: bool = True,
         preserve_reused: bool = False,
     ):
         """Stop agent instance and clean up all resources.
+
+        Attempt every independent cleanup stage before reporting errors.
+        Failed cleanup retains running flags and unfinished handles for retry.
 
         Args:
             final: If True (default), stop ALL services including reusable.
@@ -840,18 +1370,66 @@ class Workspace:
             f"{sanitize_log_value(self.agent_id)} (final={final})",
         )
 
-        # Stop all services via ServiceManager (handles reuse automatically)
-        await self._service_manager.stop_all(
-            final=final,
-            preserve_reused=preserve_reused,
+        from ...agents.memory.proactive.proactive_trigger import (
+            stop_workspace_monitors,
         )
 
-        if self._harness_runtime is not None:
-            await self._harness_runtime.stop()
-            self._harness_runtime = None
+        await stop_workspace_monitors(self)
+        if final:
+            # Keep services available until request persistence and cleanup
+            # complete. Reloads drain naturally and must not cancel requests.
+            await self.cancel_active_requests()
+        else:
+            self.sessions.discard_owned_notices(self)
+
+        # Revoke this instance's plugin bindings while its managers are alive.
+        # Reload candidates and draining old instances may share an agent id.
+        from ...plugins.registry import PluginRegistry
+
+        if self.channel_manager is not None:
+            from ...plugins.lifecycle import QuiescenceError
+
+            if not await self.channel_manager.quiesce(for_stop=True):
+                raise QuiescenceError("CHANNEL_DRAIN_TIMEOUT")
+        errors: list[tuple[str, Exception]] = []
+        try:
+            await PluginRegistry().projector.revoke_workspace(self)
+        except Exception as exc:
+            errors.append(("plugin bindings", exc))
+        if self.channel_manager is not None:
+            try:
+                await self.channel_manager.stop_all()
+            except Exception as exc:
+                errors.append(("channels", exc))
+
+        # Stop all services via ServiceManager (handles reuse automatically)
+        try:
+            await self._service_manager.stop_all(
+                final=final,
+                preserve_reused=preserve_reused,
+            )
+        except Exception as exc:
+            errors.append(("services", exc))
+
+        if self._backend_runtime is not None:
+            try:
+                await self._backend_runtime.close()
+            except Exception as exc:
+                errors.append(("plugin backends", exc))
+            else:
+                self._backend_runtime = None
+
+        if len(errors) == 1:
+            raise errors[0][1]
+        if errors:
+            details = "; ".join(f"{stage}: {exc}" for stage, exc in errors)
+            raise RuntimeError(f"Workspace cleanup failed: {details}") from (
+                errors[0][1]
+            )
 
         self._started = False
         self._start_attempted = False
+        PluginRegistry().projector.forget_workspace(self)
         logger.info(
             f"Workspace stopped: {sanitize_log_value(self.agent_id)}",
         )

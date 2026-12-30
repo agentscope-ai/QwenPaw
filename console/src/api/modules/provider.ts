@@ -1,6 +1,9 @@
 import { request } from "../request";
+import { consoleHost } from "../../features/platform-web/context";
 import type {
   ProviderInfo,
+  ModelPoolPage,
+  ModelInfo,
   ProviderConfigRequest,
   ActiveModelsInfo,
   GetActiveModelsRequest,
@@ -43,11 +46,61 @@ let listProvidersPromise: Promise<ProviderInfo[]> | null = null;
 const activeModelPromises = new Map<string, Promise<ActiveModelsInfo>>();
 
 export const providerApi = {
+  getModelPool: (
+    providerId: string,
+    query: Record<string, string | number | boolean> = {},
+  ) =>
+    request<ModelPoolPage>(
+      `/models/${encodeURIComponent(providerId)}/pool?${new URLSearchParams(
+        Object.entries(query).map(([key, value]) => [key, String(value)]),
+      )}`,
+    ),
+  selectAllModels: (providerId: string, selected: boolean) =>
+    request<ProviderInfo>(
+      `/models/${encodeURIComponent(providerId)}/pool/selection`,
+      { method: "PUT", body: JSON.stringify({ selected }) },
+    ),
+  updateModelPool: (
+    providerId: string,
+    modelId: string,
+    body: { selected?: boolean; seen?: boolean },
+  ) =>
+    request<ProviderInfo>(
+      `/models/${encodeURIComponent(providerId)}/models/${encodeURIComponent(
+        modelId,
+      )}/pool`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  listModelTemplates: () =>
+    request<
+      { id: string; name: string; model_id: string; provider_id: string }[]
+    >("/models/model-templates"),
+  previewModelInfo: (
+    providerId: string,
+    modelId: string,
+    templateId?: string,
+  ) => {
+    const query = new URLSearchParams({ model_id: modelId });
+    if (templateId) query.set("template_id", templateId);
+    return request<ModelInfo>(
+      `/models/${encodeURIComponent(providerId)}/model-info?${query}`,
+    );
+  },
   listProviders: () => {
     if (listProvidersPromise) return listProvidersPromise;
-    listProvidersPromise = request<ProviderInfo[]>("/models").finally(() => {
-      listProvidersPromise = null;
-    });
+    listProvidersPromise = request<ProviderInfo[]>("/models")
+      .then((providers) =>
+        consoleHost?.target.kind === "bound"
+          ? providers.map((provider) =>
+              provider.id === "openrouter"
+                ? { ...provider, supports_oauth: false }
+                : provider,
+            )
+          : providers,
+      )
+      .finally(() => {
+        listProvidersPromise = null;
+      });
     return listProvidersPromise;
   },
 

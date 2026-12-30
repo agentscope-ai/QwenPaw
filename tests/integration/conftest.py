@@ -41,7 +41,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -315,7 +315,7 @@ class AppServer:
 def app_server(  # pylint: disable=too-many-statements,too-many-branches
     request: pytest.FixtureRequest,
     tmp_path_factory: pytest.TempPathFactory,
-) -> Iterator[AppServer]:
+) -> AppServer:
     """Start one isolated qwenpaw app process per test module.
 
     Module-scoped: cases in the same file share one subprocess. Cross-module
@@ -328,10 +328,11 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
     variables into the subprocess — e.g. pointing channel endpoints at local
     mock IM servers (``QQ_TOKEN_URL``/``QQ_API_BASE``).
     """
-    tmp_path = tmp_path_factory.mktemp("app_server")
+    short_paths = getattr(request, "param", None) == "short"
+    tmp_path = tmp_path_factory.mktemp("app" if short_paths else "app_server")
     host = "127.0.0.1"
 
-    working_dir = tmp_path / "working"
+    working_dir = tmp_path / ("w" if short_paths else "working")
     secret_dir = tmp_path / "working.secret"
     backups_dir = tmp_path / "working.backups"
     working_dir.mkdir(parents=True, exist_ok=True)
@@ -416,7 +417,8 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
-        tee_thread.join(timeout=2)
+        if tee_thread.is_alive():
+            tee_thread.join(timeout=2)
 
     # 15s default lets cold-start endpoints (ACP getter, heartbeat)
     # finish without hiding real deadlocks; 30s in coverage mode
@@ -427,31 +429,13 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
     # another process (e.g. a mock server in a parallel test) can steal
     # it while the app is still starting. Retry the whole launch on a
     # fresh port instead of serving requests from the wrong process.
-    # On Windows with subprocess coverage enabled, launch the app through
-    # a wrapper that maps SIGBREAK to KeyboardInterrupt.  CPython installs
-    # a Python-level handler only for SIGINT (Modules/signalmodule.c);
-    # SIGBREAK keeps the CRT default action, and neither uvicorn nor
-    # QwenPaw registers a SIGBREAK handler, so the CTRL_BREAK_EVENT sent
-    # by _shutdown_app would terminate the process without running
-    # atexit -- coverage's save never happens and all recorded data is
-    # dropped (forensics: fork runs 31666657171 / 31671241854, tracer
-    # active yet 752 files with 0 executed lines).  Raising
-    # KeyboardInterrupt instead puts shutdown on the same graceful path
-    # POSIX enjoys with SIGINT, so atexit runs and coverage flushes.
-    # Non-coverage launches are unchanged.
     app_launcher = [sys.executable, "-m", "qwenpaw"]
-    if sys.platform == "win32" and _integration_coverage_requested():
-        app_launcher = [
-            sys.executable,
-            str(Path(__file__).parent / "_coverage_app_main.py"),
-        ]
 
+    resources = ExitStack()
+    request.addfinalizer(resources.close)
     max_attempts = 3
     port = _find_free_port(host)
     while True:
-        # Not a ``with`` block: the retry loop owns the process lifetime
-        # across attempts and hands the surviving process to the fixture
-        # teardown below.
         process = subprocess.Popen(  # pylint: disable=consider-using-with
             [
                 *app_launcher,
@@ -482,8 +466,11 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
             args=(process.stdout, logs),
             daemon=True,
         )
+        resources.callback(_shutdown_app, process, log_thread)
         log_thread.start()
-        client = httpx.Client(timeout=http_timeout, trust_env=False)
+        client = resources.enter_context(
+            httpx.Client(timeout=http_timeout, trust_env=False),
+        )
 
         start_at = time.time()
         last_error: str | None = None
@@ -519,14 +506,13 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
         if ready:
             break
 
-        client.close()
         exit_note = (
             f"exit_code={process.returncode}"
             if process.poll() is not None
             else f"last_error={last_error}"
         )
         logs_tail = "".join(logs)[-4000:]
-        _shutdown_app(process, log_thread)
+        resources.close()
         max_attempts -= 1
         if max_attempts <= 0:
             raise AssertionError(
@@ -537,16 +523,23 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
         # Stolen port or slow start: retry on a freshly allocated port.
         port = _find_free_port(host)
 
-    try:
-        yield AppServer(
-            host=host,
-            port=port,
-            process=process,
-            client=client,
-            logs=logs,
-            log_thread=log_thread,
-            working_dir=working_dir,
-        )
-    finally:
-        client.close()
-        _shutdown_app(process, log_thread)
+    return AppServer(
+        host=host,
+        port=port,
+        process=process,
+        client=client,
+        logs=logs,
+        log_thread=log_thread,
+        working_dir=working_dir,
+    )
+
+
+@pytest.fixture(scope="module")
+# Pytest injects the existing fixture under its public name.
+# pylint: disable-next=redefined-outer-name
+def installed_mcp_plugin(app_server: AppServer) -> None:
+    """Explicitly install MCP for modules testing its available runtime."""
+    response = app_server.api_request("POST", "/api/mcp-plugin/install")
+    assert response.status_code == 200, app_server.logs_tail()
+    state = response.json()
+    assert state["status"] == "active", state

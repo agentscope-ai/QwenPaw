@@ -1,0 +1,711 @@
+{
+  "api_urls": [
+    "https://api.kilo.ai/api/gateway"
+  ],
+  "remote_id": null,
+  "template_owner": false,
+  "default_model_ids": [
+    "kilo-auto/free",
+    "openrouter/free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "prime-intellect/intellect-4:free",
+    "recursive/flint-v1.1:free",
+    "scaledown/toolcall:free",
+    "liquid/lfm-3-1.7b:free"
+  ],
+  "models": [
+    {
+      "id": "kilo-auto/free",
+      "name": "Kilo Auto (Free Router)",
+      "supports_image": false,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 256000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 10000,
+      "max_output_length_source": "catalog",
+      "billing": "free",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "1970-01-01",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0",
+        "input_cache_read": "0",
+        "input_cache_write": "0",
+        "request": "0",
+        "image": "0",
+        "web_search": "0",
+        "internal_reasoning": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-09-20",
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "openrouter/free",
+      "name": "OpenRouter Free Models Router",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 200000,
+      "released_at": "2026-02-01",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-09-20",
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway returns top_provider.max_completion_tokens=null."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "note": "Gateway does not declare an independent input token limit for openrouter/free."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        }
+      }
+    },
+    {
+      "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "name": "Nemotron 3 Ultra 550B (Free)",
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 1000000,
+      "max_output_length": 65536,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-06-04",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-09-20",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    },
+    {
+      "id": "nvidia/nemotron-3.5-super-vl:free",
+      "name": "Nemotron 3.5 Super VL (Free)",
+      "supports_image": true,
+      "supports_video": true,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 1000000,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-10-15",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-10-26",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    },
+    {
+      "id": "nvidia/nemotron-3.5-lightning:free",
+      "name": "Nemotron 3.5 Lightning (Free)",
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 1000000,
+      "max_output_length": 65000,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-08-11",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-09-20",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "The gateway limit is listed in top_provider.max_completion_tokens."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    },
+    {
+      "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      "name": "Nemotron 3 Nano Omni 30B (Free)",
+      "supports_image": true,
+      "supports_video": true,
+      "supports_audio": true,
+      "supports_tool_calling": true,
+      "max_input_length": 256000,
+      "max_output_length": 65536,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-04-28",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-09-20",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    },
+    {
+      "id": "prime-intellect/intellect-4:free",
+      "name": "INTELLECT-4 (Free)",
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 1048576,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-12-19",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    },
+    {
+      "id": "recursive/flint-v1.1:free",
+      "name": "Flint 1.1 (Free)",
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 262144,
+      "max_output_length": 235929,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-12-02",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    },
+    {
+      "id": "scaledown/toolcall:free",
+      "name": "ScaleDown Toolcall (Free)",
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 1000000,
+      "max_output_length": 900000,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-12-01",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    },
+    {
+      "id": "liquid/lfm-3-1.7b:free",
+      "name": "LFM3 1.7B (Free)",
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "max_input_length": 262144,
+      "max_output_length": 8192,
+      "max_output_length_source": "catalog",
+      "released_at": "2026-10-27",
+      "probe_source": "documentation",
+      "is_free": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
+        }
+      }
+    }
+  ]
+}

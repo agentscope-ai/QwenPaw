@@ -34,7 +34,7 @@ QwenPaw 对 **ACP（Agent Client Protocol）** 提供两种互补的支持方式
 
 命令行侧准备完成后，你可以在 QwenPaw 中配置自定义 runner，或直接使用内置 runner 与其协作。
 
-外部 runner 需要先在 **Workspace → ACP** 页面中完成配置并启用，之后才能被 `delegate_external_agent` 调用。
+在 **设置 → ACP** 为当前智能体配置并启用 runner。如果页面提示 MCP 插件不可用，请先按提示安装、启用或修复官方 MCP 插件。预设只提供启动配置，不会替你安装外部程序。
 
 当前 ACP 配置页支持为每个 runner 设置以下字段：
 
@@ -54,15 +54,15 @@ QwenPaw 对 **ACP（Agent Client Protocol）** 提供两种互补的支持方式
 
 对于 Linux/macOS，`command` 一般填写外部 agent 以 ACP 模式启动时使用的命令，例如 `opencode`、`qwen`，或者相应 ACP 插件的启动命令，例如 `npx`；`args` 则填写后续参数，例如 `--acp`、`-y` 等。**注意每个参数都需要单独占一行**。源码中默认内置了这些 runner 示例：`opencode`、`qwen_code`、`claude_code`、`codex`。你也可以在 ACP 页面中添加自定义 runner，只要它能够以 ACP 方式运行并被正确配置即可。
 
-![config_mac](https://gw.alicdn.com/imgextra/i3/O1CN01pskmLt29VwyFGhO1r_!!6000000008074-2-tps-1224-472.png)
+![config_mac](https://img.alicdn.com/imgextra/i4/O1CN01Sb9DZIny6qB3FPfU_!!6000000003269-2-tps-1600-1000.png)
 
-对于 Windows，在确保外部 agent 可以在命令行中正常启动和使用后，`command` 字段填写 `cmd`，`args` 的第一行填写 `/c`，后续再逐行填写真正要执行的命令及参数。**注意每个参数都需要单独占一行**。示例如下：
+Windows 上使用 runner 实际安装的启动方式。如果需要通过 `cmd` 调用命令脚本，将 `command` 设为 `cmd`，在 `args` 中依次填写 `/c`、启动命令及其参数，每项一行。原生可执行文件可直接作为 `command`；不要把整条命令粘贴进一个参数。
 
 ![config_win](https://gw.alicdn.com/imgextra/i3/O1CN01BDYXdk22Zt4726sHa_!!6000000007135-2-tps-1608-792.png)
 
-配置完成后，在工具栏中启用 `delegate_external_agent` 工具。
+配置完成后，在当前智能体的 **设置 → 工具** 中启用 `delegate_external_agent` 工具。
 
-![config](https://gw.alicdn.com/imgextra/i1/O1CN01xNZfYc1OM4UFIR79S_!!6000000001690-2-tps-1224-696.png)
+![config](https://img.alicdn.com/imgextra/i3/O1CN01XgncX0JC3SI3FPfU_!!6000000005041-2-tps-1600-1000.png)
 
 随后，你就可以在对话中明确指定要与哪个外部 agent 进行协作。
 
@@ -72,10 +72,10 @@ QwenPaw 对 **ACP（Agent Client Protocol）** 提供两种互补的支持方式
 
 一个典型的委托式 ACP 工作流如下：
 
-1. 在 **Workspace → ACP** 页面中配置并启用一个 runner。
+1. 在 **设置 → ACP** 页面中配置并启用一个 runner。
 2. 在会话中调用 `delegate_external_agent(action="start", runner="...", message="...")`，为该 runner 启动一条新的委托会话。
 3. 如果需要继续协作，调用 `delegate_external_agent(action="message", runner="...", message="...")`，向已开启的 runner 会话发送后续消息。
-4. 如果外部 runner 发起权限请求，先由用户从界面展示的选项中做出选择，再调用 `delegate_external_agent(action="respond", runner="...", message="<exact option id>")` 恢复执行。这里的 `message` 必须是权限请求中返回的**精确 option id**。
+4. 如果委托因权限请求暂停，先由用户从界面展示的选项中做出选择，再调用 `delegate_external_agent(action="respond", runner="...", message="<exact option id>")` 恢复执行。这里的 `message` 必须是权限请求中返回的**精确 option id**。
 5. 委托任务完成后，调用 `delegate_external_agent(action="close", runner="...")` 关闭该 runner 会话。
 
 你也可以在 `start` 或 `message` 时传入类似“请分析当前工作目录结构”或“请把你的自我介绍写入一个 Markdown 文件”这样的任务说明，但底层流程始终对应上述四种 action：`start`、`message`、`respond`、`close`。
@@ -93,15 +93,7 @@ QwenPaw 对 **ACP（Agent Client Protocol）** 提供两种互补的支持方式
 
 ### 权限处理
 
-当外部 ACP runner 请求权限时，QwenPaw **不会替用户做决定**。
-
-相反，它会：
-
-- 暂停当前委托流程
-- 展示权限详情和可选项
-- 等待用户明确选择如何继续
-
-这样可以让委托式 ACP 执行与 QwenPaw 其他能力保持一致的用户可控安全模型。
+需要逐次审批时，请关闭该 runner 的 **可信执行**。此时遇到需要审批的请求，委托会暂停，并显示可选操作。启用可信执行后，符合条件的请求可自动批准，不一定出现弹窗；两种设置下，命中安全硬拦截的请求都会被取消。
 
 ### 什么时候使用 ACP as Tool
 
@@ -125,7 +117,7 @@ ACP as Tool 和 MCP 解决的问题并不相同：
 
 ## QwenPaw as ACP Server
 
-在这种模式下，QwenPaw 会通过 stdio JSON-RPC 将自己暴露为一个符合 [Agent Client Protocol (ACP)](https://github.com/agentclientprotocol/python-sdk) 规范的智能体服务。外部客户端，如 [Zed](https://zed.dev)、[OpenCode](https://github.com/nicholasgasior/opencode) 或任何兼容 ACP 的编辑器，都可以通过 `qwenpaw acp` 命令连接到 QwenPaw，并以编程方式与之交互。
+在这种模式下，QwenPaw 会通过 stdio JSON-RPC 将自己暴露为一个符合 [Agent Client Protocol (ACP)](https://github.com/agentclientprotocol/python-sdk) 规范的智能体服务。外部客户端，如 [Zed](https://zed.dev)、[OpenCode](https://github.com/anomalyco/opencode) 或任何兼容 ACP 的编辑器，都可以通过 `qwenpaw acp` 命令连接到 QwenPaw，并以编程方式与之交互。
 
 ### 快速开始
 
@@ -141,9 +133,24 @@ qwenpaw acp --workspace /path/to/workspace
 
 # 启用调试日志（输出到 stderr）
 qwenpaw acp --debug
+
+# 为无界面会话启用 goal 模式
+qwenpaw acp --agent-mode goal
 ```
 
 进程通过 stdin/stdout 使用 ACP JSON-RPC 协议通信，stderr 用于日志输出。
+
+`--agent-mode code` 为每个请求启用 Python 工具编排，包括加载和恢复的会话。它暴露 `run_code`，不添加斜杠命令前缀，也不修改已保存的 agent 配置。worker 遵循全局 `security.sandbox_enabled` 设置，默认为 `false`；启用 Code Mode 不会自动开启沙箱。
+
+`--agent-mode MODE_ID` 使用与 Console 相同的工作区 loop 目录（`GET /api/loops`）。内置 ID 包括 `default`、`goal`、`mission`；已配置的自定义模式使用 `custom:<id>`，插件模式使用 `plugin:<name>`。
+
+例如，`--agent-mode goal` 会为新会话的第一条消息加上 `/goal`。若自定义模式 `quality` 注册的是 `/verify`，则 `--agent-mode custom:quality` 添加 `/verify`，而不是 `/custom:quality`。激活仍通过已有 Runtime slash-command registry 执行。未知、禁用或未成功注册的模式会返回请求错误，不会静默回退。
+
+首条消息若以斜杠命令开头，则保持原文并消耗首次消息机会。加载或恢复的会话不会重复添加前缀；此选项不额外提供模式状态持久化。`--agent-mode default` 保持消息原文。loop 选择与 ACP 权限设置相互独立。
+
+Goal token 预算默认无上限。使用 `--goal-token-budget 300000` 为每个目标设置上限；`-1` 和 `0` 均表示无上限。此参数只覆盖当前 ACP 进程的默认预算，不写回 agent 配置；迭代次数限制仍然有效。显式调用 `create_goal(token_budget=...)` 可覆盖该目标的预算，省略则沿用默认值。
+
+模式开发者在已有 `AgentMode` 上声明 `loop_entry`，明确指定入口命令；需要自定义 ID 或可用性规则时，实现 `describe_loop(workspace)`。HTTP 与 ACP 从已注册模式收集描述，不再根据命令排列顺序猜测入口。进程内的 `Workspace.mode_config_overrides` 由所属模式在初始化时读取、校验，不修改持久化 agent 配置。
 
 ### 支持的 ACP 方法
 

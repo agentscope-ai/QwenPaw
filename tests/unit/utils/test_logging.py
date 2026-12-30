@@ -265,6 +265,76 @@ class TestAddFileHandler:
             logger.handlers = original_handlers
 
 
+def _restore_logger_state(snapshot):
+    """Drop handlers added during a test and restore levels."""
+    for name, (level, handlers, propagate) in snapshot.items():
+        logger = logging.getLogger(name)
+        for handler in list(logger.handlers):
+            if handler not in handlers:
+                logger.removeHandler(handler)
+                handler.close()
+        logger.handlers = list(handlers)
+        logger.setLevel(level)
+        logger.propagate = propagate
+
+
+_PROJECT_LOG_NAMES = (LOG_NAMESPACE, "apscheduler", "agentscope", "as")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_project_log_handlers():
+    """Detach file handlers this module attaches to framework loggers."""
+    snapshot = {
+        name: (
+            logging.getLogger(name).level,
+            list(logging.getLogger(name).handlers),
+            logging.getLogger(name).propagate,
+        )
+        for name in _PROJECT_LOG_NAMES
+    }
+    yield
+    _restore_logger_state(snapshot)
+
+
+def test_agentscope_warnings_land_in_project_log(tmp_path):
+    """AgentScope WARNING+ is copied into qwenpaw.log; INFO is not.
+
+    AgentScope 2.0 logs through ``logging.getLogger('as')`` and disables
+    propagation, so a parent ``agentscope`` handler never sees the
+    duplicate-tool warning.
+    """
+    log_path = tmp_path / "qwenpaw.log"
+    names = (LOG_NAMESPACE, "agentscope", "as", "apscheduler")
+    snapshot = {
+        name: (
+            logging.getLogger(name).level,
+            list(logging.getLogger(name).handlers),
+            logging.getLogger(name).propagate,
+        )
+        for name in names
+    }
+    warning = (
+        "Duplicate tool name 'Foo___search_knowledge' found in group "
+        "'basic', overwriting it."
+    )
+    info = "agentscope info should stay out of qwenpaw.log"
+    framework = logging.getLogger("as")
+    try:
+        handler = add_project_file_handler(log_path)
+        framework.setLevel(logging.INFO)
+        framework.propagate = False
+        framework.info(info)
+        framework.warning(warning)
+        handler.flush()
+        text = log_path.read_text(encoding="utf-8")
+        assert warning in text
+        assert info not in text
+        assert framework.level == logging.INFO
+        assert framework.propagate is False
+    finally:
+        _restore_logger_state(snapshot)
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [

@@ -61,6 +61,12 @@ describe("Chat message markdown layout styles", () => {
     expect(rule).toMatch(/white-space:\s*normal/);
     expect(rule).not.toMatch(/white-space:\s*pre-wrap/);
   });
+
+  it("keeps inline commands from inflating rows in scrollable tables", () => {
+    expect(stylesSource).toMatch(
+      /\.x-markdown \[data-chat-scroll-table\] :is\(th, td\) code:not\(pre code\) \{\s*white-space: pre;\s*\}/,
+    );
+  });
 });
 
 describe("Chat attachment preview styles", () => {
@@ -83,6 +89,26 @@ describe("Chat attachment preview styles", () => {
     expect(rule).toMatch(/@media\s*\(max-width:\s*600px\)/);
     expect(rule).toMatch(/column-gap:\s*8px/);
     expect(rule).toMatch(/padding-inline:\s*6px/);
+  });
+});
+
+describe("Chat composer responsive layout styles", () => {
+  it("keeps controls single-line until the responsive solver wraps them", () => {
+    const rootStart = stylesSource.indexOf(".chatPageRoot {");
+    const rootRule = stylesSource.slice(
+      rootStart,
+      stylesSource.indexOf(".filesPreviewOpen,", rootStart),
+    );
+
+    expect(rootStart).toBeGreaterThanOrEqual(0);
+    expect(rootRule).toMatch(
+      /\[class\$="-sender-content-bottom"\][\s\S]*?flex-wrap:\s*wrap/,
+    );
+    expect(rootRule).toMatch(
+      /\[class\$="-sender-actions-list"\][\s\S]*?flex:\s*1 0 max-content/,
+    );
+    expect(rootRule).toContain("container-type: inline-size");
+    expect(stylesSource).toContain(".composerResponsiveItem");
   });
 });
 
@@ -138,7 +164,7 @@ describe("Chat mobile layout styles", () => {
     expect(chatSource).not.toContain("SESSION_HISTORY_DRAWER_STORAGE_KEY");
   });
 
-  it("keeps the mobile composer toolbar in two stable columns", () => {
+  it("allows the mobile composer toolbar to fit in one row", () => {
     const composerStart = stylesSource.indexOf(
       "/* Mobile composer: keep the input row dominant",
     );
@@ -148,48 +174,36 @@ describe("Chat mobile layout styles", () => {
     );
 
     expect(composerStart).toBeGreaterThanOrEqual(0);
-    expect(composerRule).toContain(
-      "grid-template-columns: minmax(0, 1fr) auto",
+    expect(composerRule).not.toContain(
+      "grid-template-columns: minmax(0, 1fr);",
     );
     expect(composerRule).toContain("min-height: 44px");
-    expect(composerRule).toContain("min-width: 44px !important");
     expect(composerRule).toContain("flex-wrap: nowrap");
     expect(composerRule).toContain("overflow-x: auto");
     expect(composerRule).toContain("overflow: visible");
   });
 
-  it("removes low-priority composer chrome on narrow phones", () => {
+  it("keeps the submit action at its default size on mobile", () => {
+    const composerStart = stylesSource.indexOf(
+      "/* Mobile composer: keep the input row dominant",
+    );
+    const composerRule = stylesSource.slice(
+      composerStart,
+      stylesSource.indexOf("@media (max-width: 480px)", composerStart),
+    );
+
+    expect(composerRule).not.toContain('[data-qwenpaw-composer-submit="true"]');
+    expect(composerRule).not.toContain('[class$="-sender-actions-btn"]');
+  });
+
+  it("keeps the context control visible on narrow phones", () => {
     const narrowStart = stylesSource.indexOf("@media (max-width: 480px)");
     const narrowRule = stylesSource.slice(
       narrowStart,
-      stylesSource.indexOf(
-        "/* Mobile composer controls share one quiet visual treatment",
-        narrowStart,
-      ),
+      stylesSource.indexOf(".suggestionLabel", narrowStart),
     );
 
     expect(narrowStart).toBeGreaterThanOrEqual(0);
-    expect(narrowRule).toContain(".senderContextAffix");
-    expect(narrowRule).toMatch(/display:\s*none/);
-  });
-
-  it("uses one quiet icon control treatment across the mobile toolbar", () => {
-    const toolbarStart = stylesSource.indexOf(
-      "/* Mobile composer controls share one quiet visual treatment",
-    );
-    const toolbarRule = stylesSource.slice(toolbarStart);
-
-    expect(toolbarStart).toBeGreaterThanOrEqual(0);
-    expect(toolbarRule).toContain(".mobileComposerControl");
-    expect(toolbarRule).toContain("width: 44px !important");
-    expect(toolbarRule).toContain("height: 44px !important");
-    expect(toolbarRule).toContain("width: 18px");
-    expect(toolbarRule).toContain("border: 0 !important");
-    expect(toolbarRule).toContain("background: transparent !important");
-    expect(toolbarRule).toContain("touch-action: manipulation");
-    expect(toolbarRule).toContain('&[aria-expanded="true"]');
-    expect(toolbarRule).toContain("&:focus-visible");
-    expect(toolbarRule).toContain('&[data-state="running"]');
-    expect(toolbarRule).toContain("var(--app-success)");
+    expect(narrowRule).not.toContain(".senderContextAffix");
   });
 });

@@ -6,17 +6,17 @@ import hashlib
 import logging
 import re
 import uuid
-from typing import Any, Dict
+from contextlib import aclosing
+from typing import Any, AsyncGenerator, Dict
 
-from ..inbox_trace_store import (
-    append_trace_from_session_delta,
-    create_trace,
-    finalize_trace,
-    read_session_messages,
-)
-from .models import CronJobSpec
-from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...schemas import RunStatus
+from ...security.tool_guard.execution_level import ToolExecutionLevel
+from ...tool_calls import CancelReason
+from ...utils.io_utils import run_async_to_completion, run_sync_io
+from ..inbox_execution import InboxExecutionTrace, stream_inbox_query
+from ..inbox_trace_store import create_trace, finalize_trace
+from ..sessions.runtime import RunRequest, foreground_tool_cancellation
+from .models import CronJobSpec
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +72,10 @@ def _validate_execution_model(req: dict[str, Any]) -> None:
         context.pop("model_slot_override", None)
     if override is None:
         return
-    from ...agents.model_factory import _resolve_model_slot_override
+    from ...providers.model_selection import resolve_model_slot_override
     from ...providers import ProviderManager
 
-    slot = _resolve_model_slot_override(override)
+    slot = resolve_model_slot_override(override)
     if slot is None or not slot.provider_id or not slot.model:
         raise ValueError("Invalid execution model selected for cron task")
     provider = ProviderManager.get_instance().get_provider(slot.provider_id)
@@ -103,6 +103,19 @@ class CronExecutor:
         self._workspace = workspace
         self._channel_manager = channel_manager
 
+    async def _send_channel(
+        self,
+        method: str,
+        *,
+        delivery: Any,
+        **kwargs: Any,
+    ) -> None:
+        if delivery is None:
+            await getattr(self._channel_manager, method)(**kwargs)
+            return
+        async with delivery(self._workspace.agent_id) as channels:
+            await getattr(channels, method)(**kwargs)
+
     # pylint: disable=too-many-statements,too-many-branches
     async def execute(self, job: CronJobSpec) -> dict[str, Any]:
         """Execute one job once.
@@ -119,6 +132,10 @@ class CronExecutor:
         target_user_id = job.dispatch.target.user_id
         target_session_id = job.dispatch.target.session_id
         target_channel = job.dispatch.channel
+        # Pin the routing strategy for this run. Only this route may wait for
+        # a replacement owner without keeping the outgoing channel alive.
+        manager = getattr(self._workspace, "_manager", None)
+        delivery = getattr(manager, "channel_delivery", None)
         run_id = str(uuid.uuid4())
         dispatch_meta: Dict[str, Any] = dict(job.dispatch.meta or {})
         if job.task_type == "agent":
@@ -144,7 +161,9 @@ class CronExecutor:
             )
             text_delivery_error: str | None = None
             try:
-                await self._channel_manager.send_text(
+                await self._send_channel(
+                    "send_text",
+                    delivery=delivery,
                     channel=target_channel,
                     user_id=target_user_id,
                     session_id=target_session_id,
@@ -227,13 +246,7 @@ class CronExecutor:
                 )
 
         delivery_error: str | None = None
-        baseline_messages = await read_session_messages(
-            runner=self._workspace,
-            session_id=req["session_id"],
-            user_id=req["user_id"],
-            channel=target_channel,
-        )
-        baseline_count = len(baseline_messages)
+        trace = InboxExecutionTrace()
 
         await create_trace(
             run_id,
@@ -254,13 +267,15 @@ class CronExecutor:
 
         final_no_content = False
 
-        async def _run() -> None:
+        async def _run(_payload: Any) -> AsyncGenerator[Any, None]:
             nonlocal delivery_error, final_no_content
 
             async def _deliver(event: Any) -> None:
                 nonlocal delivery_error
                 try:
-                    await self._channel_manager.send_event(
+                    await self._send_channel(
+                        "send_event",
+                        delivery=delivery,
                         channel=target_channel,
                         user_id=target_user_id,
                         session_id=target_session_id,
@@ -278,7 +293,7 @@ class CronExecutor:
                             delivery_error,
                         )
 
-            _validate_execution_model(req)
+            (await run_sync_io(_validate_execution_model, req))
             if req.get("model_slot_override") is not None:
                 backend = getattr(
                     getattr(self._workspace, "config", None),
@@ -291,18 +306,27 @@ class CronExecutor:
                         "backend; select Default for this agent",
                     )
             final_event: Any | None = None
-            async for event in self._workspace.stream_query(req):
-                if job.dispatch.silent:
-                    continue
-                if job.dispatch.mode == "final":
-                    if (
-                        getattr(event, "object", None) == "message"
-                        and getattr(event, "status", None)
-                        == RunStatus.Completed
-                    ):
-                        final_event = event
-                    continue
-                await _deliver(event)
+            async with aclosing(
+                stream_inbox_query(
+                    self._workspace,
+                    req,
+                    trace,
+                    scheduled=True,
+                ),
+            ) as stream:
+                async for event in stream:
+                    yield event
+                    if job.dispatch.silent:
+                        continue
+                    if job.dispatch.mode == "final":
+                        if (
+                            getattr(event, "object", None) == "message"
+                            and getattr(event, "status", None)
+                            == RunStatus.Completed
+                        ):
+                            final_event = event
+                        continue
+                    await _deliver(event)
 
             if final_event is not None:
                 await _deliver(final_event)
@@ -314,20 +338,60 @@ class CronExecutor:
                     job.id,
                 )
 
+        async def _run_tracked() -> None:
+            sessions = self._workspace.sessions
+            if _chat_spec is not None:
+                key = chat_id = _chat_spec.id
+            else:
+                # A job without a visible chat still owns its delivery route.
+                key, chat_id = await sessions.resolve_direct_target(
+                    self._workspace,
+                    req["session_id"],
+                    req["user_id"],
+                    target_channel,
+                )
+            run = sessions.start_if_idle(
+                key,
+                RunRequest(
+                    None,
+                    _run,
+                    owner=self._workspace,
+                    finished=chat_manager.mark_chat_finished
+                    if chat_id
+                    else None,
+                    replayable=chat_id is not None,
+                    channel_id=target_channel,
+                    stop_user=target_user_id or None,
+                    handoff_safe=delivery is not None,
+                    cancel_tools=foreground_tool_cancellation(
+                        getattr(self._workspace, "app_services", None),
+                        self._workspace,
+                        req["session_id"],
+                    ),
+                ),
+            )
+            if run is None:
+                raise RuntimeError(
+                    "A task is already running for this cron chat",
+                )
+
+            try:
+                await run.wait()
+            except asyncio.CancelledError:
+                run.stop_work(CancelReason.AGENT)
+                await run_async_to_completion(run.wait())
+                raise
+            if run.error is not None:
+                raise run.error
+            if run.outcome == "cancelled":
+                raise asyncio.CancelledError
+
         try:
             await asyncio.wait_for(
-                _run(),
+                _run_tracked(),
                 timeout=job.runtime.timeout_seconds,
             )
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
-            )
-            await finalize_trace(run_id, status="success")
+            await finalize_trace(run_id, status="success", trace=trace)
             if job.dispatch.silent:
                 delivery_status = "suppressed"
             elif delivery_error:
@@ -349,17 +413,10 @@ class CronExecutor:
                 job.id,
                 job.runtime.timeout_seconds,
             )
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
-            )
             await finalize_trace(
                 run_id,
                 status="timeout",
+                trace=trace,
                 error=f"timed out after {job.runtime.timeout_seconds}s",
             )
             raise CronExecutionTimeout(
@@ -368,32 +425,18 @@ class CronExecutor:
             ) from None
         except asyncio.CancelledError:
             logger.info("cron execute: job_id=%s cancelled", job.id)
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
-            )
             await finalize_trace(
                 run_id,
                 status="cancelled",
+                trace=trace,
                 error="execution cancelled",
             )
             raise
         except Exception as e:  # pylint: disable=broad-except
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
-            )
             await finalize_trace(
                 run_id,
                 status="error",
+                trace=trace,
                 error=repr(e),
             )
             raise

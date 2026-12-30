@@ -1,4 +1,11 @@
-import { useEffect, useState, useCallback, memo, useRef } from "react";
+import {
+  useEffect,
+  useState,
+  useReducer,
+  useCallback,
+  memo,
+  useRef,
+} from "react";
 import { Modal, message, Tooltip, Button, Space } from "antd";
 import {
   Film,
@@ -23,10 +30,12 @@ import {
   copyProject,
   getRecreateParams,
   listProjects,
+  listTasks,
   getArtifactVersionMediaUrl,
   CreatorHttpError,
   newClientId,
 } from "@/api/creator";
+import { invalidateCreatorListReads } from "@/api/creator/client";
 import { useModelConfigStore } from "@/store/modelConfigStore";
 import { useRecreateStore } from "@/store/recreateStore";
 import { useRouter, useSearchParams } from "@/routing/navigation";
@@ -52,6 +61,7 @@ import i18n from "@/i18n";
 
 interface ProjectCardProps {
   project: ProjectSummary;
+  hasActiveTasks: boolean;
   onOpen: (id: string) => void;
   onDelete: (project: ProjectSummary) => void;
   onCopy: (project: ProjectSummary) => void;
@@ -84,6 +94,7 @@ function statusDotColor(status: string | null | undefined): string {
 /** Text-only project card from the design draft. */
 const ProjectCard = memo(function ProjectCard({
   project,
+  hasActiveTasks,
   onOpen,
   onDelete,
   onCopy,
@@ -100,6 +111,10 @@ const ProjectCard = memo(function ProjectCard({
     projectScenarioLabel = found ? t(found.labelKey) : project.scenario;
   }
   const canPreview = Boolean(project.finalVideoVersionId);
+  // When there are active background tasks, override the session status
+  // to match the in-project live status display.
+  const displayStatus =
+    hasActiveTasks && project.status === "IDLE" ? "RUNNING" : project.status;
   return (
     <div
       role="button"
@@ -139,12 +154,17 @@ const ProjectCard = memo(function ProjectCard({
           <div className="flex min-w-0 items-center gap-1.5">
             <span
               className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(
-                project.status,
+                displayStatus,
               )}`}
             />
             <span className="truncate">
-              {creatorStatusLabel(project.status)}
+              {creatorStatusLabel(displayStatus)}
             </span>
+            {project.replicaTemplateId && (
+              <span className="shrink-0 rounded bg-[var(--color-accent)] px-1 text-[10px] font-medium leading-4 text-white">
+                {t("home.replicaBadge")}
+              </span>
+            )}
           </div>
           <span
             className="shrink-0 text-[var(--color-text-tertiary)]"
@@ -219,6 +239,11 @@ const HOME_VIEWS: { key: HomeView; labelKey: string; icon: string }[] = [
   { key: "projects", labelKey: "home.myProjects", icon: tabProjectsIcon },
 ];
 
+// Mirrors the QwenPaw console's subtle `v{version}` badge next to the brand.
+// typeof-guarded so a runner without the vite define still renders the brand.
+const creatorVersion =
+  typeof __CREATOR_VERSION__ === "string" ? __CREATOR_VERSION__ : "";
+
 export default function HomePage() {
   const { t } = useTranslation();
   const router = useRouter();
@@ -235,6 +260,11 @@ export default function HomePage() {
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
   const copyRetryKeys = useRef(new Map<string, string>());
   const requestHomeTour = useOnboardingStore((state) => state.requestHomeTour);
+  // Track which projects have active background tasks (QUEUED or RUNNING)
+  // so the status display matches the in-project live status.
+  const [projectsWithActiveTasks, setProjectsWithActiveTasks] = useState<
+    Set<string>
+  >(new Set());
   // Shared with the composer and header badges so saving the model config
   // anywhere clears every home-page warning at once.
   const modelConfig = useModelConfigStore((state) => state.config);
@@ -250,23 +280,49 @@ export default function HomePage() {
     modelConfig === null ||
     Boolean(modelConfig.llm.enabled && modelConfig.llm.model_name);
 
-  const fetchProjects = useCallback(
-    async (sort: SortField = sortBy, order: "asc" | "desc" = sortOrder) => {
-      try {
-        const data = await listProjects(100, 0, sort, order);
-        setProjects(data.items || []);
-      } catch {
-        message.error(t("home.loadFailed"));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [sortBy, sortOrder],
-  );
-
+  const [listRevision, reloadList] = useReducer((n: number) => n + 1, 0);
+  const refreshProjects = useCallback(() => {
+    invalidateCreatorListReads("/projects");
+    reloadList();
+  }, []);
   useEffect(() => {
-    void fetchProjects();
-  }, [fetchProjects]);
+    let current = true;
+    async function loadProjects() {
+      try {
+        const data = await listProjects(100, 0, sortBy, sortOrder);
+        if (!current) return;
+        const projectList = data.items || [];
+        setProjects(projectList);
+        // Fetch tasks for each project to determine if there's active background work.
+        // This ensures the status display matches the in-project live status.
+        const activeTaskProjects = new Set<string>();
+        await Promise.all(
+          projectList.map(async (project) => {
+            try {
+              const tasksData = await listTasks(project.projectId);
+              const hasActiveTask = (tasksData.items || []).some(
+                (task) => task.status === "QUEUED" || task.status === "RUNNING",
+              );
+              if (hasActiveTask) {
+                activeTaskProjects.add(project.projectId);
+              }
+            } catch {
+              // Ignore task fetch errors for individual projects
+            }
+          }),
+        );
+        if (current) setProjectsWithActiveTasks(activeTaskProjects);
+      } catch {
+        if (current) message.error(t("home.loadFailed"));
+      } finally {
+        if (current) setLoading(false);
+      }
+    }
+    void loadProjects();
+    return () => {
+      current = false;
+    };
+  }, [listRevision, sortBy, sortOrder, t]);
 
   // Set which view to display based on a search parameter. Strip the param
   // after consuming it, but bail when it's absent so the strip-induced
@@ -306,7 +362,7 @@ export default function HomePage() {
                 try {
                   await deleteProject(project.projectId, false);
                   message.success(t("home.deleteSuccess"));
-                  fetchProjects();
+                  refreshProjects();
                   modal.destroy();
                 } catch {
                   message.error(t("home.deleteFailed"));
@@ -332,7 +388,7 @@ export default function HomePage() {
                     try {
                       await deleteProject(project.projectId, true);
                       message.success(t("home.deleteAllDataSuccess"));
-                      fetchProjects();
+                      refreshProjects();
                     } catch {
                       message.error(t("home.deleteAllDataFailed"));
                     }
@@ -346,7 +402,7 @@ export default function HomePage() {
         ),
       });
     },
-    [fetchProjects],
+    [refreshProjects, t],
   );
 
   const handleCopy = useCallback(
@@ -371,13 +427,13 @@ export default function HomePage() {
         }
         if (error instanceof CreatorHttpError && error.status === 404) {
           message.error(t("home.projectGone"));
-          fetchProjects();
+          refreshProjects();
           return;
         }
         message.error(t("home.copyFailed"));
       }
     },
-    [router, fetchProjects],
+    [refreshProjects, router, t],
   );
 
   const handleRecreate = useCallback(
@@ -391,29 +447,26 @@ export default function HomePage() {
         // real cause and drop the stale row instead of a generic failure.
         if (error instanceof CreatorHttpError && error.status === 404) {
           message.error(t("home.projectGone"));
-          fetchProjects();
+          refreshProjects();
           return;
         }
         message.error(t("home.recreateFailed"));
       }
     },
-    [fetchProjects],
+    [refreshProjects, t],
   );
 
   const handleSortChange = useCallback(
     (e: React.ChangeEvent<HTMLSelectElement>) => {
       const value = e.target.value as SortField;
       setSortBy(value);
-      fetchProjects(value, sortOrder);
     },
-    [fetchProjects, sortOrder],
+    [],
   );
 
   const handleSortOrderToggle = useCallback(() => {
-    const newOrder = sortOrder === "asc" ? "desc" : "asc";
-    setSortOrder(newOrder);
-    fetchProjects(sortBy, newOrder);
-  }, [fetchProjects, sortBy, sortOrder]);
+    setSortOrder((order) => (order === "asc" ? "desc" : "asc"));
+  }, []);
 
   const formatDate = useCallback((dateStr: string) => {
     const date = new Date(dateStr);
@@ -461,6 +514,14 @@ export default function HomePage() {
               <span className="hero-title-creator !text-[25px] !leading-[34px]">
                 Creator
               </span>
+              {creatorVersion && (
+                <span
+                  className="self-end pb-1 text-xs leading-none text-[#1a171673] dark:text-[var(--color-text-secondary)]"
+                  title={`QwenPaw Creator v${creatorVersion}`}
+                >
+                  v{creatorVersion}
+                </span>
+              )}
             </span>
           </div>
           <div
@@ -637,6 +698,9 @@ export default function HomePage() {
                   <ProjectCard
                     key={project.projectId}
                     project={project}
+                    hasActiveTasks={projectsWithActiveTasks.has(
+                      project.projectId,
+                    )}
                     onOpen={handleOpen}
                     onDelete={handleDelete}
                     onCopy={handleCopy}
@@ -697,7 +761,7 @@ export default function HomePage() {
       <ProjectImporter
         open={importerOpen}
         onClose={() => setImporterOpen(false)}
-        onImported={() => fetchProjects()}
+        onImported={refreshProjects}
       />
       <HomeTour />
     </div>

@@ -9,6 +9,7 @@ from typing import Any
 
 from agentscope.model import ChatModelBase, OpenAIResponseModel
 
+from .adapters.usage import UsageStream, cache_usage
 from .capping_formatter import _CappingOpenAIResponseFormatter
 from .openai_provider import OpenAIProvider
 from .provider import ModelConnectionResult
@@ -79,18 +80,48 @@ class OpenAIResponseModelCompat(OpenAIResponseModel):
 
     * ``extra_generate_kwargs`` — merged into every ``_call_api`` call
       (provider-level kwargs like ``extra_body``).
-    * ``_format_tools`` — sanitizes boolean JSON Schema values that strict
-      providers reject (same fix as ``OpenAIChatModelCompat``).
+    * ``_format_tools`` — sanitizes incompatible JSON Schema values and
+      defaults Responses function tools to non-strict mode.
     """
 
     def __init__(
         self,
         *,
         extra_generate_kwargs: dict[str, Any] | None = None,
+        thinking_off_kwargs: dict[str, Any] | None = None,
+        request_policy: Any = None,
         **kwargs: Any,
     ) -> None:
+        """Store Responses request settings and normalize the off control.
+
+        @param extra_generate_kwargs: Provider-level request options.
+        @param thinking_off_kwargs: Options used when thinking is disabled.
+        @param request_policy: Optional request-preparation callback.
+        @param kwargs: Base Responses model constructor options.
+        @returns None
+        """
         self._extra_generate_kwargs = extra_generate_kwargs or {}
+        self._thinking_off_kwargs = dict(thinking_off_kwargs or {})
+        if self._thinking_off_kwargs.pop("disable_thinking", False):
+            self._thinking_off_kwargs["reasoning"] = {"effort": "none"}
+        self._request_policy = request_policy
         super().__init__(**kwargs)
+
+    def _parse_completion_response(self, start_datetime, response):
+        """Retain Responses cache writes as well as cache reads."""
+        parsed = super()._parse_completion_response(start_datetime, response)
+        cache_usage(parsed.usage, getattr(response, f"usage", None))
+        return parsed
+
+    async def _parse_stream_response(self, start_datetime, response):
+        """Read counters from the completed response exactly once."""
+        captured = UsageStream(response)
+        async for parsed in super()._parse_stream_response(
+            start_datetime,
+            captured,
+        ):
+            cache_usage(parsed.usage, captured.usage, captured.headers)
+            yield parsed
 
     async def _call_api(
         self,
@@ -107,6 +138,8 @@ class OpenAIResponseModelCompat(OpenAIResponseModel):
         ):
             generate_kwargs["max_output_tokens"] = max_tokens
         merged = {**self._extra_generate_kwargs, **generate_kwargs}
+        if self._request_policy is not None:
+            merged = self._request_policy(model_name, f"responses", merged)
         disable_thinking = merged.pop("disable_thinking", False)
         inherited_max_tokens = merged.pop("max_tokens", None)
         if (
@@ -116,7 +149,9 @@ class OpenAIResponseModelCompat(OpenAIResponseModel):
             merged["max_output_tokens"] = inherited_max_tokens
         if disable_thinking:
             merged.pop("reasoning", None)
-            if _supports_none_reasoning_effort(model_name):
+            if self._thinking_off_kwargs:
+                merged.update(self._thinking_off_kwargs)
+            elif _supports_none_reasoning_effort(model_name):
                 merged["reasoning"] = {"effort": "none"}
         return await super()._call_api(
             model_name,
@@ -135,7 +170,14 @@ class OpenAIResponseModelCompat(OpenAIResponseModel):
 
         if tools:
             tools = _sanitize_tool_schemas(tools)
-        return super()._format_tools(tools, tool_choice)
+        formatted_tools, formatted_choice = super()._format_tools(
+            tools,
+            tool_choice,
+        )
+        if formatted_tools:
+            for tool in formatted_tools:
+                tool.setdefault("strict", False)
+        return formatted_tools, formatted_choice
 
 
 class OpenAIResponseProvider(OpenAIProvider):
@@ -154,6 +196,8 @@ class OpenAIResponseProvider(OpenAIProvider):
     providers where the Responses API does not support video
     (e.g. DashScope).
     """
+
+    wire_protocol = f"responses"
 
     async def check_model_connection(
         self,
@@ -297,7 +341,7 @@ class OpenAIResponseProvider(OpenAIProvider):
         timeout: float,
         *,
         start_time: float,
-    ) -> tuple[bool, str] | None:
+    ) -> tuple[bool | None, str] | None:
         """Try a single video URL via the Responses API.
 
         Returns None to signal the caller should try the next
@@ -359,7 +403,10 @@ class OpenAIResponseProvider(OpenAIProvider):
                 )
                 return None
             elapsed = time.monotonic() - start_time
-            is_kw = _is_media_keyword_error(e)
+            is_kw = getattr(e, f"status_code", None) in {
+                400,
+                422,
+            } and _is_media_keyword_error(e)
             label = "not supported" if is_kw else "inconclusive"
             logger.warning(
                 "Video probe error: model=%s %s %.2fs",
@@ -367,7 +414,7 @@ class OpenAIResponseProvider(OpenAIProvider):
                 sanitize_log_value(e),
                 elapsed,
             )
-            return False, f"Video {label}: {e}"
+            return (False if is_kw else None), f"Video {label}: {e}"
         except Exception as e:
             elapsed = time.monotonic() - start_time
             logger.warning(
@@ -408,7 +455,18 @@ class OpenAIResponseProvider(OpenAIProvider):
             context_size=self._get_context_size(model_id),
             client_kwargs=client_kwargs,
             extra_generate_kwargs=gen_kwargs or None,
+            thinking_off_kwargs=self.get_agent_thinking_kwargs(
+                model_id,
+                "off",
+            ),
+            request_policy=self.prepare_request,
             formatter=_CappingOpenAIResponseFormatter(
                 max_bytes=self.max_inline_media_bytes,
+                enable_prompt_cache_breakpoint=bool(
+                    gen_kwargs.get(
+                        f"enable_prompt_cache_breakpoint",
+                        False,
+                    ),
+                ),
             ),
         )

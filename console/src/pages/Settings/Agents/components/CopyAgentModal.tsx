@@ -59,9 +59,9 @@ export function CopyAgentModal({
       onOk={handleOk}
       onCancel={onCancel}
       confirmLoading={confirmLoading}
-      okText={t("common.confirm")}
+      okText={t("confirmation.copyAgent")}
       cancelText={t("common.cancel")}
-      destroyOnClose
+      destroyOnHidden
     >
       <Space direction="vertical" size="middle" style={{ width: "100%" }}>
         <div>

@@ -1,8 +1,152 @@
 {
-  "schema_version": 1,
-  "catalog_version": "2026.08.25",
-  "published_at": "2026-08-25T00:00:00Z",
+  "schema_version": 2,
+  "catalog_version": "2026.12.21.2",
+  "published_at": "2026-12-21T00:00:00Z",
   "capabilities": [
+    {
+      "provider_id": "kimi-cn",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://platform.kimi.com/docs/guide/use-kimi-vision-model",
+      "note": "Recommended image resolution does not exceed 4K (4096x2160); higher only costs processing time."
+    },
+    {
+      "provider_id": "kimi-intl",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://platform.kimi.com/docs/guide/use-kimi-vision-model",
+      "note": "Recommended image resolution does not exceed 4K (4096x2160); higher only costs processing time."
+    },
+    {
+      "provider_id": "kimi-codingplan",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://platform.kimi.com/docs/guide/use-kimi-vision-model",
+      "note": "Recommended image resolution does not exceed 4K (4096x2160); higher only costs processing time."
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "aliyun-codingplan",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2048,
+      "doc_url": "https://developers.openai.com/api/docs/guides/images-vision",
+      "note": "`high` detail fits within 2048x2048, then 768 px short side."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2048,
+      "doc_url": "https://developers.openai.com/api/docs/guides/images-vision",
+      "note": "Same image pipeline as `openai`."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2048,
+      "doc_url": "https://learn.microsoft.com/azure/ai-services/openai/how-to/gpt-with-vision",
+      "note": "Same image pipeline as `openai`."
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 3072,
+      "doc_url": "https://ai.google.dev/gemini-api/docs/image-understanding",
+      "note": "Oversized images are scaled down to 3072x3072."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 1568,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "Standard tier: 1568 px long edge. High-resolution tier (Opus 4.7+/4.8, Fable 5/5.2, Mythos 5) overrides this below."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-opus-4-7",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-opus-4-8",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-fable-5",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-mythos-5",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
     {
       "provider_id": "modelscope",
       "model_id": "Qwen/Qwen3.5-122B-A10B",
@@ -12,36 +156,12 @@
       "note": "Qwen3.5 is natively multimodal (image+video)"
     },
     {
-      "provider_id": "modelscope",
-      "model_id": "ZhipuAI/GLM-5",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-      "note": "GLM-5 is text/code model, no vision input"
-    },
-    {
       "provider_id": "dashscope",
       "model_id": "qwen3-max",
       "expected_image": false,
       "expected_video": false,
       "doc_url": "https://help.aliyun.com/zh/model-studio/getting-started/models",
       "note": "Qwen3 series is text-only"
-    },
-    {
-      "provider_id": "dashscope",
-      "model_id": "qwen3-235b-a22b-thinking-2507",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/getting-started/models",
-      "note": "Qwen3 series is text-only"
-    },
-    {
-      "provider_id": "dashscope",
-      "model_id": "deepseek-v3.2",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/getting-started/models",
-      "note": "DeepSeek V3 series is text-only"
     },
     {
       "provider_id": "aliyun-codingplan",
@@ -77,14 +197,6 @@
     },
     {
       "provider_id": "aliyun-codingplan",
-      "model_id": "glm-4.7",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/developer-reference/compatibility-of-openai-with-dashscope",
-      "note": "GLM-4.7 is text/code model, no vision input"
-    },
-    {
-      "provider_id": "aliyun-codingplan",
       "model_id": "MiniMax-M2.5",
       "expected_image": false,
       "expected_video": false,
@@ -98,30 +210,6 @@
       "expected_video": true,
       "doc_url": "https://help.aliyun.com/zh/model-studio/developer-reference/compatibility-of-openai-with-dashscope",
       "note": "Kimi K2.5 supports image and video input"
-    },
-    {
-      "provider_id": "aliyun-codingplan",
-      "model_id": "qwen3-max-2026-01-23",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/developer-reference/compatibility-of-openai-with-dashscope",
-      "note": "Qwen3 series is text-only"
-    },
-    {
-      "provider_id": "aliyun-codingplan",
-      "model_id": "qwen3-coder-next",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/developer-reference/compatibility-of-openai-with-dashscope",
-      "note": "Qwen3 Coder series is code-only text model"
-    },
-    {
-      "provider_id": "aliyun-codingplan",
-      "model_id": "qwen3-coder-plus",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/developer-reference/compatibility-of-openai-with-dashscope",
-      "note": "Qwen3 Coder series is code-only text model"
     },
     {
       "provider_id": "aliyun-tokenplan",
@@ -160,7 +248,7 @@
       "model_id": "qwen3.6-plus",
       "expected_image": true,
       "expected_video": true,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
       "note": "Qwen3.6-Plus is natively multimodal (image+video)"
     },
     {
@@ -168,7 +256,7 @@
       "model_id": "glm-5",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
       "note": "GLM-5 is text/code model, no vision input"
     },
     {
@@ -176,7 +264,7 @@
       "model_id": "MiniMax-M2.5",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
       "note": "MiniMax models are text-only"
     },
     {
@@ -184,23 +272,15 @@
       "model_id": "kimi-k2.5",
       "expected_image": true,
       "expected_video": true,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
       "note": "Kimi K2.5 supports image and video input"
     },
     {
-      "provider_id": "aliyun-tokenplan",
-      "model_id": "deepseek-v3.2",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
-      "note": "DeepSeek V3 series is text-only"
-    },
-    {
       "provider_id": "zhipu-cn",
       "model_id": "glm-5",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/",
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5",
       "note": "GLM text/code models are text-only"
     },
     {
@@ -208,7 +288,7 @@
       "model_id": "glm-5.1",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/",
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.1",
       "note": "GLM text/code models are text-only"
     },
     {
@@ -216,55 +296,23 @@
       "model_id": "glm-5-turbo",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/",
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
       "note": "GLM text/code models are text-only"
     },
     {
       "provider_id": "zhipu-cn",
       "model_id": "glm-5v-turbo",
       "expected_image": true,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/",
-      "note": "GLM vision model supports image input"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/coding-plan",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5.1",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/coding-plan",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5-turbo",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/coding-plan",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5v-turbo",
-      "expected_image": true,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/coding-plan",
-      "note": "GLM vision model supports image input"
+      "expected_video": true,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+      "note": "GLM-5V-Turbo supports image and video input"
     },
     {
       "provider_id": "zhipu-intl",
       "model_id": "glm-5",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://docs.z.ai/",
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5",
       "note": "GLM text/code models are text-only"
     },
     {
@@ -272,7 +320,7 @@
       "model_id": "glm-5.1",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://docs.z.ai/",
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5.1",
       "note": "GLM text/code models are text-only"
     },
     {
@@ -280,136 +328,56 @@
       "model_id": "glm-5-turbo",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://docs.z.ai/",
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5-turbo",
       "note": "GLM text/code models are text-only"
     },
     {
       "provider_id": "zhipu-intl",
       "model_id": "glm-5v-turbo",
       "expected_image": true,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/",
-      "note": "GLM vision model supports image input"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/coding-plan",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5.1",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/coding-plan",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5-turbo",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/coding-plan",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5v-turbo",
-      "expected_image": true,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/coding-plan",
-      "note": "GLM vision model supports image input"
+      "expected_video": true,
+      "doc_url": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+      "note": "GLM-5V-Turbo supports image and video input"
     },
     {
       "provider_id": "openai",
       "model_id": "gpt-5.2",
       "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "openai",
-      "model_id": "gpt-5",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "openai",
-      "model_id": "gpt-5-mini",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "openai",
-      "model_id": "gpt-5-nano",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.2",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
     },
     {
       "provider_id": "openai",
       "model_id": "gpt-4.1",
       "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4.1",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
     },
     {
       "provider_id": "openai",
       "model_id": "gpt-4.1-mini",
       "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "openai",
-      "model_id": "gpt-4.1-nano",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "openai",
-      "model_id": "o4-mini",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
     },
     {
       "provider_id": "openai",
       "model_id": "gpt-4o",
       "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4o",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
     },
     {
       "provider_id": "openai",
       "model_id": "gpt-4o-mini",
       "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "openai",
-      "model_id": "o3",
-      "expected_image": true,
       "expected_video": false,
-      "doc_url": "https://platform.openai.com/docs/models",
-      "note": "o3 supports image but not video"
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4o-mini",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
     },
     {
       "provider_id": "azure-openai",
@@ -421,22 +389,6 @@
     },
     {
       "provider_id": "azure-openai",
-      "model_id": "gpt-5-mini",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
-      "note": ""
-    },
-    {
-      "provider_id": "azure-openai",
-      "model_id": "gpt-5-nano",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
-      "note": ""
-    },
-    {
-      "provider_id": "azure-openai",
       "model_id": "gpt-4.1",
       "expected_image": true,
       "expected_video": true,
@@ -446,14 +398,6 @@
     {
       "provider_id": "azure-openai",
       "model_id": "gpt-4.1-mini",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
-      "note": ""
-    },
-    {
-      "provider_id": "azure-openai",
-      "model_id": "gpt-4.1-nano",
       "expected_image": true,
       "expected_video": true,
       "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
@@ -476,116 +420,12 @@
       "note": ""
     },
     {
-      "provider_id": "kimi-cn",
-      "model_id": "kimi-k3",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.com/docs/models",
-      "note": "Kimi K3 supports image and video input"
-    },
-    {
-      "provider_id": "kimi-cn",
-      "model_id": "kimi-k2.7-code",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.com/docs/guide/kimi-k2-7-code-quickstart",
-      "note": "Kimi K2.7 Code supports image and video input"
-    },
-    {
-      "provider_id": "kimi-cn",
-      "model_id": "kimi-k2.7-code-highspeed",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.com/docs/guide/kimi-k2-7-code-quickstart",
-      "note": "Kimi K2.7 Code Highspeed supports image and video input"
-    },
-    {
-      "provider_id": "kimi-cn",
-      "model_id": "kimi-k2.6",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.com/docs/models",
-      "note": "Kimi K2.6 supports image and video input"
-    },
-    {
-      "provider_id": "kimi-cn",
-      "model_id": "kimi-k2.5",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.moonshot.cn/docs/intro",
-      "note": "Kimi K2.5 supports image and video input"
-    },
-    {
-      "provider_id": "kimi-intl",
-      "model_id": "kimi-k3",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.ai/docs/models",
-      "note": "Kimi K3 supports image and video input"
-    },
-    {
-      "provider_id": "kimi-intl",
-      "model_id": "kimi-k2.7-code",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.ai/docs/guide/kimi-k2-7-code-quickstart",
-      "note": "Kimi K2.7 Code supports image and video input"
-    },
-    {
-      "provider_id": "kimi-intl",
-      "model_id": "kimi-k2.7-code-highspeed",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.ai/docs/guide/kimi-k2-7-code-quickstart",
-      "note": "Kimi K2.7 Code Highspeed supports image and video input"
-    },
-    {
-      "provider_id": "kimi-intl",
-      "model_id": "kimi-k2.6",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.ai/docs/models",
-      "note": "Kimi K2.6 supports image and video input"
-    },
-    {
-      "provider_id": "kimi-intl",
-      "model_id": "kimi-k2.5",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.moonshot.ai/docs/intro",
-      "note": "Kimi K2.5 supports image and video input"
-    },
-    {
       "provider_id": "kimi-codingplan",
       "model_id": "kimi-for-coding",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://platform.moonshot.cn/docs/intro",
-      "note": "Kimi for Coding is text-only"
-    },
-    {
-      "provider_id": "deepseek",
-      "model_id": "deepseek-chat",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://api-docs.deepseek.com/",
-      "note": "DeepSeek-V3 is text-only"
-    },
-    {
-      "provider_id": "deepseek",
-      "model_id": "deepseek-reasoner",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://api-docs.deepseek.com/",
-      "note": "DeepSeek-R1 reasoning model: no multimodal"
-    },
-    {
-      "provider_id": "deepseek",
-      "model_id": "deepseek-v4-flash",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://api-docs.deepseek.com/",
-      "note": "DeepSeek-V4 Flash: text-only"
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+      "note": "Kimi for Coding (K2.8 Preview) supports image and video input"
     },
     {
       "provider_id": "deepseek",
@@ -612,124 +452,1085 @@
       "note": ""
     },
     {
-      "provider_id": "gemini",
-      "model_id": "gemini-3.1-flash-lite-preview",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "gemini",
-      "model_id": "gemini-2.5-pro",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "gemini",
-      "model_id": "gemini-2.5-flash",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "gemini",
-      "model_id": "gemini-2.5-flash-lite",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "gemini",
-      "model_id": "gemini-2.0-flash",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "minimax",
-      "model_id": "MiniMax-M2.5",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://www.minimax.io/platform/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
-      "provider_id": "minimax",
-      "model_id": "MiniMax-M2.5-highspeed",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://www.minimax.io/platform/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
-      "provider_id": "minimax",
-      "model_id": "MiniMax-M2.7",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://www.minimax.io/platform/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
-      "provider_id": "minimax",
-      "model_id": "MiniMax-M2.7-highspeed",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://www.minimax.io/platform/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
-      "provider_id": "minimax-cn",
-      "model_id": "MiniMax-M2.5",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://platform.minimaxi.com/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
-      "provider_id": "minimax-cn",
-      "model_id": "MiniMax-M2.5-highspeed",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://platform.minimaxi.com/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
-      "provider_id": "minimax-cn",
-      "model_id": "MiniMax-M2.7",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://platform.minimaxi.com/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
-      "provider_id": "minimax-cn",
-      "model_id": "MiniMax-M2.7-highspeed",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://platform.minimaxi.com/document/announcement",
-      "note": "MiniMax models are text-only"
-    },
-    {
       "provider_id": "opencode",
       "model_id": "big-pickle",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://opencode.ai/docs/zen",
-      "note": "OpenCode Zen aggregates heterogeneous providers; capability varies by model, probe to determine."
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.6-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6-astra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.2-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.2-pro",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.4",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.1",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.1",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.6-luna",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.3-codex",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.3-codex",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.4-nano",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4-nano",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.5-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.5-pro",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.4-mini",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.6",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.4-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4-pro",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.6-terra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-5.5",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.5",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6.1-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6-luna",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.2",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.2",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-4.1",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4.1",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-4.1-mini",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-4o",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4o",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-4o-mini",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-4o-mini",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.6-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6-astra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.2-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.2-pro",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.4",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.1",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.1",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.6-luna",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.3-codex",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.3-codex",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.4-nano",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4-nano",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.5-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.5-pro",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.4-mini",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.6",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.4-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.4-pro",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.6-terra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-5.5",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-5.5",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6.1-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6-luna",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6-sol",
+      "note": "Official input modalities checked 2026-10-26. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-fable-5-2",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
+    {
+      "provider_id": "modelscope",
+      "model_id": "Qwen/Qwen4-35B-A3B",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://modelscope.cn/models/Qwen/Qwen4-35B-A3B",
+      "note": "Qwen4-35B-A3B is natively multimodal (image+video)"
+    },
+    {
+      "provider_id": "modelscope",
+      "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "note": "DeepSeek-V4.1 Flash 1214 supports image input"
+    },
+    {
+      "provider_id": "modelscope",
+      "model_id": "Qwen/Qwen3.8-Flash-Next",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://modelscope.cn/models/Qwen/Qwen3.8-Flash-Next",
+      "note": "Qwen3.8-Flash-Next is natively multimodal (image+video)"
+    },
+    {
+      "provider_id": "modelscope",
+      "model_id": "ZhipuAI/GLM-5.2",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://modelscope.cn/models/ZhipuAI/GLM-5.2",
+      "note": "GLM-5.2 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "qwen4-max",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+      "note": "Qwen4-Max is natively multimodal (image+video)"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "qwen4-35b-a3b",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+      "note": "Qwen4-35B-A3B is natively multimodal (image+video)"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "qwen3.8-max",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+      "note": "Qwen3.8-Max supports image and video input"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "qwen3.8-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+      "note": "Qwen3.8-Flash supports image and video input"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "qwen3.8-omni-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+      "note": "Qwen3.8-Omni-Flash supports image, video, and audio input"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "deepseek-v4.1-flash-1214",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+      "note": "DeepSeek-V4.1 Flash 1214 supports image input"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "glm-5.4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+      "note": "GLM-5.4 supports image and video input"
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "MiniMax/MiniMax-M4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+      "note": "MiniMax-M4 supports image and video input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "qwen4-max",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+      "note": "Qwen4-Max supports image and video input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "qwen3.8-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+      "note": "Qwen3.8-Flash supports image and video input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "deepseek-v4.1-flash-1214",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+      "note": "DeepSeek-V4.1 Flash 1214 supports image input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "glm-5.4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+      "note": "GLM-5.4 supports image and video input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "glm-5.3",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+      "note": "GLM-5.3 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "kimi-k3.1-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+      "note": "Kimi K3.1 Pro accepts text and image input. Video input is unsupported."
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "qwen4-max",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+      "note": "Qwen4-Max supports image and video input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "qwen3.8-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+      "note": "Qwen3.8-Flash supports image and video input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "deepseek-v4.1-flash-1214",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+      "note": "DeepSeek-V4.1 Flash 1214 supports image input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "glm-5.4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+      "note": "GLM-5.4 supports image and video input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "glm-5.3",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+      "note": "GLM-5.3 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "kimi-k3.1-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k3-1-pro",
+      "note": "Kimi K3.1 Pro accepts text and image input. Video input is unsupported."
+    },
+    {
+      "provider_id": "zhipu-cn",
+      "model_id": "glm-5.4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/glm-5.4",
+      "note": "GLM-5.4 supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-cn",
+      "model_id": "glm-5.3",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3",
+      "note": "GLM-5.3 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "zhipu-cn",
+      "model_id": "glm-5.3-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+      "note": "GLM-5.3-Flash supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-cn",
+      "model_id": "glm-5.3-flashx",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+      "note": "GLM-5.3-FlashX supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-cn",
+      "model_id": "glm-5.2",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2",
+      "note": "GLM-5.2 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "zhipu-cn",
+      "model_id": "glm-4.6v-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+      "note": "GLM-4.6V-Flash supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-intl",
+      "model_id": "glm-5.4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5.4",
+      "note": "GLM-5.4 supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-intl",
+      "model_id": "glm-5.3",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5.3",
+      "note": "GLM-5.3 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "zhipu-intl",
+      "model_id": "glm-5.3-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+      "note": "GLM-5.3-Flash supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-intl",
+      "model_id": "glm-5.3-flashx",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+      "note": "GLM-5.3-FlashX supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-intl",
+      "model_id": "glm-5.2",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5.2",
+      "note": "GLM-5.2 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "zhipu-intl",
+      "model_id": "glm-4.6v-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.z.ai/guides/vlm/glm-4.6v",
+      "note": "GLM-4.6V-Flash supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-cn-codingplan",
+      "model_id": "glm-5.4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/glm-5.4",
+      "note": "GLM-5.4 supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-cn-codingplan",
+      "model_id": "glm-5.3",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3",
+      "note": "GLM-5.3 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "zhipu-cn-codingplan",
+      "model_id": "glm-5.3-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+      "note": "GLM-5.3-Flash supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-intl-codingplan",
+      "model_id": "glm-5.4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5.4",
+      "note": "GLM-5.4 supports image and video input"
+    },
+    {
+      "provider_id": "zhipu-intl-codingplan",
+      "model_id": "glm-5.3",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.z.ai/guides/llm/glm-5.3",
+      "note": "GLM-5.3 is text/code model, no vision input"
+    },
+    {
+      "provider_id": "zhipu-intl-codingplan",
+      "model_id": "glm-5.3-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+      "note": "GLM-5.3-Flash supports image and video input"
+    },
+    {
+      "provider_id": "kimi-codingplan",
+      "model_id": "k3.1-pro",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+      "note": "Kimi K3.1 Pro supports image and video input"
+    },
+    {
+      "provider_id": "kimi-codingplan",
+      "model_id": "k3.1-pro-highspeed",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+      "note": "Kimi K3.1 Pro Highspeed supports image and video input"
+    },
+    {
+      "provider_id": "kimi-codingplan",
+      "model_id": "kimi-for-coding-highspeed",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+      "note": "Kimi for Coding Highspeed supports image and video input"
+    },
+    {
+      "provider_id": "deepseek",
+      "model_id": "deepseek-flash",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "note": "DeepSeek V4.1 Flash 1214 supports image input"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-4-neon",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-4-neon",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-4-carbon",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-4-hydrogen",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-helium",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-helium",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-3.8-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-3.5-flash-lite",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "minimax",
+      "model_id": "MiniMax-M4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.io/docs/guides/text-models-matrix",
+      "note": "MiniMax-M4 supports image and video input"
+    },
+    {
+      "provider_id": "minimax",
+      "model_id": "MiniMax-M4-Highspeed",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.io/docs/guides/text-models-matrix",
+      "note": "MiniMax-M4-Highspeed supports image and video input"
+    },
+    {
+      "provider_id": "minimax",
+      "model_id": "DeepSeek-Flash",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://platform.minimax.io/docs/guides/text-models-matrix",
+      "note": "DeepSeek-Flash on MiniMax supports image input"
+    },
+    {
+      "provider_id": "minimax",
+      "model_id": "MiniMax-M3.1-Flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.io/docs/guides/text-models-matrix",
+      "note": "MiniMax-M3.1-Flash supports image and video input"
+    },
+    {
+      "provider_id": "minimax",
+      "model_id": "MiniMax-M3",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.io/docs/guides/text-models-matrix",
+      "note": "MiniMax-M3 supports image and video input"
+    },
+    {
+      "provider_id": "minimax-cn",
+      "model_id": "MiniMax-M4",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+      "note": "MiniMax-M4 supports image and video input"
+    },
+    {
+      "provider_id": "minimax-cn",
+      "model_id": "MiniMax-M4-Highspeed",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+      "note": "MiniMax-M4-Highspeed supports image and video input"
+    },
+    {
+      "provider_id": "minimax-cn",
+      "model_id": "DeepSeek-Flash",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+      "note": "DeepSeek-Flash on MiniMax supports image input"
+    },
+    {
+      "provider_id": "minimax-cn",
+      "model_id": "MiniMax-M3.1-Flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+      "note": "MiniMax-M3.1-Flash supports image and video input"
+    },
+    {
+      "provider_id": "minimax-cn",
+      "model_id": "MiniMax-M3",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+      "note": "MiniMax-M3 supports image and video input"
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6.3-astra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6.2-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6.2-astra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "gpt-6.1-terra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6.3-astra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6.2-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6.2-astra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "gpt-6.1-terra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+      "note": "Official input modalities checked 2026-12-21. Video frames supplied as images are not native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-6.2-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-6-astra",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-6-luna",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-5.6-sol",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-5.4",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-5.4-mini",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-5.4-nano",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "gpt-5.2",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+      "note": "Azure OpenAI deployment; image input supported, no native video input."
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-3.6-flash",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemini-3.1-flash-lite",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+      "note": "Natively multimodal Gemini model (image, video, audio)"
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemma-4-31b-it",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://gemma.ai/models/gemma-4/model-card/",
+      "note": "The Gemma 4 model card documents image input. Multi-frame video does not establish native video input on the Gemini API."
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "gemma-4-26b-a4b-it",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://gemma.ai/models/gemma-4/model-card/",
+      "note": "The Gemma 4 model card documents image input. Multi-frame video does not establish native video input on the Gemini API."
     },
     {
       "provider_id": "opencode",
-      "model_id": "nemotron-3-super-free",
+      "model_id": "deepseek-v4.1-flash-free",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "opencode",
+      "model_id": "mimo-v2.6-flash-free",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "opencode",
+      "model_id": "muse-ember-1.1-free",
+      "expected_image": true,
+      "expected_video": true,
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "opencode",
+      "model_id": "flint-v1.1-free",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://opencode.ai/docs/zen",
-      "note": "OpenCode Zen aggregates heterogeneous providers; capability varies by model, probe to determine."
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "opencode",
+      "model_id": "hy4-flash-free",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "opencode",
+      "model_id": "iceman-free",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "opencode",
+      "model_id": "nemotron-3.5-super-vl-free",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "opencode",
+      "model_id": "nemotron-3.5-lightning-free",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://opencode.ai/zen/v1/models",
+      "note": "Input modalities from the OpenCode Zen model catalog."
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "auto",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/qwenpaw",
+      "note": "Official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false)."
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "auto",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+      "note": "Official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false)."
+    },
+    {
+      "provider_id": "volcengine-cn-agentplan",
+      "model_id": "minimax-m4",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+      "note": "Volcengine Agent Plan declares text and image input only for minimax-m4."
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "kimi-k3.1-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+      "note": "DashScope official doc declares text and image input only (video unsupported)."
     }
   ]
 }

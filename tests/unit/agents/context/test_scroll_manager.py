@@ -15,24 +15,32 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import (
+    DataBlock,
     HintBlock,
     Msg,
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
     ToolResultBlock,
+    URLSource,
 )
 from agentscope.model import ChatModelBase, ChatResponse, FinishedReason
 
 from qwenpaw.agents.context.base import ContextManager
 from qwenpaw.agents.context.scroll import manager as scroll_manager_module
+from qwenpaw.agents.context.scroll.continuation_summary import (
+    ContinuationSummary,
+)
+from qwenpaw.agents.context.scroll.eviction_index import Leaf
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.scroll.manager import ScrollContextManager
 from qwenpaw.agents.context.scroll.recall_tool import (
     RECALL_PAGE_METADATA_KEY,
     RecallLoopGuard,
+    make_recall_history,
 )
 from qwenpaw.agents.context.types import ContextWindowUnfitError, LogEntry
+from qwenpaw.constant import SESSION_NOTICE_SOURCE
 from qwenpaw.agents.memory.base_memory_manager import BaseMemoryManager
 from qwenpaw.agents.tools.utils import truncate_text_output
 from qwenpaw.constant import (
@@ -40,6 +48,7 @@ from qwenpaw.constant import (
     LOOP_CONTINUATION_MESSAGE_TAG,
     QWENPAW_MESSAGE_TAG_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
+    STEERING_HISTORY,
 )
 from qwenpaw.utils.tool_call_extra import (
     TOOL_CALL_EXTRAS_METADATA_KEY,
@@ -323,6 +332,27 @@ def test_persist_new_records_seq_and_headline_leaf(store: HistoryStore):
     assert a.id in mgr._leaf_by_id
     assert mgr._leaf_by_id[a.id].headline == "milestone"
     assert a.id in mgr._seq_by_id
+
+
+def test_reply_segments_survive_split_and_checkpoint(store):
+    mgr = make_manager(store)
+    first = assistant("before")
+    last = assistant("after")
+    last.id = first.id
+    agent = FakeAgent([first, assistant("notification"), last])
+    mgr._persist_new(agent)
+    restored = make_manager(store)
+    restored.load_state(mgr.to_dict())
+    tail = [msg.model_copy(deep=True) for msg in agent.state.context]
+    restored._persist_new(FakeAgent(tail))
+    assert (
+        restored._restore_full_tail_messages(agent, tail)
+        == agent.state.context
+    )
+    rows = store._conn.execute(
+        "SELECT content FROM conversation_history ORDER BY seq",
+    )
+    assert [row[0] for row in rows] == ["before", "notification", "after"]
 
 
 def test_persist_new_refreshes_late_tool_call_metadata(store: HistoryStore):
@@ -991,7 +1021,15 @@ async def test_eviction_generates_plain_text_pointer_backed_summary(
 async def test_summary_prompt_uses_agent_config_language(
     store: HistoryStore,
 ):
-    old = [user("修复模型发现"), assistant("DashScope 已通过")]
+    notice = Msg(
+        role="assistant",
+        name="external",
+        content=[
+            HintBlock(source=SESSION_NOTICE_SOURCE, hint="CI passed"),
+            HintBlock(source="other", hint="private hint"),
+        ],
+    )
+    old = [user("修复模型发现"), notice, assistant("DashScope 已通过")]
     current = user("继续")
     chinese_summary = _VALID_CONTINUATION_SUMMARY.replace(
         "Fix provider discovery.",
@@ -1011,6 +1049,8 @@ async def test_summary_prompt_uses_agent_config_language(
     prompt = call["messages"][1].get_text_content()
     assert "生成第一份 continuation summary" in prompt
     assert "所有自然语言内容均使用中文" in prompt
+    assert "CI passed" in prompt
+    assert "private hint" not in prompt
 
 
 def test_summary_input_prioritizes_all_user_facts_over_tool_noise(
@@ -1033,6 +1073,86 @@ def test_summary_input_prioritizes_all_user_facts_over_tool_noise(
     for index in range(20):
         assert f"CRITICAL-MEMO-{index:02d}" in rendered
     assert len(rendered) <= 5000
+
+
+async def test_authored_steering_survives_scroll_summary_and_recall(store):
+    mgr = make_manager(store)
+    reply = assistant_with_tool("lookup", "tool price")
+    agent = FakeAgent([user("compare laptops"), reply])
+    mgr._persist_new(agent)
+    hint = HintBlock(
+        id="correction:0",
+        source="steering",
+        hint=[TextBlock(text="budget six thousand")],
+    )
+    url = "https://example.test/stock.csv"
+    file_hint = HintBlock(
+        id="correction:1",
+        source="steering",
+        hint=[
+            DataBlock(
+                name="stock.csv",
+                source=URLSource(url=url, media_type="text/csv"),
+            ),
+        ],
+    )
+    reply.content.extend(
+        [
+            HintBlock(hint="private hint", source="internal"),
+            hint,
+            file_hint,
+            TextBlock(text="updated reply"),
+        ],
+    )
+    original = {
+        "id": "correction-message",
+        "metadata": {"sender_id": "Alice"},
+    }
+    records = {
+        hint.id: original,
+        file_hint.id: {
+            "id": "file-message",
+            "content": [{"type": "file", "file_url": url}],
+            "metadata": {"sender_id": "Bob"},
+        },
+    }
+    reply.metadata[STEERING_HISTORY] = records
+    restored = make_manager(store)
+    restored.load_state(mgr.to_dict())
+    restored_context = [
+        Msg.model_validate(msg.model_dump(mode="json"))
+        for msg in agent.state.context
+    ]
+    restored._persist_new(FakeAgent([*restored_context, user("next task")]))
+
+    summary = restored._summary_archived_context([reply], max_chars=3000)
+    assert summary.index("tool price") < summary.index(
+        "role=user sender='Alice'",
+    )
+    assert (
+        summary.index("budget six thousand")
+        < summary.index("role=user sender='Bob'")
+        < summary.index("[file: stock.csv")
+        < summary.index("updated reply")
+    )
+    assert "private hint" not in summary
+    recall = make_recall_history(
+        history_db_path=str(store.path),
+        session_id="s1",
+        agent_id="ag1",
+    )
+    hit = await recall(op="search", query="stock")
+    result = hit.content[0].text
+    assert result.index("[user 'Alice'] budget six thousand") < result.index(
+        "[user 'Bob'] [file: stock.csv",
+    )
+    assert "tool price" in result
+    assert "private hint" not in result
+    assert store.count("s1") == 4
+    row = store._conn.execute(
+        "SELECT metadata FROM conversation_history WHERE kind = 'model_turn'",
+    ).fetchone()
+    assert json.loads(row["metadata"])[STEERING_HISTORY] == records
 
 
 def test_summary_input_keeps_tool_outcome_budget(store: HistoryStore):
@@ -1142,6 +1262,46 @@ async def test_summary_fitting_loads_folded_results_only_once(
     assert "ORIGINAL-OUTCOME-7731" in prompt
 
 
+async def test_summary_retry_shares_configured_budget(
+    store: HistoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    old = [user("fix discovery"), assistant("DashScope passes")]
+    mgr = make_manager(store, summary_timeout_seconds=180)
+    agent = FakeAgent(old)
+    agent.model = PlainSummaryModel([900, 300], [_VALID_CONTINUATION_SUMMARY])
+    mgr._persist_new(agent)
+    now = 100.0
+    timeouts = []
+    original = mgr._validated_summary_attempt
+
+    async def slow_first_attempt(*args, **kwargs):
+        nonlocal now
+        timeouts.append(kwargs["timeout"])
+        if len(timeouts) == 1:
+            # A slow reasoning model exceeds the former 60s budget before
+            # producing a candidate that needs a quality repair.
+            now += 75
+            raise scroll_manager_module._SummaryCandidateError(
+                "missing headings",
+            )
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        scroll_manager_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: now),
+    )
+    monkeypatch.setattr(mgr, "_validated_summary_attempt", slow_first_attempt)
+
+    await mgr._update_continuation_summary(agent, old)
+
+    assert timeouts == pytest.approx([180, 105])
+    assert mgr._summary_update_failed is False
+    assert mgr._continuation_summary is not None
+    assert mgr.last_compress["summary_retries"] == 1
+
+
 async def test_summary_timeout_covers_prompt_fitting(
     store: HistoryStore,
     monkeypatch: pytest.MonkeyPatch,
@@ -1161,8 +1321,8 @@ async def test_summary_timeout_covers_prompt_fitting(
 
     monkeypatch.setattr(mgr, "_fit_summary_prompt", hanging_fit)
     monkeypatch.setattr(
-        scroll_manager_module,
-        "_SUMMARY_UPDATE_TIMEOUT_SECONDS",
+        mgr,
+        "_summary_timeout_seconds",
         0.01,
     )
 
@@ -1315,8 +1475,8 @@ async def test_summary_timeout_preserves_valid_previous_without_retry(
     # Leave enough headroom for those stages on slower Windows CI runners so
     # this test deterministically reaches the intentionally hanging model.
     monkeypatch.setattr(
-        scroll_manager_module,
-        "_SUMMARY_UPDATE_TIMEOUT_SECONDS",
+        mgr,
+        "_summary_timeout_seconds",
         1.0,
     )
 
@@ -1571,21 +1731,27 @@ async def test_manual_compact_skips_pretrim_and_performs_eviction(
 
 
 @pytest.mark.parametrize(
-    ("compress_stats", "expected"),
+    (f"compress_stats", f"tokens", f"expected"),
     [
-        ({"evicted": 1, "folded": 0}, True),
-        ({"evicted": 0, "folded": 1}, True),
-        ({"evicted": 0, "folded": 0}, False),
+        ({f"evicted": 1, f"folded": 0}, [900, 300], True),
+        ({f"evicted": 0, f"folded": 1}, [900, 300], True),
+        ({f"evicted": 0, f"folded": 0}, [900, 300], False),
+        ({f"evicted": 1, f"folded": 0}, [200, 200], False),
+        ({f"evicted": 0, f"folded": 1}, [200, 200], False),
+        ({f"evicted": 1, f"folded": 0}, [200, 300], False),
+        ({f"evicted": 1, f"folded": 0}, [900, 801], False),
+        ({f"evicted": 1, f"folded": 0}, [900, 800], True),
     ],
 )
 async def test_overflow_recovery_forces_compaction_and_reports_change(
     store: HistoryStore,
     compress_stats: dict[str, int],
+    tokens: list[int],
     expected: bool,
 ):
-    """Overflow recovery owns its force config and reports effective work."""
+    """Recovery requires actual token reduction and restored headroom."""
     mgr = make_manager(store)
-    agent = FakeAgent([user("current")])
+    agent = FakeAgent([user(f"current")], tokens=tokens)
     agent.context_config = _CopyableScrollConfig()
 
     async def fake_compress(actual_agent, context_config):
@@ -1600,6 +1766,64 @@ async def test_overflow_recovery_forces_compaction_and_reports_change(
     forced_config = mgr.compress.await_args.args[1]
     assert forced_config.trigger_ratio == pytest.approx(1e-6)
     assert forced_config.reserve_ratio == pytest.approx(0.1)
+    assert agent.context_config.trigger_ratio == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize(
+    ("before", "remaining"),
+    [(600, 400), (900, 200)],
+)
+async def test_overflow_recovery_preserves_conservative_token_baseline(
+    store: HistoryStore,
+    before: int,
+    remaining: int,
+):
+    mgr = make_manager(store)
+    agent = FakeAgent([user("current")], tokens=[before, 200, 200])
+    agent.context_config = _CopyableScrollConfig()
+
+    async def fake_compress(actual_agent, context_config):
+        mgr.last_compress["folded"] = 1
+
+    mgr.compress = AsyncMock(side_effect=fake_compress)
+    assert await mgr.recover_from_context_overflow(agent)
+    # Trigger = 800: a 600-token estimate needs a 200-token correction;
+    # a 900-token estimate needs none. Check both sides of the max formula.
+    assert await mgr._live_tokens(agent) == remaining
+
+
+@pytest.mark.parametrize(
+    ("model_key", "context_size", "expected"),
+    [
+        ("provider:model", 1000, 850),
+        ("provider:other-model", 1000, 650),
+        ("provider:model", 2000, 650),
+    ],
+)
+async def test_overflow_margin_survives_session_restore_for_same_model(
+    store: HistoryStore,
+    model_key: str,
+    context_size: int,
+    expected: int,
+):
+    mgr = make_manager(store)
+    agent = FakeAgent([user("current")], tokens=[600, 200])
+    agent.model.model_key = "provider:model"
+    agent.context_config = _CopyableScrollConfig()
+
+    async def fake_compress(actual_agent, context_config):
+        mgr.last_compress["folded"] = 1
+
+    mgr.compress = AsyncMock(side_effect=fake_compress)
+    assert await mgr.recover_from_context_overflow(agent)
+    checkpoint = json.loads(json.dumps(mgr.to_dict()))
+
+    restored = make_manager(store)
+    restored.load_state(checkpoint)
+    rebuilt_agent = FakeAgent([user("next request")], tokens=650)
+    rebuilt_agent.model.model_key = model_key
+    rebuilt_agent.model.context_size = context_size
+    assert await restored._live_tokens(rebuilt_agent) == expected
 
 
 async def test_fold_not_triggered_between_reserve_and_trigger(
@@ -2458,3 +2682,24 @@ def test_tool_input_round_trips_to_db(store: HistoryStore):
         "WHERE tool_call_id='call-9'",
     ).fetchone()
     assert row["tool_input"] == '{"pattern": "x"}'
+
+
+def test_empty_restore_discards_previous_scroll_state(store):
+    """Reset removes live state while keeping the append-only archive."""
+    manager = make_manager(store)
+    manager._persist_new(FakeAgent([user("keep archived")]))
+    assert manager.to_dict() != make_manager(store).to_dict()
+    manager._index.add_eviction(
+        [Leaf(seq=1, headline="old")],
+        seq_lo=1,
+        seq_hi=1,
+    )
+    manager._continuation_summary = ContinuationSummary(
+        covered_seq=(1, 1),
+        active_task="old",
+        status="in_progress",
+    )
+    count = store.count("s1")
+    manager.load_state({})
+    assert manager.to_dict() == make_manager(store).to_dict()
+    assert store.count("s1") == count

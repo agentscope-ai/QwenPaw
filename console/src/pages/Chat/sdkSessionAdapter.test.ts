@@ -53,6 +53,8 @@ describe("SDK session hydration boundary", () => {
 
     expect(adapter.isReady("runtime-uuid")).toBe(true);
     expect(adapter.isReady("chat-uuid")).toBe(true);
+    expect(adapter.getMessageCacheId("runtime-uuid")).toBe("runtime-uuid");
+    expect(adapter.getMessageCacheId("chat-uuid")).toBe("runtime-uuid");
   });
   it("does not let an older history load release a newer reload", async () => {
     const old = deferred<ReturnType<typeof session>>(),
@@ -84,6 +86,7 @@ describe("SDK session hydration boundary", () => {
     const a = createSdkSessionAdapter(api),
       b = createSdkSessionAdapter(source());
     await expect(a.api.getSession("a")).rejects.toThrow("offline");
+    expect(a.hasFailed("a")).toBe(true);
     expect(a.isReady("a")).toBe(false);
     await a.api.getSession("a");
     expect(a.isReady("a")).toBe(true);
@@ -96,5 +99,32 @@ describe("SDK session hydration boundary", () => {
     expect(adapter.isReady("created")).toBe(true);
     await adapter.api.removeSession({ id: "created" });
     expect(adapter.isReady("created")).toBe(false);
+  });
+
+  it("transforms only the SDK view without mutating loaded history", async () => {
+    const loaded = {
+      ...session("chat-a"),
+      messages: [{ id: "history", role: "user" }],
+    } as Awaited<ReturnType<IAgentScopeRuntimeWebUISessionAPI["getSession"]>>;
+    const onSessionLoaded = vi.fn();
+    const adapter = createSdkSessionAdapter(
+      source(vi.fn(async () => loaded)),
+      onSessionLoaded,
+      (_id, current) =>
+        current
+          ? {
+              ...current,
+              messages: [{ id: "history-boundary", role: "assistant" }],
+            }
+          : current,
+    );
+
+    const visible = await adapter.api.getSession("chat-a");
+
+    expect(visible?.messages).toEqual([
+      { id: "history-boundary", role: "assistant" },
+    ]);
+    expect(loaded?.messages).toEqual([{ id: "history", role: "user" }]);
+    expect(onSessionLoaded).toHaveBeenCalledExactlyOnceWith("chat-a", visible);
   });
 });

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Command registry for priority-based message routing.
+"""Route channel commands to the session host or the runtime dispatcher.
 
 This module provides a centralized command registration system that maps
 commands to priority levels. It supports flexible priority assignment
@@ -15,9 +15,52 @@ Example:
 from __future__ import annotations
 
 import logging
-from typing import Dict
+from typing import Dict, Callable
+
+from ...runtime.session_commands import (
+    SESSION_COMMAND_INTENTS,
+    queue_control,
+    session_command,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def session_command_request(request, command):
+    """Strip the prefix from its text block, preserving authored content and IDs."""
+    name, body = command
+    stop_session = None
+    if name == "stop" and body:
+        key, _, value = body.strip().partition("=")
+        if (
+            key != "session"
+            or len(value.split()) != 1
+            or value != value.strip()
+        ):
+            return request, None, "unexpected_stop_arguments"
+        stop_session, body = value, ""
+    first, *rest = request.input
+    parts = list(first.content)
+    for index, part in enumerate(parts):
+        if getattr(part, "type", None) == "text" and part.text.strip():
+            if body:
+                parts[index] = part.model_copy(update={"text": body})
+            else:
+                del parts[index]
+            break
+    messages = [first.model_copy(update={"content": parts}), *rest]
+    has_body = any(
+        getattr(part, "type", None) != "text" or part.text.strip()
+        for message in messages
+        for part in message.content
+    )
+    if name == "stop" and has_body:
+        return request, None, "unexpected_stop_arguments"
+    if name != "stop" and not has_body:
+        return request, None, "missing_command_body"
+    request = request.model_copy(update={"input": messages})
+    request._channel_command_parsed = True
+    return request, stop_session, None
 
 
 class CommandRegistry:
@@ -40,7 +83,11 @@ class CommandRegistry:
         - Level 15: Insert between high and normal
     """
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        control_resolver: Callable[[str], bool] | None = None,
+    ):
         """Initialize command registry with default priorities."""
         # Predefined priority names → level numbers
         self._priority_names: Dict[str, int] = {
@@ -52,9 +99,11 @@ class CommandRegistry:
 
         # Command prefix → priority level (fast lookup)
         self._command_to_level: Dict[str, int] = {}
+        self._command_owners: Dict[str, str] = {}
 
         # Default priority level for unknown commands
         self._default_level = 20  # normal
+        self._control_resolver = control_resolver
 
         # Register default control commands
         self._register_defaults()
@@ -65,6 +114,7 @@ class CommandRegistry:
         """Register default control commands."""
         # Critical (0): Control commands requiring immediate response
         self.register_command("/stop", priority_level=0)
+        self.register_command("/shell-local", priority_level=0)
 
         # High (10): Daemon commands (/daemon <sub> and short aliases)
         # Full daemon commands
@@ -96,6 +146,8 @@ class CommandRegistry:
         command_prefix: str,
         priority: str | None = None,
         priority_level: int | None = None,
+        *,
+        owner: str | None = None,
     ) -> None:
         """Register command to priority level.
 
@@ -131,95 +183,63 @@ class CommandRegistry:
 
         # Register to lookup table
         prefix_lower = command_prefix.lower()
+        if owner and prefix_lower.lstrip("/") in SESSION_COMMAND_INTENTS:
+            raise ValueError(f"{prefix_lower} is a built-in session command")
+        if owner is not None and prefix_lower in self._command_to_level:
+            existing = self._command_owners.get(prefix_lower)
+            occupant = existing or "core"
+            if occupant != owner:
+                from ...runtime.occupancy import occupancy_conflict
+
+                raise ValueError(
+                    occupancy_conflict(
+                        "control_command",
+                        prefix_lower.lstrip("/"),
+                        occupant,
+                    ),
+                )
         self._command_to_level[prefix_lower] = level
+        if owner is not None:
+            self._command_owners[prefix_lower] = owner
 
         logger.info(
             f"Registered command: {command_prefix} → level={level}",
         )
 
-    def is_control_command(self, query: str) -> bool:
-        """Check if query is a registered control command.
+    def _control_level(self, query: str, rich: bool = False) -> int | None:
+        """Resolve registered prefixes, queue controls and live plugin commands."""
+        if not isinstance(query, str) or not query.lstrip().startswith("/"):
+            return None
 
-        Args:
-            query: User query (e.g. "/stop" or "normal question")
-
-        Returns:
-            True if query matches any registered command prefix
-
-        Examples:
-            is_control_command("/stop") → True
-            is_control_command("/daemon status") → True
-            is_control_command("/stopx") → False (no match)
-            is_control_command("hello") → False
-        """
-        if not query or not isinstance(query, str):
-            return False
-
-        query_lower = query.strip().lower()
-
-        if not query_lower.startswith("/"):
-            return False
-
-        sorted_prefixes = sorted(
-            self._command_to_level.keys(),
+        # A registered subcommand such as /daemon status takes precedence
+        # over its parent. Only complete words can match.
+        text = query.strip().lower()
+        match = max(
+            (
+                prefix
+                for prefix in self._command_to_level
+                if text.startswith(prefix)
+                and (len(text) == len(prefix) or text[len(prefix)].isspace())
+            ),
             key=len,
-            reverse=True,
+            default=None,
         )
-        for prefix in sorted_prefixes:
-            if query_lower.startswith(prefix):
-                next_char_idx = len(prefix)
-                if next_char_idx >= len(query_lower):
-                    return True
-                next_char = query_lower[next_char_idx]
-                if next_char in (" ", "\t", "\n"):
-                    return True
+        if match is not None:
+            return self._command_to_level[match]
+        if queue_control(session_command(query), rich) or (
+            self._control_resolver and self._control_resolver(query)
+        ):
+            return 10
+        return None
 
-        return False
+    def is_control_command(self, query: str) -> bool:
+        """A registered control can have the same priority as ordinary input."""
+        return self._control_level(query) is not None
 
-    def get_priority_level(self, query: str) -> int:
-        """Get priority level for a query.
-
-        Args:
-            query: User query (e.g. "/stop" or "normal question")
-
-        Returns:
-            Priority level (0-100, lower = higher priority)
-
-        Examples:
-            get_priority_level("/stop") → 0 (critical)
-            get_priority_level("/status") → 10 (high)
-            get_priority_level("/statusx") → 20 (no match, default)
-            get_priority_level("hello") → 20 (normal, default)
-        """
-        if not query or not isinstance(query, str):
-            return self._default_level
-
-        query_lower = query.strip().lower()
-
-        if not query_lower.startswith("/"):
-            return self._default_level
-
-        sorted_prefixes = sorted(
-            self._command_to_level.items(),
-            key=lambda x: len(x[0]),
-            reverse=True,
-        )
-        for prefix, level in sorted_prefixes:
-            if query_lower.startswith(prefix):
-                next_char_idx = len(prefix)
-                if next_char_idx >= len(query_lower):
-                    logger.debug(
-                        f"Query '{query[:30]}' → priority_level={level}",
-                    )
-                    return level
-                next_char = query_lower[next_char_idx]
-                if next_char in (" ", "\t", "\n"):
-                    logger.debug(
-                        f"Query '{query[:30]}' → priority_level={level}",
-                    )
-                    return level
-
-        return self._default_level
+    def get_priority_level(self, query: str, rich: bool = False) -> int:
+        """Lower levels run first. Zero is the highest priority."""
+        level = self._control_level(query, rich)
+        return self._default_level if level is None else level
 
     def get_priority_name(self, level: int) -> str:
         """Get priority name from level number.
@@ -258,11 +278,17 @@ class CommandRegistry:
         """
         return dict(self._command_to_level)
 
-    def unregister_command(self, command_prefix: str) -> bool:
+    def unregister_command(
+        self,
+        command_prefix: str,
+        *,
+        owner: str | None = None,
+    ) -> bool:
         """Remove a command from the priority registry.
 
         Args:
             command_prefix: Command prefix to remove (e.g. ``"/mystatus"``).
+            owner: Plugin id that must still own the row.
 
         Returns:
             ``True`` if the command was found and removed, ``False``
@@ -274,7 +300,10 @@ class CommandRegistry:
                 f"unregister_command: '{command_prefix}' not registered",
             )
             return False
+        if owner is not None and self._command_owners.get(key) != owner:
+            return False
         del self._command_to_level[key]
+        self._command_owners.pop(key, None)
         logger.info(f"Unregistered command from priority registry: {key}")
         return True
 

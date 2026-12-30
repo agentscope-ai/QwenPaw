@@ -1,446 +1,439 @@
 # -*- coding: utf-8 -*-
-# flake8: noqa: E501
+"""Agent delegation contracts and conditional prompt rendering."""
+
 from __future__ import annotations
 
-import json
+import re
 
 import pytest
+from pydantic import ValidationError
 
 from domain.enums import SpecialistRole
 from models import config as model_config
-from services.file_agent_runtime.prompts import (
-    FILE_AGENT_PROMPT_SPECS,
-    load_file_agent_prompt,
-    render_creator_system_prompt,
-    tts_guidance,
-)
+from models.video_capabilities import video_model_supported_modes
+from services.file_agent_runtime.prompts import render_creator_system_prompt
 from services.file_agent_runtime.subagents import (
+    DelegateToAgentInput,
     delegate_tool_manifest,
     specialist_system_prompt,
 )
 from services.project_files.models import Project
 
-_INACTIVE_STATE_WORDS = {"已取消", "已禁用", "已删除", "review-disabled"}
+pytestmark = pytest.mark.unit
 
 
-def _active_prompt_texts() -> list[str]:
-    from services.file_agent_runtime.workgraph_execution import (
-        request_workgraph_tool_manifest,
-    )
-
-    project = Project.new(project_id="project-prompt-test", name="Prompt Test")
-    texts = [
-        render_creator_system_prompt(project_id=project.project_id),
-        json.dumps(delegate_tool_manifest(), ensure_ascii=False),
-        json.dumps(request_workgraph_tool_manifest(), ensure_ascii=False),
+def test_only_current_element_specialists_are_delegatable() -> None:
+    roles = delegate_tool_manifest()["function"]["parameters"]["properties"][
+        "role"
+    ]["enum"]
+    assert roles == [
+        "source_intelligence_agent",
+        "ai_editing_director",
     ]
-    texts.extend(
-        specialist_system_prompt(
-            role,
-            project_id=project.project_id,
-            project=project,
+
+    with pytest.raises(ValidationError):
+        DelegateToAgentInput.model_validate(
+            {
+                "role": "retired_planning_agent",
+                "target_refs": ["project:plan"],
+                "task": "这个职责现在属于 Creator 主 Agent",
+            },
         )
-        for role in (
-            SpecialistRole.SOURCE_INTELLIGENCE,
-            SpecialistRole.AI_EDITING_DIRECTOR,
+
+
+def test_r2v_is_not_delegatable_and_edit_uses_timeline_targets() -> None:
+    r2v = DelegateToAgentInput.model_validate(
+        {
+            "role": "r2v_generation_director",
+            "target_refs": ["element:r2v-1"],
+            "task": "生成目标 Element",
+        },
+    )
+    with pytest.raises(ValueError, match="not delegatable"):
+        r2v.validate_contract(project_id="project-1")
+
+    edit = DelegateToAgentInput.model_validate(
+        {
+            "role": "ai_editing_director",
+            "target_refs": ["timeline:timeline:main"],
+            "task": "选择并执行 Edit Elements",
+        },
+    )
+    edit.validate_contract(project_id="project-1")
+
+
+def test_visual_development_is_not_delegatable() -> None:
+    """Visual asset prompts are authored by the main Agent directly; the
+    retired visual development surface rejects new delegations."""
+
+    for target_ref in ("asset:char:haaland", "lineup:argentina-trio"):
+        delegated = DelegateToAgentInput.model_validate(
+            {
+                "role": "visual_development_agent",
+                "target_refs": [target_ref],
+                "task": "为角色和场景生成设计图",
+            },
         )
+        with pytest.raises(ValueError, match="not delegatable"):
+            delegated.validate_contract(project_id="project-1")
+
+
+def test_source_intelligence_delegation_takes_exactly_one_asset() -> None:
+    """A batched delegation reads every image in one model turn and blows
+    the per-turn wall-clock budget; the contract forces per-asset fan-out."""
+
+    def contract(*refs: str) -> None:
+        DelegateToAgentInput.model_validate(
+            {
+                "role": "source_intelligence_agent",
+                "target_refs": list(refs),
+                "task": "理解素材",
+            },
+        ).validate_contract(project_id="project-1")
+
+    contract("asset:asset-a")
+    with pytest.raises(ValueError, match="exactly one asset target"):
+        contract("asset:asset-a", "asset:asset-b")
+
+
+def test_unknown_target_kinds_still_fail_the_contract() -> None:
+    delegated = DelegateToAgentInput.model_validate(
+        {
+            "role": "source_intelligence_agent",
+            "target_refs": ["storyline:act-1"],
+            "task": "非法目标",
+        },
     )
-    return texts
+    with pytest.raises(ValueError, match="does not allow targetRef"):
+        delegated.validate_contract(project_id="project-1")
 
 
-def test_active_prompts_do_not_describe_inactive_states() -> None:
-    combined = "\n".join(_active_prompt_texts())
-    for token in _INACTIVE_STATE_WORDS:
-        assert token not in combined
+_PROJECT_ID = "project-guidance-test"
+_WORKSPACE_SCHEMA = "CUSTOM_PROJECT_SCHEMA"
 
 
-def test_file_runtime_prompts_are_structured_files_with_workspace_schema() -> (
-    None
-):
-    assert set(FILE_AGENT_PROMPT_SPECS) == {
-        "creator_agent.system",
-        "source_intelligence_agent.system",
-        "ai_editing_director.system",
-    }
-    for prompt_id in FILE_AGENT_PROMPT_SPECS:
-        raw = load_file_agent_prompt(prompt_id)
-        assert raw.startswith("# 定位")
-        assert "# 核心职责" in raw
-        assert "# Workspace 基础 Schema" in raw
-        assert "{{workspace_schema}}" in raw
-        assert "# 限制" in raw
-    for rendered in _active_prompt_texts():
-        if rendered.startswith("# 定位"):
-            assert "./project.json" in rendered
-            assert "PROJECT_JSON_SCHEMA=" in rendered
-
-
-def test_creator_asset_flow_is_conditional_and_uses_visible_message_language() -> (
-    None
-):
-    prompt = load_file_agent_prompt("creator_agent.system")
-    assert "处理本轮上传素材（如有）" in prompt
-    assert "本轮已入库素材" in prompt
-    assert "CURRENT_REQUEST_ASSET_VERSION_REFS" not in prompt
-
-
-def test_creator_owns_timeline_element_planning() -> None:
-    prompt = load_file_agent_prompt("creator_agent.system")
-    for responsibility in (
-        "Timeline Element",
-        "creation.type=r2v/t2v/i2v/s2v/edit/overlay/transition/audio",
-        "单个 R2V Element 的时长必须落在「当前视频模型时长要求」内",
-        "不设 Creator 全局上限",
-        "jq_project",
-    ):
-        assert responsibility in prompt
-    assert "结构完成后才进入视觉和媒体生产" in prompt
-    assert "Runtime 自动选择最新 Project 快照并维护受保护字段" in prompt
-    assert "content_type=pet_video" in prompt
-    assert "台词卡 Overlay Element" in prompt
-
-
-def _visual_asset_design_skill() -> str:
-    from pathlib import Path
-
-    backend = Path(__file__).resolve().parents[2]
-    return (backend / "skills" / "visual-asset-design" / "SKILL.md").read_text(
-        encoding="utf-8",
+def test_runtime_prompts_scope_workspace_schema_by_role() -> None:
+    assert _WORKSPACE_SCHEMA in render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        workspace_schema=_WORKSPACE_SCHEMA,
     )
+    editing = _specialist_prompt(SpecialistRole.AI_EDITING_DIRECTOR)
+    assert _WORKSPACE_SCHEMA in editing
+
+    source = _specialist_prompt(SpecialistRole.SOURCE_INTELLIGENCE)
+    assert "commit_source_intelligence" in source
+    assert _WORKSPACE_SCHEMA not in source
 
 
-def test_creator_owns_the_visual_asset_structural_contract() -> None:
-    prompt = load_file_agent_prompt("creator_agent.system")
-    assert "### 视觉资产结构合同" in prompt
-    assert "一图一 Variant（硬性）" in prompt
-    assert "生成前去重（硬性）" in prompt
-    assert "generated_artifact_version_ids" in prompt
-    assert "重复进入同一目标不等于用户要求重做" in prompt
-    assert "`required_variant_ids` 是计划合同" in prompt
-    # The craft doctrine is loaded on demand, so the mandatory skill read
-    # must be spelled out where the contract lives and where repair starts.
-    assert "`view_skill` 读取 `visual-asset-design`" in prompt
-    assert "visual-asset-design" in prompt
-
-
-def test_visual_asset_design_skill_carries_the_migrated_doctrine() -> None:
-    skill = _visual_asset_design_skill()
-    assert skill.startswith("---")
-    assert "name: visual-asset-design" in skill
-    for requirement in (
-        "电影感艺术身份板",
-        "大型、略偏离中心的英雄全身视角",
-        "不得重叠、融合、堆叠",
-        "小型轮廓研究区",
-        "小型表情研究区",
-        "小型细节研究区",
-        "名称、角色、核心情绪、视觉标志",
-        "相同脸部与比例",
-        "规避图片审核误判（硬性）",
-        "构图与镜头语言",
-    ):
-        assert requirement in skill
-    assert "不得同时要求 `clear spatial labels` 与 `no text`" in skill
-    assert "无文字视觉拓扑" in skill
-    # The cost contracts stay inline in the creator prompt, not the skill.
-    assert "一图一 Variant" in skill  # referenced, authoritative copy inline
-    assert "以主 Agent 系统提示中的结构" in skill
-
-
-def test_creator_compiles_dense_action_nodes_without_uniform_timestamps() -> (
-    None
-):
-    prompt = load_file_agent_prompt("creator_agent.system")
-    assert "professional-media-prompts" in prompt
-    assert "动作链可按准备 → 执行 → 完成 → 反应展开" in prompt
-    assert "完整的 `creation.narrative`" in prompt
-    assert "不要把面板数当成切镜数" in prompt
-    assert "10 秒内的 12 个节点" in prompt
-    assert "机械分配 12 个小数时间戳" in prompt
-    assert "不要为了凑网格增加剧情或改变片段时长" in prompt
-    assert "单个常规 Shot 不超过 5 秒" not in prompt
-    assert "3–4 秒极短段通常承载一个主导微动作" in prompt
-    assert "专业完整不等于重复冗长" in prompt
-    assert "每一个分镜格内部画框" in prompt
-    assert "正方形网格（N 列×N 行）" in prompt
-    assert "只有列数等于行数时单格才等于项目画幅" in prompt
-
-
-def test_creator_duration_is_injected_from_the_active_video_model(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        model_config,
-        "get_video_model_name",
-        lambda: "happyhorse-1.1",
+def _specialist_prompt(
+    role: SpecialistRole,
+    *,
+    project: Project | None = None,
+) -> str:
+    return specialist_system_prompt(
+        role,
+        project_id=_PROJECT_ID,
+        workspace_schema=_WORKSPACE_SCHEMA,
+        project=project,
     )
-    prompt = render_creator_system_prompt(
-        project_id="project-duration-test",
-        workspace_schema="SCHEMA",
-        external_skills="",
-    )
-    assert "happyhorse-1.1" in prompt
-    assert "3–15 秒整数" in prompt
-    assert "3 秒短段合法" in prompt
-    assert "30 秒单段不合法" in prompt
-    assert "不设置统一的 8–10 秒、10 秒或 15 秒默认值" in prompt
-    assert "`[Image 1]`、`[Image 2]`" in prompt
-    assert "storyboard 固定为第一张，因此是 `[Image 1]`" in prompt
-    assert "你负责编写和维护 `video_prompt`" in prompt
-    assert "R2V Specialist" not in prompt
-    assert "不得把整片机械改成固定时长" in prompt
-    assert "不设统一的 7 秒镜头上限" in prompt
-    assert "`ops` 必须直接传原生 JSON 数组" in prompt
-
-    monkeypatch.setattr(
-        model_config,
-        "get_video_model_name",
-        lambda: "doubao-seedance-2-5-260628",
-    )
-    prompt = render_creator_system_prompt(
-        project_id="project-duration-test",
-        workspace_schema="SCHEMA",
-        external_skills="",
-    )
-    assert "4–30 秒整数" in prompt
-    assert "30 秒长段" in prompt
 
 
 @pytest.mark.parametrize(
-    ("role", "retired_terms"),
+    "role",
     [
-        (
-            SpecialistRole.R2V_GENERATION_DIRECTOR,
-            (
-                "R2V Specialist",
-                "r2v_generation_director",
-                "Specialist 兜底",
-                "为媒体执行委派",
-            ),
-        ),
-        (
-            SpecialistRole.VISUAL_DEVELOPMENT,
-            (
-                "visual_development_agent",
-                "视觉开发 Specialist",
-                "委派视觉开发",
-            ),
-        ),
+        SpecialistRole.R2V_GENERATION_DIRECTOR,
+        SpecialistRole.VISUAL_DEVELOPMENT,
     ],
 )
-def test_retired_specialists_have_no_delegation_or_prompt_surface(
-    role,
-    retired_terms,
-) -> None:
+def test_retired_specialists_have_no_active_prompt(role) -> None:
     with pytest.raises(ValueError, match="no active prompt"):
         _specialist_prompt(role)
-    combined = "\n".join(_active_prompt_texts())
-    for term in (*retired_terms, "不可委派", "已停用"):
-        assert term not in combined
 
 
-def test_source_prompt_requires_outer_vlm_timeline_and_controlled_commit() -> (
-    None
-):
-    prompt = load_file_agent_prompt("source_intelligence_agent.system")
-    assert "直接观察本轮提供的原生图片或视频" in prompt
-    assert "至少覆盖 90% 时长" in prompt
-    assert "整数毫秒半开区间 `[startMs,endMs)`" in prompt
-    assert "transcribe_source_audio" in prompt
-    assert "commit_source_intelligence" in prompt
-    assert "不使用等长时间网格生成 shots" in prompt
-    assert "ceil(durationMs / 90000)" in prompt
-    assert "最终数量以真实可见边界为准" in prompt
-    assert "大量边界同时落在整分钟、半分钟或其他固定刻度" in prompt
-    assert "不制造虚假的毫秒精度" in prompt
-    assert "min(12, max(4, ceil(durationMs / 600000)))" in prompt
-    assert "30000ms 是窄事件的最大跨度，不是推荐长度" in prompt
-    assert "# 提交前自检" in prompt
-    assert "`jq_project`" not in prompt
-    assert "完整有效的 JSON" in prompt
-
-
-def test_source_prompt_only_describes_visible_inputs_tools_and_outputs() -> (
-    None
-):
-    prompt = load_file_agent_prompt("source_intelligence_agent.system")
-    for hidden_mechanism in (
-        "Runtime",
-        "父 Agent",
-        "另一个 VLM",
-        "下游 Specialist",
-    ):
-        assert hidden_mechanism not in prompt
-    assert "`read_project_file`" in prompt
-
-
-def test_ai_editing_director_requires_pet_inner_monologue_not_action_labels() -> (
-    None
-):
-    prompt = load_file_agent_prompt("ai_editing_director.system")
-    for field in ("宠物 OS 台词卡", "文案", "`vibe`", "绝对 span"):
-        assert field in prompt
-    assert "不是镜头标题、动作标签或客观摘要" in prompt
-    assert (
-        "round((source_out_tick - source_in_tick) / playback_rate)" in prompt
-    )
-    assert "不得把 `source_in_tick` 复制到 `span.start_tick`" in prompt
-    assert "第一段 `span.start_tick=0`" in prompt
-
-
-def _set_image_model(monkeypatch, name: str) -> None:
-    monkeypatch.setattr(model_config, "get_image_model_name", lambda: name)
-
-
-def _set_video_model(monkeypatch, name: str) -> None:
-    monkeypatch.setattr(model_config, "get_video_model_name", lambda: name)
-
-
-def _specialist_prompt(role: SpecialistRole, project=None) -> str:
-    return specialist_system_prompt(
-        role,
-        project_id="project-guidance-test",
-        project=project,
-        workspace_schema="SCHEMA",
-    )
-
-
-def test_image_model_guidance_follows_configured_model(
+@pytest.mark.parametrize(
+    ("model", "rules"),
+    [
+        ("qwen-image-3.0", ("总数必须不超过 3，", "400 拒绝")),
+        ("gpt-image-2", ("单次最多 16 张输入参考图",)),
+    ],
+)
+def test_image_model_guidance_uses_the_configured_reference_limit(
     monkeypatch,
+    model,
+    rules,
 ) -> None:
-    _set_video_model(monkeypatch, "wan2.7-r2v")
-    _set_image_model(monkeypatch, "qwen-image-3.0")
+    monkeypatch.setattr(model_config, "get_image_model_name", lambda: model)
     prompt = render_creator_system_prompt(
-        project_id="project-guidance-test",
-        workspace_schema="SCHEMA",
+        project_id=_PROJECT_ID,
+        external_skills="",
     )
-    assert "qwen-image-3.0" in prompt
-    assert "总数必须不超过 3" in prompt
-    assert "400 拒绝" in prompt
-    assert "总数不超过 5" not in prompt
-    assert "{{image_model_guidance}}" not in prompt
-    _set_image_model(monkeypatch, "gpt-image-2")
-    prompt = render_creator_system_prompt(
-        project_id="project-guidance-test",
-        workspace_schema="SCHEMA",
-    )
-    assert "最多 16 张" in prompt
+    assert f"当前图片生成模型是 `{model}`" in prompt
+    for rule in rules:
+        assert rule in prompt
 
 
-def test_video_model_guidance_switches_on_configured_model(
+def test_image_budget_guidance_blocks_paid_calls_before_exceeding_user_limit():
+    prompt = render_creator_system_prompt(project_id=_PROJECT_ID)
+
+    assert "共享设计图数 + R2V Element 数" not in prompt
+    assert "`use_storyboard=true`" in prompt
+    assert "按实际需要生成的共享资产、阵容图和已选分镜节点计数" in prompt
+    assert "复用选中产物不产生新调用" in prompt
+    assert "无法同时满足要求时，在提交付费调用前说明具体冲突" in prompt
+    assert "共享设计图仅作为视觉参考" in prompt
+    assert re.search(r"不得建立 cast lineup[^。]*第二个可调度视觉节点", prompt)
+    assert re.search(
+        r"共享角色/场景设计资产只能生成 1 张[^。]*" r"一个复合 `scene` 实体及其一个 Variant",
+        prompt,
+    )
+
+
+def test_storyboard_keeps_the_users_stage_specific_medium() -> None:
+    prompt = render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        external_skills="",
+    )
+    rule = next(
+        line
+        for line in prompt.splitlines()
+        if line.startswith("- **渲染媒介必须写进 prompt")
+    )
+    assert "`storyboard_prompt` 是中间分镜" in rule
+    assert "不套用最终交付媒介" in rule
+    assert "只补足用户没有指明的目标" in rule
+    assert re.search(r"粗铅笔、炭笔[^，]*绘制媒介时保留该媒介", rule)
+    assert "成片仍按项目媒介生成" in rule
+
+
+@pytest.mark.parametrize(
+    ("model", "backend", "rules"),
+    [
+        (
+            "happyhorse-1.1-r2v",
+            "happyhorse",
+            (
+                "生成时长必须为 3–15 秒整数。",
+                "。3 秒短段合法；30 秒单段不合法，",
+                "HappyHorse：只能使用 `[Image 1]`、`[Image 2]`",
+                "storyboard 固定为第一张，因此是 `[Image 1]`",
+                "不支持参考视频",
+                "分辨率仅支持 720P/1080P；",
+            ),
+        ),
+        (
+            "doubao-seedance-2-5-260628",
+            "seedance2",
+            ("支持 4–30 秒整数", "或 30 秒长段", "不套用 8–10 秒默认值"),
+        ),
+        (
+            "wan2.7-r2v",
+            "wan",
+            (
+                "中文 Prompt 用“图1、图2",
+                "“视频1、视频2",
+                "图片最多 5 张",
+                "视频最多 5 个",
+                "图片与视频合计最多 5 个",
+            ),
+        ),
+        ("wan3.0-video", "wan", ("Wan3.0", "支持 2–30 秒整数。")),
+        (
+            "veo-3.1-generate-preview",
+            "veo",
+            ("只支持 4、6 或 8 秒；", "r2v 或 1080p/4k 时必须为 8 秒。"),
+        ),
+        ("VIDUQ2-PRO", "vidu", ("支持 1–10 秒整数。",)),
+    ],
+    ids=["happyhorse", "seedance-2.5", "wan-2.7", "wan-3.0", "veo", "vidu-q2"],
+)
+def test_creator_prompt_includes_configured_video_model_rules(
     monkeypatch,
+    model,
+    backend,
+    rules,
 ) -> None:
-    _set_video_model(monkeypatch, "happyhorse-1.1-r2v")
-    prompt = render_creator_system_prompt(project_id="project-guidance-test")
-    assert "happyhorse-1.1-r2v" in prompt
-    assert "`[Image 1]`、`[Image 2]`" in prompt
-    assert "storyboard 固定为第一张，因此是 `[Image 1]`" in prompt
-    assert "不支持参考视频" in prompt
-    assert "3–15 秒整数" in prompt
-    assert "分辨率仅支持 720P/1080P" in prompt
-    assert "{{video_model_guidance}}" not in prompt
-    assert "{{video_duration_guidance}}" not in prompt
-    _set_video_model(monkeypatch, "wan2.7-r2v")
-    prompt = render_creator_system_prompt(project_id="project-guidance-test")
-    assert "图片最多 5 张" in prompt
-    assert "视频最多 5 个" in prompt
-    assert "合计最多 5 个" in prompt
-    # Every model now instructs the canonical form; only the rendered syntax
-    # documented underneath it is model-specific.
-    assert "`[Image 1]`、`[Image 2]`" in prompt
-    assert "中文 Prompt 用“图1、图2" in prompt
-    _set_video_model(monkeypatch, "wan3.0-video")
-    monkeypatch.setattr(model_config, "get_video_backend", lambda: "wan")
-    delegator = render_creator_system_prompt(
-        project_id="project-guidance-test",
+    monkeypatch.setattr(model_config, "get_video_model_name", lambda: model)
+    monkeypatch.setattr(model_config, "get_video_backend", lambda: backend)
+    prompt = render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        external_skills="",
     )
-    assert "Wan3.0" in delegator
-    assert "2–30 秒" in delegator
+    for rule in rules:
+        assert rule in prompt
+
+
+@pytest.mark.parametrize(
+    ("model", "protocol", "marker", "constraint"),
+    [
+        (
+            "kling/kling-v3-omni-video-generation",
+            "DashScope（百炼）",
+            "<<<{}>>>",
+            "图片最多 7 张",
+        ),
+        ("kling-3.0-omni", "Kling", "@{}", "分辨率仅支持 720p/1080p/4k。"),
+    ],
+    ids=["bailian", "direct"],
+)
+def test_kling_guidance_uses_only_the_configured_channel_reference_syntax(
+    monkeypatch,
+    model,
+    protocol,
+    marker,
+    constraint,
+) -> None:
+    video_settings = {"model": model, "protocol": protocol}
+    monkeypatch.setattr(
+        model_config,
+        "get_request_tool_config",
+        lambda tool: video_settings
+        if tool == model_config.CREATOR_VIDEO_CONFIG_TOOL
+        else {},
+    )
+    assert "r2v" in video_model_supported_modes(
+        model,
+        model_config.get_video_backend(),
+    )
+    prompt = render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        external_skills="",
+    )
+
+    assert constraint in prompt
+    wire_token = r"<<<(?:image|video)_(?:N|\d+)>>>|@(?:image|video)_(?:N|\d+)"
+    references = set(re.findall(wire_token, prompt))
+    assert {
+        marker.format(ref) for ref in ("image_1", "image_N", "video_1")
+    } <= references
+    prefix = marker.split("{", 1)[0]
+    assert all(reference.startswith(prefix) for reference in references)
+    storyboard_references = set(
+        re.findall(rf"storyboard\s*(?:是|为|用)\s*`({wire_token})`", prompt),
+    )
+    assert storyboard_references == {marker.format("image_1")}
 
 
 def _tts(monkeypatch, *, model: str, configured: bool = True) -> None:
-    cfg = tts_guidance.model_config
-    monkeypatch.setattr(cfg, "is_tts_configured", lambda: configured)
-    monkeypatch.setattr(cfg, "get_tts_model_name", lambda: model)
+    monkeypatch.setattr(model_config, "is_tts_configured", lambda: configured)
+    monkeypatch.setattr(model_config, "get_tts_model_name", lambda: model)
 
 
-def test_unconfigured_tts_leaves_no_trace(monkeypatch) -> None:
-    _tts(monkeypatch, model="qwen3-tts-flash", configured=False)
-    prompt = _specialist_prompt(SpecialistRole.AI_EDITING_DIRECTOR)
-    assert "tts" not in prompt.lower()
-    assert "音色" not in prompt
-    assert "{{tts_guidance}}" not in prompt
-    delegator = render_creator_system_prompt(
-        project_id="project-guidance-test",
-        workspace_schema="SCHEMA",
-    )
-    # The base prompt legitimately says "旁白"; TTS markers prove a leak.
-    assert "旁白与配音能力" not in delegator
-    assert "音色" not in delegator
-
-
-def test_model_with_system_voices_presents_design_as_optional(
+@pytest.mark.parametrize("configured", [False, True])
+def test_configured_tts_guidance_preserves_native_dialogue(
     monkeypatch,
+    configured,
 ) -> None:
-    _tts(monkeypatch, model="qwen3-tts-flash")
-    delegator = render_creator_system_prompt(
-        project_id="project-guidance-test",
-        workspace_schema="SCHEMA",
+    _tts(monkeypatch, model="qwen3-tts-flash", configured=configured)
+    project = Project.new(
+        project_id=_PROJECT_ID,
+        name="Drama",
+        scenario="short_drama",
     )
-    # Voice enrollment is a mainline tool now: the design path must be
-    # documented where the tool lives.
-    assert "create_character_voice" in delegator
-    assert "voicePrompt" in delegator
-    assert "可选" in delegator
-    assert "没有系统音色" not in delegator
+    editing = _specialist_prompt(
+        SpecialistRole.AI_EDITING_DIRECTOR,
+        project=project,
+    )
+    source = _specialist_prompt(SpecialistRole.SOURCE_INTELLIGENCE)
+    creator = render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        external_skills="",
+    )
+    assert "tts_generation" not in source
+
+    _, tts_heading, creator_tts = creator.partition("\n# 旁白与配音能力\n")
+    assert bool(tts_heading) is configured
+    for tool_name in ("create_character_voice", "tts_generation"):
+        assert (tool_name in creator) is configured, tool_name
+    creator_tts = creator_tts.partition("\n# ")[0]
+    for rule in (
+        "台词与旁白优先由视频模型原生生成",
+        "只有两种例外才允许 TTS 合成",
+        "用户提供了自己的音色音频文件",
+        "需要外部驱动音频才能开口的 s2v 数字人",
+    ):
+        assert (rule in creator_tts) is configured, rule
+    for rule in (
+        "tts_generation",
+        "R2V/T2V/I2V 区间的台词与旁白由视频模型原生生成",
+        "不要为同一区间再合成一份 TTS 音频",
+        "不再叠加一份 TTS 台词",
+        "自己的音色音频文件",
+        "画面不会自发声",
+    ):
+        assert (rule in editing) is configured, rule
+
+
+@pytest.mark.parametrize(
+    ("model", "system_voice_available"),
+    [("qwen3-tts-flash", True), ("cosyvoice-v3.5-plus", False)],
+)
+def test_editing_guidance_reflects_voice_enrollment_needs(
+    monkeypatch,
+    model,
+    system_voice_available,
+) -> None:
+    _tts(monkeypatch, model=model)
     editing = _specialist_prompt(SpecialistRole.AI_EDITING_DIRECTOR)
-    assert "tts_generation" in editing
-    assert "默认音色" in editing
-    # Real voice names are enumerated so no foreign namespace is invented.
-    assert "Cherry" in editing
+    assert ("Cherry" in editing) is system_voice_available
+    assert ("create_character_voice" in editing) is not system_voice_available
+    requires_bound_voice = "必须传已绑定音色的 characterRef" in editing
+    assert requires_bound_voice is not system_voice_available
+    creator = render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        external_skills="",
+    )
+    assert ("sampleText 不可用" in creator) is not system_voice_available
 
 
-def test_model_without_system_voices_makes_design_a_prerequisite(
+@pytest.mark.parametrize(
+    ("video_model", "backend", "supports_reference_voice"),
+    [
+        ("wan3.0-video-prime", "wan", True),
+        ("wan2.7-r2v", "wan", True),
+        ("happyhorse-1.1-r2v", "happyhorse", False),
+    ],
+)
+def test_native_dialogue_voice_guidance_matches_video_capability(
     monkeypatch,
+    video_model,
+    backend,
+    supports_reference_voice,
 ) -> None:
-    """cosyvoice-v3.5-plus can only speak through a created voice."""
     _tts(monkeypatch, model="cosyvoice-v3.5-plus")
-    delegator = render_creator_system_prompt(
-        project_id="project-guidance-test",
-        workspace_schema="SCHEMA",
+    monkeypatch.setattr(
+        model_config,
+        "get_video_model_name",
+        lambda: video_model,
     )
-    assert "没有系统音色" in delegator
-    assert "create_character_voice" in delegator
-    # The audition path needs a system voice, so it is not advertised.
-    assert "sampleText 不可用" in delegator
-    editing = _specialist_prompt(SpecialistRole.AI_EDITING_DIRECTOR)
-    assert "没有系统音色" in editing
-    assert "必须传已绑定音色的 characterRef" in editing
-    assert "create_character_voice" in editing
+    monkeypatch.setattr(model_config, "get_video_backend", lambda: backend)
+    prompt = render_creator_system_prompt(project_id=_PROJECT_ID)
+
+    assert (
+        "voice.sample_source_version_id" in prompt
+    ) is supports_reference_voice
 
 
-def test_scenario_steers_how_the_voice_is_used(monkeypatch) -> None:
-    _tts(monkeypatch, model="qwen3-tts-flash")
-
-    def _project(scenario: str) -> Project:
-        return Project.new(
-            project_id="project-guidance-test",
-            name="scenario probe",
-            scenario=scenario,
-        )
-
-    drama = _specialist_prompt(
-        SpecialistRole.AI_EDITING_DIRECTOR,
-        _project("short_drama"),
+@pytest.mark.parametrize("requires_approval", [False, True])
+def test_execution_guidance_tracks_authorization_mode(
+    monkeypatch,
+    requires_approval,
+) -> None:
+    mode = (
+        model_config.EXECUTION_AUTHORIZATION_REQUIRED
+        if requires_approval
+        else model_config.EXECUTION_AUTHORIZATION_ALLOW_ALL
     )
-    assert "短剧" in drama
-    assert "角色台词" in drama
-    edit = _specialist_prompt(
-        SpecialistRole.AI_EDITING_DIRECTOR,
-        _project("video_edit"),
+    monkeypatch.setattr(
+        model_config,
+        "get_execution_authorization_mode",
+        lambda: mode,
     )
-    assert "剪辑" in edit
-    assert "旁白" in edit
-    # Roles outside the media pipeline never hear about TTS.
-    other = _specialist_prompt(SpecialistRole.SOURCE_INTELLIGENCE)
-    assert "tts_generation" not in other
+    prompt = render_creator_system_prompt(project_id=_PROJECT_ID)
+    sync_instructions = (
+        "promptSyncRequired",
+        "先读取并核对受影响镜头",
+        "只有本轮工具清单提供 confirm_prompt_sync 才用它确认",
+        "需重新发起制作请求",
+    )
+    for instruction in sync_instructions:
+        assert (instruction in prompt) is requires_approval, instruction

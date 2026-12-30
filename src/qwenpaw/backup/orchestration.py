@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 
 from ._ops.storage import get_backup
 from ._ops.restore import preflight_restore, restore
@@ -51,6 +52,9 @@ async def execute_restore(
     stop_browsers_fn: Callable[[list[str]], Awaitable[None]] | None = None,
     preload_agent_fn: Callable[[str], Awaitable[bool]] | None = None,
     list_running_agent_ids_fn: Callable[[], list[str]] | None = None,
+    restore_guard_fn: (
+        Callable[[list[str], bool], AbstractContextManager[None]] | None
+    ) = None,
 ) -> BackupMeta:
     """Orchestrate a restore: stop agents -> restore files -> restart agents.
 
@@ -73,11 +77,16 @@ async def execute_restore(
         Async callable that preloads a single agent by ID after restore.
         ``None`` when no ``MultiAgentManager`` is available.
     list_running_agent_ids_fn:
-        Sync callable that returns all currently running agent IDs.  Used to
+        Sync callable that returns all currently active agent IDs.  Used to
         expand the stop set when ``include_secrets`` or
         ``include_skill_pool`` is True, because those directories may contain
         files held open by any running agent (not only the restored ones).
         ``None`` when no ``MultiAgentManager`` is available.
+    restore_guard_fn:
+        Optional sync callable ``(agent_ids, all_agents) -> ContextManager``
+        that blocks guarded agents from starting or reloading from before
+        stopping agents until file restoration finishes.  ``None`` when no
+        ``MultiAgentManager`` is available.
 
     Raises
     ------
@@ -105,65 +114,84 @@ async def execute_restore(
     else:
         affected_agents = []
 
-    # When restoring secrets or the skill pool, ALL running agents may hold
-    # open file handles inside those directories (especially on Windows).
-    # Expand the stop set to every currently running agent so that directory
-    # renames succeed.
     agents_to_stop: list[str] = list(affected_agents)
-    if (req.include_secrets or req.include_skill_pool) and (
-        list_running_agent_ids_fn is not None
-    ):
-        running = list_running_agent_ids_fn()
-        extra = [aid for aid in running if aid not in set(agents_to_stop)]
-        if extra:
-            logger.info(
-                "include_secrets/include_skill_pool: also stopping "
-                "non-restored agents to release file handles: %s",
-                extra,
-            )
-            agents_to_stop = agents_to_stop + extra
-
-    logger.info(
-        "execute_restore: backup_id=%s affected_agents=%s agents_to_stop=%s",
-        backup_id,
-        affected_agents,
-        agents_to_stop,
+    stopped_agents: list[str] = []
+    block_all = bool(req.include_secrets or req.include_skill_pool)
+    guard = (
+        restore_guard_fn(affected_agents, block_all)
+        if restore_guard_fn is not None
+        else nullcontext()
     )
 
-    # Stop all agents that may hold open handles before file operations.
-    # On Windows, open handles inside the workspace / secrets / skill-pool
-    # directories prevent the atomic directory rename in the restore logic.
-    if stop_agent_fn is not None:
-        for agent_id in agents_to_stop:
-            logger.info("Stopping agent '%s' before restore", agent_id)
-            await stop_agent_fn(agent_id)
-
-    if affected_agents and stop_browsers_fn is not None:
-        logger.info("Stopping managed browsers before workspace restore")
-        await stop_browsers_fn(_workspace_dirs_for_agents(agents_to_stop))
-
     try:
-        meta = await restore(backup_id, req)
-        logger.info(
-            "execute_restore finished successfully: backup_id=%s",
-            backup_id,
-        )
-        return meta
-    except Exception:
-        logger.exception(
-            "execute_restore failed for backup_id=%s",
-            backup_id,
-        )
-        raise
-    finally:
-        # Always restart every agent we stopped, even if the restore failed,
-        # so the service recovers gracefully.
-        if preload_agent_fn is not None and agents_to_stop:
+        with guard:
+            # When restoring secrets or the skill pool, ALL active agents may
+            # hold open file handles inside those directories (especially on
+            # Windows). Collect them after enabling the restore gate so no new
+            # agent can start between snapshot and stop.
+            if block_all and list_running_agent_ids_fn is not None:
+                running = list_running_agent_ids_fn()
+                extra = [
+                    aid for aid in running if aid not in set(agents_to_stop)
+                ]
+                if extra:
+                    logger.info(
+                        f"include_secrets/include_skill_pool: also stopping "
+                        f"non-restored agents to release file handles: "
+                        f"{extra}",
+                    )
+                    agents_to_stop = agents_to_stop + extra
+
             logger.info(
-                "Scheduling background preload for agents: %s",
-                agents_to_stop,
+                f"execute_restore: backup_id={backup_id} "
+                f"affected_agents={affected_agents} "
+                f"agents_to_stop={agents_to_stop}",
             )
-            _preload_agents_background(preload_agent_fn, agents_to_stop)
+
+            # Stop all agents that may hold open handles before file
+            # operations. On Windows, open handles inside the workspace /
+            # secrets / skill-pool directories prevent the atomic directory
+            # rename in the restore logic.
+            if stop_agent_fn is not None:
+                for agent_id in agents_to_stop:
+                    logger.info(
+                        f"Stopping agent '{agent_id}' before restore",
+                    )
+                    stopped_agents.append(agent_id)
+                    await stop_agent_fn(agent_id)
+
+            if affected_agents and stop_browsers_fn is not None:
+                logger.info(
+                    f"Stopping managed browsers before workspace restore",
+                )
+                await stop_browsers_fn(
+                    _workspace_dirs_for_agents(agents_to_stop),
+                )
+
+            try:
+                meta = await restore(backup_id, req)
+                logger.info(
+                    f"execute_restore finished successfully: "
+                    f"backup_id={backup_id}",
+                )
+                return meta
+            except Exception:
+                logger.exception(
+                    f"execute_restore failed for backup_id={backup_id}",
+                )
+                raise
+    finally:
+        # Release the restore gate before restarting stopped agents so
+        # background preload is never rejected by the gate itself.
+        agents_to_preload = (
+            agents_to_stop if stop_agent_fn is None else stopped_agents
+        )
+        if preload_agent_fn is not None and agents_to_preload:
+            logger.info(
+                f"Scheduling background preload for agents: "
+                f"{agents_to_preload}",
+            )
+            _preload_agents_background(preload_agent_fn, agents_to_preload)
 
 
 def _workspace_dirs_for_agents(agent_ids: list[str]) -> list[str]:

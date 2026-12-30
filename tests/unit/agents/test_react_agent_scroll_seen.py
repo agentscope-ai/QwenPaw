@@ -8,6 +8,7 @@ from agentscope.agent import Agent
 from agentscope.event import ModelCallEndEvent
 from agentscope.message import HintBlock, Msg, TextBlock
 from agentscope.model import FinishedReason
+from agentscope.state import AgentState
 
 from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.loop.gates import StopAction, StopHandlerResult
@@ -20,6 +21,13 @@ _AUDIO_MODAL_ERROR = (
     "entered, which may not be supported by the model or was placed in the "
     "wrong position (e.g., in system/assistant).', "
     "'type': 'invalid_request_error'}}"
+)
+
+_AUDIO_INPUT_PART_ERROR = (
+    "Error code: 422 - {'error': {'message': "
+    '"Failed to deserialize the JSON body into the target type: '
+    "messages[88]: unknown variant `input_audio`, expected one of "
+    '`text`, `image_url`, `file`"}}'
 )
 
 
@@ -72,7 +80,8 @@ def make_agent(tracker: SeenTracker) -> QwenPawAgent:
     agent._context_manager = tracker
     agent._gate_pending_stop = None
     agent._request_context = {}
-    agent.state = SimpleNamespace(context=[], reply_id="reply")
+    agent.state = AgentState()
+    agent.state.reply_id = "reply"
     agent.name = "agent"
     agent.model = SimpleNamespace(model_key=None)
     agent._model_rejects_media = lambda: False
@@ -86,14 +95,6 @@ def make_agent(tracker: SeenTracker) -> QwenPawAgent:
 
     agent._run_stop_handlers = stop_handlers
     return agent
-
-
-def _skip_media_strip(monkeypatch) -> None:
-    """Keep tests focused on seen-ack; avoid multimodal/env-dependent strip."""
-    monkeypatch.setattr(
-        "qwenpaw.agents.model_factory._supports_multimodal_for_current_model",
-        lambda: True,
-    )
 
 
 def test_thinking_omissions_delegate_to_model_wrapper() -> None:
@@ -111,7 +112,6 @@ def test_thinking_omissions_delegate_to_model_wrapper() -> None:
 
 
 async def test_successful_model_call_acknowledges_input_results(monkeypatch):
-    _skip_media_strip(monkeypatch)
     tracker = SeenTracker()
     agent = make_agent(tracker)
 
@@ -137,7 +137,6 @@ async def test_successful_model_call_acknowledges_input_results(monkeypatch):
 
 
 async def test_failed_model_call_does_not_acknowledge_results(monkeypatch):
-    _skip_media_strip(monkeypatch)
     tracker = SeenTracker()
     agent = make_agent(tracker)
 
@@ -159,7 +158,6 @@ async def test_failed_model_call_does_not_acknowledge_results(monkeypatch):
 async def test_interrupted_model_call_does_not_acknowledge_results(
     monkeypatch,
 ):
-    _skip_media_strip(monkeypatch)
     tracker = SeenTracker()
     agent = make_agent(tracker)
 
@@ -197,7 +195,6 @@ async def test_compress_context_forwards_one_shot_instructions():
 async def test_audio_modal_error_strips_audio_and_retries_once(
     monkeypatch,
 ) -> None:
-    _skip_media_strip(monkeypatch)
     cache = get_capability_cache()
     cache.clear()
     agent = make_agent(SeenTracker())
@@ -245,3 +242,25 @@ async def test_audio_modal_error_strips_audio_and_retries_once(
         assert agent.formatter._qwenpaw_force_strip_media is False
     finally:
         cache.clear()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (_AUDIO_MODAL_ERROR, True),
+        (_AUDIO_INPUT_PART_ERROR, True),
+        (
+            "Error code: 422 - unknown variant `input_text`, expected one of "
+            "`text`, `image_url`, `file`",
+            False,
+        ),
+    ],
+)
+def test_audio_fallback_error_classifies_unknown_audio_parts(
+    error: str,
+    expected: bool,
+) -> None:
+    """Recognize unsupported input_audio variants without broad 422 matches."""
+    assert (
+        QwenPawAgent._is_audio_fallback_error(RuntimeError(error)) is expected
+    )

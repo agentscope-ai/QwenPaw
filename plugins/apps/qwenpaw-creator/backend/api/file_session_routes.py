@@ -45,6 +45,7 @@ from services.file_agent_runtime import (
     notify_creator_agent_runtime,
 )
 from services.project_files.facade import CreatorFileServices
+from services.runtime_files.errors import JsonlCorruptionError
 from services.runtime_files.models import (
     MessageChannel,
     MessageClassification,
@@ -499,6 +500,16 @@ async def post_message(
             session.session_id,
             request.conversation_id,
         )
+        replica_marked = False
+        try:
+            _settings = (
+                await asyncio.to_thread(services.projects.read, project_id)
+            ).project.settings
+            replica_marked = bool(
+                _settings.replica_template_id or _settings.replica_adhoc,
+            )
+        except Exception:  # noqa: BLE001
+            replica_marked = False
         admitted = await asyncio.to_thread(
             store.admit_user_request,
             project_id,
@@ -514,6 +525,7 @@ async def post_message(
                 "context": request.context,
                 "assetVersionRefs": request.asset_version_refs,
             },
+            supersede_active=not replica_marked,
         )
         refreshed = await asyncio.to_thread(
             store.get_project_session_snapshot,
@@ -569,7 +581,8 @@ async def post_message(
     # for this very message, whose cleanup then consumes the message and
     # leaves the Session in RESUMING with no pending input to recover it.
     if (
-        admitted.review_boundary is not None
+        not replica_marked
+        and admitted.review_boundary is not None
         and admitted.review_boundary.interrupted_run_id is not None
     ):
         await interrupt_creator_agent_runtime(
@@ -579,6 +592,10 @@ async def post_message(
             expected_run_id=admitted.review_boundary.interrupted_run_id,
         )
     notify_creator_agent_runtime(project_id)
+    # Replica projects no longer auto-resume here: the message above already
+    # notified the Agent runtime, and the Agent decides via replica_orchestrate
+    # whether a message is a status question, a stop, or a (re)start. Route-level
+    # resume treated every chat message as an edit instruction and burned quota.
     response.headers["X-Idempotent-Replay"] = (
         "true" if admitted.replayed else "false"
     )
@@ -623,23 +640,34 @@ async def stream_events(
         _translate_runtime_error(error)
 
     async def body() -> AsyncIterator[str]:
-        current = cursor
+        reader = store.event_reader(
+            project_id,
+            session.session_id,
+            after_seq=cursor,
+        )
         idle_ticks = 0
         while not await request.is_disconnected():
             try:
                 events = await asyncio.to_thread(
-                    store.list_events,
-                    project_id,
-                    session.session_id,
-                    after_seq=current,
+                    reader.read,
                     limit=200,
                 )
             except SessionStoreError:
                 return
+            except JsonlCorruptionError:
+                # The response has already started. Close this replay so the
+                # client can reconnect with its last delivered cursor; never
+                # skip a corrupt line or silently follow a replacement file.
+                logger.warning(
+                    "Event replay stopped for project=%s session=%s",
+                    _log_safe(project_id),
+                    _log_safe(session.session_id),
+                    exc_info=True,
+                )
+                return
             if events:
                 idle_ticks = 0
                 for event in events:
-                    current = event.event_seq
                     yield _sse(event)
                 continue
             idle_ticks += 1

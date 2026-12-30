@@ -1,7 +1,16 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
 import { AgentScopeRuntimeMessageType } from "@agentscope-ai/chat";
+import { ResponseExpansionId } from "../../components/Chat/expansionState";
 import { HostRequestCard, HostResponseCard } from "./HostBubbles";
 import { isToolLikeResponseMessageType } from "./responseMessageTypes";
+
+const stylesSource = readFileSync(
+  join(process.cwd(), "src/pages/Chat/HostBubbles.module.less"),
+  "utf8",
+);
 
 describe("host card SDK contract", () => {
   it("exports a callable response card component", () => {
@@ -19,18 +28,27 @@ describe("host card SDK contract", () => {
       isLast: false,
     };
 
-    const responseElement = HostResponseCard(responseProps);
+    const requestProps = { data: {} };
+    const requestElement = HostRequestCard(requestProps);
+    const { result, rerender } = renderHook(() =>
+      HostResponseCard(responseProps),
+    );
+    const getResponseContent = () => {
+      const scope = result.current.props.children.props.children[0];
+      expect(scope.type).toBe(ResponseExpansionId.Provider);
+      expect(scope.props.value).toBe(responseProps.id);
+      return scope.props.children;
+    };
+    const responseContent = getResponseContent();
 
-    expect(responseElement.type).toBe(HostResponseCard(responseProps).type);
-    expect(responseElement.type).toHaveProperty(
+    expect(requestElement.type).toBe(HostRequestCard(requestProps).type);
+    rerender();
+    expect(responseContent.type).toBe(getResponseContent().type);
+    expect(requestElement.type).toHaveProperty(
       "$$typeof",
       Symbol.for("react.memo"),
     );
-    expect(responseElement.props.id).toBe("assistant-message-1");
-    const requestProps = { data: {} };
-    const requestElement = HostRequestCard(requestProps);
-    expect(requestElement.type).toBe(HostRequestCard(requestProps).type);
-    expect(requestElement.type).toHaveProperty(
+    expect(responseContent.type).toHaveProperty(
       "$$typeof",
       Symbol.for("react.memo"),
     );
@@ -55,5 +73,23 @@ describe("host card SDK contract", () => {
     expect(
       isToolLikeResponseMessageType(AgentScopeRuntimeMessageType.MESSAGE),
     ).toBe(false);
+  });
+});
+
+describe("host bubble layout styles", () => {
+  it("keeps the quote-response wrapper shrinkable so wide blocks scroll in place", () => {
+    const marker = "Fix #8811";
+    const markerIndex = stylesSource.indexOf(marker);
+    const rule = stylesSource.slice(
+      markerIndex,
+      stylesSource.indexOf("}", markerIndex) + 1,
+    );
+
+    expect(markerIndex).toBeGreaterThanOrEqual(0);
+    expect(rule).toContain(".quoteResponse");
+    // The wrapper must not forward the max-content width of wide tables and
+    // code blocks to the intrinsically sized bubble content (#8811).
+    expect(rule).toMatch(/min-width:\s*0/);
+    expect(rule).toMatch(/max-width:\s*100%/);
   });
 });

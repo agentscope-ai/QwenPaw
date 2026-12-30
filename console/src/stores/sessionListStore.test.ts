@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
+  findSessionPrefillText,
   useSessionListStore,
   syncSessionsGlobal,
   type ExtendedSession,
@@ -21,6 +22,8 @@ describe("sessionListStore", () => {
   beforeEach(() => {
     useSessionListStore.setState({
       sessions: [],
+      loading: true,
+      resolvedRouteSession: null,
       lastUpdated: 0,
       _setLibrarySessions: null,
     });
@@ -33,6 +36,8 @@ describe("sessionListStore", () => {
   it("starts with an empty session list and lastUpdated 0", () => {
     const state = useSessionListStore.getState();
     expect(state.sessions).toEqual([]);
+    expect(state.loading).toBe(true);
+    expect(state.resolvedRouteSession).toBeNull();
     expect(state.lastUpdated).toBe(0);
     expect(state._setLibrarySessions).toBeNull();
   });
@@ -140,11 +145,17 @@ describe("sessionListStore", () => {
   it("clears the shared list when the selected agent changes", () => {
     useAgentStore.setState({ selectedAgent: "agent-a" });
     syncSessionsGlobal([makeSession("chat-a")]);
+    useSessionListStore.setState({
+      resolvedRouteSession: makeSession("archived-a"),
+      loading: false,
+    });
     expect(useSessionListStore.getState().sessions).toHaveLength(1);
 
     useAgentStore.setState({ selectedAgent: "agent-b" });
 
     expect(useSessionListStore.getState().sessions).toEqual([]);
+    expect(useSessionListStore.getState().loading).toBe(true);
+    expect(useSessionListStore.getState().resolvedRouteSession).toBeNull();
   });
 
   it("keeps the list on unrelated agent-store updates", () => {
@@ -154,5 +165,16 @@ describe("sessionListStore", () => {
     useAgentStore.setState({ agents: [] });
 
     expect(useSessionListStore.getState().sessions).toHaveLength(1);
+  });
+
+  it("reads prefill text from a listed chat without a route resolution", () => {
+    const sessions = [
+      makeSession("chat-b", { meta: { prefill_text: "platform prompt" } }),
+    ];
+    expect(findSessionPrefillText(sessions, "chat-b")).toBe("platform prompt");
+    expect(findSessionPrefillText(sessions, "chat-a")).toBeUndefined();
+    expect(findSessionPrefillText([], "chat-b", sessions[0])).toBe(
+      "platform prompt",
+    );
   });
 });

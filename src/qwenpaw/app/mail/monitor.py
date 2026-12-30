@@ -32,6 +32,7 @@ import re
 import select as select_mod
 import threading
 import time
+from contextlib import aclosing
 from email.header import decode_header, make_header
 from email.utils import parseaddr
 from pathlib import Path
@@ -55,11 +56,16 @@ from ...config.config import (
     AgentMailPushConfig,
     AgentMailPushRule,
 )
-from ...config.context import deactivate_f1_for_session
-from ...utils.io_utils import run_sync_io, write_json_atomic
+from ...config.context import mail_wake_scope
+from ...utils.io_utils import (
+    run_async_to_completion,
+    run_sync_io,
+    write_json_atomic,
+)
 from ..channels.schema import DEFAULT_CHANNEL
 from ..inbox_store import append_event as append_inbox_event
-from ..inbox_trace_store import read_session_messages
+from ..inbox_execution import InboxExecutionTrace, stream_inbox_query
+from .driver_config import mail_login_address
 from .mail_access_control import (
     get_mail_access_control_store,
     validate_acl_address,
@@ -753,21 +759,21 @@ def _tool_result_text(block: dict[str, Any]) -> str:
     ).strip()
 
 
-def _final_text_from_delta(
-    delta: list[dict[str, Any]],
+def _final_trace_text(
+    messages: list[dict[str, Any]],
 ) -> Optional[str]:
-    """Final agent output text from a session message delta.
+    """Final agent output text from the execution trace.
 
     Returns the ``text`` blocks (joined) of the **last** assistant
     message that carries at least one text block — ``thinking``
     blocks are never included, so long internal reasoning cannot
     leak into the ``auto_handled`` event body.
 
-    When the delta has no assistant text block at all, falls back
+    When the trace has no assistant text block at all, falls back
     to the text of the last ``tool_result`` block; returns ``None``
     when neither exists (caller supplies the hard-coded sentence).
     """
-    for msg in reversed(delta):
+    for msg in reversed(messages):
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
             continue
         content = msg.get("content")
@@ -783,7 +789,7 @@ def _final_text_from_delta(
         ]
         if parts:
             return "\n".join(parts)
-    for msg in reversed(delta):
+    for msg in reversed(messages):
         if not isinstance(msg, dict):
             continue
         content = msg.get("content")
@@ -803,9 +809,9 @@ def build_wake_trace(
     max_entries: int = _TRACE_MAX_ENTRIES,
 ) -> list[dict[str, Any]]:
     # pylint: disable=too-many-branches
-    """Structured execution trace from a session message delta.
+    """Build the mailbox summary from the execution trace.
 
-    Walks the delta in order and emits, per contract, entries shaped
+    Walks the messages in order and emits, per contract, entries shaped
     ``{type: "tool_call"|"text", name?: str, summary: str}``:
 
     - ``tool_use`` blocks become ``tool_call`` entries (tool name +
@@ -902,30 +908,6 @@ def build_wake_trace(
     return entries
 
 
-async def _collect_wake_delta(
-    workspace: Any,
-    agent_id: str,
-    req: dict[str, Any],
-    baseline_count: int,
-) -> list[dict[str, Any]]:
-    """Session messages appended by this wake run (best effort)."""
-    try:
-        messages = await read_session_messages(
-            runner=workspace,
-            session_id=req["session_id"],
-            user_id=req["user_id"],
-            channel=req["channel"],
-        )
-    except Exception:  # pylint: disable=broad-except
-        logger.debug(
-            "mail monitor could not read session delta (agent %s)",
-            agent_id,
-            exc_info=True,
-        )
-        return []
-    return messages[max(baseline_count, 0) :]
-
-
 async def wake_agent_for_mail(
     workspace: Any,
     agent_id: str,
@@ -938,12 +920,16 @@ async def wake_agent_for_mail(
     mode: str = "",
     report_failure: bool = True,
     retry_on_failure: bool = False,
+    trace: InboxExecutionTrace | None = None,
 ) -> bool:
     """Build the wake prompt, stream the agent, and emit an
     ``auto_handled`` inbox event (mirrors run_heartbeat_once).
 
     Shared by MailMonitorService and the approve endpoint.
     """
+    from ..mcp.feature_gate import require_mcp_ready
+
+    require_mcp_ready(agent_id)
     prompt = build_wake_prompt(
         sender=sender,
         subject=subject,
@@ -965,9 +951,16 @@ async def wake_agent_for_mail(
         "request_context": {"source": "mail_monitor"},
     }
 
+    if trace is None:
+        trace = InboxExecutionTrace()
+
     async def _consume() -> None:
-        async for _ in workspace.stream_query(req):
-            pass
+        with mail_wake_scope(req["session_id"]):
+            async with aclosing(
+                stream_inbox_query(workspace, req, trace),
+            ) as stream:
+                async for _ in stream:
+                    pass
 
     payload = {
         "uid": uid,
@@ -978,91 +971,70 @@ async def wake_agent_for_mail(
         "mode": mode,
         "param": param,
     }
-    baseline_count = len(
-        await _collect_wake_delta(workspace, agent_id, req, 0),
-    )
     try:
         await asyncio.wait_for(
             _consume(),
             timeout=_WAKE_TIMEOUT_SECONDS,
         )
-    except asyncio.TimeoutError:
-        if report_failure:
-            if retry_on_failure:
-                payload["delivery_status"] = "retryable"
-            await append_inbox_event(
-                agent_id=agent_id,
-                source_type="mail",
-                source_id=_MAIL_SOURCE_ID,
-                event_type="auto_handled",
-                status="error",
-                severity="error",
-                title=(
-                    f"Mail auto-handling delayed: {subject}"
-                    if retry_on_failure
-                    else f"Mail auto-handling timed out: {subject}"
-                ),
-                body=(
-                    f"Agent run timed out after {_WAKE_TIMEOUT_SECONDS}s. "
-                    "The approved email remains queued and will retry "
-                    "automatically."
-                    if retry_on_failure
-                    else (
-                        "Agent run timed out after "
-                        f"{_WAKE_TIMEOUT_SECONDS}s."
-                    )
-                ),
-                payload=payload,
-            )
-        return False
-    except Exception as exc:  # pylint: disable=broad-except
+    except (Exception, asyncio.CancelledError) as exc:
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        if cancelled and not (retry_on_failure and trace.tool_activity):
+            raise
+        timed_out = isinstance(exc, asyncio.TimeoutError)
+        failure = "timed out" if timed_out else "failed"
+        body = (
+            f"Agent run timed out after {_WAKE_TIMEOUT_SECONDS}s."
+            if timed_out
+            else repr(exc)
+        )
         logger.exception(
-            "mail monitor agent wake failed (agent %s, uid %s)",
+            "mail monitor agent wake %s (agent %s, uid %s)",
+            failure,
             agent_id,
             uid,
         )
-        if report_failure:
-            if retry_on_failure:
-                payload["delivery_status"] = "retryable"
-            await append_inbox_event(
+        review = retry_on_failure and trace.tool_activity
+        if review:
+            payload["delivery_status"] = "needs_review"
+            payload["trace"] = build_wake_trace(trace.messages)
+            body += (
+                "\nA tool may already have acted on this email. "
+                "Check the result before retrying manually."
+            )
+        elif retry_on_failure:
+            failure = "delayed"
+            payload["delivery_status"] = "retryable"
+            body += (
+                "\nThe approved email remains queued and will retry "
+                "automatically unless mail processing is paused."
+            )
+        if report_failure or review:
+            notice = append_inbox_event(
                 agent_id=agent_id,
                 source_type="mail",
                 source_id=_MAIL_SOURCE_ID,
                 event_type="auto_handled",
                 status="error",
                 severity="error",
-                title=(
-                    f"Mail auto-handling delayed: {subject}"
-                    if retry_on_failure
-                    else f"Mail auto-handling failed: {subject}"
-                ),
-                body=(
-                    f"{exc!r}\nThe approved email remains queued and will "
-                    "retry automatically unless mail processing is paused."
-                    if retry_on_failure
-                    else repr(exc)
-                ),
+                title=f"Mail auto-handling {failure}: {subject}",
+                body=body,
                 payload=payload,
             )
+            if review:
+                # Tool side effects rule out replay. Finish the review notice before shutdown.
+                await run_async_to_completion(notice)
+            else:
+                await notice
+        if cancelled:
+            raise
         return False
-    finally:
-        # Restore normal approval flow after the wake run: clear any F1
-        # exploration mode the agent may have activated for this session.
-        # (The generic MailF1CleanupHook in the FINALLY phase is the
-        # request-level safety net; this covers the monitor path too.)
-        deactivate_f1_for_session(req["session_id"])
-    delta = await _collect_wake_delta(
-        workspace,
-        agent_id,
-        req,
-        baseline_count,
-    )
+    messages = trace.messages
     body = _truncate_text(
-        _final_text_from_delta(delta)
+        _final_trace_text(messages)
         or f"Agent processed new email from {sender}.",
         _WAKE_BODY_MAX_CHARS,
     )
-    payload["trace"] = build_wake_trace(delta)
+    payload["trace"] = build_wake_trace(messages)
     await append_inbox_event(
         agent_id=agent_id,
         source_type="mail",
@@ -1093,7 +1065,10 @@ class MailMonitorService:
             mail_config.push or AgentMailPushConfig()
         )
         credential = mail_config.credential
-        self.email_address = f"{credential.name}@{credential.domain}"
+        self.email_address = mail_login_address(
+            credential.name,
+            credential.domain,
+        )
         self.auth_code = credential.auth_code
         self.domain = (credential.domain or "").strip().lower()
         self.provider = (credential.provider or "").strip().lower()
@@ -1162,6 +1137,13 @@ class MailMonitorService:
 
     async def start(self) -> None:
         """Start the background monitoring task (no-op when disabled)."""
+        from ..mcp.feature_gate import is_mcp_ready
+
+        if not is_mcp_ready(workspace_id=self.agent_id):
+            return
+        if not getattr(self.workspace, "_started", True):
+            # The published workspace activates Drivers before producers.
+            return
         if self.push.mode == "off":
             return
         if self.host is None:
@@ -1544,6 +1526,9 @@ class MailMonitorService:
 
     def _connect(self) -> imaplib.IMAP4_SSL:
         """LOGIN (+ RFC 2971 ID for NetEase) then SELECT INBOX."""
+        from ..mcp.feature_gate import require_mcp_ready
+
+        require_mcp_ready(self.agent_id)
         if self.host is None:
             raise imaplib.IMAP4.error(
                 f"no IMAP host for domain {self.domain!r}",
@@ -1862,6 +1847,10 @@ class MailMonitorService:
 
     def _check_new_messages(self, conn: imaplib.IMAP4_SSL) -> None:
         """Detect new UIDs above last_uid and run the pipeline on each."""
+        from ..mcp.feature_gate import is_mcp_ready
+
+        if not is_mcp_ready(workspace_id=self.agent_id):
+            return
         self._resume_event.clear()
         uids = self._search_uids(conn)
         if self._establish_uid_baseline(conn, uids):
@@ -2027,7 +2016,12 @@ class MailMonitorService:
         envelope: dict[str, str],
     ) -> None:
         # pylint: disable=too-many-branches,too-many-statements
-        if self._processing_guard.get_pause():
+        from ..mcp.feature_gate import is_mcp_ready
+
+        if (
+            not is_mcp_ready(workspace_id=self.agent_id)
+            or self._processing_guard.get_pause()
+        ):
             raise _MailProcessingPaused
         # Admit this one message BEFORE rules can move it out of INBOX. If
         # replay pauses concurrently, finish this already-started message;
@@ -2498,12 +2492,18 @@ class MailMonitorService:
         attempts: dict[tuple[str, int], int],
     ) -> Optional[bool]:
         """Handle one outbox message; return whether it still needs retry."""
+        from ..mcp.feature_gate import is_mcp_ready
+
+        if not is_mcp_ready(workspace_id=self.agent_id):
+            return None
         uid = _replay_uid(message)
         if self._stop_event.is_set() or not uid:
             return False
 
         sender_address = str(entry.get("sender_address", ""))
         identity = (sender_address, uid)
+        trace = InboxExecutionTrace()
+        succeeded = False
         try:
             succeeded = await self._wake_agent(
                 uid=uid,
@@ -2517,6 +2517,7 @@ class MailMonitorService:
                 param="",
                 report_failure=not attempts.get(identity),
                 retry_on_failure=True,
+                trace=trace,
             )
         except Exception:  # pylint: disable=broad-except
             logger.exception(
@@ -2524,27 +2525,25 @@ class MailMonitorService:
                 self.agent_id,
                 uid,
             )
-            # The normal failure path already emitted its one visible retry
-            # event.  An unexpected exception may have happened before that,
-            # so keep the next attempt eligible to report it.
-            return True
+        finally:
+            # Even a cancelled reply can follow an external side effect.
+            if succeeded or trace.tool_activity:
+                attempts.pop(identity, None)
+                await run_sync_io(
+                    self._mail_acl_store.ack_approved_replay_messages,
+                    self.agent_id,
+                    sender_address,
+                    [uid],
+                )
+        if succeeded or trace.tool_activity:
+            return False
         if succeeded is None:
             return None
-        if not succeeded:
-            attempts[identity] = attempts.get(identity, 0) + 1
-            return True
-
-        attempts.pop(identity, None)
-        await run_sync_io(
-            self._mail_acl_store.ack_approved_replay_messages,
-            self.agent_id,
-            sender_address,
-            [uid],
-        )
-        return False
+        attempts[identity] = attempts.get(identity, 0) + 1
+        return True
 
     async def _drain_approved_replay(self) -> None:
-        """Retry approved UIDs with backoff and ack only successes."""
+        """Retry failed deliveries with backoff until tool activity requires review."""
         attempts: dict[tuple[str, int], int] = {}
         retry_delay = _BACKOFF_INITIAL_SECONDS
         generation = self._approved_replay_generation
@@ -2615,6 +2614,7 @@ class MailMonitorService:
         param: str,
         report_failure: bool = True,
         retry_on_failure: bool = False,
+        trace: InboxExecutionTrace | None = None,
         _admitted: bool = False,
     ) -> Optional[bool]:
         """Run the agent on the new email (mirrors run_heartbeat_once)."""
@@ -2634,6 +2634,7 @@ class MailMonitorService:
                     mode=self.push.mode,
                     report_failure=report_failure,
                     retry_on_failure=retry_on_failure,
+                    trace=trace,
                 )
             except Exception:  # pylint: disable=broad-except
                 # Notification/cleanup failures can escape the wake helper;

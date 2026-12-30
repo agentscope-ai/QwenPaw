@@ -16,7 +16,6 @@ import qwenpaw.providers.provider_manager as provider_manager_module
 import qwenpaw.providers.provider_persistence as provider_persistence_module
 from qwenpaw.config.config import ModelSlotConfig
 from qwenpaw.exceptions import ModelNotFoundException, ProviderError
-from qwenpaw.local_models.llamacpp import LlamaCppServerSetupResult
 from qwenpaw.providers.anthropic_provider import AnthropicProvider
 from qwenpaw.providers.gemini_provider import GeminiProvider
 from qwenpaw.providers.capping_formatter import (
@@ -26,7 +25,6 @@ from qwenpaw.providers.capping_formatter import (
 )
 from qwenpaw.providers.context_windows import DEFAULT_CONTEXT_WINDOW
 from qwenpaw.providers.openai_provider import (
-    GitHubModelsProvider,
     OpenCodeProvider,
     OpenAIProvider,
 )
@@ -173,12 +171,12 @@ def test_builtin_restore_preserves_catalog_free_flags() -> None:
     stored.models[0].is_free = False
     stored.models[1].is_free = True
 
-    ProviderManager._restore_builtin_provider(builtin, stored)
+    ProviderManager._restore_provider_config(builtin, stored)
 
     assert [model.is_free for model in builtin.models] == [True, False]
 
 
-def test_builtin_restore_drops_provider_unavailable_models() -> None:
+def test_builtin_restore_preserves_choices_until_live_refresh() -> None:
     builtin = OpenCodeProvider(
         id="opencode",
         name="OpenCode",
@@ -194,10 +192,14 @@ def test_builtin_restore_drops_provider_unavailable_models() -> None:
         ModelInfo(id="remote-model", name="Remote Model"),
     ]
 
-    ProviderManager._restore_builtin_provider(builtin, stored)
+    ProviderManager._restore_provider_config(builtin, stored)
 
-    assert [model.id for model in builtin.extra_models] == ["user-model"]
+    assert [model.id for model in builtin.extra_models] == [
+        f"nemotron-3-super-free",
+        f"user-model",
+    ]
     assert [model.id for model in builtin.discovered_models] == [
+        f"deepseek-v4-flash-free",
         "remote-model",
     ]
 
@@ -463,16 +465,87 @@ async def test_activate_provider_persists_active_model(
         lambda self, timeout=5: fake_client,
     )
 
-    await manager.activate_model("openai", "gpt-5")
+    await manager.activate_model(f"openai", f"gpt-5.4")
 
     assert manager.active_model is not None
-    assert manager.active_model.provider_id == "openai"
-    assert manager.active_model.model == "gpt-5"
+    assert manager.active_model.provider_id == f"openai"
+    assert manager.active_model.model == f"gpt-5.4"
 
     reloaded = ProviderManager()
     assert reloaded.active_model is not None
-    assert reloaded.active_model.provider_id == "openai"
-    assert reloaded.active_model.model == "gpt-5"
+    assert reloaded.active_model.provider_id == f"openai"
+    assert reloaded.active_model.model == f"gpt-5.4"
+
+
+async def test_activate_aliyun_token_plan_decision_model(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-tokenplan")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+    provider.api_key = "sk-test"
+
+    await manager.activate_model(
+        "aliyun-tokenplan",
+        "decision-model-preview",
+        model_type="decision",
+    )
+
+    assert manager.default_models["decision"] == ModelSlotConfig(
+        provider_id="aliyun-tokenplan",
+        model="decision-model-preview",
+    )
+
+
+async def test_aliyun_coding_plan_is_not_assumed_systemone_compatible(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-codingplan")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+
+    with pytest.raises(ProviderError, match="unsupported"):
+        await manager.activate_model(
+            "aliyun-codingplan",
+            "decision-model-preview",
+            model_type="decision",
+        )
+
+
+async def test_aliyun_token_plan_intl_is_not_assumed_systemone_compatible(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-tokenplan-intl")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+
+    with pytest.raises(ProviderError, match="unsupported"):
+        await manager.activate_model(
+            "aliyun-tokenplan-intl",
+            "decision-model-preview",
+            model_type="decision",
+        )
 
 
 async def test_async_provider_path_resolution_runs_off_event_loop(
@@ -534,13 +607,13 @@ async def test_activate_provider_does_not_block_event_loop(
 ) -> None:
     manager = ProviderManager()
 
-    def slow_save(_active_model):
+    def slow_save(_active_model, model_type="chat"):
         time.sleep(0.1)
 
     monkeypatch.setattr(manager, "save_active_model", slow_save)
 
     activation = asyncio.create_task(
-        manager.activate_model("openai", "gpt-5"),
+        manager.activate_model(f"openai", f"gpt-5.4"),
     )
     await asyncio.sleep(0.02)
 
@@ -561,10 +634,10 @@ async def test_cancelled_active_model_save_holds_lock_until_io_finishes(
     release = threading.Event()
     original_save = manager.save_active_model
 
-    def slow_save(active_model):
+    def slow_save(active_model, model_type="chat"):
         started.set()
         release.wait(timeout=5)
-        original_save(active_model)
+        original_save(active_model, model_type)
 
     monkeypatch.setattr(manager, "save_active_model", slow_save)
     save_task = asyncio.create_task(
@@ -600,10 +673,10 @@ async def test_cancelled_active_model_save_commits_memory_after_write(
     release = threading.Event()
     original_save = manager.save_active_model
 
-    def slow_save(active_model):
+    def slow_save(active_model, model_type="chat"):
         started.set()
         release.wait(timeout=5)
-        original_save(active_model)
+        original_save(active_model, model_type)
 
     monkeypatch.setattr(manager, "save_active_model", slow_save)
     save_task = asyncio.create_task(
@@ -653,6 +726,7 @@ async def test_cancelled_provider_mutation_commits_persisted_snapshot(
 
     with pytest.raises(asyncio.CancelledError):
         await mutation
+    provider = manager.get_provider("openai")
     assert "gpt-5" in provider.hidden_model_ids
     reloaded = ProviderManager().get_provider("openai")
     assert reloaded is not None
@@ -835,72 +909,6 @@ def test_save_active_model_uses_atomic_replace(
     }
 
 
-async def test_resume_local_model_restores_server_and_runtime_state(
-    isolated_secret_dir,
-) -> None:
-    manager = ProviderManager()
-    model_id = "AgentScope/QwenPaw-Flash-2B-Q4_K_M"
-    manager.update_provider(
-        "qwenpaw-local",
-        {
-            "base_url": "http://127.0.0.1:9000/v1",
-            "extra_models": [
-                {
-                    "id": model_id,
-                    "name": model_id,
-                },
-            ],
-        },
-    )
-    manager.active_model = ModelSlotConfig(
-        provider_id="qwenpaw-local",
-        model=model_id,
-    )
-    manager.save_active_model(manager.active_model)
-
-    class FakeLocalManager:
-        def __init__(self) -> None:
-            self.restored_model_id = None
-
-        def check_llamacpp_installation(self) -> tuple[bool, str]:
-            return True, ""
-
-        def is_model_downloaded(self, requested_model_id: str) -> bool:
-            return requested_model_id == model_id
-
-        async def setup_server(
-            self,
-            requested_model_id: str,
-        ) -> LlamaCppServerSetupResult:
-            self.restored_model_id = requested_model_id
-            return LlamaCppServerSetupResult(
-                port=43111,
-                model_info=ModelInfo(
-                    id=requested_model_id,
-                    name=requested_model_id,
-                    supports_multimodal=True,
-                    supports_image=True,
-                    supports_video=True,
-                    probe_source="documentation",
-                ),
-            )
-
-    local_manager = FakeLocalManager()
-
-    await manager._resume_local_model(local_manager)
-
-    provider = manager.get_provider("qwenpaw-local")
-
-    assert local_manager.restored_model_id == model_id
-    assert provider is not None
-    assert provider.base_url == "http://127.0.0.1:43111/v1"
-    assert [model.id for model in provider.extra_models] == [model_id]
-    assert provider.extra_models[0].supports_multimodal is True
-    assert provider.extra_models[0].supports_image is True
-    assert provider.extra_models[0].supports_video is True
-    assert provider.extra_models[0].probe_source == "documentation"
-
-
 async def test_remove_custom_provider_missing_file_is_safe(
     isolated_secret_dir,
 ) -> None:
@@ -1003,6 +1011,8 @@ async def test_connection_config_change_resets_model_availability(
         "openai",
         {"api_key": "new-key"},
     )
+    provider = manager.get_provider("openai")
+    model = provider.models[0]
 
     assert model.availability_status == "unverified"
     assert model.availability_message is None
@@ -1038,6 +1048,8 @@ async def test_async_provider_update_commits_only_after_snapshot_write(
 
     release.set()
     assert await update is True
+    assert manager.get_provider("openai") is not provider
+    provider = manager.get_provider("openai")
     assert provider.api_key == "new-key"
 
 
@@ -1217,9 +1229,11 @@ def test_load_provider_migrates_v210_builtin_snapshot(
     assert default_model.parameters.max_tokens is None
     assert default_model.parameters.temperature == 0.1
     assert default_model.parameters.top_p == 0.9
-    assert configured_model.parameters.max_tokens == 4096
+    assert configured_model.parameters.max_tokens is None
+    assert configured_model._extra_generate_kwargs["max_tokens"] == 4096
     assert configured_model.parameters.temperature == 0.2
-    assert explicit_model.parameters.max_tokens == 2048
+    assert explicit_model.parameters.max_tokens is None
+    assert explicit_model._extra_generate_kwargs["max_tokens"] == 2048
     assert explicit_model.parameters.temperature == 0.3
     assert migrated.custom_headers == {"X-Legacy": "kept"}
 
@@ -1265,7 +1279,8 @@ def test_load_provider_migrates_v210_custom_snapshot(
     )
 
     assert default_model.parameters.max_tokens is None
-    assert configured_model.parameters.max_tokens == 4096
+    assert configured_model.parameters.max_tokens is None
+    assert configured_model._extra_generate_kwargs["max_tokens"] == 4096
     assert configured_model.parameters.temperature == 0.4
     assert configured_model.parameters.top_p == 0.8
     assert migrated.custom_headers == {"X-Custom-Legacy": "kept"}
@@ -1283,13 +1298,16 @@ def test_load_provider_migrates_v210_custom_snapshot(
     assert configured["generate_kwargs"]["max_tokens"] == 4096
 
 
+@pytest.mark.parametrize("persist_migrations", [True, False])
 def test_prepare_plugin_registration_migrates_v210_snapshot(
     isolated_secret_dir,
+    persist_migrations,
 ) -> None:
     manager = ProviderManager()
     provider_path = manager.plugin_path / "legacy-plugin.json"
     _install_v210_provider_fixture("plugin_provider.json", provider_path)
 
+    original = provider_path.read_bytes()
     registration = manager._prepare_plugin_registration(
         "legacy-plugin",
         OpenAIProvider,
@@ -1297,14 +1315,20 @@ def test_prepare_plugin_registration_migrates_v210_snapshot(
         "https://plugin.example/v1",
         metadata={"chat_model": "OpenAIChatModel"},
         saved_config_path=provider_path,
+        persist_migrations=persist_migrations,
     )
     provider = registration["class"](**registration["info"].model_dump())
 
     model = provider.get_chat_model_instance("plugin-configured")
-    assert model.parameters.max_tokens == 4096
+    assert model.parameters.max_tokens is None
+    assert model._extra_generate_kwargs["max_tokens"] == 4096
     assert model.parameters.temperature == 0.5
     assert model.parameters.top_p == 0.7
     assert provider.custom_headers == {"X-Plugin-Legacy": "kept"}
+
+    if not persist_migrations:
+        assert provider_path.read_bytes() == original
+        return
 
     persisted = json.loads(provider_path.read_text(encoding="utf-8"))
     assert persisted["snapshot_schema_version"] == 2
@@ -1521,6 +1545,43 @@ def test_migrate_legacy_file_and_persist_active_model(
     assert active_model_file.exists()
 
 
+def test_migrate_legacy_local_provider_without_name(isolated_secret_dir):
+    isolated_secret_dir.mkdir(parents=True, exist_ok=True)
+    legacy_file = isolated_secret_dir / "providers.json"
+    legacy_file.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "copaw-local": {
+                        "base_url": "http://127.0.0.1:8080/v1",
+                        "extra_models": [{"id": "A", "name": "A"}],
+                    },
+                    "ollama": {"base_url": "http://myhost:11434"},
+                },
+                "active_llm": {"provider_id": "copaw-local", "model": "A"},
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    manager = ProviderManager()
+
+    assert not legacy_file.exists()
+    saved = json.loads(
+        (manager.plugin_path / "qwenpaw-local.json").read_text(
+            encoding="utf-8",
+        ),
+    )
+    assert saved["name"]
+    assert saved["base_url"] == "http://127.0.0.1:8080/v1"
+    assert saved["extra_models"][0]["id"] == "A"
+    assert manager.get_provider("ollama").base_url == "http://myhost:11434"
+    assert manager.active_model == ModelSlotConfig(
+        provider_id="qwenpaw-local",
+        model="A",
+    )
+
+
 async def test_add_custom_provider_conflict_resolution_loops_until_unique(
     isolated_secret_dir,
 ) -> None:
@@ -1578,7 +1639,7 @@ async def test_add_custom_provider_avoids_plugin_id_collision(
     assert (manager.custom_path / "plugin-openai-new.json").exists()
 
 
-async def test_provider_info_exposes_derived_thinking_capability(
+async def test_provider_info_does_not_guess_unknown_thinking_capability(
     isolated_secret_dir,
 ) -> None:
     manager = ProviderManager()
@@ -1595,7 +1656,8 @@ async def test_provider_info_exposes_derived_thinking_capability(
     info = await provider.get_info()
     model = next(model for model in info.extra_models if model.id == model_id)
 
-    assert model.supports_agent_thinking is True
+    assert model.supports_agent_thinking is False
+    assert model.thinking_control.kind == f"unknown"
 
 
 def test_update_provider_for_builtin_persists_to_builtin_path(
@@ -1722,8 +1784,8 @@ async def test_sync_update_and_async_discovery_share_atomic_transaction(
     assert reloaded is not None
     assert reloaded.api_key == "new-key"
     assert not read_errors
-    assert reloaded.models_last_synced_at is not None
-    assert reloaded.get_discovered_model_info("fresh-model") is not None
+    assert reloaded.models_last_synced_at is None
+    assert reloaded.get_discovered_model_info("fresh-model") is None
 
 
 @pytest.mark.parametrize(
@@ -1841,8 +1903,12 @@ async def test_openrouter_metadata_probe_restores_and_persists_capabilities(
     )
 
     result = await manager.probe_model_multimodal("openrouter", model_id)
+    provider = manager.get_provider("openrouter")
 
     assert result["supports_image"] is True
+    poisoned_model = manager.get_provider("openrouter").get_model_info(
+        model_id,
+    )
     assert poisoned_model.supports_image is True
     assert poisoned_model.supports_video is False
     assert poisoned_model.supports_multimodal is True
@@ -1943,6 +2009,7 @@ async def test_discovery_keeps_user_models_and_persists_cache(
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
 
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
 
     assert result.success is True
     assert result.discovered_count == 1
@@ -1999,6 +2066,7 @@ async def test_overlapping_discovery_does_not_start_twice(
     assert calls == 1
     first_release.set()
     assert (await first).success is True
+    provider = manager.get_provider("openai")
     assert provider.models_syncing is False
 
 
@@ -2028,6 +2096,7 @@ async def test_failed_discovery_preserves_last_cache_and_user_models(
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
 
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
 
     assert result.success is False
     assert result.used_static_fallback is True
@@ -2041,7 +2110,8 @@ async def test_failed_discovery_preserves_last_cache_and_user_models(
     assert {model.id for model in result.models} >= {"cached-remote"}
     assert "user-only" not in {model.id for model in result.models}
     assert caplog.records[-1].getMessage() == (
-        "Model discovery failed; using static fallback"
+        f"Model discovery failed for openai; using static fallback: "
+        f"model discovery timed out"
     )
 
 
@@ -2074,6 +2144,7 @@ async def test_discovery_write_failure_preserves_live_model_cache(
     monkeypatch.setattr(manager, "_save_provider_snapshot", fail_first_save)
 
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
 
     assert result.success is False
     assert [model.id for model in provider.discovered_models] == [
@@ -2120,6 +2191,7 @@ async def test_startup_discovery_clears_syncing_after_completion(
     await manager.sync_startup_provider_models(provider_ids)
 
     assert calls == 1
+    provider = manager.get_provider("openai")
     assert provider.models_syncing is False
 
 
@@ -2188,6 +2260,8 @@ async def test_removed_builtin_model_stays_removed_after_restart(
     model_id = provider.models[0].id
 
     info = await manager.delete_model_from_provider("openai", model_id)
+    provider = manager.get_provider("openai")
+    model_id = provider.models[0].id
 
     assert model_id in info.removed_model_ids
     assert all(model.id != model_id for model in info.models)
@@ -2212,6 +2286,7 @@ async def test_removed_discovery_model_does_not_return_on_refresh(
     ]
 
     await manager.delete_model_from_provider("openai", "remote-removed")
+    provider = manager.get_provider("openai")
 
     async def fetch_models(_self, timeout=5):
         _ = timeout
@@ -2219,6 +2294,7 @@ async def test_removed_discovery_model_does_not_return_on_refresh(
 
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
 
     assert result.success is True
     assert all(model.id != "remote-removed" for model in result.models)
@@ -2315,7 +2391,7 @@ async def test_removal_invalidates_inflight_discovery(
     assert provider.get_discovered_model_info("racing-model") is None
 
 
-async def test_discovery_empty_result_surfaces_connection_error(
+async def test_discovery_empty_result_does_not_probe_generation(
     isolated_secret_dir,
     monkeypatch,
 ) -> None:
@@ -2327,7 +2403,7 @@ async def test_discovery_empty_result_surfaces_connection_error(
         return []
 
     async def check_connection(_self, timeout=5):
-        return False, "API error (status=401): invalid api key"
+        raise AssertionError(f"Discovery must not call connection probes")
 
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
     monkeypatch.setattr(
@@ -2337,10 +2413,11 @@ async def test_discovery_empty_result_surfaces_connection_error(
     )
 
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
 
     assert result.success is False
     assert result.used_static_fallback is True
-    assert "401" in result.error
+    assert result.error == f"Provider returned no models"
     assert provider.models_last_sync_error == result.error
 
 
@@ -2388,6 +2465,7 @@ async def test_discovery_merges_catalog_when_flag_enabled(
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
 
     result = await manager.discover_provider_models("deepseek")
+    provider = manager.get_provider("deepseek")
 
     assert result.success is True
     discovered_ids = {model.id for model in provider.discovered_models}
@@ -2417,6 +2495,7 @@ async def test_discovery_skips_catalog_when_flag_disabled(
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
 
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
 
     assert result.success is True
     assert [m.id for m in provider.discovered_models] == ["remote-only"]
@@ -2540,6 +2619,7 @@ async def test_discovery_preserves_explicit_context_override(
     monkeypatch.setattr(OpenRouterProvider, "fetch_models", fetch_models)
 
     result = await manager.discover_provider_models("openrouter")
+    provider = manager.get_provider("openrouter")
 
     assert result.success is True
     model = provider.get_discovered_model_info("vendor/model")
@@ -2576,6 +2656,8 @@ async def test_discovery_applies_metadata_to_configured_model(
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
 
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
+    configured = provider.models[0]
 
     assert result.success is True
     assert configured.source == "builtin"
@@ -2685,6 +2767,7 @@ async def test_discovery_preserves_model_config_overrides(
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
 
     result = await manager.discover_provider_models("openai")
+    provider = manager.get_provider("openai")
 
     assert result.success is True
     model = provider.get_discovered_model_info("remote-model")
@@ -2770,8 +2853,10 @@ async def test_preview_discovery_does_not_invalidate_saved_refresh(
         save=False,
         provider_override=provider.model_copy(deep=True),
     )
+    provider = manager.get_provider("openai")
     release_first.set()
     saved = await saved_task
+    provider = manager.get_provider("openai")
 
     assert preview.models[0].id == "preview-model"
     assert saved.success is True
@@ -3027,6 +3112,7 @@ async def test_model_check_uses_structured_http_status(
     assert result.status == "model_not_found"
     assert result.http_status == 404
     assert result.retryable is False
+    provider = manager.get_provider(f"openai")
     candidate = provider.get_discovered_model_info("missing-candidate")
     assert candidate is not None
     assert candidate.availability_status == "model_not_found"
@@ -3054,6 +3140,7 @@ async def test_legacy_tuple_model_check_is_unverified(
     )
 
     result = await manager.check_provider_model("openai", model.id)
+    model = manager.get_provider(f"openai").get_model_info(model.id)
 
     assert result.success is True
     assert result.verification == "unverified"
@@ -3084,6 +3171,7 @@ async def test_provider_only_model_check_preserves_evidence(
     )
 
     result = await manager.check_provider_model("openai", model.id)
+    model = manager.get_provider(f"openai").get_model_info(model.id)
 
     assert result.success is True
     assert result.verification == "provider_only"
@@ -3118,6 +3206,9 @@ async def test_remote_catalog_sync_runs_updates_in_threads(
     def update_capability() -> None:
         calls.append("capability")
 
+    def reload_capability() -> None:
+        calls.append("reload-capability")
+
     async def to_thread(func, *args, **kwargs):
         thread_calls.append(func)
         return func(*args, **kwargs)
@@ -3138,6 +3229,11 @@ async def test_remote_catalog_sync_runs_updates_in_threads(
         update_capability,
     )
     monkeypatch.setattr(
+        capability_baseline_module,
+        "reload_default_capability_registry",
+        reload_capability,
+    )
+    monkeypatch.setattr(
         provider_manager_module.asyncio,
         "to_thread",
         to_thread,
@@ -3145,13 +3241,42 @@ async def test_remote_catalog_sync_runs_updates_in_threads(
 
     await manager.sync_remote_catalogs()
 
-    assert calls == ["model", "capability"]
+    assert calls == ["model", "capability", "reload-capability"]
     assert thread_calls == [
         update_model,
         provider_manager_module.model_catalog.load_model_catalog,
         update_capability,
         manager._capability_registry.reload,
+        reload_capability,
     ]
+
+
+@pytest.mark.parametrize(f"enabled", [None, f"false", f"true"])
+async def test_remote_metadata_sync_requires_opt_in(
+    isolated_secret_dir,
+    monkeypatch,
+    enabled,
+) -> None:
+    manager = ProviderManager()
+    catalog = provider_manager_module.model_catalog
+    monkeypatch.delenv(catalog.METADATA_ENABLED_ENV, raising=False)
+    if enabled is not None:
+        monkeypatch.setenv(catalog.METADATA_ENABLED_ENV, enabled)
+    monkeypatch.setattr(
+        provider_manager_module.EnvVarLoader,
+        f"get_str",
+        lambda name: f"",
+    )
+    calls = []
+    monkeypatch.setattr(
+        catalog,
+        f"update_model_metadata",
+        lambda: calls.append(f"metadata"),
+    )
+
+    await manager.sync_remote_catalogs()
+
+    assert calls == ([f"metadata"] if enabled == f"true" else [])
 
 
 async def test_remote_catalog_sync_updates_live_manager_state(
@@ -3188,7 +3313,7 @@ async def test_remote_catalog_sync_updates_live_manager_state(
         provider_manager_module.model_catalog,
         "load_model_catalog",
         lambda: {
-            "DEEPSEEK_MODELS": [
+            "deepseek": [
                 ModelInfo(
                     id=existing.id,
                     name="Updated Name",
@@ -3224,7 +3349,7 @@ async def test_remote_catalog_sync_respects_removed_model(
     await manager.delete_model_from_provider("deepseek", "ota-removed")
     await manager._refresh_builtin_catalog(
         {
-            "DEEPSEEK_MODELS": [
+            "deepseek": [
                 ModelInfo(id="ota-removed", name="OTA Removed"),
             ],
         },
@@ -3367,6 +3492,7 @@ async def test_discovery_fetch_override_saves_to_canonical_provider(
         "openai",
         provider_override=fetch_provider,
     )
+    canonical = manager.get_provider("openai")
 
     assert result.success is True
     assert [model.id for model in canonical.discovered_models] == [
@@ -3374,7 +3500,7 @@ async def test_discovery_fetch_override_saves_to_canonical_provider(
     ]
 
 
-async def test_discovery_failure_probe_uses_override_provider(
+async def test_discovery_failure_uses_override_without_probing(
     isolated_secret_dir,
     monkeypatch,
 ) -> None:
@@ -3412,7 +3538,7 @@ async def test_discovery_failure_probe_uses_override_provider(
     )
 
     assert result.success is False
-    assert result.error == "Temporary credential rejected"
+    assert result.error == f"Provider returned no models"
 
 
 @pytest.mark.parametrize(
@@ -3449,12 +3575,13 @@ async def test_discovery_classifies_failures(
 async def test_discovery_error_redacts_credentials_before_persisting(
     isolated_secret_dir,
     monkeypatch,
+    caplog,
 ) -> None:
     manager = ProviderManager()
 
     async def fetch_models(_self, timeout=5):
         _ = timeout
-        raise RuntimeError("api_key=discovery-secret")
+        raise RuntimeError(f"api_key=discovery-secret\nforged log")
 
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
 
@@ -3463,9 +3590,16 @@ async def test_discovery_error_redacts_credentials_before_persisting(
 
     assert result.success is False
     assert "discovery-secret" not in result.error
-    assert result.error == "api_key=[redacted]"
+    assert result.error == f"api_key=[redacted]\nforged log"
     assert provider is not None
     assert provider.models_last_sync_error == result.error
+    log_message = caplog.records[-1].getMessage()
+    assert log_message.startswith(
+        f"Model discovery failed for openai; using static fallback: ",
+    )
+    assert f"api_key=" in log_message
+    assert f"discovery-secret" not in log_message
+    assert f"\n" not in log_message
 
 
 def test_connection_message_sanitizer_redacts_credentials() -> None:
@@ -3644,20 +3778,18 @@ async def test_kimi_discovery_merges_api_and_catalog(
     async def fetch_models(_self, timeout=5):
         _ = timeout
         return [
-            ModelInfo(id="kimi-k3", name="Kimi K3"),
-            ModelInfo(id="kimi-k2.5", name="Kimi K2.5"),
-            ModelInfo(id="kimi-api-only", name="Kimi API Only"),
+            ModelInfo(id=f"kimi-k3.1-pro", name=f"Kimi K3.1 Pro"),
+            ModelInfo(id=f"kimi-api-only", name=f"Kimi API Only"),
         ]
 
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
     result = await manager.discover_provider_models("kimi-cn", save=False)
 
     by_id = {model.id: model for model in result.models}
-    assert by_id["kimi-k3"].discovery_origin == "both"
-    assert by_id["kimi-k2.5"].discovery_origin == "both"
-    assert by_id["kimi-api-only"].discovery_origin == "api"
-    assert by_id["kimi-k2.6"].discovery_origin == "catalog"
-    assert result.discovered_count == 3
+    assert by_id[f"kimi-k3.1-pro"].discovery_origin == f"both"
+    assert by_id[f"kimi-api-only"].discovery_origin == f"api"
+    assert by_id[f"kimi-k3.1-pro-highspeed"].discovery_origin == f"catalog"
+    assert result.discovered_count == 2
 
 
 async def test_rejects_unavailable_discovered_model(
@@ -4090,43 +4222,22 @@ def test_max_inline_media_bytes_defaults_when_absent(
     assert model.formatter.max_bytes == 2 * 1024 * 1024
 
 
-async def test_github_models_provider_uses_new_endpoint_and_prefixes(
-    isolated_secret_dir,
-) -> None:
-    manager = ProviderManager()
-    provider = manager.get_provider("github-models")
-
-    assert provider is not None
-    assert isinstance(provider, OpenAIProvider)
-    assert isinstance(provider, GitHubModelsProvider)
-    assert provider.base_url == "https://models.github.ai/inference"
-    assert provider.freeze_url is False
-    assert provider.api_key_prefix == "ghp_"
-    assert provider.api_key_prefixes == ["ghp_", "github_pat_"]
-
-    info = await provider.get_info()
-    assert info.base_url == "https://models.github.ai/inference"
-    assert info.freeze_url is False
-    assert info.api_key_prefix == "ghp_"
-    assert info.api_key_prefixes == ["ghp_", "github_pat_"]
-
-
 async def test_update_config_persists_api_key_prefixes(
     isolated_secret_dir,
 ) -> None:
     manager = ProviderManager()
-    provider = manager.get_provider("github-models")
+    provider = manager.get_provider("openai")
     assert provider is not None
 
     manager.update_provider(
-        "github-models",
-        {"api_key_prefixes": ["ghp_", "github_pat_"]},
+        "openai",
+        {"api_key_prefixes": ["sk-", "sk-proj-"]},
     )
 
-    provider = manager.get_provider("github-models")
-    assert provider.api_key_prefixes == ["ghp_", "github_pat_"]
+    provider = manager.get_provider("openai")
+    assert provider.api_key_prefixes == ["sk-", "sk-proj-"]
     info = await provider.get_info()
-    assert info.api_key_prefixes == ["ghp_", "github_pat_"]
+    assert info.api_key_prefixes == ["sk-", "sk-proj-"]
 
 
 async def test_activate_model_clears_rejects_media_for_selected_model(
@@ -4155,13 +4266,13 @@ async def test_activate_model_clears_rejects_media_for_selected_model(
     fresh = ModelCapabilityCache()
     monkeypatch.setattr(ModelCapabilityCache, "_instance", fresh)
     cache = get_capability_cache()
-    cache.learn("openai:gpt-5", "rejects_media", True)
-    assert cache.get("openai:gpt-5", "rejects_media", False) is True
+    cache.learn(f"openai:gpt-5.4", f"rejects_media", True)
+    assert cache.get(f"openai:gpt-5.4", f"rejects_media", False) is True
 
     manager = ProviderManager()
-    await manager.activate_model("openai", "gpt-5")
+    await manager.activate_model(f"openai", f"gpt-5.4")
 
-    assert cache.get("openai:gpt-5", "rejects_media", False) is False
+    assert cache.get(f"openai:gpt-5.4", f"rejects_media", False) is False
 
 
 async def test_activate_model_preserves_other_models_and_capabilities(
@@ -4190,19 +4301,21 @@ async def test_activate_model_preserves_other_models_and_capabilities(
     fresh = ModelCapabilityCache()
     monkeypatch.setattr(ModelCapabilityCache, "_instance", fresh)
     cache = get_capability_cache()
-    cache.learn("openai:gpt-5", "rejects_media", True)
-    cache.learn("openai:gpt-5", "needs_reasoning_content", True)
-    cache.learn("ollama:llama3", "rejects_media", True)
+    cache.learn(f"openai:gpt-5.4", f"rejects_media", True)
+    cache.learn(f"openai:gpt-5.4", f"needs_reasoning_content", True)
+    cache.learn(f"ollama:llama3", f"rejects_media", True)
 
     manager = ProviderManager()
-    await manager.activate_model("openai", "gpt-5")
+    await manager.activate_model(f"openai", f"gpt-5.4")
 
     # rejects_media for the selected model is cleared
-    assert cache.get("openai:gpt-5", "rejects_media", False) is False
+    assert cache.get(f"openai:gpt-5.4", f"rejects_media", False) is False
     # needs_reasoning_content for the same model is preserved
-    assert cache.get("openai:gpt-5", "needs_reasoning_content", False) is True
+    assert (
+        cache.get(f"openai:gpt-5.4", f"needs_reasoning_content", False) is True
+    )
     # another model's entries are untouched
-    assert cache.get("ollama:llama3", "rejects_media", False) is True
+    assert cache.get(f"ollama:llama3", f"rejects_media", False) is True
 
 
 async def test_restore_latest_snapshot_removes_orphan_file(
@@ -4224,3 +4337,279 @@ async def test_restore_latest_snapshot_removes_orphan_file(
     await manager._restore_latest_snapshot("ghost", orphan_path)
 
     assert not orphan_path.exists()
+
+
+async def test_agentscope_platform_configuration_reloads(isolated_secret_dir):
+    manager = ProviderManager()
+    provider = manager.get_provider(f"agentscope-platform")
+    assert provider is not None
+    provider_class = type(provider)
+    assert provider_class.__name__ == f"AgentScopePlatformProvider"
+    assert provider.support_model_discovery
+    assert provider.discovery_strategy == f"openai_models"
+    assert await manager.update_provider_async(
+        provider.id,
+        {f"api_key": f"test-platform-key"},
+    )
+    restored = ProviderManager().get_provider(provider.id)
+    assert isinstance(restored, provider_class)
+    assert restored.api_key == f"test-platform-key"
+    assert restored.meta[f"api_key_url"] == (
+        f"https://platform.agentscope.io/model-calls"
+    )
+
+
+def test_custom_provider_prompt_cache_declaration_from_json(
+    isolated_secret_dir,
+) -> None:
+    """A custom provider JSON may declare OpenAI prompt cache support.
+
+    The declaration is a real persisted field: it is read back from the
+    provider file and unblocks ``prompt_cache_key`` on a
+    non-api.openai.com gateway without touching the class-level
+    ``cache_modes``. How the declaration reacts to a provider update is
+    covered by the two tests below.
+    """
+    custom_path = isolated_secret_dir / "providers" / "custom"
+    custom_path.mkdir(parents=True, exist_ok=True)
+    (custom_path / "my-gateway.json").write_text(
+        json.dumps(
+            {
+                "id": "my-gateway",
+                "name": "My Gateway",
+                "base_url": "https://gateway.example.com/v1",
+                "api_key": "sk-test",
+                "chat_model": "OpenAIResponseModel",
+                "is_custom": True,
+                "supports_openai_prompt_cache": True,
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    manager = ProviderManager()
+    provider = manager.get_provider("my-gateway")
+    assert provider is not None
+    assert provider.supports_openai_prompt_cache is True
+    assert provider.cache_capabilities("gpt-x") == frozenset({"openai"})
+
+    prepared = provider.prepare_request(
+        "gpt-x",
+        "responses",
+        {"prompt_cache_key": "my-stable-key"},
+    )
+    assert prepared["prompt_cache_key"] == "my-stable-key"
+
+
+def test_custom_provider_without_declaration_keeps_gate_closed(
+    isolated_secret_dir,
+) -> None:
+    """A legacy custom provider JSON keeps the wire-level gate closed."""
+    custom_path = isolated_secret_dir / "providers" / "custom"
+    custom_path.mkdir(parents=True, exist_ok=True)
+    (custom_path / "my-gateway.json").write_text(
+        json.dumps(
+            {
+                "id": "my-gateway",
+                "name": "My Gateway",
+                "base_url": "https://gateway.example.com/v1",
+                "api_key": "sk-test",
+                "chat_model": "OpenAIResponseModel",
+                "is_custom": True,
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    manager = ProviderManager()
+    provider = manager.get_provider("my-gateway")
+    assert provider is not None
+    assert provider.supports_openai_prompt_cache is False
+    with pytest.raises(ValueError, match="Unsupported cache control"):
+        provider.prepare_request(
+            "gpt-x",
+            "responses",
+            {"prompt_cache_key": "my-stable-key"},
+        )
+
+
+def _write_custom_gateway(secret_dir, **overrides) -> None:
+    """Write a custom provider file that declares prompt cache support."""
+    custom_path = secret_dir / "providers" / "custom"
+    custom_path.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "id": "my-gateway",
+        "name": "My Gateway",
+        "base_url": "https://gateway.example.com/v1",
+        "api_key": "sk-test",
+        "chat_model": "OpenAIResponseModel",
+        "is_custom": True,
+        "supports_openai_prompt_cache": True,
+    }
+    payload.update(overrides)
+    (custom_path / "my-gateway.json").write_text(
+        json.dumps(payload),
+        encoding="utf-8",
+    )
+
+
+def _console_save_payload(**changed) -> dict:
+    """Build the payload the console submits on every provider save.
+
+    Untouched fields are present as ``None``: the console always sends the
+    whole form, so an update must react only to values that changed.
+    """
+    config = dict.fromkeys(
+        (
+            "enabled",
+            "api_key",
+            "base_url",
+            "chat_model",
+            "generate_kwargs",
+            "custom_headers",
+            "auth_mode",
+        ),
+    )
+    config.update(changed)
+    return config
+
+
+async def _save_provider(manager, update_path: str, config: dict) -> bool:
+    """Save a custom provider through the sync or the console path."""
+    if update_path == "async":
+        # The console persists provider settings through the async path.
+        return await manager.update_provider_async("my-gateway", config)
+    return manager.update_provider("my-gateway", config)
+
+
+def _assert_prompt_cache_rejected(provider, protocol: str) -> None:
+    """Both explicit prompt cache parameters must fail closed."""
+    for name in ("prompt_cache_key", "prompt_cache_retention"):
+        with pytest.raises(
+            ValueError,
+            match=f"Unsupported cache control: {name}",
+        ):
+            provider.prepare_request("gpt-x", protocol, {name: "value"})
+
+
+async def _assert_declaration_dropped_after(
+    isolated_secret_dir,
+    update_path: str,
+    change: dict,
+    protocol: str,
+) -> None:
+    """Update, save and reload, then expect the declaration to be gone."""
+    _write_custom_gateway(isolated_secret_dir)
+
+    manager = ProviderManager()
+    provider = manager.get_provider("my-gateway")
+    assert provider is not None
+    assert provider.supports_openai_prompt_cache is True
+
+    assert await _save_provider(
+        manager,
+        update_path,
+        _console_save_payload(**change),
+    )
+
+    # The declaration is gone in memory ...
+    live = manager.get_provider("my-gateway")
+    assert live is not None
+    assert live.supports_openai_prompt_cache is False
+
+    # ... and in the saved file: the reloaded provider refuses the
+    # prompt cache parameters for the protocol it now speaks.
+    reloaded = ProviderManager().get_provider("my-gateway")
+    assert reloaded is not None
+    assert reloaded.model_protocol("gpt-x") == protocol
+    assert reloaded.supports_openai_prompt_cache is False
+    _assert_prompt_cache_rejected(reloaded, protocol)
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+async def test_custom_provider_prompt_cache_declaration_dropped_on_url_change(
+    isolated_secret_dir,
+    update_path,
+) -> None:
+    """A Base URL change drops the endpoint capability declaration.
+
+    The declaration describes one gateway: the one behind ``base_url``.
+    Keeping it across a Base URL change would apply the old gateway's
+    capability to a new one that may reject the prompt cache parameters
+    upstream, so the update clears it and the persisted provider file
+    carries the cleared declaration. The console saves through the async
+    path, so both update paths are covered.
+    """
+    await _assert_declaration_dropped_after(
+        isolated_secret_dir,
+        update_path,
+        change={"base_url": "https://other-gateway.example.com/v1"},
+        protocol="responses",
+    )
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+async def test_custom_provider_prompt_cache_declaration_dropped_on_protocol(
+    isolated_secret_dir,
+    update_path,
+) -> None:
+    """A protocol change drops the endpoint capability declaration.
+
+    The declaration also describes one request protocol. Switching
+    ``chat_model`` from ``OpenAIResponseModel`` to ``OpenAIChatModel``
+    keeps the gateway but moves its requests from ``/responses`` to
+    ``/chat/completions``, and a gateway that accepts the prompt cache
+    parameters on one of them may reject them on the other. The saved
+    provider must therefore carry the cleared declaration, so that the
+    Chat requests made after a reload are refused these parameters again.
+    """
+    await _assert_declaration_dropped_after(
+        isolated_secret_dir,
+        update_path,
+        change={"chat_model": "OpenAIChatModel"},
+        protocol="chat",
+    )
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Renamed Gateway"},
+        {"chat_model": "OpenAIResponseModel"},
+    ],
+    ids=["rename", "unchanged-protocol"],
+)
+async def test_custom_provider_prompt_cache_declaration_kept_on_other_updates(
+    isolated_secret_dir,
+    update_path,
+    change,
+) -> None:
+    """An update that leaves the endpoint alone keeps the declaration.
+
+    The declaration belongs to the endpoint and its protocol, so only a
+    real change of ``base_url`` or ``chat_model`` invalidates it. A
+    rename, or a console save that submits the unchanged protocol along
+    with the rest of the form, must not silently close the prompt cache
+    gate of a gateway the user has verified.
+    """
+    _write_custom_gateway(isolated_secret_dir)
+
+    manager = ProviderManager()
+    assert await _save_provider(
+        manager,
+        update_path,
+        _console_save_payload(**change),
+    )
+
+    reloaded = ProviderManager().get_provider("my-gateway")
+    assert reloaded is not None
+    for field, value in change.items():
+        assert getattr(reloaded, field) == value
+    assert reloaded.supports_openai_prompt_cache is True
+    prepared = reloaded.prepare_request(
+        "gpt-x",
+        "responses",
+        {"prompt_cache_key": "my-stable-key"},
+    )
+    assert prepared["prompt_cache_key"] == "my-stable-key"

@@ -26,11 +26,13 @@ import binascii
 import hashlib
 import json
 import logging
+import sqlite3
 import threading
+import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from agentscope.message import TextBlock, ToolResultState
+from agentscope.message import DataBlock, TextBlock, ToolResultState
 from agentscope.tool import ToolChunk
 
 from ....runtime.tool_registry import ToolDescriptor
@@ -290,6 +292,11 @@ plus your earlier sessions. Pick an op:
     output match with file_path and nearby matching lines.
   • op="recall_tool", tool_call_id="call_abc" — a tool call and its result.
     For truncated large outputs, this also reports the saved full-output file.
+    The first page includes all archived inline media from that tool result;
+    continuation pages contain text only. Images are restored from history,
+    not reloaded from their original paths. URL-only media remains a reference.
+    This reads the current agent's history across sessions. Search/expand
+    show text and media references; use the tool-call ID to view tool media.
   • op="days_between", start="2024-11-01", end="2024-12-16" — signed
     calendar-day difference (end minus start). Accepts strict ISO dates and
     timestamps, including Z or +/-HH:MM timezones. Set inclusive=true to count
@@ -355,8 +362,45 @@ def _parse_row_blocks(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
-def _bounded_structured_value(value: Any) -> str:
-    """Render a structured scalar under a per-field safety bound."""
+def _recall_tool_media(
+    rows: list[dict],
+    tool_call_id: str,
+) -> list[DataBlock]:
+    """Restore inline media from the already-scoped tool-result rows."""
+    media: list[DataBlock] = []
+    for row in rows:
+        for block in _parse_row_blocks(row.get("blocks")):
+            if (
+                block.get("type") != "tool_result"
+                or block.get("id") != tool_call_id
+            ):
+                continue
+            output = block.get("output")
+            if not isinstance(output, list):
+                continue
+            for item in output:
+                if not isinstance(item, dict) or item.get("type") != "data":
+                    continue
+                source = item.get("source")
+                if (
+                    not isinstance(source, dict)
+                    or source.get("type") != "base64"
+                ):
+                    continue
+                if not source.get("data"):
+                    raise ValueError("Archived inline media bytes are missing")
+                # Give this tool response its own block identities without
+                # changing the archived blocks or their immutable payloads.
+                media.append(
+                    DataBlock.model_validate(
+                        {**item, "id": "data_" + uuid.uuid4().hex},
+                    ),
+                )
+    return media
+
+
+def _structured_value(value: Any, *, bounded: bool = True) -> str:
+    """Only explicit tool input recall can page through an entire field."""
     if isinstance(value, str):
         rendered = value
     else:
@@ -370,7 +414,10 @@ def _bounded_structured_value(value: Any) -> str:
             )
         except (TypeError, ValueError):
             rendered = str(value)
-    if len(rendered.encode("utf-8")) <= _STRUCTURED_FIELD_MAX_BYTES:
+    if (
+        not bounded
+        or len(rendered.encode("utf-8")) <= _STRUCTURED_FIELD_MAX_BYTES
+    ):
         return rendered
     prefix, _ = _utf8_prefix(rendered, _STRUCTURED_FIELD_MAX_BYTES - 3)
     return prefix + "..."
@@ -386,7 +433,7 @@ def _safe_media_ref(block: dict[str, Any]) -> str | None:
     kind = media_type.split("/", 1)[0] if "/" in media_type else "file"
     if kind not in ("image", "audio", "video"):
         kind = "file"
-    name = _bounded_structured_value(block.get("name") or "")
+    name = _structured_value(block.get("name") or "")
     raw_url = source.get("url") if source.get("type") == "url" else None
     if raw_url and not str(raw_url).lower().startswith("data:"):
         ref = str(raw_url)
@@ -401,7 +448,7 @@ def _safe_media_ref(block: dict[str, Any]) -> str | None:
 def _render_tool_result_output(output: Any) -> str:
     """Flatten safe result text/media without serializing opaque payloads."""
     if isinstance(output, str):
-        return _bounded_structured_value(output)
+        return _structured_value(output)
     if not isinstance(output, list):
         return ""
     parts: list[str] = []
@@ -409,7 +456,7 @@ def _render_tool_result_output(output: Any) -> str:
         if not isinstance(item, dict):
             continue
         if item.get("type") == "text" and item.get("text"):
-            parts.append(_bounded_structured_value(item["text"]))
+            parts.append(_structured_value(item["text"]))
             continue
         media_ref = _safe_media_ref(item)
         if media_ref:
@@ -417,7 +464,12 @@ def _render_tool_result_output(output: Any) -> str:
     return "\n".join(parts)
 
 
-def _render_row_blocks(row: dict[str, Any], body: str) -> list[str]:
+def _render_row_blocks(
+    row: dict[str, Any],
+    body: str,
+    *,
+    full_input: bool,
+) -> list[str]:
     """Render useful structured context omitted from flattened content."""
     rendered: list[str] = []
     for block in _parse_row_blocks(row.get("blocks")):
@@ -435,8 +487,9 @@ def _render_row_blocks(row: dict[str, Any], body: str) -> list[str]:
             )
             call = "[tool_call" + (f" {fields}" if fields else "") + "]"
             if block.get("input") is not None:
-                call += "\ninput=" + _bounded_structured_value(
+                call += "\ninput=" + _structured_value(
                     block["input"],
+                    bounded=not full_input,
                 )
             rendered.append(call)
             continue
@@ -459,7 +512,7 @@ def _render_row_blocks(row: dict[str, Any], body: str) -> list[str]:
     return rendered
 
 
-def _render_rows(rows: list[dict]) -> str:
+def _render_rows(rows: list[dict], *, full_input: bool = False) -> str:
     """Rows → readable text; the caller applies the global output bound."""
     parts: list[str] = []
     for row in rows:
@@ -523,7 +576,7 @@ def _render_rows(rows: list[dict]) -> str:
         row_parts = [head]
         if body:
             row_parts.append(body)
-        row_parts.extend(_render_row_blocks(row, body))
+        row_parts.extend(_render_row_blocks(row, body, full_input=full_input))
         parts.append("\n".join(row_parts))
     return "\n\n".join(parts)
 
@@ -641,6 +694,7 @@ def _render_page(
     cursor: str | None,
     max_bytes: int,
     request_fingerprint: str,
+    full_input: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Render an explicit page without creating a recall artifact."""
     result_fingerprint = _result_fingerprint(rows)
@@ -664,14 +718,14 @@ def _render_page(
     next_cursor: str | None = None
 
     while row_index < len(rows):
-        rendered = _render_rows([rows[row_index]])
+        rendered = _render_rows([rows[row_index]], full_input=full_input)
         if char_offset:
             if char_offset >= len(rendered):
                 raise ValueError("cursor is outside the available recall row")
             rendered = rendered[char_offset:]
         separator = "\n\n"
         available = content_limit - used - len(separator.encode("utf-8"))
-        if available <= 0:
+        if available <= 0 and len(parts) == 1:
             raise ValueError(
                 "recall page byte limit is too small to make progress",
             )
@@ -792,13 +846,14 @@ def _run_search(
     return rows, label
 
 
-def make_recall_history(
+def make_recall_history(  # pylint: disable=too-many-statements
     *,
     history_db_path: str,
     session_id: str | None,
     agent_id: str | None = None,
     loop_guard: RecallLoopGuard | None = None,
     page_max_bytes: int = DEFAULT_MAX_BYTES,
+    on_database_error: Optional[Callable[[BaseException], None]] = None,
 ):
     """Build a ``recall_history`` tool bound to one session's history.
 
@@ -839,14 +894,15 @@ def make_recall_history(
         inclusive: bool,
         cursor: Optional[str],
         request_fingerprint: str,
-    ) -> tuple[str, bool, dict[str, Any]]:
-        """Execute one op. Returns ``(text, ok, page_metadata)``."""
+    ) -> tuple[str, bool, dict[str, Any], list[DataBlock]]:
+        """Execute one op. Returns text, status, page metadata and media."""
         if op not in _OPS:
             return (
                 f"RECALL FAILED — unknown op {op!r}. Use one of: "
                 f"{', '.join(_OPS)}.",
                 False,
                 {},
+                [],
             )
         ms = _open_ms()
         try:
@@ -857,6 +913,7 @@ def make_recall_history(
                         "(seq span; one turn is lo == hi).",
                         False,
                         {},
+                        [],
                     )
                 rows = ms.expand(int(lo), int(hi))
                 label = f"expand [{int(lo)}, {int(hi)}]"
@@ -880,16 +937,19 @@ def make_recall_history(
                         "tool_call_id.",
                         False,
                         {},
+                        [],
                     )
                 rows = ms.recall_tool(tool_call_id)
+                # Later calls can add signatures to the same assistant turn.
+                # They must not invalidate this call's pagination snapshot.
+                for row in rows:
+                    if row.get("kind") == "model_turn":
+                        row.pop("metadata", None)
                 label = f"recall_tool {tool_call_id!r}"
             else:  # days_between
-                return _run_days_between(
-                    ms,
-                    start,
-                    end,
-                    inclusive,
-                    cursor,
+                return (
+                    *_run_days_between(ms, start, end, inclusive, cursor),
+                    [],
                 )
         finally:
             ms.close()
@@ -913,6 +973,7 @@ def make_recall_history(
                     "total_rows": 0,
                     "complete": True,
                 },
+                [],
             )
         text, page = _render_page(
             rows,
@@ -920,8 +981,20 @@ def make_recall_history(
             cursor=cursor,
             max_bytes=page_max_bytes,
             request_fingerprint=request_fingerprint,
+            full_input=op == "recall_tool",
         )
-        return text, True, page
+        # Media is atomic and belongs to the requested tool result, not to
+        # its text byte pages. Attach it once, after cursor validation.
+        return (
+            text,
+            True,
+            page,
+            (
+                _recall_tool_media(rows, tool_call_id)
+                if op == "recall_tool" and tool_call_id and not cursor
+                else []
+            ),
+        )
 
     async def recall_history(
         op: str,
@@ -984,7 +1057,7 @@ def make_recall_history(
         block_target = False
         try:
             try:
-                text, ok, page = await run_sync_io(
+                text, ok, page, media = await run_sync_io(
                     _run,
                     op,
                     lo,
@@ -1006,6 +1079,11 @@ def make_recall_history(
                     request_fingerprint,
                 )
             except Exception as exc:  # noqa: BLE001 - surface, never crash
+                if on_database_error is not None and isinstance(
+                    exc,
+                    sqlite3.DatabaseError,
+                ):
+                    await run_sync_io(on_database_error, exc)
                 if loop_guard is not None and isinstance(
                     exc,
                     RecallSnapshotChangedError,
@@ -1018,10 +1096,11 @@ def make_recall_history(
                     else type(exc).__name__
                 )
                 detail = _execution_error_detail(op)
-                text, ok, page = (
+                text, ok, page, media = (
                     f"RECALL FAILED — {detail} ({error_type}: {exc}).",
                     False,
                     {},
+                    [],
                 )
             metadata: dict[str, Any] = {}
             if page:
@@ -1029,7 +1108,7 @@ def make_recall_history(
             text = _bound_observation(text, page_max_bytes)
             block_target = ok
             return ToolChunk(
-                content=[TextBlock(type="text", text=text)],
+                content=[TextBlock(type="text", text=text), *media],
                 state=(
                     ToolResultState.SUCCESS if ok else ToolResultState.ERROR
                 ),

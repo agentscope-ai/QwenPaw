@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from agentscope.model import OpenAIResponseModel
-from openai import BadRequestError
+from agentscope.tool import ToolChoice
+from openai import APIError, BadRequestError
 
 from qwenpaw.providers.multimodal_prober import _PROBE_VIDEO_URL
 from qwenpaw.providers.openai_response_provider import (
+    OpenAIResponseModelCompat,
     OpenAIResponseProvider,
     _extract_reasoning_text,
     _extract_response_text,
 )
+from qwenpaw.providers.provider import ModelInfo
+from qwenpaw.providers.thinking import ThinkingControl
 
 
 def _make_provider() -> OpenAIResponseProvider:
@@ -56,6 +62,189 @@ def _bad_request(message: str) -> BadRequestError:
         ),
         body=None,
     )
+
+
+def _make_response_model() -> OpenAIResponseModelCompat:
+    model = _make_provider().get_chat_model_instance("gpt-5")
+    assert isinstance(model, OpenAIResponseModelCompat)
+    return model
+
+
+@pytest.mark.parametrize(
+    f"event_type",
+    [f"error", f"response.failed"],
+)
+async def test_stream_error_preserves_openai_api_error(
+    event_type: str,
+) -> None:
+    class FakeError:
+        type = f"error"
+        message = f"upstream failed"
+
+        def model_dump(self) -> dict[str, str]:
+            return {
+                f"type": self.type,
+                f"message": self.message,
+            }
+
+    error = FakeError()
+    event = (
+        error
+        if event_type == f"error"
+        else SimpleNamespace(
+            type=event_type,
+            response=SimpleNamespace(error=error),
+        )
+    )
+    request = httpx.Request(
+        f"POST",
+        f"https://example.test/v1/responses",
+    )
+
+    class FakeStream:
+        def __init__(self) -> None:
+            self.response = SimpleNamespace(
+                request=request,
+                headers={},
+            )
+            self._event = event
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self._event is None:
+                raise StopAsyncIteration
+            item = self._event
+            self._event = None
+            return item
+
+    with pytest.raises(APIError) as exc_info:
+        async for _ in _make_response_model()._parse_stream_response(
+            datetime.now(),
+            FakeStream(),
+        ):
+            pass
+
+    assert {
+        f"message": exc_info.value.message,
+        f"request": exc_info.value.request,
+        f"body": exc_info.value.body,
+    } == {
+        f"message": f"upstream failed",
+        f"request": request,
+        f"body": {
+            f"type": f"error",
+            f"message": f"upstream failed",
+        },
+    }
+
+
+def test_format_tools_defaults_to_non_strict_after_sanitizing() -> None:
+    tools: list[dict[str, Any]] = [
+        {
+            "type": "function",
+            "function": {
+                "name": "demo",
+                "description": "Demo tool",
+                "parameters": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": {"type": "string"},
+                        "created_on": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "null"},
+                            ],
+                            "default": None,
+                        },
+                    },
+                },
+            },
+        },
+    ]
+    choice = ToolChoice(mode="required", tools=["demo"])
+
+    formatted, tool_choice = _make_response_model()._format_tools(
+        tools,
+        choice,
+    )
+
+    assert formatted == [
+        {
+            "type": "function",
+            "name": "demo",
+            "description": "Demo tool",
+            "parameters": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {"type": "string"},
+                    "created_on": {
+                        "type": "string",
+                        "default": None,
+                    },
+                },
+            },
+            "strict": False,
+        },
+    ]
+    assert tool_choice == {
+        "type": "allowed_tools",
+        "mode": "required",
+        "tools": [{"type": "function", "name": "demo"}],
+    }
+    assert tools[0]["function"]["parameters"]["properties"]["created_on"] == {
+        "anyOf": [
+            {"type": "string"},
+            {"type": "null"},
+        ],
+        "default": None,
+    }
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_format_tools_preserves_explicit_strict(strict: bool) -> None:
+    tools: list[dict[str, Any]] = [
+        {
+            "type": "function",
+            "function": {
+                "name": "demo",
+                "description": "Demo tool",
+                "strict": strict,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                },
+            },
+        },
+    ]
+
+    formatted, tool_choice = _make_response_model()._format_tools(
+        tools,
+        None,
+    )
+
+    assert formatted == [
+        {
+            "type": "function",
+            "name": "demo",
+            "description": "Demo tool",
+            "strict": strict,
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    ]
+    assert tool_choice is None
 
 
 async def test_check_model_connection_closes_stream_and_client(
@@ -541,6 +730,93 @@ async def test_summary_call_explicitly_disables_known_reasoning(
 
     assert result == "ok"
     assert captured["reasoning"] == {"effort": "none"}
+
+
+async def test_summary_call_uses_declared_thinking_control(
+    monkeypatch,
+) -> None:
+    """Check native and legacy off controls reach the Responses API correctly.
+
+    @param monkeypatch: Pytest monkeypatch fixture.
+    @returns None
+    """
+    captured: dict = {}
+
+    async def fake_call_api(self, *args, **kwargs):
+        """Capture request kwargs instead of issuing a network call.
+
+        @param self: Model instance receiving the request.
+        @param args: Positional request arguments.
+        @param kwargs: Keyword request arguments.
+        @returns str
+        """
+        del self, args
+        captured.update(kwargs)
+        return "ok"
+
+    monkeypatch.setattr(
+        OpenAIResponseModel,
+        "_call_api",
+        fake_call_api,
+    )
+    provider = OpenAIResponseProvider(
+        id="openai-response",
+        name="OpenAI Responses",
+        base_url="https://api.openai.com/v1",
+        api_key="sk-test",
+        chat_model="OpenAIResponseModel",
+        models=[
+            ModelInfo(
+                id="custom-reasoner",
+                name="Custom Reasoner",
+                thinking_control=ThinkingControl(
+                    kind="effort",
+                    efforts=["low", "high"],
+                    supports_off=True,
+                ),
+            ),
+        ],
+        generate_kwargs={"reasoning": {"effort": "high"}},
+    )
+    model = provider.get_chat_model_instance("custom-reasoner")
+
+    result = await model._call_api(
+        "custom-reasoner",
+        [],
+        disable_thinking=True,
+    )
+
+    assert result == "ok"
+    assert captured["reasoning"] == {"effort": "none"}
+
+    legacy_provider = OpenAIResponseProvider(
+        id="openai-response",
+        name="OpenAI Responses",
+        base_url="https://api.openai.com/v1",
+        api_key="sk-test",
+        chat_model="OpenAIResponseModel",
+        models=[
+            ModelInfo(
+                id="legacy-reasoner",
+                name="Legacy Reasoner",
+                thinking_param_style="effort",
+                reasoning_effort_options=["low", "none"],
+            ),
+        ],
+        generate_kwargs={"reasoning": {"effort": "high"}},
+    )
+    legacy_model = legacy_provider.get_chat_model_instance("legacy-reasoner")
+    captured.clear()
+
+    legacy_result = await legacy_model._call_api(
+        "legacy-reasoner",
+        [],
+        disable_thinking=True,
+    )
+
+    assert legacy_result == "ok"
+    assert captured["reasoning"] == {"effort": "none"}
+    assert "disable_thinking" not in captured
 
 
 async def test_reasoning_is_preserved_when_thinking_is_enabled(

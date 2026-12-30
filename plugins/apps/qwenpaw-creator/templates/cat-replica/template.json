@@ -1,0 +1,33 @@
+{
+  "template_id": "builtin:cat_swap",
+  "name": "萌猫换角复刻",
+  "description": "内置 30 秒猫咪舞台源片：把 C 位那只小猫换成主体图里你上传的角色，保留原声、动作与运镜；未选中的猫保持原样。",
+  "content_type": "",
+  "scenario": "video_edit",
+  "default_transition_kind": "fade",
+  "transition_blend_seconds": 0.4,
+  "color_grade": "",
+  "energy": "low",
+  "density": "low",
+  "decoration": "low",
+  "preview_description": "一键小猫换角：30s 舞台源片，换 C 位小猫，原声与运镜不变",
+  "icon_emoji": "🐱",
+  "replica": {
+    "mode": "subject_swap",
+    "source_url": "source.mp4",
+    "source_platform": "",
+    "subject_references": ["subject-0.jpg"],
+    "edit_model": "wan3.0-video",
+    "segment_seconds": 0,
+    "audio_policy": "remux_origin",
+    "narrative_prompt": "",
+    "edit_prompt": "将视频中 C 位的小猫替换为主体图1中的角色；该角色的外观、风格、材质与身材比例严格遵循主体图1，禁止为贴合原人物姿态而拉长或变形；未被选中的人物完全保持原样；保持原视频动作、节奏、运镜与画面其余部分不变。",
+    "targets": [
+      {
+        "person_ref": "person-0.jpg",
+        "subject_index": 0
+      }
+    ],
+    "background_ref": ""
+  }
+}

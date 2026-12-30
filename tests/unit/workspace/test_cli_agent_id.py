@@ -244,3 +244,44 @@ def test_chats_update_uses_minimal_payload():
         assert call_args.kwargs["json"] == {
             "name": "Renamed",
         }
+
+
+def test_chats_create_inline_payload_is_a_valid_chat_spec():
+    """Inline creation must not send an empty id (ChatSpec rejects it)."""
+    from qwenpaw.app.chats.models import ChatSpec
+
+    runner = CliRunner()
+
+    with patch("qwenpaw.cli.chats_cmd.client") as mock_client:
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {"id": "chat-1", "name": "Example"}
+        mock_client.return_value.__enter__.return_value.post.return_value = (
+            mock_response
+        )
+
+        result = runner.invoke(
+            chats_group,
+            [
+                "create",
+                "--session-id",
+                "console:example",
+                "--user-id",
+                "default",
+                "--name",
+                "Example",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        call_args = (
+            mock_client.return_value.__enter__.return_value.post.call_args
+        )
+        assert call_args is not None
+        assert call_args.args[0] == "/chats"
+        payload = call_args.kwargs["json"]
+        assert "id" not in payload
+        # The server validates the body as a ChatSpec before creating it.
+        spec = ChatSpec.model_validate(payload)
+        assert spec.name == "Example"
+        assert spec.session_id == "console:example"

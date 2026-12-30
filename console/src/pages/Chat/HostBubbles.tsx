@@ -1,3 +1,8 @@
+import { ResponseExpansionId } from "../../components/Chat/expansionState";
+import { getHistoryContentFragment } from "./sessionApi/historyFragments";
+import { contentToRequestParts, type CopyableResponse } from "./utils";
+import { ForkBoundary } from "./ForkBoundary";
+import { projectTurnTimeline, type TimelineRow } from "./steerTimeline";
 /**
  * pages/Chat/HostBubbles.tsx — host-side response renderer for CoPaw-specific
  * Markdown, media download, artifact, and plugin behavior.
@@ -17,14 +22,12 @@
  * the default response bubble.
  */
 import React, {
-  useContext,
-  useDeferredValue,
+  useEffect,
   useMemo,
+  useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
-import { IconButton } from "@agentscope-ai/design";
-import { SparkReplaceLine } from "@agentscope-ai/icons";
-import { ChatRegenerateContext } from "./ChatRegenerateContext";
 import VendorRequestCard from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/Request/Card";
 import AgentScopeRuntimeResponseBuilder from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/Response/Builder";
 import ResponseActions from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/Response/Actions";
@@ -42,9 +45,12 @@ import {
   type IAgentScopeRuntimeResponse,
 } from "@agentscope-ai/chat";
 import { useChatAnywhereOptions } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereOptionsContext";
-import { Avatar, Flex } from "antd";
+import { Avatar, Flex, Spin } from "antd";
 import { useTranslation } from "react-i18next";
-import { renderableCodeComponents } from "../../components/RenderableCodeBlock";
+import { AlertTriangle } from "lucide-react";
+import { hasTruncatedModelOutput } from "./completionNotice";
+import { AssistantMarkdown } from "./AssistantMarkdown";
+import { useEffectiveFontSize } from "@/contexts/FontSizeContext";
 import {
   useChatScalarSnapshot,
   useChatListSnapshot,
@@ -56,6 +62,7 @@ import type {
   ChatResponseData,
 } from "../../plugins/registry/types";
 import { DownloadableAudios } from "../../components/Chat/MediaDownload";
+import { ToolCallTurnBoundary } from "./turnEndedProvider";
 import ResponseArtifactList from "../../features/files-workspace/ResponseArtifactList";
 import { isToolLikeResponseMessageType } from "./responseMessageTypes";
 import {
@@ -77,6 +84,40 @@ import {
   subscribeChatDisplayPreference,
   type AssistantMessageDisplayPreference,
 } from "../../utils/chatDisplayPreference";
+import {
+  MeasuredMessageWindow,
+  RESPONSE_WINDOW_LIMIT,
+} from "./MeasuredMessageWindow";
+import {
+  createMessageWindowState,
+  MessageWindowStateContext,
+} from "./messageWindowState";
+
+function ResponseWindow<T>({
+  items,
+  id,
+  fragmented,
+  itemKey,
+  render,
+}: {
+  items: T[];
+  fragmented?: boolean;
+  id: string;
+  itemKey: (item: T, index: number) => string;
+  render: (item: T, index: number) => React.ReactNode;
+}) {
+  return (
+    <MeasuredMessageWindow
+      cacheKey={id}
+      fragmented={fragmented}
+      ids={items.map(itemKey)}
+      estimate={120}
+      maxItems={RESPONSE_WINDOW_LIMIT}
+    >
+      {(index) => render(items[index], index)}
+    </MeasuredMessageWindow>
+  );
+}
 
 function sortByOrder<T extends { item: { order?: number } }>(arr: T[]): T[] {
   return arr
@@ -84,24 +125,58 @@ function sortByOrder<T extends { item: { order?: number } }>(arr: T[]): T[] {
     .sort((a, b) => (a.item.order ?? 100) - (b.item.order ?? 100));
 }
 
-function DeferredMarkdown({
-  content,
-  cursor,
-}: {
-  content: string;
-  cursor: boolean;
-}) {
-  // Parsing Markdown, code fences, and diagrams is substantially more
-  // expensive than appending stream text. A deferred value lets React skip
-  // obsolete intermediate parses while keeping input and scrolling responsive.
-  const deferredContent = useDeferredValue(content);
+const DeferHistoryContentContext = React.createContext(true);
 
+export function EagerHistoryContent({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
-    <Markdown
-      components={renderableCodeComponents}
-      content={deferredContent}
-      cursor={cursor}
-    />
+    <DeferHistoryContentContext.Provider value={false}>
+      {children}
+    </DeferHistoryContentContext.Provider>
+  );
+}
+
+export function DeferredHistoryContent({
+  children,
+  enabled,
+}: {
+  children: React.ReactNode;
+  enabled: boolean;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [nearViewport, setNearViewport] = useState(
+    () => !enabled || typeof IntersectionObserver === "undefined",
+  );
+
+  useEffect(() => {
+    if (!enabled || nearViewport || !rootRef.current) return undefined;
+    const root = rootRef.current.closest<HTMLElement>(
+      '[data-history-message-window="true"], ' +
+        '[class*="chat-anywhere-message-list-bubble-scroll"]',
+    );
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        setNearViewport(true);
+        observer.disconnect();
+      },
+      { root, rootMargin: "300px 0px" },
+    );
+    observer.observe(rootRef.current);
+    return () => observer.disconnect();
+  }, [enabled, nearViewport]);
+
+  const showContent = !enabled || nearViewport;
+  return (
+    <div
+      ref={rootRef}
+      className={showContent ? undefined : styles.deferredHistoryContent}
+    >
+      {showContent ? children : null}
+    </div>
   );
 }
 
@@ -118,86 +193,208 @@ const HostMessage = React.memo(function HostMessage({
   );
   const formatMediaURL = (url?: string) =>
     url ? replaceMediaURL?.(url) || url : url;
+  const baseFontSize = useEffectiveFontSize();
+  const metadata = (
+    data as IAgentScopeRuntimeMessage & {
+      metadata?: Record<string, unknown> | null;
+    }
+  ).metadata;
+  const history = Boolean(metadata?.qwenpaw_history);
+  const deferHistoryContent = React.useContext(DeferHistoryContentContext);
 
   if (!data.content?.length) return null;
 
+  // A prepended page shifts local indices but not transcript positions.
+  const fragment = getHistoryContentFragment({ metadata });
+  const contentId = (index: number) => {
+    const absolute = (fragment?.content_start ?? 0) + index;
+    const skipped =
+      fragment?.serialized_start !== undefined &&
+      absolute >= (fragment.serialized_content_index ?? fragment.content_start);
+    return `${data.id}:${absolute + (skipped ? 1 : 0)}`;
+  };
+
   return (
     <>
-      {data.content.map((item, index) => {
-        switch (item.type) {
-          case AgentScopeRuntimeContentType.TEXT:
-            return (
-              <DeferredMarkdown
-                key={index}
-                content={item.text}
-                cursor={item.status === AgentScopeRuntimeRunStatus.InProgress}
-              />
-            );
-          case AgentScopeRuntimeContentType.REFUSAL:
-            return <Markdown key={index} content={item.refusal} raw />;
-          case AgentScopeRuntimeContentType.IMAGE:
-            return (
-              <DefaultCards.Images
-                key={index}
-                data={[{ url: formatMediaURL(item.image_url) }]}
-              />
-            );
-          case AgentScopeRuntimeContentType.VIDEO:
-            return (
-              <DefaultCards.Videos
-                key={index}
-                data={[
-                  {
-                    poster: formatMediaURL(item.video_poster),
-                    src: formatMediaURL(item.video_url) || "",
-                  },
-                ]}
-              />
-            );
-          case AgentScopeRuntimeContentType.FILE:
-            return (
-              <DefaultCards.Files
-                key={index}
-                data={[
-                  {
-                    name: item.file_name || item.fileName || item.file_id,
-                    size: item.file_size,
-                    url: formatMediaURL(item.file_url),
-                  },
-                ]}
-                onClick={onFileCardClick}
-              />
-            );
-          case AgentScopeRuntimeContentType.AUDIO:
-            return (
-              <DownloadableAudios
-                key={index}
-                data={[
-                  { src: formatMediaURL(item.audio_url || item.data) || "" },
-                ]}
-              />
-            );
-          default:
-            return <div key={index}>{JSON.stringify(item)}</div>;
-        }
-      })}
+      <ResponseWindow
+        items={data.content}
+        fragmented={Boolean(fragment)}
+        id={`${data.id}:content`}
+        itemKey={(_item, index) => contentId(index)}
+        render={(item, index) => {
+          switch (item.type) {
+            case AgentScopeRuntimeContentType.TEXT:
+              return (
+                <DeferredHistoryContent
+                  key={index}
+                  enabled={history && deferHistoryContent}
+                >
+                  <div
+                    className={styles.quoteResponse}
+                    data-quote-response={
+                      data.role === "assistant" ? "true" : undefined
+                    }
+                  >
+                    <AssistantMarkdown
+                      // Commit a restored prefix before the history window measures its anchor.
+                      key={
+                        history &&
+                        fragment &&
+                        fragment.text_content_index ===
+                          fragment.content_start + index
+                          ? fragment.text_start
+                          : 0
+                      }
+                      messageId={contentId(index)}
+                      content={item.text}
+                      cursor={
+                        !history &&
+                        item.status === AgentScopeRuntimeRunStatus.InProgress
+                      }
+                      // Live text deltas can inherit the enclosing message status.
+                      isStreaming={
+                        !history &&
+                        (item.status ?? data.status) ===
+                          AgentScopeRuntimeRunStatus.InProgress
+                      }
+                    />
+                  </div>
+                </DeferredHistoryContent>
+              );
+            case AgentScopeRuntimeContentType.REFUSAL:
+              return (
+                <Markdown
+                  key={index}
+                  content={item.refusal}
+                  raw
+                  baseFontSize={baseFontSize}
+                />
+              );
+            case AgentScopeRuntimeContentType.IMAGE:
+              return (
+                <DefaultCards.Images
+                  key={index}
+                  data={[{ url: formatMediaURL(item.image_url) }]}
+                />
+              );
+            case AgentScopeRuntimeContentType.VIDEO:
+              return (
+                <DefaultCards.Videos
+                  key={index}
+                  data={[
+                    {
+                      poster: formatMediaURL(item.video_poster),
+                      src: formatMediaURL(item.video_url) || "",
+                    },
+                  ]}
+                />
+              );
+            case AgentScopeRuntimeContentType.FILE:
+              return (
+                <DefaultCards.Files
+                  key={index}
+                  data={[
+                    {
+                      name: item.file_name || item.fileName || item.file_id,
+                      size: item.file_size,
+                      url: formatMediaURL(item.file_url),
+                    },
+                  ]}
+                  onClick={onFileCardClick}
+                />
+              );
+            case AgentScopeRuntimeContentType.AUDIO:
+              return (
+                <DownloadableAudios
+                  key={index}
+                  data={[
+                    { src: formatMediaURL(item.audio_url || item.data) || "" },
+                  ]}
+                />
+              );
+            default:
+              return <div key={index}>{JSON.stringify(item)}</div>;
+          }
+        }}
+      />
     </>
   );
 });
 
+const HistoryResponseMessage = React.memo(function HistoryResponseMessage({
+  item,
+}: {
+  item: IAgentScopeRuntimeMessage;
+}) {
+  return renderResponseMessageContent(item);
+});
+
 function renderResponseMessage(item: IAgentScopeRuntimeMessage) {
+  const metadata = (
+    item as IAgentScopeRuntimeMessage & {
+      metadata?: Record<string, unknown> | null;
+    }
+  ).metadata;
+  // Durable items are immutable. Keep the overlapping rows of a moving
+  // window from re-rendering expensive tool and reasoning components.
+  return metadata?.qwenpaw_history ? (
+    <HistoryResponseMessage key={responseMessageKey(item)} item={item} />
+  ) : (
+    renderResponseMessageContent(item)
+  );
+}
+
+function responseMessageKey(item: IAgentScopeRuntimeMessage) {
+  return isToolLikeResponseMessageType(item.type)
+    ? AgentScopeRuntimeResponseBuilder.getToolMessageKey(item) || item.id
+    : item.id;
+}
+
+function renderResponseMessageContent(item: IAgentScopeRuntimeMessage) {
+  if (
+    getHistoryContentFragment(item)?.serialized_start !== undefined &&
+    !item.content?.length
+  )
+    return <Spin size="small" />;
   if (isToolLikeResponseMessageType(item.type)) {
-    return <ResponseTool key={item.id} data={item} />;
+    return <ResponseTool key={responseMessageKey(item)} data={item} />;
   }
   switch (item.type) {
     case AgentScopeRuntimeMessageType.MESSAGE:
-      return <HostMessage key={item.id} data={item} />;
+      return <HostMessage key={responseMessageKey(item)} data={item} />;
     case AgentScopeRuntimeMessageType.MCP_APPROVAL_REQUEST:
-      return <ResponseTool key={item.id} data={item} isApproval />;
+      return (
+        <ResponseTool key={responseMessageKey(item)} data={item} isApproval />
+      );
     case AgentScopeRuntimeMessageType.REASONING:
-      return <ResponseReasoning key={item.id} data={item} />;
+      return (
+        <div key={responseMessageKey(item)} className={styles.reasoningStep}>
+          <ResponseReasoning
+            data={
+              item.content.length > 1
+                ? {
+                    ...item,
+                    content: [
+                      {
+                        type: AgentScopeRuntimeContentType.TEXT,
+                        status: item.status,
+                        text: item.content
+                          .filter(
+                            (part) =>
+                              part.type === AgentScopeRuntimeContentType.TEXT,
+                          )
+                          .map((part) => part.text)
+                          .join("\n\n"),
+                      },
+                    ],
+                  }
+                : item
+            }
+          />
+        </div>
+      );
     case AgentScopeRuntimeMessageType.ERROR:
-      return <ResponseError key={item.id} data={item} />;
+      return <ResponseError key={responseMessageKey(item)} data={item} />;
     case AgentScopeRuntimeMessageType.HEARTBEAT:
       return null;
     default:
@@ -206,21 +403,34 @@ function renderResponseMessage(item: IAgentScopeRuntimeMessage) {
   }
 }
 
+function EmptyResponseFork({ data }: { data: IAgentScopeRuntimeResponse }) {
+  const actions = useChatAnywhereOptions((options) => options.actions?.list);
+  const action = actions?.find(
+    (item) => (item as { key?: string }).key === "fork",
+  );
+  return action?.render ? (
+    <div className={styles.emptyResponseActions}>
+      {React.createElement(action.render, { data })}
+    </div>
+  ) : null;
+}
+
 function DefaultHostResponseCard({
   data,
   messageId,
   isLast,
   contentPrepend,
   contentAppend,
+  hideActions = false,
 }: {
   data: IAgentScopeRuntimeResponse;
+  hideActions?: boolean;
   messageId: string;
   isLast?: boolean;
   contentPrepend?: React.ReactNode;
   contentAppend?: React.ReactNode;
 }) {
   const { t } = useTranslation();
-  const regenerate = useContext(ChatRegenerateContext);
   const avatar = useChatAnywhereOptions((options) => options.welcome?.avatar);
   const nick = useChatAnywhereOptions((options) => options.welcome?.nick);
   const nickNode =
@@ -229,6 +439,8 @@ function DefaultHostResponseCard({
     () => AgentScopeRuntimeResponseBuilder.mergeToolMessages(data.output),
     [data.output],
   );
+  const canceledWithoutReply =
+    data.status === "canceled" && !data.output?.length;
   const showThinking = useSyncExternalStore(
     subscribeChatDisplayPreference,
     getShowThinkingPreference,
@@ -252,6 +464,11 @@ function DefaultHostResponseCard({
     () => groupResponseMessages(messages, messageDisplayMode),
     [messageDisplayMode, messages],
   );
+  // Live groups grow at the end. Older pages extend a finished group at
+  // the beginning. Keep its other edge stable for layout and explicit toggles.
+  const generating = AgentScopeRuntimeResponseBuilder.maybeGenerating(data);
+  const groupId = (items: IAgentScopeRuntimeMessage[]) =>
+    responseMessageKey(items[generating ? 0 : items.length - 1]);
   const activeStepBlockIndex = findActiveStepBlockIndex(messageBlocks);
   const statusStepBlockIndex =
     messageDisplayMode === "text-only"
@@ -264,9 +481,25 @@ function DefaultHostResponseCard({
   ) {
     return <Bubble.Spin />;
   }
+  const metadata = (data as { metadata?: { cancel_reason?: string } }).metadata;
+  if (
+    !messages.length &&
+    !data.error &&
+    data.status === "canceled" &&
+    metadata?.cancel_reason === "send_now"
+  ) {
+    return hideActions ? null : <EmptyResponseFork data={data} />;
+  }
+  if (
+    hideActions &&
+    !messages.length &&
+    !data.error &&
+    data.status !== "canceled"
+  )
+    return null;
 
   return (
-    <>
+    <div style={{ width: "100%", minWidth: 0 }}>
       {avatar ? (
         <Flex align="center" gap={8} style={{ marginBottom: 8 }}>
           <Avatar src={avatar} />
@@ -274,65 +507,235 @@ function DefaultHostResponseCard({
         </Flex>
       ) : null}
       {contentPrepend}
-      {messageBlocks.map((block, index) => {
-        if (block.kind === "message") {
-          return renderResponseMessage(block.message);
+      <ResponseWindow
+        items={messageBlocks}
+        id={`${messageId}:blocks`}
+        itemKey={(block) =>
+          block.kind === "message"
+            ? responseMessageKey(block.message)
+            : `group:${groupId(block.messages)}`
         }
+        render={(block, index) => {
+          if (block.kind === "message") {
+            return renderResponseMessage(block.message);
+          }
 
-        const groupStatus = getCollapsedGroupStatus(
-          data.status,
-          index === statusStepBlockIndex,
-        );
-        const presentation = getCollapsedStepPresentation(groupStatus);
-        const firstId = block.messages[0]?.id ?? index;
-        const stepCount = countCollapsedSteps(block.messages);
-        if (stepCount === 0) {
-          return (
-            <React.Fragment key={`messages-${firstId}`}>
-              {block.messages.map(renderResponseMessage)}
-            </React.Fragment>
+          const groupStatus = getCollapsedGroupStatus(
+            data.status,
+            index === statusStepBlockIndex,
           );
-        }
-        return (
-          <LazyAccordion
-            className={styles.collapsedSteps}
-            key={getCollapsedStepRenderKey(
-              firstId,
-              messageDisplayMode,
-              presentation.status,
-            )}
-            status={presentation.status}
-            title={t(presentation.titleKey, {
-              count: stepCount,
-            })}
-            defaultOpen={presentation.defaultOpen}
-            renderChildren={() => (
-              <>{block.messages.map(renderResponseMessage)}</>
-            )}
-          />
-        );
-      })}
+          const presentation = getCollapsedStepPresentation(groupStatus);
+          const stepId = groupId(block.messages);
+          const stepCount = countCollapsedSteps(block.messages);
+          if (stepCount === 0) {
+            return (
+              <React.Fragment key={`messages-${stepId}`}>
+                <ResponseWindow
+                  items={block.messages}
+                  id={`${messageId}:group:${stepId}`}
+                  itemKey={responseMessageKey}
+                  render={renderResponseMessage}
+                />
+              </React.Fragment>
+            );
+          }
+          return (
+            <LazyAccordion
+              stateKey={block.messages.map((item) =>
+                JSON.stringify([
+                  "group",
+                  messageId,
+                  responseMessageKey(item),
+                  messageDisplayMode,
+                ]),
+              )}
+              className={styles.collapsedSteps}
+              key={getCollapsedStepRenderKey(
+                stepId,
+                messageDisplayMode,
+                presentation.status,
+              )}
+              status={presentation.status}
+              title={t(presentation.titleKey, {
+                count: stepCount,
+              })}
+              defaultOpen={presentation.defaultOpen}
+              renderChildren={() => (
+                <ResponseWindow
+                  items={block.messages}
+                  id={`${messageId}:group:${stepId}`}
+                  itemKey={responseMessageKey}
+                  render={renderResponseMessage}
+                />
+              )}
+            />
+          );
+        }}
+      />
+      {hasTruncatedModelOutput(data) ? (
+        <div role="status" className={styles.completionWarning}>
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>{t("chat.outputTruncated")}</span>
+        </div>
+      ) : null}
       {data.error ? <ResponseError data={data.error} /> : null}
-      {!messages.length && data.status === "canceled" ? (
-        <Bubble.Interrupted title={t("chat.turnCanceled")} />
+      {data.status === "canceled" && !messages.length && !data.error ? (
+        <Bubble.Interrupted
+          title={t(
+            canceledWithoutReply
+              ? "chat.canceledWithoutReply"
+              : "chat.turnCanceled",
+          )}
+        />
       ) : null}
       {contentAppend}
       {AgentScopeRuntimeResponseBuilder.maybeDone(data) ? (
         <ResponseArtifactList messages={messages} />
       ) : null}
-      <ResponseActions data={data} messageId={messageId} isLast={isLast} />
-      {regenerate &&
-      isLast &&
-      AgentScopeRuntimeResponseBuilder.maybeDone(data) ? (
-        <IconButton
-          aria-label={t("chat.regenerate")}
-          title={t("chat.regenerate")}
-          bordered={false}
-          icon={<SparkReplaceLine />}
-          onClick={() => regenerate(messageId)}
-        />
+      {!hideActions ? (
+        canceledWithoutReply ? (
+          <EmptyResponseFork data={data} />
+        ) : (
+          <ResponseActions data={data} messageId={messageId} isLast={isLast} />
+        )
       ) : null}
-    </>
+    </div>
+  );
+}
+
+function SteerResponseCard(
+  props: React.ComponentProps<typeof DefaultHostResponseCard>,
+) {
+  const { t } = useTranslation();
+  const showThinking = useSyncExternalStore(
+    subscribeChatDisplayPreference,
+    getShowThinkingPreference,
+    () => true,
+  );
+  const metadata = (
+    props.data as unknown as {
+      metadata?: {
+        turn_id?: string;
+        initial_user_message_id?: string;
+      };
+    }
+  ).metadata;
+  const turnId = metadata?.turn_id || props.messageId;
+  const timelineEnabled =
+    Boolean(metadata?.initial_user_message_id) ||
+    props.data.output.some((message) => message.role === "user");
+  const rows = useMemo((): TimelineRow<IAgentScopeRuntimeMessage>[] => {
+    if (!timelineEnabled) return [];
+    // Stream message-start envelopes can precede their first text delta.
+    // They own an ID, but must not leave a visible segment across a steer.
+    const output = props.data.output.filter(
+      (message) =>
+        message.type !== AgentScopeRuntimeMessageType.HEARTBEAT &&
+        ((message.type !== AgentScopeRuntimeMessageType.MESSAGE &&
+          message.type !== AgentScopeRuntimeMessageType.REASONING) ||
+          message.role === "user" ||
+          message.content.some(
+            (part) =>
+              part.type !== AgentScopeRuntimeContentType.TEXT ||
+              Boolean(part.text?.trim()),
+          )),
+    );
+    const projected = projectTurnTimeline(output, turnId);
+    if (!projected.length) {
+      projected.unshift({
+        kind: "assistant",
+        key: `${turnId}:${metadata?.initial_user_message_id || "initial"}`,
+        messages: [],
+      });
+    }
+    return projected;
+  }, [
+    props.data.output,
+    turnId,
+    timelineEnabled,
+    metadata?.initial_user_message_id,
+  ]);
+  if (!timelineEnabled) return <DefaultHostResponseCard {...props} />;
+  const lastAssistant = rows.length - 1;
+  const actionSegment = rows.reduce(
+    (last, row, index) =>
+      row.kind === "assistant" &&
+      filterThinkingMessages(row.messages, showThinking).length > 0
+        ? index
+        : last,
+    -1,
+  );
+  return (
+    <div style={{ width: "100%", minWidth: 0 }}>
+      {props.contentPrepend}
+      {rows.map((row, index) => (
+        <React.Fragment key={row.key}>
+          {row.kind === "user" ? (
+            <div
+              key={row.key}
+              data-steer-message-id={row.messageId}
+              data-role="user"
+              id={row.messageId}
+              aria-label={t("chat.steer.user")}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-end",
+                width: "100%",
+                margin: "24px 0",
+              }}
+            >
+              <VendorRequestCard
+                data={
+                  {
+                    created_at: row.createdAt,
+                    input: [
+                      {
+                        role: "user",
+                        type: AgentScopeRuntimeMessageType.MESSAGE,
+                        content: contentToRequestParts(row.content || []),
+                      },
+                    ],
+                  } as unknown as React.ComponentProps<
+                    typeof VendorRequestCard
+                  >["data"]
+                }
+              />
+            </div>
+          ) : (
+            <React.Fragment key={row.key}>
+              <DefaultHostResponseCard
+                messageId={`${props.messageId}:${row.key}`}
+                hideActions
+                data={
+                  {
+                    ...props.data,
+                    output: row.messages,
+                    status:
+                      index === lastAssistant ? props.data.status : "completed",
+                    error: index === lastAssistant ? props.data.error : null,
+                  } as IAgentScopeRuntimeResponse
+                }
+              />
+              {index === actionSegment ? (
+                <>
+                  {props.contentAppend}
+                  <ResponseActions
+                    data={props.data}
+                    messageId={props.messageId}
+                    isLast={props.isLast}
+                  />
+                </>
+              ) : null}
+            </React.Fragment>
+          )}
+          {actionSegment < 0 && index === lastAssistant ? (
+            <EmptyResponseFork data={props.data} />
+          ) : null}
+        </React.Fragment>
+      ))}
+      {actionSegment < 0 ? props.contentAppend : null}
+    </div>
   );
 }
 
@@ -413,6 +816,14 @@ function HostResponseCardContent(props: {
   data: ChatResponseData;
   isLast?: boolean;
 }) {
+  const deferHistoryContent = React.useContext(DeferHistoryContentContext);
+  const running = AgentScopeRuntimeResponseBuilder.maybeGenerating(
+    props.data as unknown as IAgentScopeRuntimeResponse,
+  );
+  // Terminal snapshots may remount the timeline body. Do not defer it again.
+  // The response/turn key below bounds this state to one rendered response.
+  const [renderedLive, setRenderedLive] = useState(running);
+  if (running && !renderedLive) setRenderedLive(true);
   const extScalar = useChatScalarSnapshot();
   const extLists = useChatListSnapshot();
 
@@ -455,13 +866,17 @@ function HostResponseCardContent(props: {
     );
 
   const fallback = () => (
-    <DefaultHostResponseCard
-      data={props.data as unknown as IAgentScopeRuntimeResponse}
-      messageId={props.id}
-      isLast={props.isLast}
-      contentPrepend={contentPrepend}
-      contentAppend={contentAppend}
-    />
+    <DeferHistoryContentContext.Provider
+      value={deferHistoryContent && !renderedLive && !running}
+    >
+      <SteerResponseCard
+        data={props.data as unknown as IAgentScopeRuntimeResponse}
+        messageId={props.id}
+        isLast={props.isLast}
+        contentPrepend={contentPrepend}
+        contentAppend={contentAppend}
+      />
+    </DeferHistoryContentContext.Provider>
   );
 
   if (renderFn) {
@@ -489,5 +904,28 @@ export function HostResponseCard(props: {
   data: ChatResponseData;
   isLast?: boolean;
 }) {
-  return <MemoizedHostResponseCard {...props} />;
+  const parentMemory = React.useContext(MessageWindowStateContext);
+  const localMemory = useRef(createMessageWindowState());
+  const turnId = (props.data as unknown as CopyableResponse).metadata?.turn_id;
+  // Tool cards cannot tell a running call from one whose turn was interrupted
+  // because both lack a result message. Wrapping the whole card publishes the
+  // turn state without re-rendering its body: the memoized content bails out
+  // on unchanged props.
+  return (
+    <MessageWindowStateContext.Provider
+      value={parentMemory ?? localMemory.current}
+    >
+      <ToolCallTurnBoundary
+        data={props.data as unknown as IAgentScopeRuntimeResponse}
+      >
+        <ResponseExpansionId.Provider value={props.id}>
+          <MemoizedHostResponseCard
+            key={JSON.stringify([props.id, turnId])}
+            {...props}
+          />
+        </ResponseExpansionId.Provider>
+        <ForkBoundary data={props.data as unknown as CopyableResponse} />
+      </ToolCallTurnBoundary>
+    </MessageWindowStateContext.Provider>
+  );
 }

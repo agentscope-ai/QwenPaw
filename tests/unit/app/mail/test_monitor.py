@@ -24,6 +24,7 @@ from qwenpaw.config.config import (
     AgentMailPushConfig,
     AgentMailPushRule,
 )
+from qwenpaw.schemas import AgentResponse, Message
 from qwenpaw.app.mail.monitor import (
     MailMonitorService,
     build_wake_prompt,
@@ -39,8 +40,17 @@ from qwenpaw.app.mail.monitor import (
 )
 from qwenpaw.utils.io_utils import run_sync_io
 
-
 _HAN_RE = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+@pytest.fixture(autouse=True)
+def _available_mcp(monkeypatch):
+    """Mail domain tests run against a healthy host; no external plugin I/O."""
+    monkeypatch.setattr(
+        "qwenpaw.app.mcp.feature_gate.is_mcp_ready",
+        lambda *args, **kwargs: True,
+    )
+
 
 # ── test doubles ─────────────────────────────────────────────────────
 
@@ -150,32 +160,22 @@ class FakeWorkspace:
         self.queries: list[dict] = []
 
     async def stream_query(self, req):
-        self.queries.append(req)
-        yield {"type": "done"}
+        self.queries.append(req.model_dump(exclude_unset=True))
+        yield AgentResponse(object="response", status="completed")
 
 
-class FakeSession:
-    """Session stub backing read_session_messages."""
-
-    def __init__(self) -> None:
-        self.messages: list[dict] = []
-
-    async def get_session_state_dict(self, *_args, **_kwargs):
-        return {"agent": {"state": {"context": list(self.messages)}}}
-
-
-class FakeWorkspaceWithSession(FakeWorkspace):
-    """Workspace whose stream_query appends session messages."""
+class FakeWorkspaceWithOutput(FakeWorkspace):
+    """A stream that publishes snapshots from one Agent response."""
 
     def __init__(self, workspace_dir: Path) -> None:
         super().__init__(workspace_dir)
-        self.session = FakeSession()
         self.run_messages: list[dict] = []
 
     async def stream_query(self, req):
-        self.queries.append(req)
-        self.session.messages.extend(self.run_messages)
-        yield {"type": "done"}
+        self.queries.append(req.model_dump(exclude_unset=True))
+        for message in self.run_messages:
+            yield Message.model_validate(message).completed()
+        yield AgentResponse(object="response", status="completed")
 
 
 def _mail_config(
@@ -242,6 +242,23 @@ async def _run_pipeline(
         uid,
         envelope,
     )
+
+
+def test_unavailable_mcp_does_not_consume_mail_or_execute_rules(
+    tmp_path,
+    monkeypatch,
+):
+    service, workspace = _service(tmp_path, mode="agent_all")
+    service._last_uid = 4
+    connection = FakeImapConn(b"5")
+    monkeypatch.setattr(
+        "qwenpaw.app.mcp.feature_gate.is_mcp_ready",
+        lambda *args, **kwargs: False,
+    )
+    service._check_new_messages(connection)
+    assert service._last_uid == 4
+    assert connection.calls == []
+    assert workspace.queries == []
 
 
 # ── rule matching ─────────────────────────────────────────────────────
@@ -1009,7 +1026,9 @@ async def test_rules_then_agent_wakes_when_no_rule_matches(
     assert recorder.events[1]["status"] == "success"
 
 
+@pytest.mark.parametrize("incomplete", [False, True])
 async def test_approved_wake_failure_is_visible_as_retryable(
+    incomplete,
     tmp_path,
     recorder,
 ):
@@ -1017,7 +1036,8 @@ async def test_approved_wake_failure_is_visible_as_retryable(
 
     async def _failed_query(_req):
         yield {"type": "started"}
-        raise RuntimeError("temporary failure")
+        if not incomplete:
+            raise RuntimeError("temporary failure")
 
     workspace.stream_query = _failed_query
     result = await wake_agent_for_mail(
@@ -1034,6 +1054,51 @@ async def test_approved_wake_failure_is_visible_as_retryable(
     assert recorder.events[-1]["status"] == "error"
     assert recorder.events[-1]["payload"]["delivery_status"] == "retryable"
     assert "retry automatically" in recorder.events[-1]["body"]
+
+
+async def test_cancelling_queued_wake_preserves_running_request_approval(
+    tmp_path,
+):
+    from contextvars import copy_context
+
+    from qwenpaw.config.context import (
+        activate_f1_for_session,
+        is_f1_active_for_session,
+        is_mail_wake,
+        mail_wake_scope,
+    )
+
+    workspace = FakeWorkspace(tmp_path)
+    waiting = asyncio.get_running_loop().create_future()
+
+    async def wait_for_prior_run(_request):
+        waiting.set_result(copy_context())
+        await asyncio.Future()
+        yield
+
+    workspace.stream_query = wait_for_prior_run
+    with mail_wake_scope("main"):
+        assert activate_f1_for_session("main")
+        wake = asyncio.create_task(
+            wake_agent_for_mail(
+                workspace,
+                "test-agent",
+                uid=101,
+                sender="alice@example.com",
+                subject="waiting",
+                date="today",
+            ),
+        )
+        try:
+            queued = await asyncio.wait_for(waiting, 1)
+            assert queued.run(is_mail_wake, "main")
+            assert not queued.run(is_f1_active_for_session, "main")
+        finally:
+            wake.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await wake
+        assert is_f1_active_for_session("main")
+        assert not queued.run(is_mail_wake, "main")
 
 
 async def test_rules_then_agent_no_wake_when_rule_handles(
@@ -1789,6 +1854,63 @@ async def test_approved_uids_replay_once_and_restart_does_not_repeat(
     assert handled == [101, 102]
 
 
+@pytest.mark.parametrize("stop_during_review", [False, True])
+async def test_approved_replay_stops_after_possible_side_effect(
+    tmp_path,
+    recorder,
+    stop_during_review,
+):
+    service, workspace = _service(tmp_path, mode="rules_only")
+    store = service._mail_acl_store
+    store.add_pending(
+        "test-agent",
+        "alice@example.com",
+        subject="once",
+        uid=101,
+    )
+    store.approve_many("test-agent", [("alice@example.com", "")])
+    calls = []
+
+    async def partial(_req):
+        calls.append("sent")
+        yield Message(
+            type="function_call_output",
+            role="assistant",
+            status="completed",
+            content=[
+                {"type": "data", "data": {"name": "send", "output": "ok"}},
+            ],
+        )
+        yield AgentResponse(
+            object="response",
+            status="failed",
+            error={"message": "offline"},
+        )
+
+    workspace.stream_query = partial
+    service._loop = asyncio.get_running_loop()
+
+    async def write_review(**event):
+        if stop_during_review:
+            service._approved_replay_task.cancel()
+            await asyncio.sleep(0)  # Deliver cancellation before the write.
+        return await recorder(**event)
+
+    with patch("qwenpaw.app.mail.monitor.append_inbox_event", write_review):
+        assert service.schedule_approved_replay()
+        replay = service._approved_replay_task
+        if stop_during_review:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(replay, timeout=2)
+        else:
+            await asyncio.wait_for(replay, timeout=2)
+    assert calls == ["sent"]
+    assert len(recorder.events) == 1
+    assert recorder.events[-1]["status"] == "error"
+    assert recorder.events[-1]["payload"]["delivery_status"] == "needs_review"
+    assert not store.get_approved_replay("test-agent")
+
+
 async def test_failed_approved_replay_retries_until_success(tmp_path):
     service, _ = _service(tmp_path, mode="rules_only")
     store = service._mail_acl_store
@@ -2185,6 +2307,36 @@ def test_mailbox_credential_rotation_keeps_watermark(tmp_path):
     rotated._load_state()
 
     assert rotated._last_uid == 42
+
+
+@pytest.mark.parametrize(
+    ("name", "domain", "expected"),
+    [
+        ("tester", "163.com", "tester@163.com"),
+        (
+            "3855686217@qq.com",
+            "qq.com",
+            "3855686217@qq.com",
+        ),
+        ("user@qq.com", "163.com", "user@qq.com"),
+    ],
+)
+def test_monitor_login_address_keeps_full_address(
+    tmp_path,
+    name,
+    domain,
+    expected,
+):
+    """IMAP login uses name as-is when it already contains '@'."""
+    config = _mail_config()
+    config.credential.name = name
+    config.credential.domain = domain
+    service = MailMonitorService(
+        agent_id="test-agent",
+        workspace=FakeWorkspace(tmp_path),
+        mail_config=config,
+    )
+    assert service.email_address == expected
 
 
 def test_empty_mailbox_persists_zero_baseline(tmp_path):
@@ -2585,10 +2737,10 @@ def _text_msg(role: str, text: str) -> dict:
     return {"role": role, "content": [{"type": "text", "text": text}]}
 
 
-def _service_with_session(
+def _service_with_output(
     tmp_path: Path,
-) -> tuple[MailMonitorService, FakeWorkspaceWithSession]:
-    workspace = FakeWorkspaceWithSession(tmp_path)
+) -> tuple[MailMonitorService, FakeWorkspaceWithOutput]:
+    workspace = FakeWorkspaceWithOutput(tmp_path)
     service = MailMonitorService(
         agent_id="test-agent",
         workspace=workspace,
@@ -2597,12 +2749,11 @@ def _service_with_session(
     return service, workspace
 
 
-async def test_auto_handled_body_from_delta_last_text(
+async def test_auto_handled_body_from_execution_output(
     tmp_path,
     recorder,
 ):
-    service, workspace = _service_with_session(tmp_path)
-    workspace.session.messages = [_text_msg("assistant", "old baseline")]
+    service, workspace = _service_with_output(tmp_path)
     workspace.run_messages = [
         _text_msg("user", "wake prompt (must not leak into trace)"),
         {
@@ -2630,8 +2781,6 @@ async def test_auto_handled_body_from_delta_last_text(
     assert recorder.types() == ["new_email", "auto_handled"]
     event = recorder.events[1]
     assert event["status"] == "success"
-    # body = last effective text from the delta, not the old
-    # hard-coded sentence.
     assert event["body"] == "已回复 Alice 的邮件。"
     trace = event["payload"]["trace"]
     assert trace == [
@@ -2651,12 +2800,10 @@ async def test_auto_handled_body_from_delta_last_text(
     assert payload["mode"] == "agent_all"
 
 
-async def test_auto_handled_body_falls_back_without_delta(
+async def test_auto_handled_body_falls_back_without_output(
     tmp_path,
     recorder,
 ):
-    # Plain FakeWorkspace has no .session: delta extraction yields
-    # nothing and the body falls back to the hard-coded sentence.
     service, _ = _service(tmp_path, mode="agent_all")
     await _run_pipeline(service, FakeImapConn())
     assert recorder.types() == ["new_email", "auto_handled"]
@@ -2668,7 +2815,7 @@ async def test_auto_handled_body_falls_back_without_delta(
 
 
 async def test_auto_handled_body_truncated_to_500(tmp_path, recorder):
-    service, workspace = _service_with_session(tmp_path)
+    service, workspace = _service_with_output(tmp_path)
     workspace.run_messages = [_text_msg("assistant", "x" * 800)]
     await _run_pipeline(service, FakeImapConn())
     event = recorder.events[1]
@@ -2779,7 +2926,7 @@ async def test_auto_handled_body_skips_thinking(tmp_path, recorder):
     # The delta ends with an assistant message whose content mixes a
     # long thinking block with the final text: body must contain only
     # the text, never the internal reasoning.
-    service, workspace = _service_with_session(tmp_path)
+    service, workspace = _service_with_output(tmp_path)
     workspace.run_messages = [
         _text_msg("user", "wake prompt"),
         {
@@ -2810,7 +2957,7 @@ async def test_auto_handled_body_joins_last_message_text_blocks(
     tmp_path,
     recorder,
 ):
-    service, workspace = _service_with_session(tmp_path)
+    service, workspace = _service_with_output(tmp_path)
     workspace.run_messages = [
         _text_msg("assistant", "earlier text"),
         {
@@ -2834,7 +2981,7 @@ async def test_auto_handled_body_falls_back_to_tool_result(
 ):
     # No assistant text block at all: body falls back to the last
     # tool_result text.
-    service, workspace = _service_with_session(tmp_path)
+    service, workspace = _service_with_output(tmp_path)
     workspace.run_messages = [
         {
             "role": "assistant",
@@ -2844,10 +2991,19 @@ async def test_auto_handled_body_falls_back_to_tool_result(
             ],
         },
         _tool_result_msg("t1", "first result"),
-        _tool_result_msg("t1", "last result"),
+        {
+            "role": "assistant",
+            "type": "plugin_call_output",
+            "content": [
+                {
+                    "type": "data",
+                    "data": {"call_id": "t1", "output": '[{"uid":1024}]'},
+                },
+            ],
+        },
     ]
     await _run_pipeline(service, FakeImapConn())
-    assert recorder.events[1]["body"] == "last result"
+    assert recorder.events[1]["body"] == '[{"uid":1024}]'
 
 
 async def test_auto_handled_body_falls_back_hardcoded(
@@ -2856,7 +3012,7 @@ async def test_auto_handled_body_falls_back_hardcoded(
 ):
     # Neither text nor tool_result text in the delta: hard-coded
     # sentence remains the final fallback.
-    service, workspace = _service_with_session(tmp_path)
+    service, workspace = _service_with_output(tmp_path)
     workspace.run_messages = [
         {
             "role": "assistant",

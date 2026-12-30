@@ -4,12 +4,14 @@ Heartbeat: run agent with HEARTBEAT.md as query at interval.
 Uses config functions (get_heartbeat_config, get_heartbeat_query_path,
 load_config) for paths and settings.
 """
+
 from __future__ import annotations
 
 import asyncio
 import logging
 import re
 import uuid
+from contextlib import aclosing
 from datetime import datetime, time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,13 +31,9 @@ from ...constant import (
 )
 from ..channels.schema import DEFAULT_CHANNEL
 from ..inbox_store import append_event as append_inbox_event
-from ..inbox_trace_store import (
-    append_trace_from_session_delta,
-    create_trace,
-    finalize_trace,
-    read_session_messages,
-)
-from ..crons.models import _crontab_dow_to_name
+from ..inbox_execution import InboxExecutionTrace, stream_inbox_query
+from ..inbox_trace_store import create_trace, finalize_trace
+from .models import _crontab_dow_to_name
 from ...utils.io_utils import run_sync_io
 
 logger = logging.getLogger(__name__)
@@ -177,8 +175,8 @@ def _extract_message_preview(msg: dict[str, Any]) -> str | None:
     return text or None
 
 
-def _last_preview_from_delta(delta: list[dict[str, Any]]) -> str | None:
-    for msg in reversed(delta):
+def _last_trace_preview(messages: list[dict[str, Any]]) -> str | None:
+    for msg in reversed(messages):
         preview = _extract_message_preview(msg)
         if preview:
             return preview
@@ -242,26 +240,29 @@ async def run_heartbeat_once(
         config = await run_sync_io(load_config)
         last_dispatch = config.last_dispatch
 
+    async def _run(dispatch=None, trace=None) -> None:
+        # Deduplicate media-omission notices across messages in this turn.
+        notice_dispatch: dict = {}
+        async with aclosing(
+            stream_inbox_query(workspace, req, trace, scheduled=True),
+        ) as stream:
+            async for event in stream:
+                if dispatch is not None:
+                    await channel_manager.send_event(
+                        channel=dispatch.channel,
+                        user_id=dispatch.user_id,
+                        session_id=dispatch.session_id,
+                        event=event,
+                        meta={},
+                        dispatched=notice_dispatch,
+                    )
+
     target = (hb.target or "").strip().lower()
     if target == HEARTBEAT_TARGET_LAST and last_dispatch:
         ld = last_dispatch
         if ld.channel and (ld.user_id or ld.session_id):
-
-            async def _run_and_dispatch() -> None:
-                async for event in workspace.stream_query(req):
-                    await channel_manager.send_event(
-                        channel=ld.channel,
-                        user_id=ld.user_id,
-                        session_id=ld.session_id,
-                        event=event,
-                        meta={},
-                    )
-
             try:
-                await asyncio.wait_for(
-                    _run_and_dispatch(),
-                    timeout=timeout_seconds,
-                )
+                await asyncio.wait_for(_run(ld), timeout=timeout_seconds)
             except asyncio.TimeoutError:
                 logger.warning(
                     "heartbeat run timed out after %ss",
@@ -271,13 +272,7 @@ async def run_heartbeat_once(
 
     if target == HEARTBEAT_TARGET_INBOX:
         run_id = str(uuid.uuid4())
-        baseline_messages = await read_session_messages(
-            runner=workspace,
-            session_id=req["session_id"],
-            user_id=req["user_id"],
-            channel=req["channel"],
-        )
-        baseline_count = len(baseline_messages)
+        trace = InboxExecutionTrace()
         await create_trace(
             run_id,
             meta={
@@ -292,22 +287,10 @@ async def run_heartbeat_once(
             },
         )
 
-        async def _run_only() -> None:
-            async for _ in workspace.stream_query(req):
-                pass
-
         try:
-            await asyncio.wait_for(_run_only(), timeout=timeout_seconds)
-            delta = await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=req["channel"],
-                baseline_count=baseline_count,
-            )
-            await finalize_trace(run_id, status="success")
-            body = _last_preview_from_delta(delta) or (
+            await asyncio.wait_for(_run(trace=trace), timeout=timeout_seconds)
+            await finalize_trace(run_id, status="success", trace=trace)
+            body = _last_trace_preview(trace.messages) or (
                 "Heartbeat task finished successfully."
             )
             await append_inbox_event(
@@ -330,17 +313,10 @@ async def run_heartbeat_once(
                 "heartbeat run timed out after %ss",
                 timeout_seconds,
             )
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=req["channel"],
-                baseline_count=baseline_count,
-            )
             await finalize_trace(
                 run_id,
                 status="timeout",
+                trace=trace,
                 error=f"timed out after {timeout_seconds}s",
             )
             await append_inbox_event(
@@ -358,17 +334,17 @@ async def run_heartbeat_once(
                     "query_file": str(path),
                 },
             )
+        except asyncio.CancelledError:
+            await finalize_trace(run_id, status="cancelled", trace=trace)
+            raise
         except Exception as e:  # pylint: disable=broad-except
             logger.exception("heartbeat run failed (inbox target)")
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=req["channel"],
-                baseline_count=baseline_count,
+            await finalize_trace(
+                run_id,
+                status="error",
+                trace=trace,
+                error=repr(e),
             )
-            await finalize_trace(run_id, status="error", error=repr(e))
             await append_inbox_event(
                 agent_id=agent_id,
                 source_type="heartbeat",
@@ -388,15 +364,8 @@ async def run_heartbeat_once(
         return
 
     # target main or no last_dispatch: run agent only, no dispatch
-    async def _run_without_dispatch() -> None:
-        async for _ in workspace.stream_query(req):
-            pass
-
     try:
-        await asyncio.wait_for(
-            _run_without_dispatch(),
-            timeout=timeout_seconds,
-        )
+        await asyncio.wait_for(_run(), timeout=timeout_seconds)
     except asyncio.TimeoutError:
         logger.warning(
             "heartbeat run timed out after %ss",
