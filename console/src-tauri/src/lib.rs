@@ -20,6 +20,7 @@ mod tray;
 mod updates;
 #[cfg(windows)]
 mod webview_recovery;
+mod workspace_item;
 
 use tauri::{Manager, RunEvent, WebviewWindow, WindowEvent};
 
@@ -88,6 +89,8 @@ pub fn run() {
             backend::restart_backend,
             external_link::open_external_link,
             external_link::open_workspace_html,
+            workspace_item::open_workspace_item,
+            workspace_item::reveal_workspace_item,
             updates::coordination::confirm_desktop_update,
             updates::check_desktop_update,
             updates::install_desktop_update,

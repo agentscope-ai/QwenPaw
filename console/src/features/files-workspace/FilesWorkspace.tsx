@@ -35,6 +35,7 @@ import type {
   MemoryGraphRoot,
   WorkspaceRoot,
 } from "./types";
+import { useNativeFileActions } from "./useNativeFileActions";
 import styles from "./FilesWorkspace.module.less";
 
 interface FilesWorkspaceProps {
@@ -88,6 +89,7 @@ export default function FilesWorkspace({
       : undefined;
   const effectiveScope: FilesWorkspaceScope =
     scope.kind === "session" ? { ...scope, projectDirOverride } : scope;
+  const nativeFileActions = useNativeFileActions(chatId, projectDirOverride);
   const tabs = useTabsForScope(scopeKey);
   const activeTabPath = useActiveTabPathForScope(scopeKey);
   const activeTab = tabs.find((tab) => tab.path === activeTabPath);
@@ -635,6 +637,7 @@ export default function FilesWorkspace({
           <FilesNavigator
             key={`${scopeKey}:${projectDirOverride ?? ""}:${directoryRevision}`}
             scope={effectiveScope}
+            nativeFileActions={nativeFileActions}
             selectedPath={activeTab?.displayPath ?? activeTabPath}
             onSelect={(target) => {
               setMemoryGraphRoot(null);
@@ -744,6 +747,7 @@ export default function FilesWorkspace({
             navigation={editorNavigation}
             onMemoryTagClick={memoryTagsSupported ? showMemoryTag : undefined}
             onOpenFile={openTarget}
+            nativeFileActions={nativeFileActions}
             onFileSaved={() => setMemoryTagsRevision((value) => value + 1)}
             onDownloadFile={async (path) => {
               const tab = tabsRef.current.find((item) => item.path === path);

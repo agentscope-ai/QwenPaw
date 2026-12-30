@@ -26,6 +26,8 @@ import {
   Code2,
   Copy,
   Download,
+  ExternalLink,
+  FolderSearch,
   Eye,
   FileCode,
   GitCompareArrows,
@@ -38,6 +40,10 @@ import {
 } from "lucide-react";
 import { Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
+import {
+  supportsNativeFileActions,
+  type NativeFileActions,
+} from "../../features/files-workspace/useNativeFileActions";
 import FilePreview, { isPreviewable } from "./FilePreview";
 import { workspaceApi } from "../../api/modules/workspace";
 import { useWorkspaceWatch } from "../../hooks/useWorkspaceWatch";
@@ -82,6 +88,7 @@ interface TabbedEditorProps {
   onLoadFile?: (path: string) => Promise<string>;
   onSaveFile?: (path: string, content: string) => Promise<void>;
   onDownloadFile?: (path: string) => Promise<void>;
+  nativeFileActions?: NativeFileActions | null;
   chatId?: string;
   projectDirOverride?: string;
   navigation?: {
@@ -197,6 +204,7 @@ export default function TabbedEditor({
   onLoadFile,
   onSaveFile,
   onDownloadFile,
+  nativeFileActions,
   chatId,
   projectDirOverride,
   navigation,
@@ -1342,6 +1350,30 @@ export default function TabbedEditor({
                   <Download size={13} />
                 </button>
               </Tooltip>
+            )}
+            {nativeFileActions && supportsNativeFileActions(activeTarget) && (
+              <>
+                <Tooltip title={nativeFileActions.openLabel}>
+                  <button
+                    type="button"
+                    className={styles.iconBtn}
+                    aria-label={nativeFileActions.openLabel}
+                    onClick={() => nativeFileActions.open(activeTarget)}
+                  >
+                    <ExternalLink size={13} />
+                  </button>
+                </Tooltip>
+                <Tooltip title={nativeFileActions.revealLabel}>
+                  <button
+                    type="button"
+                    className={styles.iconBtn}
+                    aria-label={nativeFileActions.revealLabel}
+                    onClick={() => nativeFileActions.reveal(activeTarget)}
+                  >
+                    <FolderSearch size={13} />
+                  </button>
+                </Tooltip>
+              </>
             )}
             {!activeDiff && !activeInPreview && (
               <>

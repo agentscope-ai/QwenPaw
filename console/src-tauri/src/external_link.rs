@@ -6,7 +6,7 @@ use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue},
     Url,
 };
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use tauri_plugin_shell::ShellExt;
 
 // Keep in sync with console/src/utils/openExternalLink.ts.
@@ -45,22 +45,38 @@ pub(crate) async fn open_workspace_html(
     url: String,
     headers: Option<HashMap<String, String>>,
 ) -> Result<(), String> {
-    let resolver_url = validate_html_resolver_url(&url)?;
+    let payload: HtmlFileUriResponse =
+        fetch_from_local_resolver(&url, HTML_URI_PATH, headers).await?;
+    validate_html_file_uri(&payload.uri)?;
+
+    #[allow(deprecated)]
+    app.shell()
+        .open(payload.uri, None)
+        .map_err(|err| err.to_string())
+}
+
+/// Ask one endpoint of the local backend to resolve a workspace file.
+pub(crate) async fn fetch_from_local_resolver<T: DeserializeOwned>(
+    url: &str,
+    expected_path: &str,
+    headers: Option<HashMap<String, String>>,
+) -> Result<T, String> {
+    let resolver_url = validate_resolver_url(url, expected_path)?;
     let request_headers = parse_headers(headers.unwrap_or_default())?;
     let response = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|err| format!("failed to create HTML resolver client: {err}"))?
+        .map_err(|err| format!("failed to create file resolver client: {err}"))?
         .get(resolver_url)
         .headers(request_headers)
         .send()
         .await
-        .map_err(|err| format!("HTML resolver request failed: {err}"))?;
+        .map_err(|err| format!("file resolver request failed: {err}"))?;
 
     if !response.status().is_success() {
         return Err(format!(
-            "HTML resolver request failed with status code {}",
+            "file resolver request failed with status code {}",
             response.status()
         ));
     }
@@ -68,15 +84,9 @@ pub(crate) async fn open_workspace_html(
     let response_body = response
         .bytes()
         .await
-        .map_err(|err| format!("failed to read HTML resolver response: {err}"))?;
-    let payload = serde_json::from_slice::<HtmlFileUriResponse>(&response_body)
-        .map_err(|err| format!("invalid HTML resolver response: {err}"))?;
-    validate_html_file_uri(&payload.uri)?;
-
-    #[allow(deprecated)]
-    app.shell()
-        .open(payload.uri, None)
-        .map_err(|err| err.to_string())
+        .map_err(|err| format!("failed to read file resolver response: {err}"))?;
+    serde_json::from_slice(&response_body)
+        .map_err(|err| format!("invalid file resolver response: {err}"))
 }
 
 /// Reject empty, ambiguous, or unsupported URL inputs before calling shell.open.
@@ -103,10 +113,10 @@ fn validate_external_url(url: &str) -> Result<(), String> {
     Err("external link protocol is not supported".into())
 }
 
-fn validate_html_resolver_url(url: &str) -> Result<Url, String> {
-    let parsed = Url::parse(url).map_err(|err| format!("invalid HTML resolver URL: {err}"))?;
-    if parsed.scheme() != "http" || parsed.path() != HTML_URI_PATH {
-        return Err("HTML resolver URL is not supported".into());
+fn validate_resolver_url(url: &str, expected_path: &str) -> Result<Url, String> {
+    let parsed = Url::parse(url).map_err(|err| format!("invalid file resolver URL: {err}"))?;
+    if parsed.scheme() != "http" || parsed.path() != expected_path {
+        return Err("file resolver URL is not supported".into());
     }
     let is_loopback = match parsed.host_str() {
         Some(host) if host.eq_ignore_ascii_case("localhost") => true,
@@ -118,7 +128,7 @@ fn validate_html_resolver_url(url: &str) -> Result<Url, String> {
         None => false,
     };
     if !is_loopback {
-        return Err("HTML resolver must target the local backend".into());
+        return Err("file resolver must target the local backend".into());
     }
     Ok(parsed)
 }
@@ -139,9 +149,9 @@ fn parse_headers(headers: HashMap<String, String>) -> Result<HeaderMap, String> 
     let mut header_map = HeaderMap::new();
     for (name, value) in headers {
         let header_name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|err| format!("invalid HTML resolver header name: {err}"))?;
+            .map_err(|err| format!("invalid file resolver header name: {err}"))?;
         let header_value = HeaderValue::from_str(&value)
-            .map_err(|err| format!("invalid HTML resolver header value: {err}"))?;
+            .map_err(|err| format!("invalid file resolver header value: {err}"))?;
         header_map.insert(header_name, header_value);
     }
     Ok(header_map)

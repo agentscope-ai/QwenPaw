@@ -190,6 +190,9 @@ export const workspaceApi = {
   getHtmlFileUriUrl: (path: string, root: WorkspaceRoot = "project") =>
     getApiUrl(workspaceQuery("/workspace/html-file-uri", { path, root })),
 
+  getLocalFileUrl: (path: string, root: WorkspaceRoot = "project") =>
+    getApiUrl(workspaceQuery("/workspace/local-file", { path, root })),
+
   uploadFiles: async (
     files: File[],
     path = "",

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "workspace-item"
+description = "Allows the frontend to open workspace files in their default app or show them in the file manager."
+commands.allow = ["open_workspace_item", "reveal_workspace_item"]
