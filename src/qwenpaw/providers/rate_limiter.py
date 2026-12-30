@@ -22,7 +22,7 @@ How it works:
    the remaining pause time, so waiters spread out when waking up.
 
 acquire() execution order:
-    wait for 429 cooldown → wait for QPM slot → wait for semaphore slot
+    wait for semaphore slot → wait for 429 cooldown & QPM slot at dispatch
 """
 
 from __future__ import annotations
@@ -88,39 +88,13 @@ class LLMRateLimiter:
         self._total_qpm_waited: int = 0
         self._total_rate_limited: int = 0
 
-    async def acquire(self) -> float:
-        """Acquire an execution permit.
-
-        Execution order:
-        1. If a global 429 pause is active, wait until it expires (plus
-           per-waiter jitter to avoid a new burst on wake-up).  The while-loop
-           re-checks after each sleep because a new 429 may have extended the
-           pause while we were waiting.
-        2. If RPM limiting is enabled, wait until a slot opens in the 60-second
-           sliding window, then record this call's timestamp.
-        3. Acquire the semaphore slot (concurrency cap).
-
-        The hard upper-bound timeout is enforced by asyncio.wait_for() at
-        every call site in RetryChatModel.
-
-        Returns:
-            The ``time.monotonic()`` value captured immediately before the
-            429-cooldown phase.  Pass this to ``on_success()`` so it can
-            distinguish stale pauses (set before this call) from fresh ones
-            (installed by a concurrent 429 after this call already acquired).
-        """
-        # Capture acquire start time *before* the cooldown wait so that
-        # on_success() can compare it against _pause_until to determine whether
-        # the currently-set pause predates this call (stale) or was installed
-        # by a concurrent 429 after we passed through the cooldown (fresh).
-        acquired_at = time.monotonic()
-
-        # Step 1 — 429 cooldown.
+    async def _wait_for_cooldown(self) -> None:
+        """Wait until any active per-model 429 cooldown expires."""
         while True:
             now = time.monotonic()
             remaining = self._pause_until - now
             if remaining <= 0:
-                break
+                return
             jitter = random.uniform(0, self._jitter_range)
             wait_time = remaining + jitter
             self._total_paused += 1
@@ -133,49 +107,78 @@ class LLMRateLimiter:
             )
             await asyncio.sleep(wait_time)
 
-        # Step 2 — QPM sliding window.
-        if self._max_qpm > 0:
-            await self._acquire_qpm_slot()
+    async def acquire(self) -> float:
+        """Acquire an execution permit.
 
-        # Step 3 — concurrency semaphore.
-        await self._semaphore.acquire()
-        self._in_flight += 1
-        self._total_acquired += 1
-        return acquired_at
+        Execution order:
+        1. Acquire the concurrency semaphore slot first so calls cancelled or
+           timed out while queued for a concurrency slot never consume QPM
+           budget, and wake up observing any 429 cooldown installed while they
+           were waiting.
+        2. Loop until both 429 cooldown and the 60-second QPM sliding window
+           allow immediate dispatch, recording the QPM timestamp only at the
+           moment of dispatch admission.
 
-    async def _acquire_qpm_slot(self) -> None:
-        """Wait until the 60-second sliding window has room, then record the
-        current timestamp to claim the slot.
+        The hard upper-bound timeout is enforced by asyncio.wait_for() at
+        every call site in RetryChatModel.
 
-        Under the qpm_lock we atomically prune expired entries, check capacity,
-        and append the new timestamp.  If the window is full we compute the
-        minimum wait time, release the lock, sleep, then retry.
+        Returns:
+            The ``time.monotonic()`` value captured immediately when the call
+            is admitted for dispatch (after cooldown and QPM checks).  Pass
+            this to ``on_success()`` so it can distinguish stale pauses (set
+            at or before dispatch) from fresh ones (installed by a concurrent
+            429 after this call was dispatched).
         """
-        while True:
-            async with self._qpm_lock:
-                now = time.monotonic()
-                cutoff = now - 60.0
-                # Evict timestamps that have slid out of the window.
-                while self._request_times and self._request_times[0] < cutoff:
-                    self._request_times.popleft()
+        # Step 1 — concurrency semaphore.
+        await self._semaphore.acquire()
+        try:
+            # Step 2 — 429 cooldown and QPM sliding window at dispatch time.
+            while True:
+                await self._wait_for_cooldown()
+                if self._max_qpm <= 0:
+                    break
+                wait_time = await self._try_claim_qpm_slot()
+                if wait_time is None:
+                    break
+                self._total_qpm_waited += 1
+                logger.debug(
+                    "LLM QPM limit (%d/min) reached, waiting %.1fs for slot",
+                    self._max_qpm,
+                    wait_time,
+                )
+                await asyncio.sleep(wait_time)
 
-                if len(self._request_times) < self._max_qpm:
-                    # Slot available — record and return.
-                    self._request_times.append(now)
-                    return
+            acquired_at = time.monotonic()
+            self._in_flight += 1
+            self._total_acquired += 1
+            return acquired_at
+        except BaseException:
+            self._semaphore.release()
+            raise
 
-                # Window full — compute how long until the oldest entry
-                # expires.
-                oldest = self._request_times[0]
-                wait_time = oldest + 60.0 - now + 0.05  # 50 ms margin
+    async def _try_claim_qpm_slot(self) -> float | None:
+        """Try to claim a slot in the 60-second sliding window.
 
-            self._total_qpm_waited += 1
-            logger.debug(
-                "LLM QPM limit (%d/min) reached, waiting %.1fs for slot",
-                self._max_qpm,
-                wait_time,
-            )
-            await asyncio.sleep(wait_time)
+        Under ``_qpm_lock``, atomically prunes expired entries, re-checks that
+        no new 429 cooldown became active, and appends the dispatch timestamp
+        if capacity is available.  Returns ``None`` on success, or the seconds
+        to wait before retrying when the window is full (or ``0.0`` if a new
+        cooldown was set and ``_wait_for_cooldown`` should handle it).
+        """
+        async with self._qpm_lock:
+            now = time.monotonic()
+            if now < self._pause_until:
+                return 0.0
+            cutoff = now - 60.0
+            while self._request_times and self._request_times[0] < cutoff:
+                self._request_times.popleft()
+
+            if len(self._request_times) < self._max_qpm:
+                self._request_times.append(now)
+                return None
+
+            oldest = self._request_times[0]
+            return oldest + 60.0 - now + 0.05  # 50 ms margin
 
     def release(self) -> None:
         """Release the semaphore slot.
