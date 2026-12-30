@@ -291,6 +291,13 @@ class CronDispatchTargetItem(BaseModel):
     channel: str
     user_id: str
     session_id: str
+    # Display-only metadata so the Console can label the target with the
+    # conversation name instead of a bare session_id. ``chat_id`` is the
+    # chat entry id (what "Copy conversation ID" copies); it differs from
+    # ``session_id``, which remains the value submitted as the target.
+    name: Optional[str] = None
+    chat_id: Optional[str] = None
+    updated_at: Optional[datetime] = None
 
 
 class CronDispatchTargetsResponse(BaseModel):

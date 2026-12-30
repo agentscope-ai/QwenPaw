@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from qwenpaw.exceptions import ConfigurationException
 
@@ -62,24 +63,73 @@ async def list_dispatch_targets(
     chats = await workspace.chat_manager.list_chats(channel=channel)
     kw = (keyword or "").strip().lower()
 
+    # Most recently active first, so the Console dropdown leads with the
+    # conversations the user is most likely to pick, and dedupe below
+    # keeps the freshest entry for a given target triple.
+    def _normalize_updated_at(ts) -> datetime | None:
+        # Naive legacy values are UTC by storage convention (see
+        # _updated_at_key); stamp the tzinfo so serialization carries
+        # the offset and the Console does not parse them as local time.
+        if ts is None:
+            return None
+        return ts if ts.tzinfo is not None else ts.replace(
+            tzinfo=timezone.utc,
+        )
+
+    def _updated_at_key(chat) -> datetime:
+        # Legacy rows can carry naive timestamps while new chats are
+        # timezone-aware; comparing the two raises TypeError. Every
+        # in-repo writer of ChatSpec.updated_at stamps
+        # datetime.now(timezone.utc) (chats/models.py default factory,
+        # chats/manager.py, chats/repo/base.py), so a naive value can
+        # only come from legacy/external data written before aware
+        # timestamps; interpreting it as UTC matches the storage
+        # convention those writers established. (This is distinct from
+        # Msg.created_at, which AgentScope writes as local wall clock
+        # and chats/utils.py treats as process-local.)
+        ts = chat.updated_at
+        if ts is None:
+            # ChatSpec requires updated_at, but a malformed legacy row
+            # must not 500 the whole picker; sort it last.
+            return datetime.min.replace(tzinfo=timezone.utc)
+        return (
+            ts
+            if ts.tzinfo is not None
+            else ts.replace(
+                tzinfo=timezone.utc,
+            )
+        )
+
+    chats = sorted(chats, key=_updated_at_key, reverse=True)
+
     deduped: dict[tuple[str, str, str], CronDispatchTargetItem] = {}
     for chat in chats:
+        # A cron job's own execution session is not a sensible delivery
+        # target; offering it invites the silent duplicate-chat pile-up
+        # described in issue #9085.
+        if getattr(chat.source, "value", chat.source) == "cron":
+            continue
         item = CronDispatchTargetItem(
             channel=chat.channel,
             user_id=chat.user_id,
             session_id=chat.session_id,
+            name=(chat.name or "").strip() or None,
+            chat_id=chat.id,
+            updated_at=_normalize_updated_at(chat.updated_at),
         )
         if kw:
             haystack = (
-                f"{item.channel} {item.user_id} {item.session_id}".lower()
-            )
+                f"{item.channel} {item.user_id} {item.session_id} "
+                f"{item.name or ''} {item.chat_id or ''}"
+            ).lower()
             if kw not in haystack:
                 continue
-        deduped[(item.channel, item.user_id, item.session_id)] = item
-        if len(deduped) >= limit:
-            break
+        deduped.setdefault(
+            (item.channel, item.user_id, item.session_id),
+            item,
+        )
 
-    items = list(deduped.values())
+    items = list(deduped.values())[:limit]
     channels = sorted({item.channel for item in items})
     if "console" not in channels:
         channels.insert(0, "console")

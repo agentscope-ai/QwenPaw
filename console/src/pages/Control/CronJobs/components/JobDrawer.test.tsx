@@ -37,8 +37,16 @@ import type {
 
 const capturedSelects = vi.hoisted(() => new Map<string, unknown[]>());
 
-vi.mock("../../../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({ message: { destroy: vi.fn(), error: vi.fn() } }),
+const copyTextMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+
+vi.mock("@/utils/clipboard", () => ({
+  copyText: copyTextMock,
+}));
+
+vi.mock("@/hooks/useAppMessage", () => ({
+  useAppMessage: () => ({
+    message: { destroy: vi.fn(), error: vi.fn(), success: vi.fn() },
+  }),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -231,6 +239,9 @@ interface DrawerOverrides {
   editingJob?: CronJobSpecOutput | null;
   targetItems?: CronDispatchTargetItem[];
   targetChannels?: string[];
+  targetsLoading?: boolean;
+  targetsError?: boolean;
+  targetsLoaded?: boolean;
   onClose?: () => void;
   onSubmit?: (values: CronJobSpecOutput) => void;
   onReloadTargets?: () => Promise<void>;
@@ -256,7 +267,9 @@ function Harness({
       saving={false}
       targetItems={overrides.targetItems ?? TARGET_ITEMS}
       targetChannels={overrides.targetChannels ?? ["console"]}
-      targetsLoading={false}
+      targetsLoading={overrides.targetsLoading ?? false}
+      targetsError={overrides.targetsError ?? false}
+      targetsLoaded={overrides.targetsLoaded ?? true}
       onReloadTargets={overrides.onReloadTargets ?? (async () => undefined)}
       onClose={overrides.onClose ?? (() => undefined)}
       onSubmit={overrides.onSubmit ?? (() => undefined)}
@@ -571,7 +584,295 @@ describe("JobDrawer dispatch target options", () => {
     act(() => {
       getForm().setFieldValue(["dispatch", "target", "user_id"], "u1");
     });
-    await waitFor(() => expect(optionLabels("default")).toEqual(["s1"]));
+    await waitFor(() =>
+      expect(optionLabels("default")).toEqual(["s1 · console/u1"]),
+    );
+  });
+
+  it("labels session options with the conversation name, keeping session_id as value", async () => {
+    renderDrawer({
+      targetItems: [
+        {
+          channel: "console",
+          user_id: "default",
+          session_id: "1796277304197-e9hy1bk",
+          name: "持仓股票分析",
+          chat_id: "f68f4a4f-16b8-483b-89e1-c1d2284ecaf3",
+        },
+      ],
+    });
+    await screen.findByText("cronJobs.createJob");
+    await waitFor(() =>
+      expect(optionLabels("default")).toEqual([
+        "持仓股票分析 · console/default · 17962773…9hy1bk",
+      ]),
+    );
+    const options = capturedSelects.get("default") as { value: string }[];
+    expect(options[0].value).toBe("1796277304197-e9hy1bk");
+  });
+
+  it("flags only the saved session missing from the target list", async () => {
+    const editingJob = {
+      id: "job-1",
+      dispatch: {
+        type: "channel",
+        channel: "console",
+        target: { user_id: "u1", session_id: "stale-session-id" },
+      },
+    } as unknown as CronJobSpecOutput;
+    const { getForm } = renderDrawer({ editingJob });
+    await screen.findByText("cronJobs.editJob");
+    act(() => {
+      getForm().setFieldsValue({
+        dispatch: {
+          channel: "console",
+          target: { user_id: "u1", session_id: "stale-session-id" },
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(optionLabels("default")).toContain("cronJobs.unknownSession"),
+    );
+    const options = capturedSelects.get("default") as {
+      value: string;
+      label: string;
+    }[];
+    const flagged = options.find((o) => o.label === "cronJobs.unknownSession");
+    // The flagged option keeps the saved value selectable verbatim.
+    expect(flagged?.value).toBe("stale-session-id");
+
+    // Typing a search term must not replace the flag with the typed
+    // text, nor flag the typed text itself.
+    act(() => {
+      getForm().setFieldValue(["dispatch", "target", "session_id"], "股票");
+    });
+    await waitFor(() =>
+      expect(optionLabels("default")).toContain("cronJobs.unknownSession"),
+    );
+    expect(optionLabels("default")).not.toContain("股票");
+    const afterTyping = capturedSelects.get("default") as {
+      value: string;
+    }[];
+    expect(afterTyping.map((o) => o.value)).not.toContain("股票");
+  });
+
+  it("does not flag convention sessions, loading, or a failed fetch", async () => {
+    for (const sessionId of ["default", "console:u1"]) {
+      const editingJob = {
+        id: "job-1",
+        dispatch: {
+          type: "channel",
+          channel: "console",
+          target: { user_id: "u1", session_id: sessionId },
+        },
+      } as unknown as CronJobSpecOutput;
+      const { view } = renderDrawer({ editingJob });
+      await screen.findByText("cronJobs.editJob");
+      await waitFor(() => expect(capturedSelects.get("default")).toBeDefined());
+      expect(optionLabels("default")).not.toContain("cronJobs.unknownSession");
+      view.unmount();
+      capturedSelects.clear();
+    }
+
+    const editingJob = {
+      id: "job-1",
+      dispatch: {
+        type: "channel",
+        channel: "console",
+        target: { user_id: "u1", session_id: "stale-session-id" },
+      },
+    } as unknown as CronJobSpecOutput;
+    for (const overrides of [
+      { targetsLoading: true },
+      { targetsError: true },
+      // Idle: first request has not succeeded yet.
+      { targetsLoaded: false },
+    ]) {
+      const { view } = renderDrawer({ editingJob, ...overrides });
+      await screen.findByText("cronJobs.editJob");
+      await waitFor(() => expect(capturedSelects.get("default")).toBeDefined());
+      expect(optionLabels("default")).not.toContain("cronJobs.unknownSession");
+      view.unmount();
+      capturedSelects.clear();
+    }
+  });
+
+  it("warns when typed text matches a conversation name, not an ID", async () => {
+    const { getForm } = renderDrawer({
+      targetItems: [
+        {
+          channel: "console",
+          user_id: "default",
+          session_id: "1796277304197-e9hy1bk",
+          name: "持仓股票分析",
+          chat_id: "f68f4a4f-16b8-483b-89e1-c1d2284ecaf3",
+        },
+      ],
+    });
+    await screen.findByText("cronJobs.createJob");
+    fireEvent.click(screen.getByRole("tab", { name: "heartbeat.target" }));
+    act(() => {
+      getForm().setFieldsValue({
+        dispatch: {
+          channel: "console",
+          target: { user_id: "default", session_id: "股票" },
+        },
+      });
+    });
+    expect(
+      await screen.findByText("cronJobs.sessionIdLooksLikeName"),
+    ).toBeInTheDocument();
+  });
+
+  it("warns with chat-ID wording when typed text is a chat_id", async () => {
+    const { getForm } = renderDrawer({
+      targetItems: [
+        {
+          channel: "console",
+          user_id: "default",
+          session_id: "1796277304197-e9hy1bk",
+          name: "持仓股票分析",
+          chat_id: "f68f4a4f-16b8-483b-89e1-c1d2284ecaf3",
+        },
+        {
+          channel: "console",
+          user_id: "default",
+          session_id: "other-session",
+          name: "default 备份对话",
+          chat_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        },
+      ],
+    });
+    await screen.findByText("cronJobs.createJob");
+    fireEvent.click(screen.getByRole("tab", { name: "heartbeat.target" }));
+    act(() => {
+      getForm().setFieldsValue({
+        dispatch: {
+          channel: "console",
+          target: {
+            user_id: "default",
+            session_id: "f68f4a4f-16b8-483b-89e1-c1d2284ecaf3",
+          },
+        },
+      });
+    });
+    expect(
+      await screen.findByText("cronJobs.sessionIdLooksLikeChatId"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("cronJobs.sessionIdLooksLikeName"),
+    ).not.toBeInTheDocument();
+
+    // Convention values never trigger the name warning, even when a
+    // conversation name contains the same word.
+    act(() => {
+      getForm().setFieldValue(["dispatch", "target", "session_id"], "default");
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByText("cronJobs.sessionIdLooksLikeName"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("shows the full session_id and chat_id with copy buttons", async () => {
+    copyTextMock.mockClear();
+    const { getForm } = renderDrawer({
+      targetItems: [
+        {
+          channel: "console",
+          user_id: "default",
+          session_id: "1796277304197-e9hy1bk",
+          name: "持仓股票分析",
+          chat_id: "f68f4a4f-16b8-483b-89e1-c1d2284ecaf3",
+          updated_at: "2026-12-21T10:00:00Z",
+        },
+      ],
+    });
+    await screen.findByText("cronJobs.createJob");
+    fireEvent.click(screen.getByRole("tab", { name: "heartbeat.target" }));
+    act(() => {
+      getForm().setFieldsValue({
+        dispatch: {
+          channel: "console",
+          target: { user_id: "default", session_id: "1796277304197-e9hy1bk" },
+        },
+      });
+    });
+    expect(
+      await screen.findByText("1796277304197-e9hy1bk"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("f68f4a4f-16b8-483b-89e1-c1d2284ecaf3"),
+    ).toBeInTheDocument();
+    // The extra line names the selected conversation and its last
+    // activity, not just the two IDs.
+    expect(screen.getByText(/持仓股票分析/)).toBeInTheDocument();
+    expect(screen.getByText(/cronJobs\.lastActive/)).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "cronJobs.copySessionId" }),
+    );
+    await waitFor(() =>
+      expect(copyTextMock).toHaveBeenCalledWith("1796277304197-e9hy1bk"),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "cronJobs.copyChatId" }),
+    );
+    await waitFor(() =>
+      expect(copyTextMock).toHaveBeenCalledWith(
+        "f68f4a4f-16b8-483b-89e1-c1d2284ecaf3",
+      ),
+    );
+  });
+
+  it("copies and submits the same trimmed session_id", async () => {
+    copyTextMock.mockClear();
+    const onSubmit = vi.fn();
+    const { getForm } = renderDrawer({
+      onSubmit,
+      targetItems: [
+        {
+          channel: "console",
+          user_id: "default",
+          session_id: "1796277304197-e9hy1bk",
+          name: "持仓股票分析",
+          chat_id: "f68f4a4f-16b8-483b-89e1-c1d2284ecaf3",
+        },
+      ],
+    });
+    await screen.findByText("cronJobs.createJob");
+    fireEvent.click(screen.getByRole("tab", { name: "heartbeat.target" }));
+    act(() => {
+      getForm().setFieldsValue({
+        name: "trim-job",
+        task_type: "text",
+        text: "say hi",
+        dispatch: {
+          channel: "console",
+          target: {
+            user_id: "default",
+            session_id: "  1796277304197-e9hy1bk  ",
+          },
+        },
+      });
+    });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "cronJobs.copySessionId",
+      }),
+    );
+    await waitFor(() =>
+      expect(copyTextMock).toHaveBeenCalledWith("1796277304197-e9hy1bk"),
+    );
+    fireEvent.click(screen.getByText("common.create"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    // What was copied for cross-checking is exactly what gets saved.
+    expect(onSubmit.mock.calls[0][0].dispatch.target.session_id).toBe(
+      copyTextMock.mock.calls[0][0],
+    );
+    expect(onSubmit.mock.calls[0][0].dispatch.target.session_id).toBe(
+      "1796277304197-e9hy1bk",
+    );
   });
 
   it("keeps a user-typed channel option merged into the list", async () => {
@@ -607,6 +908,9 @@ describe("JobDrawer request input validation", () => {
     const onSubmit = vi.fn();
     const { getForm } = renderDrawer({ onSubmit });
     await screen.findByText("cronJobs.createJob");
+    // Deliberately no heartbeat.target tab visit: submitting without
+    // opening the delivery tab is a supported path and must keep
+    // working (regression coverage, do not add a tab click here).
     act(() => {
       getForm().setFieldsValue({
         name: "weather",
@@ -727,6 +1031,7 @@ describe("JobDrawer footer actions", () => {
     const onSubmit = vi.fn();
     const { getForm } = renderDrawer({ onSubmit });
     await screen.findByText("cronJobs.createJob");
+    // Same as above: save must work without opening the delivery tab.
     act(() => {
       getForm().setFieldsValue({
         name: "my-job",
