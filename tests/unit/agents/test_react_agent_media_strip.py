@@ -51,6 +51,7 @@ from qwenpaw.providers.fallback_chat_model import FallbackChatModel
 from qwenpaw.providers.model_capability_cache import get_capability_cache
 from qwenpaw.providers.model_cooldown import (
     CooldownPolicy,
+    clear_provider_cooldowns,
     is_on_cooldown,
 )
 
@@ -2731,3 +2732,80 @@ async def test_proactive_media_strip_clears_primary_after_cooldown_switch(
     assert fallback.formatter is formatter_b
     assert formatter_a._qwenpaw_force_strip_media is False
     assert getattr(formatter_b, f"_qwenpaw_force_strip_media", False) is False
+
+
+@pytest.mark.asyncio
+async def test_media_retry_does_not_cache_backup_limits_after_cooldown_switch(
+    monkeypatch,
+) -> None:
+    """Fallback success must not cache backup limits onto primary's retries."""
+    formatter_a = _formatter(wire_media_count=1)
+    formatter_a.max_image_side = 2000
+    formatter_a.max_bytes = 2 * 1024 * 1024
+    formatter_a._qwenpaw_last_wire_resizable_images = 1
+    formatter_a._qwenpaw_last_wire_max_image_side = 2000
+    formatter_a._qwenpaw_last_wire_max_image_bytes = 2 * 1024 * 1024
+    formatter_a._qwenpaw_last_wire_media_summary = [f"image.png"]
+    formatter_b = _formatter(wire_media_count=1)
+    formatter_b.max_image_side = 4096
+    formatter_b.max_bytes = 4 * 1024 * 1024
+    formatter_b._qwenpaw_last_wire_max_image_side = 2000
+    formatter_b._qwenpaw_last_wire_media_summary = [f"image.png"]
+    primary = _FallbackFormatterModel(
+        f"p",
+        f"primary",
+        formatter_a,
+        lambda: _StatusError(503),
+    )
+    backup = _FallbackFormatterModel(
+        f"p",
+        f"backup",
+        formatter_b,
+        lambda: SimpleNamespace(
+            content=[{f"type": f"text", f"text": f"backup-ok"}],
+            metadata={},
+        ),
+    )
+    fallback = FallbackChatModel(
+        [primary, backup],
+        cooldown=CooldownPolicy(enabled=True, base_seconds=60.0),
+    )
+    agent = _reasoning_agent()
+    agent.model = fallback
+    agent._media_omission_notice = None
+    calls = 0
+
+    async def provider_reasoning(self, tool_choice=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError(f"image dimensions exceed the maximum")
+        await self.model(messages=[], tools=[])
+        yield Msg(
+            name=f"agent",
+            role=f"assistant",
+            content=[TextBlock(type=f"text", text=f"recovered")],
+        )
+
+    monkeypatch.setattr(Agent, f"_reasoning", provider_reasoning)
+
+    events = [event async for event in agent._reasoning()]
+
+    assert events[-1].content[0].text == f"recovered"
+    assert fallback.formatter is formatter_b
+    assert getattr(agent, f"_media_rendition_target", None) is None
+    assert getattr(agent, f"_media_rendition_pending", None) is None
+
+    # After cooldown ends, primary keeps its original cap and never inherits
+    # backup's larger 4096 / 4 MiB limits on a subsequent media rejection.
+    clear_provider_cooldowns(f"p")
+    assert fallback.formatter is formatter_a
+    assert (formatter_a.max_image_side, formatter_a.max_bytes) == (
+        2000,
+        2 * 1024 * 1024,
+    )
+    assert agent._tighten_media_limits() is None
+    assert (formatter_a.max_image_side, formatter_a.max_bytes) == (
+        2000,
+        2 * 1024 * 1024,
+    )

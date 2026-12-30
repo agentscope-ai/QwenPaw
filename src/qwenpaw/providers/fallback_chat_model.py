@@ -17,9 +17,9 @@ from .model_cooldown import (
     cooldown_remaining,
     is_on_cooldown,
     model_cooldown_key,
+    provider_cooldown_epoch,
     record_model_failure,
     record_model_success,
-    resolve_provider_cooldown_epoch,
 )
 from .model_error_policy import (
     ModelErrorDecision,
@@ -302,14 +302,17 @@ class FallbackChatModel(ChatModelBase):
         keys: tuple[str | None, ...],
     ) -> dict[str, int]:
         """Resolve each leaf candidate's bound or current cooldown epoch."""
-        return {
-            key: resolve_provider_cooldown_epoch(
-                key,
-                getattr(model, f"_cooldown_epoch", None),
+        epochs: dict[str, int] = {}
+        for model, key in zip(models, keys):
+            if key is None:
+                continue
+            bound = getattr(model, f"_cooldown_epoch", None)
+            epochs[key] = (
+                bound
+                if isinstance(bound, int)
+                else provider_cooldown_epoch(key.partition(f":")[0])
             )
-            for model, key in zip(models, keys)
-            if key is not None
-        }
+        return epochs
 
     def _record_failure(
         self,

@@ -926,69 +926,35 @@ class QwenPawAgent(Agent):
             )
         return None
 
-    def _set_formatter_media_strip(
+    _STRIP_MEDIA_ATTR = f"_qwenpaw_force_strip_media"
+    _STRIP_AUDIO_ATTR = f"_qwenpaw_force_strip_audio"
+    _STRIP_VIDEO_ATTR = f"_qwenpaw_force_strip_video"
+
+    def _set_formatter_strip(
         self,
+        attr: str,
         enabled: bool,
         *,
         formatter: Any | None = None,
+        recorded: list[tuple[str, Any]] | None = None,
     ) -> Any | None:
-        """Toggle request-time media stripping on the target formatter."""
+        """Toggle one request-time strip flag on the target formatter."""
         target = (
             self._get_active_formatter() if formatter is None else formatter
         )
         if target is None:
             return None
-        setattr(target, f"_qwenpaw_force_strip_media", enabled)
+        setattr(target, attr, enabled)
+        if enabled and recorded is not None:
+            recorded.append((attr, target))
         return target
 
-    def _set_formatter_audio_strip(
-        self,
-        enabled: bool,
-        *,
-        formatter: Any | None = None,
-    ) -> Any | None:
-        """Toggle request-time audio stripping on the target formatter."""
-        target = (
-            self._get_active_formatter() if formatter is None else formatter
-        )
-        if target is None:
-            return None
-        setattr(target, f"_qwenpaw_force_strip_audio", enabled)
-        return target
-
-    def _set_formatter_video_strip(
-        self,
-        enabled: bool,
-        *,
-        formatter: Any | None = None,
-    ) -> Any | None:
-        """Toggle request-time video stripping on the target formatter.
-
-        Narrower than ``_qwenpaw_force_strip_media``: images and audio in the
-        same request stay untouched, so a session that only tripped over an
-        unsupported ``video_url`` part keeps its other media.
-        """
-        target = (
-            self._get_active_formatter() if formatter is None else formatter
-        )
-        if target is None:
-            return None
-        setattr(target, f"_qwenpaw_force_strip_video", enabled)
-        return target
-
-    def _clear_formatter_strips(
-        self,
-        entries: list[tuple[str, Any]],
-    ) -> None:
+    @staticmethod
+    def _clear_formatter_strips(entries: list[tuple[str, Any]]) -> None:
         """Clear each recorded strip flag on the formatter that received it."""
-        setters = {
-            f"media": self._set_formatter_media_strip,
-            f"audio": self._set_formatter_audio_strip,
-            f"video": self._set_formatter_video_strip,
-        }
         while entries:
-            kind, formatter = entries.pop()
-            setters[kind](False, formatter=formatter)
+            attr, formatter = entries.pop()
+            setattr(formatter, attr, False)
 
     def _set_formatter_thinking_omit_ids(self, block_ids: set[str]) -> bool:
         """Propagate reasoning omissions through model wrappers."""
@@ -1249,6 +1215,7 @@ class QwenPawAgent(Agent):
         # may refuse it as well. It becomes reusable only once a call
         # completes, which _accept_media_rendition() records.
         self._media_rendition_pending = (observed_side, (new_side, new_bytes))
+        self._media_rendition_formatter = formatter
         return (side, max_bytes)
 
     def _accept_media_rendition(self) -> None:
@@ -1268,6 +1235,20 @@ class QwenPawAgent(Agent):
         if pending is None:
             return
         formatter = self._get_active_formatter()
+        pending_formatter = getattr(
+            self,
+            f"_media_rendition_formatter",
+            None,
+        )
+        if (
+            pending_formatter is not None
+            and formatter is not pending_formatter
+        ):
+            # A fallback switch served the retry on a different formatter, so
+            # its limits do not prove the tightened rendition was accepted.
+            self._media_rendition_pending = None
+            self._media_rendition_formatter = None
+            return
         observed = 0
         limits = pending[1]
         wire_images = -1
@@ -1303,6 +1284,7 @@ class QwenPawAgent(Agent):
             # let a later call in the same turn resend the size the provider
             # never accepted (500 px recorded off a media-free success).
             self._media_rendition_pending = None
+            self._media_rendition_formatter = None
             self._media_rendition_target = None
             return
         key = getattr(self, "_media_rendition_source", None)
@@ -1310,6 +1292,7 @@ class QwenPawAgent(Agent):
             key = observed if observed > 0 else pending[0]
         self._media_rendition_target = (key, limits)
         self._media_rendition_pending = None
+        self._media_rendition_formatter = None
 
     def _restore_media_limits(
         self,
@@ -1772,7 +1755,10 @@ class QwenPawAgent(Agent):
                     "cannot change it, so the retry drops media.",
                     exc,
                 )
-                media_strip_formatter = self._set_formatter_media_strip(True)
+                media_strip_formatter = self._set_formatter_strip(
+                    self._STRIP_MEDIA_ATTR,
+                    True,
+                )
                 try:
                     return await self._retry_with_refreshed_input(
                         tool_choice,
@@ -1780,7 +1766,8 @@ class QwenPawAgent(Agent):
                     )
                 finally:
                     if media_strip_formatter is not None:
-                        self._set_formatter_media_strip(
+                        self._set_formatter_strip(
+                            self._STRIP_MEDIA_ATTR,
                             False,
                             formatter=media_strip_formatter,
                         )
@@ -1834,7 +1821,10 @@ class QwenPawAgent(Agent):
                 "The provider rejected the request media and it cannot be "
                 "shrunk further; retrying without media.",
             )
-            media_strip_formatter = self._set_formatter_media_strip(True)
+            media_strip_formatter = self._set_formatter_strip(
+                self._STRIP_MEDIA_ATTR,
+                True,
+            )
             try:
                 return await self._retry_with_refreshed_input(
                     tool_choice,
@@ -1842,7 +1832,8 @@ class QwenPawAgent(Agent):
                 )
             finally:
                 if media_strip_formatter is not None:
-                    self._set_formatter_media_strip(
+                    self._set_formatter_strip(
+                        self._STRIP_MEDIA_ATTR,
                         False,
                         formatter=media_strip_formatter,
                     )
@@ -2089,9 +2080,11 @@ class QwenPawAgent(Agent):
         active_strips: list[tuple[str, Any]] = []
         if should_strip_media:
             if self._uses_request_time_media_normalization():
-                stripped = self._set_formatter_media_strip(True)
-                if stripped is not None:
-                    active_strips.append((f"media", stripped))
+                self._set_formatter_strip(
+                    self._STRIP_MEDIA_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             else:
                 n = self._proactive_strip_media_blocks()
                 if n > 0:
@@ -2104,17 +2097,21 @@ class QwenPawAgent(Agent):
             should_strip_audio
             and self._uses_request_time_media_normalization()
         ):
-            stripped = self._set_formatter_audio_strip(True)
-            if stripped is not None:
-                active_strips.append((f"audio", stripped))
+            self._set_formatter_strip(
+                self._STRIP_AUDIO_ATTR,
+                True,
+                recorded=active_strips,
+            )
 
         if (
             should_strip_video
             and self._uses_request_time_media_normalization()
         ):
-            stripped = self._set_formatter_video_strip(True)
-            if stripped is not None:
-                active_strips.append((f"video", stripped))
+            self._set_formatter_strip(
+                self._STRIP_VIDEO_ATTR,
+                True,
+                recorded=active_strips,
+            )
 
         # ── Model call with passive retry on media error ──
         final_msg: Msg | None = None
@@ -2218,18 +2215,22 @@ class QwenPawAgent(Agent):
                     "video input (%s); stripping only video and retrying.",
                     e,
                 )
-                stripped = self._set_formatter_video_strip(True)
-                if stripped is not None:
-                    active_strips.append((f"video", stripped))
+                self._set_formatter_strip(
+                    self._STRIP_VIDEO_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             elif audio_fallback_retry:
                 logger.warning(
                     "_reasoning failed because the provider rejected an "
                     "audio payload (%s); stripping audio and retrying.",
                     e,
                 )
-                stripped = self._set_formatter_audio_strip(True)
-                if stripped is not None:
-                    active_strips.append((f"audio", stripped))
+                self._set_formatter_strip(
+                    self._STRIP_AUDIO_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             elif audio_count_retry:
                 logger.warning(
                     "_reasoning failed because the provider allows fewer "
@@ -2237,9 +2238,11 @@ class QwenPawAgent(Agent):
                     "audio and retrying without touching other media.",
                     e,
                 )
-                stripped = self._set_formatter_audio_strip(True)
-                if stripped is not None:
-                    active_strips.append((f"audio", stripped))
+                self._set_formatter_strip(
+                    self._STRIP_AUDIO_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             elif media_payload_retry:
                 # The offending block is replayed from history on every
                 # later turn, so dropping it from this request alone returns
@@ -2319,9 +2322,11 @@ class QwenPawAgent(Agent):
                     # about. It is wrong after a successful tighten too:
                     # that would leave the retry with zero images and
                     # defeat the shrink that was just applied.
-                    stripped = self._set_formatter_media_strip(True)
-                    if stripped is not None:
-                        active_strips.append((f"media", stripped))
+                    self._set_formatter_strip(
+                        self._STRIP_MEDIA_ATTR,
+                        True,
+                        recorded=active_strips,
+                    )
             else:
                 logger.warning(
                     "_reasoning failed because the provider explicitly "
@@ -2332,9 +2337,11 @@ class QwenPawAgent(Agent):
                     or "unlabelled media",
                 )
                 if self._uses_request_time_media_normalization():
-                    stripped = self._set_formatter_media_strip(True)
-                    if stripped is not None:
-                        active_strips.append((f"media", stripped))
+                    self._set_formatter_strip(
+                        self._STRIP_MEDIA_ATTR,
+                        True,
+                        recorded=active_strips,
+                    )
                 else:
                     self._strip_media_blocks_from_memory()
 
@@ -2827,6 +2834,7 @@ class QwenPawAgent(Agent):
         self._media_omission_notice = None
         self._media_rendition_target = None
         self._media_rendition_pending = None
+        self._media_rendition_formatter = None
         self._media_tighten_history = None
         # Source image of the recovery chain in progress; cleared with the
         # rest of the per-turn media state.

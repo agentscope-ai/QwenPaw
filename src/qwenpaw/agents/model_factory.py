@@ -2828,10 +2828,10 @@ def _load_agent_model_settings(
 
 
 def _bind_cooldown_epoch(model: Any, provider: Any) -> None:
-    """Attach a provider snapshot's cooldown epoch stamp to one candidate."""
-    stamp = getattr(provider, f"_cooldown_epoch", None)
-    if stamp is not None:
-        setattr(model, f"_cooldown_epoch", stamp)
+    """Attach a provider snapshot's cooldown epoch to one candidate."""
+    epoch = getattr(provider, f"_cooldown_epoch", None)
+    if epoch is not None:
+        setattr(model, f"_cooldown_epoch", epoch)
 
 
 def _apply_model_fallbacks(

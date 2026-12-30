@@ -2521,12 +2521,12 @@ async def test_bound_candidate_cooldown_epoch_ignores_later_provider_bump(
 ) -> None:
     """Candidates keep the provider epoch captured before chain assembly."""
     _ = cooldown_clock
-    stamp_before = model_cooldown.provider_cooldown_stamp(f"p")
+    epoch_before = model_cooldown.provider_cooldown_epoch(f"p")
     model_cooldown.clear_provider_cooldowns(f"p")
-    stamp_after = model_cooldown.provider_cooldown_stamp(f"p")
+    epoch_after = model_cooldown.provider_cooldown_epoch(f"p")
 
     old_primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
-    old_primary._cooldown_epoch = stamp_before
+    old_primary._cooldown_epoch = epoch_before
     old_backup = FakeModel(
         f"backup",
         lambda: _response(f"backup-ok"),
@@ -2535,7 +2535,7 @@ async def test_bound_candidate_cooldown_epoch_ignores_later_provider_bump(
     old_chain = FallbackChatModel([old_primary, old_backup])
 
     new_primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
-    new_primary._cooldown_epoch = stamp_after
+    new_primary._cooldown_epoch = epoch_after
     new_backup = FakeModel(
         f"backup",
         lambda: _response(f"backup-ok"),
@@ -2543,7 +2543,7 @@ async def test_bound_candidate_cooldown_epoch_ignores_later_provider_bump(
     )
     new_chain = FallbackChatModel([new_primary, new_backup])
 
-    # Old chain was assembled after the bump, yet its bound stamp still blocks
+    # Old chain was assembled after the bump, yet its bound epoch still blocks
     # polluting the new connection's cooldown state.
     result = await old_chain(messages=[], tools=[])
     assert result.content[0][f"text"] == f"backup-ok"
@@ -2555,35 +2555,3 @@ async def test_bound_candidate_cooldown_epoch_ignores_later_provider_bump(
     assert result.content[0][f"text"] == f"backup-ok"
     assert model_cooldown.is_on_cooldown(f"p:primary") is True
     assert new_chain._request_plan() == (1, 0)
-
-
-async def test_pre_reset_bound_stamp_stays_valid_until_post_reset_bump(
-    cooldown_clock,
-) -> None:
-    """Resetting cooldowns aligns pre-reset stamps to epoch 0 cleanly."""
-    _ = cooldown_clock
-    model_cooldown.clear_provider_cooldowns(f"p")
-    pre_reset_stamp = model_cooldown.provider_cooldown_stamp(f"p")
-    model_cooldown.reset_model_cooldowns()
-
-    primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
-    primary._cooldown_epoch = pre_reset_stamp
-    backup = FakeModel(
-        f"backup",
-        lambda: _response(f"backup-ok"),
-        provider_id=f"b",
-    )
-    chain = FallbackChatModel([primary, backup])
-
-    await chain(messages=[], tools=[])
-    assert model_cooldown.is_on_cooldown(f"p:primary") is True
-
-    # Once a post-reset update bumps the provider epoch, the pre-reset stamp
-    # loses and cannot cool the new connection.
-    model_cooldown.clear_provider_cooldowns(f"p")
-    stale_primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
-    stale_primary._cooldown_epoch = pre_reset_stamp
-    stale_chain = FallbackChatModel([stale_primary, backup])
-
-    await stale_chain(messages=[], tools=[])
-    assert model_cooldown.is_on_cooldown(f"p:primary") is False

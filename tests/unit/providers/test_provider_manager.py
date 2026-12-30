@@ -4818,25 +4818,17 @@ async def test_provider_update_advances_instance_cooldown_epoch(
     after = manager.get_provider(f"MIXEDGATEWAY")
     assert after is not None
     assert after is not before
-    assert after._cooldown_epoch is not None
-    assert before._cooldown_epoch != after._cooldown_epoch
+    assert isinstance(before._cooldown_epoch, int)
+    assert isinstance(after._cooldown_epoch, int)
+    assert before._cooldown_epoch < after._cooldown_epoch
 
     key = f"MixedGateway:m1"
-    before_epoch = model_cooldown.resolve_provider_cooldown_epoch(
-        key,
-        before._cooldown_epoch,
-    )
-    after_epoch = model_cooldown.resolve_provider_cooldown_epoch(
-        key,
-        after._cooldown_epoch,
-    )
-    assert before_epoch < after_epoch
     assert (
         model_cooldown.record_model_failure(
             key,
             ConnectionError(f"old outage"),
             CooldownPolicy(),
-            snapshot={key: before_epoch},
+            snapshot={key: before._cooldown_epoch},
         )
         == 0.0
     )
@@ -4845,11 +4837,11 @@ async def test_provider_update_advances_instance_cooldown_epoch(
             key,
             ConnectionError(f"new outage"),
             CooldownPolicy(),
-            snapshot={key: after_epoch},
+            snapshot={key: after._cooldown_epoch},
         )
         == 60.0
     )
     ollama = OllamaProvider(id=f"ollama", name=f"Ollama")
-    assert ollama._cooldown_epoch == model_cooldown.provider_cooldown_stamp(
+    assert ollama._cooldown_epoch == model_cooldown.provider_cooldown_epoch(
         f"ollama",
     )

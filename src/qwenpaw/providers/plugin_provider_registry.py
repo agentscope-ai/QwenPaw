@@ -28,11 +28,11 @@ class PluginProviderRegistry:
         provider_info = registration["info"]
         provider_class = registration["class"]
         provider = provider_class(**provider_info.model_dump())
-        stamp = getattr(provider_info, f"_cooldown_epoch", None)
-        if stamp is not None:
+        epoch = getattr(provider_info, f"_cooldown_epoch", None)
+        if epoch is not None:
             # Preserve the snapshot epoch that this materialized instance uses.
             # pylint: disable-next=protected-access
-            provider._cooldown_epoch = stamp
+            provider._cooldown_epoch = epoch
         return provider
 
     def list_provider_infos(self) -> list[ProviderInfo]:
