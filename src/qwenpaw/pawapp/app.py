@@ -38,7 +38,7 @@ import asyncio
 import inspect
 import logging
 import re
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Awaitable, Callable, List, Mapping, Optional, Sequence
 
@@ -367,6 +367,119 @@ def _make_app_id_injector(app_id: str) -> Callable:
     return inject_app_id
 
 
+def _is_async_callable(func: Callable[..., Any]) -> bool:
+    """Return True when *func* is an async function or async callable."""
+    target: Any = inspect.unwrap(func)
+    while isinstance(target, partial):
+        target = inspect.unwrap(target.func)
+    if inspect.iscoroutinefunction(target):
+        return True
+    dunder_call = getattr(target, "__call__", None)
+    if dunder_call is None:
+        return False
+    return inspect.iscoroutinefunction(inspect.unwrap(dunder_call))
+
+
+def _build_ctx_route_signature(
+    sig: inspect.Signature,
+) -> inspect.Signature:
+    """Build a FastAPI-visible signature that binds ``ctx`` to ``get_ctx``.
+
+    Reorders positional parameters when ``ctx`` precedes non-default
+    positional arguments so ``inspect.Signature`` never raises
+    ``ValueError: non-default argument follows default argument``.
+    """
+    positional_required: List[inspect.Parameter] = []
+    positional_optional: List[inspect.Parameter] = []
+    var_positional: List[inspect.Parameter] = []
+    keyword_only: List[inspect.Parameter] = []
+    var_keyword: List[inspect.Parameter] = []
+
+    for param in sig.parameters.values():
+        if param.name == "ctx":
+            target_kind = (
+                inspect.Parameter.KEYWORD_ONLY
+                if param.kind == inspect.Parameter.KEYWORD_ONLY
+                else inspect.Parameter.POSITIONAL_OR_KEYWORD
+            )
+            bound_ctx = inspect.Parameter(
+                name="ctx",
+                kind=target_kind,
+                default=Depends(get_ctx),
+            )
+            if target_kind == inspect.Parameter.KEYWORD_ONLY:
+                keyword_only.append(bound_ctx)
+            else:
+                positional_optional.append(bound_ctx)
+            continue
+
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            normalized = param.replace(
+                kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+            if normalized.default is inspect.Parameter.empty:
+                positional_required.append(normalized)
+            else:
+                positional_optional.append(normalized)
+        elif param.kind == inspect.Parameter.VAR_POSITIONAL:
+            var_positional.append(param)
+        elif param.kind == inspect.Parameter.KEYWORD_ONLY:
+            keyword_only.append(param)
+        elif param.kind == inspect.Parameter.VAR_KEYWORD:
+            var_keyword.append(param)
+
+    return inspect.Signature(
+        parameters=[
+            *positional_required,
+            *positional_optional,
+            *var_positional,
+            *keyword_only,
+            *var_keyword,
+        ],
+        return_annotation=sig.return_annotation,
+    )
+
+
+def _bind_ctx_route_args(
+    sig: inspect.Signature,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Map FastAPI keyword arguments back to *func*'s original signature."""
+    if not args and not any(
+        param.kind == inspect.Parameter.POSITIONAL_ONLY
+        for param in sig.parameters.values()
+    ):
+        return args, kwargs
+
+    remaining_kwargs = dict(kwargs)
+    positional_args: List[Any] = []
+    arg_iter = iter(args)
+    for param in sig.parameters.values():
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            try:
+                positional_args.append(next(arg_iter))
+            except StopIteration:
+                if param.name in remaining_kwargs:
+                    positional_args.append(
+                        remaining_kwargs.pop(param.name),
+                    )
+                elif param.default is not inspect.Parameter.empty:
+                    positional_args.append(param.default)
+                else:
+                    break
+        elif param.kind == inspect.Parameter.VAR_POSITIONAL:
+            positional_args.extend(arg_iter)
+    positional_args.extend(arg_iter)
+    return tuple(positional_args), remaining_kwargs
+
+
 class PawApp:  # pylint: disable=too-many-public-methods
     """PawApp SDK — thin wrapper over QwenPaw's Plugin API.
 
@@ -426,33 +539,60 @@ class PawApp:  # pylint: disable=too-many-public-methods
     def route(self, path: str, *, methods: Optional[List[str]] = None):
         """Register a route handler on the app's internal router.
 
-        The handler receives ``ctx`` as first positional argument
-        (injected automatically by the SDK via ``get_ctx``).
+        Handlers declaring a ``ctx`` parameter receive the request's
+        ``PawAppContext`` automatically via ``Depends(get_ctx)``.
         """
         if methods is None:
             methods = ["POST"]
 
         def decorator(func: Callable) -> Callable:
             sig = inspect.signature(func)
-            params = list(sig.parameters.keys())
+            ctx_param = sig.parameters.get("ctx")
 
-            if params and params[0] == "ctx":
+            if ctx_param is not None and ctx_param.kind not in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                route_sig = _build_ctx_route_signature(sig)
+                if _is_async_callable(func):
 
-                @wraps(func)
-                async def wrapper(
-                    *args,
-                    ctx=Depends(get_ctx),
-                    **kwargs,
-                ):
-                    return await func(ctx, *args, **kwargs)
+                    @wraps(func)
+                    async def async_wrapper(
+                        *args: Any,
+                        **kwargs: Any,
+                    ) -> Any:
+                        call_args, call_kwargs = _bind_ctx_route_args(
+                            sig,
+                            args,
+                            kwargs,
+                        )
+                        return await func(*call_args, **call_kwargs)
 
+                    endpoint: Callable[..., Any] = async_wrapper
+                else:
+
+                    @wraps(func)
+                    def sync_wrapper(
+                        *args: Any,
+                        **kwargs: Any,
+                    ) -> Any:
+                        call_args, call_kwargs = _bind_ctx_route_args(
+                            sig,
+                            args,
+                            kwargs,
+                        )
+                        return func(*call_args, **call_kwargs)
+
+                    endpoint = sync_wrapper
+
+                setattr(endpoint, "__signature__", route_sig)
                 for method in methods:
                     getattr(
                         self._router,
                         method.lower(),
                     )(
                         path,
-                    )(wrapper)
+                    )(endpoint)
             else:
                 for method in methods:
                     getattr(
