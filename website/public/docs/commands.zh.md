@@ -18,7 +18,7 @@
 
 ### /compact - 压缩当前对话
 
-Scroll 和 native 两种压缩策略都会使用当前会话生效的模型，包括在聊天界面中选择的会话模型。优先级为：请求显式指定的模型 → 会话模型 → Agent 默认模型 → 全局默认模型。Scroll 生成摘要时仍会通过所选模型支持的参数请求关闭 thinking。
+默认情况下，Scroll 和 native 两种压缩策略都会使用当前会话生效的模型，包括在聊天界面中选择的会话模型。优先级为：请求显式指定的模型 → 会话模型 → Agent 默认模型 → 全局默认模型。可通过 `running.light_context_config.scroll_config.summary_model` 单独指定 Scroll 的摘要模型。Scroll 生成摘要时仍会通过所选模型支持的参数请求关闭 thinking。
 
 手动触发上下文压缩（**需要等待**）。在 Scroll 下，符合条件的较早轮次会被归档，同时近期尾部和活动轮次仍保留在 live context 中。发生归档时会更新 continuation summary；启用长期记忆后，还可以在后台执行相应的保存任务。
 

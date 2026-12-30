@@ -702,7 +702,7 @@ async def _capture_output_limit_request(model, *, summary=False, **kwargs):
         if summary:
             manager = object.__new__(ScrollContextManager)
             await manager._generate_plain_summary(
-                SimpleNamespace(model=model),
+                model,
                 "summarize",
                 max_tokens=4000,
             )

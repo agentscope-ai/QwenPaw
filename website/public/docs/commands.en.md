@@ -20,7 +20,7 @@ Commands for controlling conversation context.
 
 Manually trigger context compaction (**requires waiting**). Under Scroll, eligible older turns are archived while the configured recent tail and active turn remain live. If turns are archived, the continuation summary is updated. Long-term-memory saving can also run in the background when enabled.
 
-Both Scroll and native compaction use the conversation's effective model, including a model selected in the chat UI. An explicit request model takes precedence over the conversation selection, followed by the agent default and then the global default. Scroll summary generation still requests thinking off using the selected model's supported parameters.
+By default, both Scroll and native compaction use the conversation's effective model, including a model selected in the chat UI. An explicit request model takes precedence over the conversation selection, followed by the agent default and then the global default. Set `running.light_context_config.scroll_config.summary_model` to use a separate chat model for Scroll summaries. Scroll summary generation still requests thinking off using the selected model's supported parameters.
 
 ```
 /compact
