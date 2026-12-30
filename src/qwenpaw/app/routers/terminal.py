@@ -18,7 +18,19 @@ from ..auth import (
     verify_token,
 )
 from ...services.terminal import TerminalManager, terminal_unavailable_reason
-from ...constant import CORS_ORIGINS
+from ... import constant as _constant_module
+
+CORS_ORIGINS: str | None = None
+
+
+def _effective_cors_origins() -> str:
+    """Resolve explicit module override, else live QWENPAW_CORS_ORIGINS."""
+    if CORS_ORIGINS is not None:
+        return CORS_ORIGINS
+    env_value = os.environ.get("QWENPAW_CORS_ORIGINS")
+    if env_value is not None:
+        return env_value.strip()
+    return _constant_module.CORS_ORIGINS
 
 
 @asynccontextmanager
@@ -74,7 +86,11 @@ async def context(request: Request, group: UUID):
             user = await asyncio.to_thread(verify_bearer_user, token)
         if not user:
             raise HTTPException(401, "Terminal requires authentication")
-    configured_origins = {value.strip() for value in CORS_ORIGINS.split(",")}
+    configured_origins = {
+        value.strip()
+        for value in _effective_cors_origins().split(",")
+        if value.strip()
+    }
     if origin and not trusted_runtime and origin not in configured_origins:
         parsed = urlsplit(origin)
         # Local Vite and the local runtime use different ports. Both ends
