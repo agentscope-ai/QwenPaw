@@ -183,6 +183,22 @@ If the preset models do not meet your needs, you can also click **Add Model** on
 
 ![Add Model](https://img.alicdn.com/imgextra/i1/O1CN01mIFvyZ6D8qI3FPfU_!!6000000008163-2-tps-1600-1000.png)
 
+### Request rate limits
+
+Providers usually meter requests per account, not per model. In the provider's **Settings**, expand **Advanced Configuration** and set **Requests per minute** to your account's limit. QwenPaw then queues requests to stay within it, counting all models of that provider and all agents together.
+
+| Value     | Effect                                                             |
+| --------- | ------------------------------------------------------------------ |
+| Blank     | Automatic: use the free-tier preset below, if the provider has one |
+| `0`       | No provider limit, including no preset                             |
+| Above `0` | Limit shared by every model of the provider, free or paid          |
+
+| Provider   | Preset for free models | Source                                                               |
+| ---------- | ---------------------- | -------------------------------------------------------------------- |
+| OpenRouter | 20 per minute          | [OpenRouter limits](https://openrouter.ai/docs/api/reference/limits) |
+
+Presets are included only where the provider documents a fixed per-minute limit. For other free channels, check your account's quota and enter it yourself. Daily quotas are not tracked. Each agent's `llm_max_qpm` still applies to each model separately, so the stricter limit wins.
+
 ## Custom Provider Configuration
 
 If the preset cloud and local providers do not meet your needs, QwenPaw also supports custom providers.

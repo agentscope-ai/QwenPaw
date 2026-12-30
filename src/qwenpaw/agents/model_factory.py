@@ -17,7 +17,7 @@ import logging
 import os
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List, Sequence, Tuple, Type, Any, Union, Optional
 from urllib.parse import urlparse
 
@@ -2815,6 +2815,20 @@ def _load_agent_model_settings(
     return settings
 
 
+def _with_provider_quota(
+    config: RateLimitConfig | None,
+    provider: Any,
+    model_info: Any,
+) -> RateLimitConfig:
+    """Add the provider's shared QPM quota to an agent's rate limits."""
+    scope, max_qpm = provider.qpm_quota(model_info)
+    return replace(
+        config or RateLimitConfig(),
+        provider_scope=scope,
+        provider_max_qpm=max_qpm,
+    )
+
+
 def _apply_model_fallbacks(
     wrapped_model: ChatModelBase,
     *,
@@ -2915,7 +2929,11 @@ def _apply_model_fallbacks(
             RetryChatModel(
                 recorded_model,
                 retry_config=retry_config,
-                rate_limit_config=rate_limit_config,
+                rate_limit_config=_with_provider_quota(
+                    rate_limit_config,
+                    fallback_provider,
+                    fallback_info,
+                ),
             ),
         )
         seen_slots.add(fallback_key)
@@ -3205,7 +3223,11 @@ def create_model_and_formatter(
     wrapped_model = RetryChatModel(
         wrapped_model,
         retry_config=settings.retry_config,
-        rate_limit_config=settings.rate_limit_config,
+        rate_limit_config=_with_provider_quota(
+            settings.rate_limit_config,
+            provider,
+            model_info,
+        ),
     )
 
     wrapped_model = _apply_model_fallbacks(

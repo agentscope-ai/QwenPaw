@@ -198,6 +198,15 @@ class ProviderConfigRequest(BaseModel):
             "Only applies to Anthropic-compatible providers."
         ),
     )
+    max_qpm: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Queries per minute shared by all models of this provider. "
+            "0 = no provider-wide limit; null restores the automatic preset. "
+            "Omit to keep the current value."
+        ),
+    )
     auto_discover: bool = Field(
         default=True,
         description="Discover models after saving a supported provider",
@@ -504,6 +513,8 @@ async def configure_provider(
         "custom_headers": body.custom_headers,
         "auth_mode": body.auth_mode,
     }
+    if "max_qpm" in body.model_fields_set:
+        config["max_qpm"] = body.max_qpm
     # Renaming is restricted to custom providers so built-in
     # provider names stay immutable.
     name = body.name.strip() if body.name else None

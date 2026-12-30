@@ -387,6 +387,7 @@ def _make_capability_provider(
         get_model_info=lambda mid: info if mid == model_id else None,
         resolve_model_info=lambda mid: info if mid == model_id else None,
         validate_chat_model=lambda _mid: None,
+        qpm_quota=lambda _model: ("", 0),
         get_chat_model_instance=lambda mid: _StubChatModel(mid),
         get_context_size=lambda _mid: 32768,
         get_max_input_length=lambda _mid: 32768,

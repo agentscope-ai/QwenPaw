@@ -453,17 +453,17 @@ Controls agent runtime behavior, retry strategies, context management, and memor
 
 **LLM Retry & Rate Limiting:**
 
-| Field                   | Type  | Default | Description                                                                                           |
-| ----------------------- | ----- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `llm_retry_enabled`     | bool  | `true`  | Whether to auto-retry transient LLM API failures such as rate limits, timeouts, and connection errors |
-| `llm_max_retries`       | int   | `3`     | Maximum retry attempts for transient LLM API failures (must be ≥ 1)                                   |
-| `llm_backoff_base`      | float | `1.0`   | Base delay in seconds for exponential retry backoff (must be ≥ 0.1)                                   |
-| `llm_backoff_cap`       | float | `10.0`  | Maximum backoff delay cap in seconds (must be ≥ 0.5 and greater than or equal to `llm_backoff_base`)  |
-| `llm_max_concurrent`    | int   | `10`    | Maximum concurrent LLM calls (shared across all agents)                                               |
-| `llm_max_qpm`           | int   | `600`   | Maximum queries per minute (QPM). 0 = no limit                                                        |
-| `llm_rate_limit_pause`  | float | `5.0`   | Global pause duration in seconds after receiving a 429 rate limit response                            |
-| `llm_rate_limit_jitter` | float | `1.0`   | Random jitter range in seconds added to rate limit pause to avoid thundering herd                     |
-| `llm_acquire_timeout`   | float | `300.0` | Maximum timeout in seconds to wait for acquiring a rate limit slot                                    |
+| Field                   | Type  | Default | Description                                                                                                             |
+| ----------------------- | ----- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `llm_retry_enabled`     | bool  | `true`  | Whether to auto-retry transient LLM API failures such as rate limits, timeouts, and connection errors                   |
+| `llm_max_retries`       | int   | `3`     | Maximum retry attempts for transient LLM API failures (must be ≥ 1)                                                     |
+| `llm_backoff_base`      | float | `1.0`   | Base delay in seconds for exponential retry backoff (must be ≥ 0.1)                                                     |
+| `llm_backoff_cap`       | float | `10.0`  | Maximum backoff delay cap in seconds (must be ≥ 0.5 and greater than or equal to `llm_backoff_base`)                    |
+| `llm_max_concurrent`    | int   | `10`    | Maximum concurrent LLM calls (shared across all agents)                                                                 |
+| `llm_max_qpm`           | int   | `600`   | Maximum queries per minute (QPM) for each model. 0 = no limit. See also [provider limits](./models#request-rate-limits) |
+| `llm_rate_limit_pause`  | float | `5.0`   | Global pause duration in seconds after receiving a 429 rate limit response                                              |
+| `llm_rate_limit_jitter` | float | `1.0`   | Random jitter range in seconds added to rate limit pause to avoid thundering herd                                       |
+| `llm_acquire_timeout`   | float | `300.0` | Maximum timeout in seconds to wait for acquiring a rate limit slot                                                      |
 
 **Context Management:**
 
