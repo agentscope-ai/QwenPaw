@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from starlette.responses import Response, StreamingResponse
 
 from qwenpaw.constant import _normalize_resolved_path
+from qwenpaw.exceptions import ProviderError
 from qwenpaw.schemas import (
     AgentRequest,
     Message,
@@ -61,8 +62,25 @@ from ..sessions.runtime import SessionRuntime, foreground_tool_cancellation
 from ..agent_context import get_agent_for_request
 from ..channels.private_reply import PrivateReply, resolve_private_reply
 from ..approvals.display import approval_display_fields
+from ..chats.harness_settings import (
+    SessionBackendUpdate,
+    check_harness_admission,
+    check_harness_selection,
+    save_first_choice,
+)
 from ..chats.models import ChatUpdate
 from ..chats.resolver import is_app_owned_chat
+from ..chats.transcript_recorder import (
+    regeneration_target_ids,
+    submission_turn_id,
+)
+from ...runtime.backends.session import (
+    STARTED_BY_AGENT,
+    own_console_chat,
+    session_harness,
+)
+from ...runtime.console_turn_state import REGENERATE_FROM
+from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from ..chats.title_generator import generate_and_update_title
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
@@ -539,23 +557,62 @@ def _extract_placeholder_name(content_parts: list) -> tuple[str, str]:
     return first_text, first_text
 
 
+async def _starts_on_harness(workspace, chat) -> bool:
+    """Whether a chat that a user opened in the Console runs on a Harness."""
+    return own_console_chat(chat) and (
+        await workspace.chat_harness(workspace.config, chat) != "qwenpaw"
+    )
+
+
 async def _persist_pending_model_settings(workspace, chat, request_context):
-    """Bind first-turn model and reasoning before building the runtime."""
+    """Bind first-turn model and reasoning before building the runtime.
+
+    Both drafts configure the built-in agent. A chat that starts on a Harness
+    keeps them for its return, so they are checked as built-in settings. One
+    that no user opened in the Console has them checked for its Agent.
+    A setting that cannot be used refuses the message, except in a chat that
+    starts on a Harness: there it is left unsaved, as is one whose lookup
+    fails.
+    """
+
+    async def _view(*args, **kwargs):
+        """The view, or None when a chat on a Harness cannot look it up."""
+        try:
+            return await thinking_view(
+                workspace,
+                *args,
+                native_draft=own_console_chat(chat),
+                **kwargs,
+            )
+        except ProviderError:
+            # A provider that cannot answer says nothing of a message for
+            # a Harness.
+            if not await _starts_on_harness(workspace, chat):
+                raise
+            return None
+
+    model_unusable = False
     pending_model = request_context.pop(f"session_model", None)
     if pending_model is not None and session_model(chat.meta) is None:
         try:
             selected = ModelSlotConfig.model_validate(pending_model)
         except ValueError as exc:
             raise HTTPException(422, f"Invalid session model") from exc
-        view = await thinking_view(workspace, model_override=selected)
-        if view[f"model"] is None:
-            raise HTTPException(422, f"Model provider is unavailable")
-        chat = await workspace.chat_manager.set_session_model(
-            chat.id,
-            selected.model_dump(),
-        )
-        if chat is None:
-            raise HTTPException(409, f"Session disappeared before saving")
+        view = await _view(model_override=selected)
+        if view is None:
+            model_unusable = True
+        elif view[f"model"] is None:
+            # The Harness is read only once a check has failed.
+            if not await _starts_on_harness(workspace, chat):
+                raise HTTPException(422, f"Model provider is unavailable")
+            model_unusable = True
+        else:
+            chat = await workspace.chat_manager.set_session_model(
+                chat.id,
+                selected.model_dump(),
+            )
+            if chat is None:
+                raise HTTPException(409, f"Session disappeared before saving")
 
     pending_thinking = request_context.pop(f"session_thinking", None)
     if pending_thinking is not None:
@@ -563,13 +620,16 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
             preference = ThinkingPreference.model_validate(pending_thinking)
         except ValueError as exc:
             raise HTTPException(422, f"Invalid thinking preference") from exc
-        view = await thinking_view(
-            workspace,
-            preference,
-            session_model(chat.meta),
-        )
+        if model_unusable:
+            # It came with that model and must not attach to another.
+            return chat
+        view = await _view(preference, session_model(chat.meta))
+        if view is None:
+            return chat
         if preference.level != f"inherit" and view[f"reason"] is not None:
-            raise HTTPException(422, f"Invalid session thinking setting")
+            if not await _starts_on_harness(workspace, chat):
+                raise HTTPException(422, f"Invalid session thinking setting")
+            return chat
         if session_preference(chat.meta, view[f"model_key"]) is None:
             updated = await workspace.chat_manager.set_session_thinking(
                 chat.id,
@@ -583,29 +643,62 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
     return chat
 
 
-async def _guard_decision_approval(workspace, request_context):
+async def _guard_decision_approval(workspace, request_context, chat):
     """Keep tool approval strict when the requested reviewer is unavailable."""
     if str(request_context.get("approval_level", "")).upper() != "JEV":
         return
     config = await run_sync_io(load_agent_config, workspace.agent_id)
-    if not await run_sync_io(decision_model_configured, config):
+    harness = await workspace.chat_harness(config, chat)
+    if not await run_sync_io(decision_model_configured, config, harness):
         request_context["approval_level"] = "STRICT"
+
+
+def _pending_project_dirs(request_context) -> list | None:
+    """The directories a first message chose, primary first, if it did.
+
+    The console can only offer a directory picker *before* a chat exists,
+    so the choice arrives in ``request_context`` as ``session_project_dirs``
+    (ordered list; the legacy singular ``session_project_dir`` is still
+    honoured).
+    """
+    dirs = request_context.get("session_project_dirs")
+    if isinstance(dirs, list) and dirs:
+        return dirs
+    single = request_context.get("session_project_dir")
+    if isinstance(single, str) and single.strip():
+        return [single]
+    return None
+
+
+async def _needs_first_project(workspace, chat, selected=None) -> bool:
+    """Whether a chat runs only in the first of its project directories.
+
+    A Harness with handoff starts its thread there and resumes only there.
+    The built-in agent and any other Harness run in what is left, as they
+    always did. ``selected`` is the Harness the chat is about to save.
+    """
+    if not own_console_chat(chat):
+        return False
+    harness = selected or await workspace.chat_harness(workspace.config, chat)
+    caps = workspace.backend_runtime.approval_capabilities(harness)
+    return caps is not None and caps.session_handoff
 
 
 async def _persist_pending_project_dirs(
     workspace,
     chat,
     native_payload: dict[str, Any],
+    first_project: Path | None = None,
 ):
     """Bind pending project dirs sent with a new chat's first message.
 
-    The console can only offer a directory picker *before* a chat
-    exists, so the choice arrives in ``request_context`` as
-    ``session_project_dirs`` (ordered list, primary first; the legacy
-    singular ``session_project_dir`` is still honoured). Entries are
-    validated here rather than trusted: they come from a client, and a
-    bad value would otherwise be written into the chat and silently
-    steer every later turn.
+    Entries are validated here rather than trusted: they come from a
+    client, and a bad value would otherwise be written into the chat and
+    silently steer every later turn.
+
+    ``first_project`` is the first of them as it was when the message was
+    checked. The message is refused where the chat must run there and it
+    has gone since: the next one never takes its place.
 
     Never overwrites an existing session override — a chat that already
     has one is not a new chat, and clobbering it would lose the user's
@@ -626,63 +719,97 @@ async def _persist_pending_project_dirs(
         chat,
         request_context,
     )
-    await _guard_decision_approval(workspace, request_context)
+    await _guard_decision_approval(workspace, request_context, chat)
 
-    raw_list = request_context.pop("session_project_dirs", None)
-    raw_single = request_context.pop("session_project_dir", None)
-
-    def _leave_for_hook() -> None:
-        """Restore the unconsumed keys for ContextVarsSetupHook."""
-        if raw_list is not None:
-            request_context["session_project_dirs"] = raw_list
-        if raw_single is not None:
-            request_context["session_project_dir"] = raw_single
-
-    pending: list | None = None
-    if isinstance(raw_list, list) and raw_list:
-        pending = raw_list
-    elif isinstance(raw_single, str) and raw_single.strip():
-        pending = [raw_single]
+    pending = _pending_project_dirs(request_context)
+    sent = {
+        key: request_context.pop(key)
+        for key in ("session_project_dirs", "session_project_dir")
+        if key in request_context
+    }
     if pending is None:
         return chat
 
     from ...services.project_directory import (
-        normalize_project_dir_list,
+        normalize_dir_entry_list,
         session_project_dirs_raw_from_meta,
     )
 
     if session_project_dirs_raw_from_meta(getattr(chat, "meta", None)):
         return chat
 
-    def _validate() -> list[dict]:
-        entries = []
-        for path, label in normalize_project_dir_list(pending):
-            if not path.is_dir():
-                logger.warning(
-                    "Ignoring pending project dir that is not a "
-                    "directory: %s",
-                    path,
-                )
-                continue
-            entries.append({"path": str(path), "label": label})
-        return entries
-
-    entries = await asyncio.to_thread(_validate)
-    if not entries:
+    require_first = first_project is not None and await _needs_first_project(
+        workspace,
+        chat,
+    )
+    entries = await asyncio.to_thread(normalize_dir_entry_list, pending)
+    if require_first:
+        first = entries[0] if entries else None
+        if not first or not first.exists or first.path != first_project:
+            raise HTTPException(
+                422,
+                f"Project directory unavailable: {first_project}",
+            )
+    kept = []
+    for entry in entries:
+        if entry.exists:
+            kept.append({"path": str(entry.path), "label": entry.label})
+        else:
+            logger.warning(
+                "Ignoring pending project dir that is not a directory: %s",
+                entry.path,
+            )
+    if not kept:
         return chat
 
     updated = await workspace.chat_manager.set_session_project_dirs(
         chat.id,
-        entries,
+        kept,
     )
     if updated is None:
         # The chat could not be updated, so nothing persisted the pick.
         # Hand it to the hook rather than dropping it: this turn would
         # otherwise run in the agent default while the console shows the
         # directory the user chose.
-        _leave_for_hook()
+        request_context.update(sent)
         return chat
     return updated
+
+
+async def _check_first_project(
+    workspace,
+    chat,
+    request_context,
+    selected,
+) -> Path | None:
+    """Refuse a first message whose first project directory is missing.
+
+    ``selected`` is the Harness this message chooses, if it does. Returns
+    that directory, for _persist_pending_project_dirs to save it and no
+    other as the first.
+    """
+    from ...services.project_directory import (
+        normalize_dir_entry_list,
+        session_project_dirs_raw_from_meta,
+    )
+
+    # What _persist_pending_project_dirs is about to save, left in place.
+    pending = _pending_project_dirs(request_context)
+    if pending is None or not own_console_chat(chat):
+        return None
+    entries = await asyncio.to_thread(normalize_dir_entry_list, pending)
+    if not entries:
+        return None
+    if (
+        not entries[0].exists
+        and not session_project_dirs_raw_from_meta(chat.meta)
+        and await _needs_first_project(workspace, chat, selected)
+    ):
+        raise HTTPException(
+            422,
+            f"Project directory unavailable: {entries[0].path}",
+        )
+    return entries[0].path
 
 
 def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
@@ -760,6 +887,63 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
     return native_payload
 
 
+async def _check_previous_submission(workspace, chat, payload) -> None:
+    context = payload["meta"].get("request_context") or {}
+    metadata = payload.get("message_metadata") or {}
+    turn_id = submission_turn_id(
+        context,
+        metadata.get(QWENPAW_CLIENT_MESSAGE_ID_KEY),
+    )
+    target = context.get(REGENERATE_FROM)
+    if (not turn_id and not target) or workspace.transcript_store is None:
+        return
+    # Only a chat a user opened in the Console is checked.
+    if not own_console_chat(chat):
+        return
+    identity = dict(
+        session_id=chat.session_id,
+        user_id=chat.user_id,
+        channel=chat.channel,
+    )
+    if target:
+        await workspace.session.ensure_legacy_migrated(**identity)
+    status = None
+    if turn_id:
+        status = await run_sync_io(
+            workspace.transcript_store.delivery_status,
+            **identity,
+            turn_id=turn_id,
+        )
+    if status:
+        messages = {
+            "unknown": "Delivery is unconfirmed. Check the tool result before starting a new request.",
+            "in_progress": "This submission is already in progress.",
+            "completed": "This submission has already completed.",
+            "not_sent": "This submission stopped before dispatch. You can regenerate it from the chat.",
+        }
+        raise HTTPException(
+            409,
+            detail={
+                "code": "harness_delivery_" + status,
+                "message": messages[status],
+            },
+        )
+    # A Harness answers the turn's question again, and not from a
+    # correction that was sent while the built-in agent replied.
+    if target and not await run_sync_io(
+        workspace.transcript_store.find_message_position,
+        **identity,
+        **regeneration_target_ids(target),
+        latest_only=True,
+        questions_only=await workspace.chat_harness(workspace.config, chat)
+        != "qwenpaw",
+    ):
+        raise HTTPException(
+            409,
+            "The regeneration target is no longer the last turn",
+        )
+
+
 def _is_reconnect_request(request_data: Union[AgentRequest, dict]) -> bool:
     """Return whether the chat request asks to attach to a running stream.
 
@@ -780,6 +964,13 @@ def _chat_registration_fields(native_payload: dict[str, Any]) -> dict:
     if not isinstance(request_context, dict):
         return {}
     if request_context.get("_spawn_subagent") is not True:
+        # Another agent's chat stays in its group but is not a user's own.
+        # Neither is the proactive helper's, which names no calling agent.
+        if (
+            request_context.get("root_agent_id")
+            or request_context.get("_proactive") is True
+        ):
+            return {"meta": {STARTED_BY_AGENT: True}}
         return {}
     return {
         "source": "subagent",
@@ -984,6 +1175,121 @@ async def post_console_chat(
         if run is not None:
             response_headers["X-QwenPaw-Run-Id"] = run.run_id
     else:
+        await _check_previous_submission(workspace, chat, native_payload)
+        request_context = native_payload["meta"].get("request_context") or {}
+        # Only a chat a user opened in the Console is checked for what it
+        # chose. Any other is admitted as it always was.
+        own = own_console_chat(chat)
+        # A message that waited in the page's queue is not held to what the
+        # page showed when it was written. It runs as the chat is set when
+        # its turn comes: what it names of the chat is then only what it
+        # was written for.
+        follows = request_context.pop("follows_chat_selection", None) is True
+        follows = follows and own
+        if follows:
+            request_context["follows_chat_selection"] = True
+        pending_backend = chosen = None
+        if own:
+            pending_backend = request_context.pop("session_backend", None)
+            runtime = chat.meta.get("runtime_context") or {}
+            chosen = runtime.get("backend") or runtime.get(
+                "backend_initialized",
+            )
+        choice = None
+        if pending_backend is not None and not chosen:
+            try:
+                choice = SessionBackendUpdate.model_validate(pending_backend)
+            except ValueError as exc:
+                raise HTTPException(
+                    422,
+                    "Invalid session backend selection",
+                ) from exc
+        # Checked before the choice is saved: a refusal saves nothing of
+        # the draft.
+        first_project = await _check_first_project(
+            workspace,
+            chat,
+            request_context,
+            choice and choice.backend_id,
+        )
+        if choice is not None:
+            chat = await save_first_choice(
+                workspace,
+                chat,
+                choice,
+                queued=follows,
+            )
+        # An older page of the built-in agent sends the level it shows and
+        # nothing else. It is judged by the level as it was sent: without a
+        # decision model JEV runs as STRICT below, and the page shows JEV.
+        shown_level = None
+        if (
+            own
+            and not follows
+            and not any(
+                request_context.get(key) is not None
+                for key in (
+                    "expected_session_backend",
+                    "expected_approval",
+                    "backend_controls",
+                )
+            )
+        ):
+            shown_level = request_context.get("approval_level")
+        # A project chosen with the first message is the chat's from here on:
+        # the checks below judge the chat as it will run.
+        chat = await _persist_pending_project_dirs(
+            workspace,
+            chat,
+            native_payload,
+            first_project=first_project,
+        )
+        # Project directories are resolved exactly once, inside
+        # ContextVarsSetupHook (from the chat meta persisted above);
+        # the router no longer pre-resolves or injects them.
+        # Console previews a normal send before releasing the draft. Recheck
+        # selection, permissions and the persisted binding here. prepare_turn
+        # always verifies the actual account and branch before dispatch. Other
+        # callers, commands and regeneration may skip that normal resume path.
+        named = {} if follows else request_context
+        expected = named.get("expected_session_backend")
+        admission = await check_harness_admission(
+            workspace,
+            chat,
+            expected=expected,
+            expected_approval=named.get("expected_approval"),
+            legacy_controls=named.get("backend_controls"),
+            legacy_level=shown_level,
+            verify_live=(
+                not expected
+                or not first_text
+                or first_text.lstrip().startswith("/")
+                or bool(request_context.get(REGENERATE_FROM))
+            ),
+            # Judged on the one message that is dispatched.
+            resume=not workspace.backend_runtime.leaves_thread(
+                native_payload["content_parts"],
+            ),
+        )
+        if admission["issue"]:
+            raise HTTPException(409, detail=admission["issue"])
+        if admission.get("effective_approval") and not follows:
+            # A narrower decision at admission becomes the limit for this
+            # dispatch, even if settings change again before registration.
+            request_context["expected_approval"] = admission[
+                "effective_approval"
+            ]
+        if shown_level:
+            # It states no expectation of its own. What it was admitted with
+            # is checked again when its run is registered, so that a change
+            # made in another tab meanwhile is not run over.
+            request_context["expected_session_backend"] = "qwenpaw"
+            request_context["expected_approval"] = (
+                admission["effective_approval"] or "inherited"
+            )
+        if own:
+            # What the chat admitted the message with goes to its run.
+            native_payload["meta"]["request_context"] = request_context
         # The web UI allocates a Chat UUID before its first message. Give
         # that explicit placeholder the same first-turn naming behavior as
         # get_or_create_chat, without overwriting a user's renamed Chat.
@@ -999,14 +1305,6 @@ async def post_console_chat(
             )
             if renamed is not None:
                 chat = renamed
-        chat = await _persist_pending_project_dirs(
-            workspace,
-            chat,
-            native_payload,
-        )
-        # Project directories are resolved exactly once, inside
-        # ContextVarsSetupHook (from the chat meta persisted above);
-        # the router no longer pre-resolves or injects them.
 
         agent_request = console_channel.build_agent_request_from_native(
             native_payload,
@@ -1066,6 +1364,15 @@ async def post_console_chat(
             subscribe=True,
         )
         if queue is None:
+            if receipt.reason == "chat_settings_changed":
+                # Name what changed, as the check before registration does.
+                await check_harness_selection(
+                    workspace,
+                    await manager.get_chat(chat.id) or chat,
+                    expected=request_context.get("expected_session_backend"),
+                    expected_approval=request_context.get("expected_approval"),
+                )
+                raise HTTPException(409, "The chat settings changed.")
             _raise_chat_start_error(receipt)
 
         if delegation is not None:
@@ -1134,6 +1441,9 @@ class ConsoleChatInput(BaseModel):
     expected_run_id: str | None = None
     submitted_during_run_id: str | None = None
     approval_level: str | None = None
+    # What the page showed of a chat a user opened in the Console.
+    expected_session_backend: str | None = None
+    expected_approval: str | None = None
     input_id: str = Field(
         default_factory=lambda: uuid.uuid4().hex,
         min_length=1,
@@ -1188,10 +1498,24 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
     if body.intent in ("steer", "interrupt") and not body.expected_run_id:
         raise HTTPException(status_code=422, detail="Expected a target run ID")
     digest = body.submission_digest()
-    request_context = {}
+    request_context: dict[str, Any] = {}
     if body.approval_level:
         request_context["approval_level"] = body.approval_level
-        await _guard_decision_approval(workspace, request_context)
+        await _guard_decision_approval(workspace, request_context, chat)
+    if own_console_chat(chat):
+        # An input that waits for its turn runs as the chat is set by then.
+        # What its page showed says only what it was written for, and so
+        # does the chat as it is now for a page that names nothing.
+        harness, approval = await check_harness_selection(workspace, chat)
+        written = body.expected_approval
+        if not written and (approval or harness == "qwenpaw"):
+            written = approval.key if approval else "inherited"
+        request_context.update(
+            follows_chat_selection=True,
+            expected_session_backend=body.expected_session_backend or harness,
+        )
+        if written:
+            request_context["expected_approval"] = written
     for index, message in enumerate(body.input):
         metadata = dict(message.metadata or {})
         if "id" in message.model_fields_set:
@@ -1254,6 +1578,11 @@ def _console_queue_item(work):
         "approval_level": context.get("approval_level"),
         "received_at": work.envelope.received_at,
     }
+    # What the input was written for says what the level it names is worth.
+    # A page that restores the input keeps both.
+    for key in ("expected_session_backend", "expected_approval"):
+        if context.get(key):
+            item[key] = context[key]
     if work.receipt.queue_number is not None:
         item["queue_label"] = queue_label(work.receipt.queue_number)
     return item
@@ -1406,8 +1735,17 @@ async def resume_console_queue(
             detail="Console channel unavailable",
         )
 
+    # A chat a user opened in the Console runs the Harness it chose.
+    harness = await session_harness(workspace, chat.id)
+
     def prepare(envelope, payload):
-        return prepare_channel_run(workspace, channel, envelope, payload)
+        return prepare_channel_run(
+            workspace,
+            channel,
+            envelope,
+            payload,
+            steering=harness == "qwenpaw",
+        )
 
     if scope != "input":
         receipt, reason = sessions.resume_console_queue(
@@ -2119,6 +2457,7 @@ async def post_console_chat_task(
         name=name,
         **_chat_registration_fields(native_payload),
     )
+    await _check_previous_submission(workspace, chat, native_payload)
     chat = await _persist_pending_project_dirs(
         workspace,
         chat,

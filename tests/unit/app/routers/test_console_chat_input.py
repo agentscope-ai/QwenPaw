@@ -54,6 +54,8 @@ async def console_chat(
         sessions=SessionRegistry(),
         chat_manager=manager,
         config=SimpleNamespace(backend="qwenpaw"),
+        chat_harness=AsyncMock(return_value="qwenpaw"),
+        backend_runtime=SimpleNamespace(approval_capabilities=lambda _: None),
         channel_manager=SimpleNamespace(
             get_channel=AsyncMock(return_value=channel),
         ),
@@ -1203,6 +1205,94 @@ async def test_second_send_now_joins_the_selected_run(
         finish.set()
         assert await workspace.sessions.wait_all_done(2)
         assert started == ["stock", "dinner"]
+
+
+@pytest.mark.parametrize(
+    "held, source",
+    [
+        ("pending", SessionSource.chat),
+        ("paused", SessionSource.chat),
+        # A chat that no user opened in the Console is compared as on main.
+        ("pending", SessionSource.subagent),
+    ],
+)
+async def test_send_now_keeps_an_input_whose_chat_changed_its_permission(
+    held,
+    source,
+    tmp_path,
+    monkeypatch,
+):
+    """It is not refused for the permission it was written with.
+
+    The reply it would join runs with another one by now, so the input
+    waits for a turn of its own, where the chat decides again.
+    """
+    entered, finish = asyncio.Event(), asyncio.Event()
+    started = []
+
+    async def stream(request):
+        started.append(request.input[0].content[0].text)
+        # The chat's saved permission decides as each run starts.
+        context = {**request.request_context, "approval_level": "OFF"}
+        request.request_context = context
+        entered.set()
+        await finish.wait()
+        yield DONE
+
+    async with console_chat(tmp_path, monkeypatch, stream, source=source) as (
+        client,
+        workspace,
+        chat,
+    ):
+        own = source == SessionSource.chat
+        queue = f"/console/chat/queue/{chat.id}"
+        strict = {"approval_level": "STRICT"}
+        original = await submit(client, chat.id, "stock", "a", **strict)
+        await entered.wait()
+        entered.clear()
+        for key in ("b", "c"):
+            await submit(
+                client,
+                chat.id,
+                key,
+                key,
+                intent="follow_up",
+                **strict,
+            )
+        # A page that restores an input keeps what it was written for.
+        written = {
+            "expected_session_backend": "qwenpaw",
+            "expected_approval": "inherited",
+        }
+        [row, _] = (await client.get(queue)).json()
+        assert {key: row.get(key) for key in written} == (
+            written if own else dict.fromkeys(written)
+        )
+        if held == "paused":
+            assert (await client.post(f"{queue}/pause")).json() == ["b", "c"]
+
+        async def select(key):
+            return await client.post(
+                f"{queue}/resume",
+                params={
+                    "input_id": key,
+                    "scope": "input",
+                    "expected_run_id": original["run_id"],
+                },
+            )
+
+        first = (await select("b")).json()
+        await entered.wait()
+        second = await select("c")
+        if not own:
+            assert second.status_code == 412
+            finish.set()
+            return
+        assert second.json()["disposition"] == "followup_queued"
+        assert second.json()["run_id"] != first["run_id"]
+        finish.set()
+        assert await workspace.sessions.wait_all_done(2)
+        assert started == ["stock", "b", "c"]
 
 
 async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
