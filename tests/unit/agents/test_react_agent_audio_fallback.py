@@ -22,6 +22,8 @@ audio rejections.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from qwenpaw.agents.react_agent import QwenPawAgent
 
 
@@ -134,3 +136,34 @@ def test_lm_studio_nonzero_audio_limit_does_not_match() -> None:
         status_code=400,
     )
     assert QwenPawAgent._is_audio_fallback_error(exc) is False
+
+
+def test_unsupported_multimodal_input_audio_matches() -> None:
+    """Issue #9536: code 3209 naming the input_audio wire part."""
+    exc = _FakeAPIError(
+        "Error code: 400 - {'code': 3209, 'error': {'message': "
+        "'unsupported multimodal content: input_audio'}}",
+        status_code=400,
+    )
+    assert QwenPawAgent._is_audio_fallback_error(exc) is True
+
+
+def test_unsupported_multimodal_input_image_does_not_match() -> None:
+    """The same wording for input_image is not an audio rejection."""
+    exc = _FakeAPIError(
+        "Error code: 400 - {'code': 3209, 'error': {'message': "
+        "'unsupported multimodal content: input_image'}}",
+        status_code=400,
+    )
+    assert QwenPawAgent._is_audio_fallback_error(exc) is False
+
+
+def test_declared_no_audio_reads_formatter_stamp() -> None:
+    """supports_audio=False stamped on the formatter strips proactively."""
+    agent = object.__new__(QwenPawAgent)
+    agent.formatter = SimpleNamespace(qwenpaw_supports_audio=False)
+    assert agent._model_declares_no_audio() is True
+    agent.formatter = SimpleNamespace(qwenpaw_supports_audio=True)
+    assert agent._model_declares_no_audio() is False
+    agent.formatter = SimpleNamespace()
+    assert agent._model_declares_no_audio() is False

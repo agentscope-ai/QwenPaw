@@ -850,6 +850,19 @@ class QwenPawAgent(Agent):
             return False
         return get_capability_cache().get(key, "rejects_audio", False)
 
+    def _model_declares_no_audio(self) -> bool:
+        """Return whether the model entry declares ``supports_audio`` off.
+
+        ``_install_model_formatter`` stamps the declaration on the
+        formatter; only an explicit ``False`` counts, so models that
+        never declared audio support keep the reactive fallback path.
+        """
+        formatter = self._get_active_formatter()
+        return (
+            formatter is not None
+            and getattr(formatter, "qwenpaw_supports_audio", True) is False
+        )
+
     def _model_rejects_video(self) -> bool:
         """Check the capability cache for a learned video rejection."""
         key = self._get_model_key()
@@ -1362,6 +1375,11 @@ class QwenPawAgent(Agent):
         5. LM Studio (OpenAI-compatible) serving a model without audio
            support — HTTP 400 "At most 0 audio(s) may be provided in one
            prompt." (issue #8171).
+        6. OpenAI-compatible gateways that name the wire part in an
+           "unsupported multimodal content: input_audio" rejection
+           (code 3209, issue #9536). The part name must be in the
+           message: the same wording for ``input_image`` is an image
+           rejection and must not strip audio.
 
         Callers gate this classifier on ``_last_wire_request_had_audio()``,
         so shape 2 cannot misclassify genuinely malformed image/video
@@ -1409,6 +1427,8 @@ class QwenPawAgent(Agent):
         if "audio input is not supported" in error_str:
             return True
         if "at most 0 audio" in error_str and "may be provided" in error_str:
+            return True
+        if "unsupported multimodal content: input_audio" in error_str:
             return True
         return False
 
@@ -2078,8 +2098,8 @@ class QwenPawAgent(Agent):
         # ModelInfo controls per-model request normalization. Only learned
         # rejections belong here; a global lookup can misclassify fallbacks.
         should_strip_media = self._model_rejects_media()
-        should_strip_audio = (
-            not should_strip_media and self._model_rejects_audio()
+        should_strip_audio = not should_strip_media and (
+            self._model_rejects_audio() or self._model_declares_no_audio()
         )
         should_strip_video = not should_strip_media and (
             self._model_rejects_video() or self._model_account_rejects_video()
