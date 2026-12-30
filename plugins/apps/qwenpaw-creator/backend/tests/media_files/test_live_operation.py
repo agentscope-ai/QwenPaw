@@ -833,6 +833,11 @@ def test_compile_accepts_top_level_await_and_reports_syntax_errors():
         "type(Browser)",
         "object()",
         "dir(Browser)",
+        "Browser.pages().cr_frame.f_builtins",
+        "Browser.pages().cr_code",
+        "(x for x in range(1)).gi_frame.f_globals",
+        "obj.ag_frame",
+        "err.tb_frame.f_locals",
     ),
 )
 def test_model_code_cannot_escape_into_the_creator_backend(code: str):

@@ -97,6 +97,35 @@ _UNSAFE_NAME_REFERENCES = frozenset(
         "vars",
     },
 )
+_UNSAFE_ATTRIBUTE_REFERENCES = frozenset(
+    {
+        "ag_await",
+        "ag_code",
+        "ag_frame",
+        "cr_await",
+        "cr_code",
+        "cr_frame",
+        "cr_origin",
+        "f_back",
+        "f_builtins",
+        "f_code",
+        "f_globals",
+        "f_locals",
+        "f_trace",
+        "func_builtins",
+        "func_closure",
+        "func_code",
+        "func_globals",
+        "gi_code",
+        "gi_frame",
+        "gi_yieldfrom",
+        "im_class",
+        "im_func",
+        "im_self",
+        "tb_frame",
+        "tb_next",
+    },
+)
 
 
 def _bounded_range(*args: int) -> range:
@@ -786,9 +815,13 @@ class _ModelCodeValidator(ast.NodeVisitor):
             )
 
     def visit_Attribute(self, node: ast.Attribute) -> None:  # noqa: N802
-        if node.attr.startswith("_"):
+        if (
+            node.attr.startswith("_")
+            or node.attr in _UNSAFE_ATTRIBUTE_REFERENCES
+        ):
             raise LiveOperationError(
-                "private attributes are unavailable in live-operation code",
+                "private and introspection attributes are unavailable in "
+                "live-operation code",
             )
         self.generic_visit(node)
 
