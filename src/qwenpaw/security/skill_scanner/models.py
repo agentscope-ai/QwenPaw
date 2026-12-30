@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -64,6 +65,9 @@ _FILE_TYPE_MAP: dict[str, str] = {
     ".sh": "bash",
     ".bash": "bash",
     ".zsh": "bash",
+    ".ps1": "powershell",
+    ".bat": "batch",
+    ".cmd": "batch",
     ".js": "javascript",
     ".ts": "typescript",
     ".yaml": "yaml",
@@ -72,6 +76,19 @@ _FILE_TYPE_MAP: dict[str, str] = {
     ".toml": "toml",
 }
 
+_SHELL_SHEBANG_RE = re.compile(
+    rb"#!\s*(?:/\S*/)?(?:env\s+(?:-\S+\s+)*)?(?:ba|z|da|a)?sh(?:\s|$)",
+)
+
+
+def _is_shell_script(path: Path) -> bool:
+    """Whether *path* starts with a shell shebang line."""
+    try:
+        with open(path, "rb") as f:
+            return _SHELL_SHEBANG_RE.match(f.readline(256)) is not None
+    except OSError:
+        return False
+
 
 @dataclass
 class SkillFile:
@@ -79,7 +96,7 @@ class SkillFile:
 
     path: Path
     relative_path: str
-    file_type: str  # 'markdown', 'python', 'bash', 'binary', 'other'
+    file_type: str  # 'markdown', 'python', 'bash', 'powershell', ...
     content: str | None = None
     size_bytes: int = 0
 
@@ -109,6 +126,8 @@ class SkillFile:
         rel = str(path.relative_to(base_dir))
         suffix = path.suffix.lower()
         file_type = _FILE_TYPE_MAP.get(suffix, "other")
+        if not suffix and _is_shell_script(path):
+            file_type = "bash"
         try:
             size = path.stat().st_size
         except OSError:
