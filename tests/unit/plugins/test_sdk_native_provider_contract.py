@@ -17,6 +17,11 @@ from qwenpaw.plugins.registry import PluginRegistry
 from qwenpaw.plugins.testing import PluginTestHost
 from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider_manager import ProviderManager
+from qwenpaw.providers.retry_chat_model import (
+    RetryChatModel,
+    RetryConfig,
+    StreamIdleTimeoutError,
+)
 
 from .sdk_author_fixture import make_plugin
 
@@ -216,6 +221,54 @@ async def test_native_wire_request_and_response_match_host(
         assert requests[1][1]["tool_choice"] == "auto"
         assert provider.api_key == "test"
         assert provider.custom_headers == {"X-Provider-Test": "preserved"}
+
+
+async def test_plugin_stream_buffers_between_reads_and_times_out_on_stall(
+    tmp_path,
+    monkeypatch,
+):
+    """One plugin task produces multiple reads with separate idle timers."""
+    monkeypatch.setattr("qwenpaw.providers.rate_limiter._limiters", {})
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for text in ("1 ", "<", " 2", "<"):
+                choice = {"index": 0, "delta": {"content": text}}
+                yield f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+            await asyncio.Event().wait()
+
+    def respond(_request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=Body(),
+        )
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        ctx = await host.load(
+            make_plugin(tmp_path, SOURCE, ["providers", "resources"]),
+        )
+        provider = ProviderManager.get_instance().get_provider("native-test")
+        model = provider.get_chat_model_instance("model-A")
+        await model.client.close()
+        model.stream = True
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond),
+        ) as http:
+            model.client = model.client.with_options(http_client=http)
+            wrapped = RetryChatModel(
+                model,
+                retry_config=RetryConfig(enabled=False),
+                stream_idle_timeout=0.1,
+            )
+            text = []
+            async with asyncio.timeout(2):
+                stream = await wrapped(messages=[])
+                with pytest.raises(StreamIdleTimeoutError):
+                    async for chunk in stream:
+                        text.extend(block.text for block in chunk.content)
+            assert "".join(text) == "1 < 2"
+            assert host.resource_snapshot(ctx.plugin_id)["active_calls"] == 0
 
 
 @pytest.mark.parametrize("prepare", [False, True])

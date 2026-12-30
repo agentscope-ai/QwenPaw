@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -8,13 +9,15 @@ from typing import Any
 
 import pytest
 from agentscope.credential import OpenAICredential
-from agentscope.message import ToolCallBlock
+from agentscope.message import TextBlock, ThinkingBlock, ToolCallBlock
 from agentscope.model._model_response import ChatResponse
 
 from qwenpaw.providers.openai_chat_model_compat import (
     OpenAIChatModelCompat,
     _sanitize_tool_call,
 )
+from qwenpaw.providers.rate_limiter import get_rate_limiter
+from qwenpaw.providers.retry_chat_model import RetryChatModel, RetryConfig
 from qwenpaw.utils.tool_call_extra import collect_transient_tool_call_extras
 
 
@@ -38,10 +41,14 @@ class CompatHarnessOpenAIChatModel(OpenAIChatModelCompat):
             responses.append(response)
         return responses
 
-    async def call_stream_for_test(self, stream: Any) -> list[Any]:
+    async def call_stream_for_test(
+        self,
+        stream: Any,
+        wrapper: RetryChatModel | None = None,
+    ) -> list[Any]:
         object.__setattr__(self, "_test_stream", stream)
         try:
-            response = await self(messages=[])
+            response = await (wrapper or self)(messages=[])
             return [chunk async for chunk in response]
         finally:
             object.__delattr__(self, "_test_stream")
@@ -236,9 +243,20 @@ async def test_full_stream_preserves_extra_from_later_chunk(
     )
 
     responses = await model.call_stream_for_test(
-        FakeAsyncStream([_make_chunk([first]), _make_chunk([second])]),
+        FakeAsyncStream(
+            [
+                _make_chunk([first]),
+                _make_chunk(content="Working."),
+                _make_chunk([second]),
+            ],
+        ),
     )
 
+    assert [
+        block.input if isinstance(block, ToolCallBlock) else block.text
+        for response in responses[:-1]
+        for block in response.content
+    ] == ['{"x":', "Working.", "1}"]
     final = responses[-1]
     assert final.is_last
     tool_block = next(
@@ -463,3 +481,316 @@ async def test_tagged_tool_call_ids_differ_across_responses() -> None:
     assert len(ids) == 2
     assert all(call_id.startswith("text_call_") for call_id in ids)
     assert ids[0] != ids[1]
+
+
+_SPLIT_MARKUP = (
+    '<tool_call>\n{"name": "web_search", "arguments": {"query": "x"}}\n'
+    "</tool_call>"
+)
+
+
+_ORDERED_MARKUPS = (
+    '<tool_call>\n{"name": "A", "arguments": {}}\n</tool_call>',
+    '<tool_call>\n{"name": "B", "arguments": {}}\n</tool_call>',
+    '<tool_call>\n{"name": "C", "arguments": {}}\n</tool_call>',
+)
+
+
+@pytest.fixture
+async def stream_model():
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="test",
+            base_url="https://example.invalid/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    try:
+        yield model
+    finally:
+        await model.client.close()
+
+
+def _delivery(responses):
+    blocks = [b for response in responses for b in response.content]
+    return (
+        "".join(b.text for b in blocks if isinstance(b, TextBlock)),
+        "".join(b.thinking for b in blocks if isinstance(b, ThinkingBlock)),
+        [
+            (b.name, json.loads(b.input))
+            for b in blocks
+            if isinstance(b, ToolCallBlock)
+        ],
+    )
+
+
+async def _stream(model, chunks):
+    responses = await model.call_stream_for_test(FakeAsyncStream(chunks))
+    final = responses[-1]
+    assert final.is_last and not any(r.is_last for r in responses[:-1])
+    assert {r.id for r in responses} == {final.id}
+    assert _delivery(responses[:-1]) == _delivery([final])
+    return final
+
+
+def _xml(value, closing="</parameter></function>"):
+    return f"<tool_call><function=w><parameter=x>{value}{closing}</tool_call>"
+
+
+_A, _B, _C = _ORDERED_MARKUPS
+_BAD = '<tool_call>{"name":"a","arguments":"broken"}</tool_call>'
+_QUERY = {"query": "x"}
+_LITERAL = "before </tool_call> " + _B + " after"
+_FENCED = "```xml\n" + _A + "\n```"
+_QUOTE = "> Example: " + _xml("sample") + "\n\n"
+_INLINE_THEN_FENCE = f"```{_xml('inline')}```\n\n```\n{_A}\n```\n"
+_QUOTED_FENCE = "```markdown\n> ```\n> " + _A + "\n> ```\n```\n"
+_INDENTED_FENCE = (
+    "    ```json\n    "
+    + _SPLIT_MARKUP.replace("\n", "\n    ")
+    + "\n    ```\n\n"
+)
+_LIST_EXAMPLE = "-     " + _xml("example") + "\n\n"
+_UNFINISHED = "<tool_call>{}\n"
+_BROKEN_EXAMPLE = "```json\n" + _UNFINISHED + "```\n"
+_PATH_EXAMPLE = "Use `C:\\` then `" + _A + "` "
+_CODE = 'const x = "<function=tool>";'
+_EXAMPLE = "Example:\n~~~~xml\n" + _A + "\n~~~~\n"
+
+
+@pytest.mark.parametrize(
+    ("markup", "text", "calls"),
+    [
+        (_SPLIT_MARKUP, "", [("web_search", _QUERY)]),
+        (
+            "Checking. " + _SPLIT_MARKUP + "Success!",
+            "Checking. ",
+            [("web_search", _QUERY)],
+        ),
+        ("1 < 2 <", "1 < 2 <", []),
+        ("Use <tool_call>", "Use <tool_call>", []),
+        ("Use <tool_call> then " + _A, "Use <tool_call> then ", [("A", {})]),
+        (_A + _BAD + _B, "", [("A", {}), ("B", {})]),
+        (_BAD + "OK", "OK", []),
+        ('<tool_call>{"name":"a","arguments":[]}</tool_call>OK', "OK", []),
+        ('<tool_call>{"name":"a","arguments":""}</tool_call>OK', "OK", []),
+        ('<tool_call>{"name":"a"}</tool_call>', "", [("a", {})]),
+        ('<tool_call>{"name":42}</tool_call>' + _B, "", [("B", {})]),
+        (_xml(_CODE), "", [("w", {"x": _CODE})]),
+        (_xml("\n  "), "", [("w", {"x": ""})]),
+        (_xml("1<parameter=y>2"), "", [("w", {"x": "1", "y": "2"})]),
+        (_xml("abc</parameter>garbage", "</function>") + _B, "", [("B", {})]),
+        (_xml("abc</parameter>") + _B, "", [("B", {})]),
+        (_UNFINISHED + _EXAMPLE + _B, _UNFINISHED + _EXAMPLE, [("B", {})]),
+        (
+            '<tool_call>{"name":"a","arguments":{"x":"'
+            + _xml("inner")
+            + '"},}</tool_call>OK',
+            "OK",
+            [],
+        ),
+        ('<tool_call>{"name":"a","arguments":{"x":', "", []),
+        ("<tool_call><function=w><parameter=x>partial", "", []),
+        (
+            _xml("1", "") + _xml("2"),
+            "",
+            [("w", {"x": "1"}), ("w", {"x": "2"})],
+        ),
+        (_xml("1", "") + _B, "", [("w", {"x": "1"}), ("B", {})]),
+        (
+            _xml('27" monitor') + _B,
+            "",
+            [("w", {"x": '27" monitor'}), ("B", {})],
+        ),
+        (_xml(_LITERAL), "", [("w", {"x": _LITERAL})]),
+        (_xml(_LITERAL, "</parameter>"), "", [("w", {"x": _LITERAL})]),
+        (_xml(_LITERAL).split("</function>")[0], "", []),
+        ("`" + _BAD + "` then " + _B, "`" + _BAD + "` then ", [("B", {})]),
+        (
+            _xml("before " + _xml("inner") + " after"),
+            "",
+            [("w", {"x": "before " + _xml("inner") + " after"})],
+        ),
+        (_xml("\r\n    print(1)\r\n  "), "", [("w", {"x": "    print(1)"})]),
+        (_EXAMPLE + _B, _EXAMPLE, [("B", {})]),
+        ("`" + _A + "` " + _B, "`" + _A + "` ", [("B", {})]),
+        (_PATH_EXAMPLE + _B, _PATH_EXAMPLE, [("B", {})]),
+        (_QUOTE + _B, _QUOTE, [("B", {})]),
+        (_INLINE_THEN_FENCE + _B, _INLINE_THEN_FENCE, [("B", {})]),
+        (_QUOTED_FENCE + _B, _QUOTED_FENCE, [("B", {})]),
+        (_INDENTED_FENCE + _B, _INDENTED_FENCE, [("B", {})]),
+        (_LIST_EXAMPLE + _B, _LIST_EXAMPLE, [("B", {})]),
+        (_BROKEN_EXAMPLE + _B, _BROKEN_EXAMPLE, [("B", {})]),
+        ("    " + _A + "\n\n" + _B, "    " + _A + "\n\n", [("B", {})]),
+        (
+            'Use `code`. <tool_call>{"name":"w","arguments":{"x":"`"}}'
+            "</tool_call> Example `" + _A + "`" + _B,
+            "Use `code`. ",
+            [("w", {"x": "`"}), ("B", {})],
+        ),
+    ],
+)
+async def test_recovery_matrix_is_invariant_to_chunk_boundaries(
+    stream_model,
+    markup,
+    text,
+    calls,
+):
+    """Check the exact text and arguments seen by both stream consumers."""
+    for parts in ([markup], list(markup)):
+        final = await _stream(
+            stream_model,
+            [_make_chunk(content=p) for p in parts],
+        )
+        assert _delivery([final]) == (text, "", calls)
+
+
+async def test_delivery_is_invariant_to_chunk_boundaries(stream_model):
+    """A closing quote or backtick can itself end a provider delta."""
+    args = {"query": "x", "cmd": _LITERAL}
+    body = json.dumps({"name": "web_search", "arguments": args})
+    prefix = "Use `foo` "
+    full = prefix + "<tool_call>" + body + "</tool_call>"
+    for i in range(1, len(full)):
+        final = await _stream(
+            stream_model,
+            [_make_chunk(content=full[:i]), _make_chunk(content=full[i:])],
+        )
+        assert _delivery([final]) == (prefix, "", [("web_search", args)])
+
+
+@pytest.mark.parametrize("example", ["`" + _A + "`", _FENCED])
+async def test_code_examples_do_not_hold_back_prose(stream_model, example):
+    """The consumer must see the reply before the provider finishes."""
+    delivered = []
+
+    class CheckedStream(FakeAsyncStream):
+        async def __anext__(self):
+            try:
+                return await super().__anext__()
+            except StopAsyncIteration:
+                assert _delivery(delivered) == (example + "\nDone.", "", [])
+                raise
+
+    stream = CheckedStream(
+        [_make_chunk(content=s) for s in (example, "\nDone.")],
+    )
+    async for delta in stream_model._parse_stream_response(
+        datetime.now(),
+        stream,
+    ):
+        delivered.append(delta)
+    assert _delivery(delivered) == (example + "\nDone.", "", [])
+
+
+async def test_finalize_preserves_content_ownership_and_ids(stream_model):
+    final = await _stream(
+        stream_model,
+        [
+            _make_chunk(reasoning_content="why "),
+            _make_chunk(reasoning_content=" x <"),
+            _make_chunk(content="Answer."),
+        ],
+    )
+    assert [
+        b.thinking for b in final.content if isinstance(b, ThinkingBlock)
+    ] == ["why  x <"]
+    assert [b.text for b in final.content if isinstance(b, TextBlock)] == [
+        "Answer.",
+    ]
+
+
+async def test_invalid_thinking_call_does_not_hide_the_reply(stream_model):
+    final = await _stream(
+        stream_model,
+        [
+            _make_chunk(reasoning_content="<tool_call>{}</tool_call>"),
+            _make_chunk(content="Answer."),
+        ],
+    )
+    assert _delivery([final]) == ("Answer.", "", [])
+
+
+async def test_pending_text_survives_a_thinking_call(stream_model):
+    final = await _stream(
+        stream_model,
+        [_make_chunk(content="1 <"), _make_chunk(reasoning_content=_A)],
+    )
+    assert _delivery([final]) == ("1 <", "", [("A", {})])
+
+
+@pytest.mark.parametrize("first", [_A, _xml("1", "")])
+@pytest.mark.parametrize("split", [False, True])
+async def test_recovered_calls_keep_stream_order_and_source_prefixes(
+    stream_model,
+    first,
+    split,
+):
+    """Vary both streams' chunks while preserving completion order."""
+    chunks = []
+    for field, value in [
+        ("content", "1 < 2 " + first),
+        ("reasoning_content", "why " + _B),
+        ("content", _C + "simulated"),
+    ]:
+        for part in value if split else [value]:
+            chunks.append(_make_chunk(**{field: part}))
+    final = await _stream(stream_model, chunks)
+    blocks = [b for b in final.content if isinstance(b, ToolCallBlock)]
+    assert [b.name for b in blocks] == ["A" if first == _A else "w", "B", "C"]
+    assert [b.id.split("_")[0] for b in blocks] == ["text", "think", "text"]
+    assert len({b.id for b in blocks}) == 3
+    assert _delivery([final])[:2] == ("1 < 2 ", "why ")
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+async def test_native_call_keeps_prose_around_tagged_calls(
+    stream_model,
+    position,
+):
+    native = SimpleNamespace(
+        index=0,
+        id="native",
+        function=SimpleNamespace(name="lookup", arguments="{}"),
+    )
+    chunks = [
+        _make_chunk(content="Intro " + _A),
+        _make_chunk(content="Working."),
+    ]
+    chunks.insert(position, _make_chunk([native]))
+    final = await _stream(stream_model, chunks)
+    assert _delivery([final]) == ("Intro Working.", "", [("lookup", {})])
+
+
+async def test_buffered_tool_arguments_keep_stream_alive(
+    stream_model,
+    monkeypatch,
+):
+    """Buffered arguments release the slot and keep the stream alive."""
+
+    monkeypatch.setattr("qwenpaw.providers.rate_limiter._limiters", {})
+
+    class PacedStream(FakeAsyncStream):
+        async def __anext__(self):
+            chunk = await super().__anext__()
+            # Only the first read should hold the slot, even before delivery.
+            limiter = await get_rate_limiter(model.model_key)
+            in_flight = limiter.stats()["current_in_flight"]
+            assert in_flight == (1 if chunk is self._items[0] else 0)
+            await asyncio.sleep(0.04)
+            return chunk
+
+    parts = [
+        _SPLIT_MARKUP[i : i + 10] for i in range(0, len(_SPLIT_MARKUP), 10)
+    ]
+    stream = PacedStream([_make_chunk(content=p) for p in parts])
+    model = RetryChatModel(
+        stream_model,
+        retry_config=RetryConfig(enabled=False),
+        stream_first_content_timeout=0.2,
+        stream_idle_timeout=0.2,
+    )
+    responses = await stream_model.call_stream_for_test(stream, model)
+    expected = ("", "", [("web_search", _QUERY)])
+    assert _delivery(responses[:-1]) == _delivery(responses[-1:]) == expected
