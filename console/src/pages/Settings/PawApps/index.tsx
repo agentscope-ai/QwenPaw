@@ -1,10 +1,11 @@
 import { PawAppAccessGate } from "../../../plugins/PawAppAccessGate";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Card, Empty, Spin, Button, Tag, Typography, Space } from "antd";
+import { Card, Empty, Spin, Button, Tag, Typography, Space, message } from "antd";
 import { AppWindow, ExternalLink, RefreshCw } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { pawappApi, type PawAppInfo } from "../../../api/modules/pawapp";
+import { tryOpenPawLive } from "../../../tauri/openPawLive";
 import styles from "./index.module.less";
 
 const { Text, Paragraph } = Typography;
@@ -119,18 +120,22 @@ export default function PawAppsPage() {
                       </Text>
                       <Tag color="blue">v{selectedApp.version}</Tag>
                     </Space>
-                    {selectedApp.home_page && (
+                    {(selectedApp.home_page || selectedApp.id === "pawlive") && (
                       <Button
                         type="link"
                         icon={<ExternalLink size={14} />}
-                        onClick={() => {
-                          const src = `/apps/${encodeURIComponent(
-                            selectedApp.id,
-                          )}`;
-                          if (src) window.open(src, "_blank");
+                        onClick={async () => {
+                          try {
+                            if (await tryOpenPawLive(selectedApp.id)) return;
+                            window.open(`/apps/${encodeURIComponent(selectedApp.id)}`, "_blank");
+                          } catch (error) {
+                            message.error(String(error));
+                          }
                         }}
                       >
-                        {t("pawapps.openInNewTab", "Open in new tab")}
+                        {selectedApp.id === "pawlive"
+                          ? t("pawapps.openPawLive", "打开 PawLive")
+                          : t("pawapps.openInNewTab", "Open in new tab")}
                       </Button>
                     )}
                   </div>

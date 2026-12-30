@@ -1,0 +1,21 @@
+{
+  "id": "pawlive",
+  "name": "PawLive",
+  "version": "0.9.0",
+  "description": "Route live desktop requests and execute approved background actions",
+  "type": "app",
+  "entry": {"backend": "plugin.py", "frontend": "ui/index.js"},
+  "dependencies": [],
+  "qwenpaw_version": {"min": "2.3.2"},
+  "meta": {
+    "pawapp": {
+      "icon": "🖥️",
+      "category": "productivity",
+      "entry_page": "/apps/pawlive",
+      "launch_scope": "desktop_window"
+    },
+    "tools": [
+      {"name": "pawlive", "description": "Background window automation", "icon": "screen", "requires_config": false}
+    ]
+  }
+}

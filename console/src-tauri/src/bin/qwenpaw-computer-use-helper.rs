@@ -82,3 +82,16 @@ fn run_macos_app(args: Vec<String>) -> Result<(), String> {
     app.run();
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[path = "../desktop_apps.rs"]
+mod desktop_apps;
+#[cfg(target_os = "macos")]
+#[path = "../desktop_keys.rs"]
+mod desktop_keys;
+#[cfg(target_os = "macos")]
+#[path = "../desktop_ax.rs"]
+mod desktop_ax;
+#[cfg(target_os = "macos")]
+#[path = "../desktop_media/mod.rs"]
+mod desktop_media;

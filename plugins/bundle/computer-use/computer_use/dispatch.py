@@ -25,7 +25,7 @@ from agentscope.tool import ToolChunk
 
 from qwenpaw.runtime.tool_registry import tool_descriptor
 
-from .client import get_computer_use_client
+from .client import get_computer_use_client, window_video_enabled
 from .feature_state import get_computer_use_feature_state
 from .protocol import ComputerUseProtocolError
 
@@ -39,6 +39,7 @@ _MAX_ACCESSIBILITY_DEPTH = 40
 ComputerUseAction = Literal[
     "list_apps",
     "list_windows",
+    "select_window",
     "observe_window",
     "launch_app",
     "close_window",
@@ -131,8 +132,8 @@ def _without_screenshot_urls(
 
     Screenshots are attached as image blocks; repeating the base64 data
     URL inside the JSON text block would double a multi-megabyte payload
-    and pollute the model's text context. Post-action refreshes are semantic
-    and do not capture images; a visual target starts with a fresh observation.
+    and pollute the model's text context. Video feedback is attached separately
+    by the model formatter.
     """
     screenshots = payload.get("screenshots")
     if not isinstance(screenshots, list):
@@ -326,17 +327,19 @@ async def computer_use(
 ) -> ToolChunk:
     """Control one observed window at a time.
 
-    Use ``list_apps`` or ``list_windows`` first. Observe a target with
-    ``observe_window`` before acting. The client advances the native
-    observation after every successful action; native rejects stale state.
+    Use ``list_apps`` or ``list_windows`` first. Use ``select_window`` to
+    select the target and get its first observation. The client advances the
+    native observation after every successful action and rejects stale state.
     ``launch_app`` accepts an App ID returned by ``list_apps`` or an absolute
     platform-native application path.
-    ``observe_window`` returns screenshots and accessibility text.
-    Coordinate actions require the ``id`` of an attached screenshot as
-    ``screenshot_id``; coordinates are local to that image.
+    In video mode, actions and ``wait`` automatically return the current window
+    video when available. Use ``observe_window`` for an explicit refresh.
+    Use the attached screenshot's ID for image-local coordinates. For a video,
+    use ``visual.screenshot_id`` and coordinates in its last frame only when
+    ``visual.coordinates_available`` is true.
     Inspect the replacement observation after an action changes selection,
     focus, menus, editors, dialogs, or windows. Confirm editable focus before
-    typing, and observe again after committing an edit.
+    typing, and verify the result after committing an edit.
     """
     # Each early return maps to one refusal reason the model must be able to
     # tell apart, so they are reported individually rather than merged.
@@ -351,11 +354,22 @@ async def computer_use(
                 "Computer Use is turned off. Enable it in the Computer Use "
                 "panel to allow desktop automation.",
             )
+        deadline_ms = max(100, min(timeout_ms, 30_000))
         if action == "wait":
             _check_rate_limit()
             await asyncio.sleep(max(0, min(wait_ms, 30_000)) / 1000)
+            result = (
+                await get_computer_use_client().execute(
+                    "observe_window",
+                    {},
+                    deadline_ms=deadline_ms,
+                    current_window=True,
+                )
+                if window_video_enabled()
+                else {}
+            )
             return _response(
-                {"ok": True, "action": action, "waited_ms": wait_ms},
+                {"ok": True, "action": action, "waited_ms": wait_ms, **result},
             )
 
         client = get_computer_use_client()
@@ -393,7 +407,7 @@ async def computer_use(
         result = await client.execute(
             method,
             params,
-            deadline_ms=max(100, min(timeout_ms, 30_000)),
+            deadline_ms=deadline_ms,
         )
         failed = action == "sequence" and isinstance(
             result.get("error"),
@@ -442,13 +456,13 @@ def _native_request(
             )
         return action, {"app": app}, False
 
-    if action == "observe_window":
+    if action in {"select_window", "observe_window"}:
         window_id = str(values["window_id"] or "").strip()
         if not window_id:
             raise ValueError(
-                "observe_window requires window_id from list_windows.",
+                f"{action} requires window_id from list_windows.",
             )
-        return action, {"window_id": window_id}, True
+        return "observe_window", {"window_id": window_id}, True
     if action == "close_window":
         return action, {}, False
     if action in {"click", "double_click", "right_click"}:
@@ -538,7 +552,7 @@ def _native_request(
         return action, {"steps": _sequence_steps(values.get("steps"))}, False
     raise ValueError(
         "Unknown action. Valid actions: list_apps, list_windows, "
-        "observe_window, launch_app, close_window, click, "
+        "select_window, observe_window, launch_app, close_window, click, "
         "double_click, right_click, scroll, drag, type, press_key, invoke, "
         "begin_text_edit, set_value, sequence, wait, stop.",
     )
@@ -548,6 +562,6 @@ def _screenshot_id(values: Mapping[str, Any]) -> str:
     screenshot_id = str(values.get("screenshot_id") or "").strip()
     if not screenshot_id:
         raise ValueError(
-            "Coordinate input requires screenshot_id from observe_window.",
+            "Coordinate input requires screenshot_id from the current visual.",
         )
     return screenshot_id

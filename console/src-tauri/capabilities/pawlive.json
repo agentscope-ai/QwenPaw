@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pawlive",
+  "description": "Allows the PawLive window to connect to the Agent Host",
+  "platforms": ["macOS"],
+  "windows": ["pawlive"],
+  "permissions": ["pawlive-host-state", "core:event:allow-listen", "core:event:allow-unlisten"]
+}

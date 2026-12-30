@@ -988,11 +988,17 @@ class _HangingBody(httpx.AsyncByteStream):
         await asyncio.Event().wait()
 
     async def aclose(self):
+        # Real transports yield while releasing the connection. This lets
+        # the abandoned iterator's finalizer race with explicit cancellation.
+        await asyncio.sleep(0.01)
         self.closed = True
 
 
 @pytest.mark.parametrize(f"provider", [f"openai", f"dashscope"])
-async def test_abandoned_provider_stream_closes_http_response(provider):
+async def test_abandoned_provider_stream_closes_http_response(
+    provider,
+    caplog,
+):
     body = _HangingBody()
     async with model_response(
         provider,
@@ -1004,6 +1010,7 @@ async def test_abandoned_provider_stream_closes_http_response(provider):
         assert (await anext(stream)).content[0].text == f"partial"
         await asyncio.create_task(stream.aclose())
         assert body.closed
+        assert "asynchronous generator is already running" not in caplog.text
 
 
 @pytest.mark.parametrize(f"provider", [f"openai", f"dashscope"])

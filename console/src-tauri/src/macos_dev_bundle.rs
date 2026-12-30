@@ -41,6 +41,7 @@ fn info_plist(identifier: &str, name: &str, executable: &str, version: &str) -> 
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSMicrophoneUsageDescription</key><string>PawLive uses the microphone for live voice conversations.</string>
 </dict></plist>
 "#,
         xml(identifier),
@@ -149,6 +150,7 @@ mod tests {
         assert!(plist.contains("Qwen &amp; Paw"));
         assert!(plist.contains("<key>NSPrincipalClass</key><string>NSApplication</string>"));
         assert!(plist.contains("<key>CFBundleExecutable</key><string>qwenpaw-desktop</string>"));
+        assert!(plist.contains("<key>NSMicrophoneUsageDescription</key>"));
         assert!(!plist.contains("com.apple.Terminal"));
     }
 }

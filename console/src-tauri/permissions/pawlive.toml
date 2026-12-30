@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "open-pawlive"
+description = "Allows the main desktop to open PawLive."
+commands.allow = ["open_pawlive"]
+
+[[permission]]
+identifier = "pawlive-host-state"
+description = "Allows PawLive to observe the local Agent Host."
+commands.allow = ["agent_host_state"]

@@ -21,12 +21,13 @@ and one observed window at a time; it never accepts a free-form screen target.
 Follow this loop for every task:
 
 1. Discover the canonical application and the correct window.
-2. Observe the window and identify the requested state from current evidence.
+2. Use `select_window` with the target's `window_id` to receive its first
+   observation, then identify the requested state from that evidence.
 3. Define the next expected visible or accessible state change.
 4. Choose one action channel and perform the smallest useful action.
 5. Inspect the replacement observation before deciding the next action.
-6. Observe the final state and verify every requested outcome before reporting
-   success.
+6. Verify every requested outcome from the latest observation before reporting
+   success. Refresh only when the evidence is incomplete or stale.
 
 Treat `dispatched: true` or an intermediate acknowledgement only as evidence
 that input was sent, not that the application completed the operation. If the
@@ -52,8 +53,8 @@ grant it. Do not retry until the user confirms the permission was granted.
 
 ## Read an Observation
 
-`observe_window` returns a point-in-time window observation with screenshots
-and accessibility text. Start with:
+`select_window` and `observe_window` return the current accessibility state
+and may attach a screenshot or a short window video. Start with:
 
 - `accessibility.focused_element`: the control that owns keyboard focus.
 - `accessibility.document_text`: a capped view of the focused document; never
@@ -74,6 +75,11 @@ related image as the frontmost visual surface, while keeping the original
 `window_id` as the stable target. Attached images and `screenshots` entries
 use the same order.
 
+For video, use earlier frames to understand changes. Use the last frame's
+pixel coordinates and pass `visual.screenshot_id` as `screenshot_id` only
+when `visual.coordinates_available` is true. Observe again if the target
+has moved since the last frame.
+
 Common markers:
 
 - `[disabled]`: do not act on this element.
@@ -93,10 +99,11 @@ valid for that observation.
 Every successful desktop mutation invalidates its input observation. The
 response normally installs and returns a settled replacement observation.
 Inspect it before the next action and derive fresh element IDs from it.
-Post-action replacements do not attach images. On Windows,
-`visual.related_surface_count` reports related menus, drop-downs, or dialogs
-seen during that lightweight refresh. Call `observe_window` before choosing a
-visual target or using coordinates.
+In video mode, use the short video automatically attached to the replacement
+observation. In screenshot mode, the replacement contains accessibility
+state. Call `observe_window` if you need fresh visual evidence and the
+replacement has no usable media. On Windows, `visual.related_surface_count`
+reports related menus, drop-downs, or dialogs seen during the refresh.
 
 Interpret result fields conservatively:
 
@@ -114,11 +121,12 @@ Interpret result fields conservatively:
 When a visual transition is expected to expose an accessibility element, wait
 and observe again until it becomes actionable or the operation times out or
 stops making progress. For a stable control with no accessibility
-representation, use current screenshot coordinates as described below and
-observe again after acting.
+representation, use the current visual coordinates as described below and
+inspect the feedback after acting.
 
-`wait` only delays execution; it does not observe or verify application state.
-Call `observe_window` afterward when current state is needed.
+In video mode, `wait` refreshes the selected window after the delay. In
+screenshot mode, call `observe_window` after waiting if you need current
+state.
 
 ## Choose an Action
 
@@ -147,9 +155,10 @@ claim that one of these actions used `CTRL`, `ALT`, `SHIFT`, or `WIN`. Use
 another supported action only when it preserves the requested semantics;
 otherwise report the limitation.
 
-Use coordinates only with an attached image from the current observation and
-pass that image's `screenshots[].id` as `screenshot_id`. Coordinates are
-local to that image. The runtime revalidates its geometry and the hit window
+Use coordinates only with a visual from the current observation. Pass its
+`screenshots[].id` for a screenshot or `visual.screenshot_id` for a video as
+`screenshot_id`. Coordinates are local to the image or final video frame.
+The runtime revalidates its geometry and the hit window
 before input. If it rejects an unknown, changed, covered, or interrupted
 target, observe again; never bypass the failure by reusing the same
 coordinates.

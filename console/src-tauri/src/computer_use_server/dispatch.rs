@@ -10,11 +10,12 @@
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::app_identity::{launch_at, resolve_launch_target};
 use super::approval::request_approval;
 #[cfg(target_os = "macos")]
-use super::platform_macos::element_is_transient_menu_item;
+use super::platform_macos::{element_is_transient_menu_item, observe_video_window};
 use super::state::{
     accessibility_revision, Observation, PendingAction, ServerState, WindowInfo,
     INPUT_GUARD_GRACE_MS,
@@ -161,6 +162,16 @@ pub(super) fn dispatch_request(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let video = params.get("visual_mode").and_then(Value::as_str) == Some("video");
+    let deadline = (video && method == "observe_window").then(|| {
+        Instant::now()
+            + Duration::from_millis(
+                meta.get("deadline_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_000)
+                    .min(30_000),
+            )
+    });
 
     match method {
         "end_turn" => {
@@ -198,7 +209,7 @@ pub(super) fn dispatch_request(
     let (target, launch_path, observation_id) = if method == "launch_app" {
         let (target, path) = resolve_launch_target(&params)?;
         (target, Some(path), None)
-    } else if method == "observe_window" {
+    } else if method == "observe_window" && !params.contains_key("observation_id") {
         let value = params
             .get("window_id")
             .and_then(Value::as_str)
@@ -228,6 +239,15 @@ pub(super) fn dispatch_request(
         (current, None, Some(id))
     };
     let window = target;
+    #[cfg(target_os = "macos")]
+    if video
+        && state.video.as_ref().is_some_and(|stream| {
+            isize::try_from(stream.source.window_id).ok() != Some(window.hwnd)
+                || stream.source.pid != window.owner_pid
+        })
+    {
+        state.video = None;
+    }
     request_approval(connection, &window, &meta)?;
     ensure_permissions(method)?;
     // Mutations are serialized across agent sessions. Human input is a
@@ -259,6 +279,10 @@ pub(super) fn dispatch_request(
     if let Some(path) = launch_path {
         launch_at(&path)?;
         state.note_global_action();
+        #[cfg(target_os = "macos")]
+        {
+            state.video = None;
+        }
         return Ok(json!({
             "launched": true,
             "app_id": window.app_id,
@@ -277,7 +301,16 @@ pub(super) fn dispatch_request(
     let mut result = match method {
         "observe_window" => {
             state.settle_before_observe(window.hwnd);
-            observe_window(state, &window, true)
+            match deadline {
+                #[cfg(target_os = "macos")]
+                Some(deadline) => observe_video_window(state, &window, deadline),
+                #[cfg(windows)]
+                Some(_) => Err((
+                    "unsupported_operation",
+                    "Window video requires macOS.".to_string(),
+                )),
+                None => observe_window(state, &window, true),
+            }
         }
         "close_window" => close_window(&window),
         "click" => click(observation(state, observation_id)?, &params),
@@ -367,6 +400,10 @@ pub(super) fn dispatch_request(
         )
     }) {
         state.note_action(active_after);
+        #[cfg(target_os = "macos")]
+        if video {
+            state.video = None;
+        }
         return Ok(action_handoff(result, active_after));
     }
     // Keep the safety boundary -- the input observation has already been
@@ -375,7 +412,7 @@ pub(super) fn dispatch_request(
     // window, so the response itself carries the only identifier valid for
     // the next action. If the action removed or replaced that window, retain
     // the dispatch receipt and direct the caller to discover the new target.
-    let refreshed = refresh_after_action(state, &window);
+    let refreshed = refresh_after_action(state, &window, video);
     let has_refreshed_observation = refreshed.is_some();
     let changed = accessibility_changed(previous_revision, refreshed.as_ref());
     #[cfg(target_os = "macos")]
@@ -429,16 +466,43 @@ fn requests_text_edit(method: &str, params: &serde_json::Map<String, Value>) -> 
 
 /// Observe the action's target without turning an already-dispatched action
 /// into a failure when the application replaced or closed that window.
-fn refresh_after_action(state: &mut ServerState, previous: &WindowInfo) -> Option<Value> {
-    let current = resolve_window(&previous.hwnd.to_string()).ok()?;
-    if current.app_id != previous.app_id {
+fn refresh_after_action(
+    state: &mut ServerState,
+    previous: &WindowInfo,
+    video: bool,
+) -> Option<Value> {
+    let Some(current) = resolve_window(&previous.hwnd.to_string())
+        .ok()
+        .filter(|window| {
+            window.app_id == previous.app_id && window.owner_pid == previous.owner_pid
+        })
+    else {
+        #[cfg(target_os = "macos")]
+        if video {
+            state.video = None;
+        }
         return None;
+    };
+    let video_error: Option<String> = if video {
+        #[cfg(target_os = "macos")]
+        {
+            // The input already ran. Use the settled stream without waiting
+            // for a new one to warm up while the desktop is held.
+            match observe_video_window(state, &current, Instant::now()) {
+                Ok(observation) => return Some(observation),
+                Err((_, reason)) => Some(reason),
+            }
+        }
+        #[cfg(windows)]
+        None
+    } else {
+        None
+    };
+    let mut observation = observe_window(state, &current, false).ok()?;
+    if let Some(reason) = video_error {
+        observation["visual"] = json!({"available": false, "reason": reason});
     }
-    state.settle_before_observe(current.hwnd);
-    // Replacement observations keep semantic state current without paying to
-    // encode images that the action response does not attach. A later
-    // coordinate action starts with an explicit visual observation.
-    observe_window(state, &current, false).ok()
+    Some(observation)
 }
 
 fn parse_input_steps(
@@ -916,6 +980,8 @@ mod tests {
                 "available": true,
                 "elements": ["after"],
             },
+            "observation_id": "new",
+            "video_b64": "example",
         });
 
         assert_eq!(accessibility_changed(before, Some(&refreshed)), Some(true));
@@ -926,6 +992,10 @@ mod tests {
             ),
             Some(false),
         );
+        let receipt = action_receipt(json!({"applied": true}), Some(refreshed), Some(true));
+        assert_eq!(receipt["dispatched"], true);
+        assert_eq!(receipt["observation_id"], "new");
+        assert_eq!(receipt["video_b64"], "example");
     }
 
     #[test]

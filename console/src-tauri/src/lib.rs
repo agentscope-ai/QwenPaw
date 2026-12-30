@@ -31,6 +31,32 @@ fn open_devtools(window: WebviewWindow) {
     window.open_devtools();
 }
 
+#[tauri::command]
+fn open_pawlive(window: WebviewWindow) -> Result<(), String> {
+    if !cfg!(target_os = "macos") || window.label() != "main" {
+        return Err("PawLive requires the macOS desktop".into());
+    }
+    let app = window.app_handle();
+    let result = if let Some(existing) = app.get_webview_window("pawlive") {
+        existing.unminimize().and_then(|_| existing.set_focus())
+    } else {
+        let mut config = app.config().app.windows.iter()
+            .find(|config| config.label == "main")
+            .ok_or("Main window configuration is missing")?.clone();
+        config.label = "pawlive".into();
+        config.title = "PawLive".into();
+        config.width = 520.0;
+        config.height = 408.0;
+        config.min_width = Some(400.0);
+        config.min_height = Some(340.0);
+        config.center = true;
+        tauri::WebviewWindowBuilder::from_config(app, &config)
+            .and_then(|builder| builder.build())
+            .map(|_| ())
+    };
+    result.map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Build the desktop app, wire native plugins/commands, and attach to the shared runtime.
 pub fn run() {
@@ -75,6 +101,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             open_devtools,
+            open_pawlive,
             notifications::start_console_polling,
             notifications::stop_console_polling,
             notifications::configure_approval_notifications,
@@ -122,6 +149,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 tray::request_close(window.app_handle());

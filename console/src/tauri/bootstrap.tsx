@@ -1,7 +1,10 @@
 import { createRoot } from "react-dom/client";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../i18n";
 import "../styles/tokens.css";
 import DesktopClient from "./DesktopClient";
+import PawLiveWindow from "./PawLiveWindow";
+import { isTauriRuntime } from "./backendRuntime";
 
 const preventFileNavigation = (event: DragEvent) => {
   if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -17,4 +20,8 @@ if (
 ) {
   window.history.replaceState(null, "", "/");
 }
-createRoot(document.getElementById("root")!).render(<DesktopClient />);
+const pawLive = isTauriRuntime() && getCurrentWindow().label === "pawlive";
+if (pawLive) window.history.replaceState(null, "", "/apps/pawlive");
+createRoot(document.getElementById("root")!).render(
+  pawLive ? <PawLiveWindow /> : <DesktopClient />,
+);

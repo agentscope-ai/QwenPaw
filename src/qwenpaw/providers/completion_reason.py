@@ -123,8 +123,9 @@ class CompletionReasonMixin:
             async for parsed in parser:
                 yield parsed
         finally:
-            state.pop(f"parser", None)
-            await parser.aclose()
+            # The relay may already be closing this parser after an early exit.
+            if state.pop(f"parser", None) is parser:
+                await parser.aclose()
 
     def _parse_completion_response(
         self,

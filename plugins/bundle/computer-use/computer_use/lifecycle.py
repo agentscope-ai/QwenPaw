@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import logging
 
+from qwenpaw.app.computer_use import get_current_computer_use_turn_id
+from qwenpaw.app.computer_use.video import clear_clip
 from qwenpaw.hooks.base import LifecycleHook
 from qwenpaw.runtime.hooks import HookContext, HookResult
 from qwenpaw.runtime.phases import Phase
@@ -36,6 +38,7 @@ class ComputerUseTurnEndHook(LifecycleHook):
     priority = 50
 
     async def run(self, ctx: HookContext) -> HookResult:
+        clear_clip(get_current_computer_use_turn_id())
         session_id = getattr(ctx, "session_id", "") or ""
         if not session_id:
             return HookResult()

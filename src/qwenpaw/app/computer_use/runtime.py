@@ -8,9 +8,11 @@ import os
 import socket
 import sys
 import threading
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import ClassVar
+
+from ..desktop_media import get_turn_id as get_current_computer_use_turn_id
+from ..desktop_media import set_turn_id as set_current_computer_use_turn_id
 
 # Platforms with a native helper. The helper is a Rust binary built and staged
 # only for these two; on anything else there is nothing to talk to, however the
@@ -31,10 +33,6 @@ _CONTROL_MAX_MESSAGE_BYTES = 4096
 # antivirus scanning, so budget for that worst case rather than the
 # steady-state round trip.
 _CONTROL_TIMEOUT_SECONDS = 10.0
-_current_turn_id: ContextVar[str | None] = ContextVar(
-    "computer_use_turn_id",
-    default=None,
-)
 
 
 @dataclass(frozen=True)
@@ -282,13 +280,3 @@ def _request_control(
     if not isinstance(response, dict):
         return None
     return response
-
-
-def set_current_computer_use_turn_id(turn_id: str | None) -> None:
-    """Bind one native Computer Use turn to the active agent dispatch."""
-    _current_turn_id.set(turn_id)
-
-
-def get_current_computer_use_turn_id() -> str | None:
-    """Return the turn id assigned by request setup for this dispatch."""
-    return _current_turn_id.get()

@@ -15,6 +15,7 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "open-external-link",
+    "open-pawlive",
     "tray",
     "core:window:allow-set-position",
     "core:window:allow-set-size",
