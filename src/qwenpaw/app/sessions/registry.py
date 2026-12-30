@@ -120,6 +120,7 @@ class SessionRegistry:
         self._settled_key_count = 0
         self._order = count(1)
         self._number_lock = asyncio.Lock()
+        self._input_observers = {}
         self._writers = WeakValueDictionary()
         self.receipt_limit = receipt_limit
         self._last_start = self._last_finish = None
@@ -327,6 +328,28 @@ class SessionRegistry:
         if session and session.can_retire:
             del self._sessions[chat_id]
 
+    def observe_inputs(self, chat_id, callback):
+        """Observe new starts and accepted inputs without replaying history."""
+        observers = self._input_observers.setdefault(chat_id, set())
+        observers.add(callback)
+
+        def unsubscribe():
+            observers.discard(callback)
+            if (
+                not observers
+                and self._input_observers.get(chat_id) is observers
+            ):
+                del self._input_observers[chat_id]
+
+        return unsubscribe
+
+    def _notify_input(self, session, work):
+        for callback in tuple(self._input_observers.get(session.chat_id, ())):
+            try:
+                callback(session.active, work)
+            except Exception:
+                logger.exception("Input observer failed")
+
     def active_run(self, key):
         session = self._sessions.get(key)
         return session.active if session else None
@@ -397,6 +420,7 @@ class SessionRegistry:
             run.close("failed")
             raise
         self._publish_run(session, run)
+        self._notify_input(session, work)
         if run.inbox:
             run.inbox.has_follow_up = session.has_user_follow_up
         session.offer_waiting_inputs(run)
@@ -855,6 +879,8 @@ class SessionRegistry:
             receipt.run_id = run.run_id
             if subscribe:
                 queue = run.events.subscribe()
+        elif receipt.disposition == "steer_accepted":
+            self._notify_input(session, work)
         return receipt, queue
 
     def console_receipt(self, chat, input_id):

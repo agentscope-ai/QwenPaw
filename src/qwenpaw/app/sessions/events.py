@@ -2,6 +2,7 @@
 """One run's SSE publication, replay and independently detachable readers."""
 
 import asyncio
+import logging
 
 from ..replay_persistence import replay_receipt
 from ..replay_snapshot import ReplayPrefix, materialize_replay
@@ -10,6 +11,8 @@ from ..replay_store import (
     REPLAY_UNAVAILABLE_SSE,
     ReplayStore,
 )
+
+logger = logging.getLogger(__name__)
 
 REPLAY_END_SSE = 'data: {"type": "replay_end"}\n\n'
 DEFAULT_SUBSCRIBER_QUEUE_MAX = 256
@@ -94,6 +97,7 @@ class RunEventStream:
         self.max_events = max_events
         self.replay = ReplayStore() if replayable else None
         self.queues = set()
+        self.observers = set()
         self.reader = None
         self.reader_ready = asyncio.Event()
         self.closed = False
@@ -106,6 +110,18 @@ class RunEventStream:
         else:
             self.queues.add(queue)
         return queue
+
+    def observe(self, callback):
+        """Call back with each live event as it is published, then with None.
+
+        Nothing is queued, so a burst can neither drop an event nor end the
+        observation. ``callback`` must not block. Returns how to stop.
+        """
+        if self.closed:
+            callback(None)
+        else:
+            self.observers.add(callback)
+        return lambda: self.observers.discard(callback)
 
     async def attach_materialized(self):
         """Capture the prefix and subscribe before yielding to a producer."""
@@ -134,6 +150,11 @@ class RunEventStream:
             except asyncio.QueueFull:
                 queue.resync()
                 queue.detach()
+        for callback in tuple(self.observers):
+            try:
+                callback(event)
+            except Exception:
+                logger.exception("Run event observer failed")
 
     def publish(self, event):
         if self.replay is not None:
@@ -155,3 +176,4 @@ class RunEventStream:
         self.closed = True
         self._broadcast(None)
         self.queues.clear()
+        self.observers.clear()
