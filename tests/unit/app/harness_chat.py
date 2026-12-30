@@ -4,6 +4,7 @@
 from functools import partial
 from uuid import uuid4
 
+from qwenpaw.app.chats.harness_settings import merge_harness_settings
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.schemas import DataContent, Message, TextContent
@@ -55,6 +56,25 @@ def fork(chat, turn=None, source=CHAT, name="copy", own=True):
         keeps_runtime=own,
     )
     return copy
+
+
+async def choose_harness(
+    manager,
+    chat_id,
+    backend,
+    preferences=None,
+    preferences_only=False,
+):
+    """Save a chat's Harness, or only its preferences for one."""
+    selection = dict(backend=backend, backend_initialized=True)
+    return await manager.edit_runtime_context(
+        chat_id,
+        lambda runtime: merge_harness_settings(
+            runtime,
+            {backend: preferences} if preferences else {},
+            **({} if preferences_only else selection),
+        ),
+    )
 
 
 class Chats:

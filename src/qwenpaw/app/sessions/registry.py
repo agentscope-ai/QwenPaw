@@ -10,6 +10,7 @@ import logging
 import sqlite3
 from collections import deque
 from contextlib import asynccontextmanager, closing, contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
@@ -19,6 +20,7 @@ from weakref import WeakValueDictionary
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...tool_calls._context import CancelReason
 from ..._session_request import session_storage_identity
+from ...runtime.backends.session import session_harness
 from ...runtime.session_input import InputReceipt, InputSource, SessionInput
 from .events import DEFAULT_SUBSCRIBER_QUEUE_MAX, RunEventStream
 from ...runtime.turn_context import current_turn_usage
@@ -173,6 +175,42 @@ class SessionRegistry:
             lock = self._writers[key] = asyncio.Lock()
         return lock
 
+    def is_replying(self, chat):
+        """Whether a turn of this chat is running, whoever started it."""
+        key = session_storage_identity(
+            chat.session_id,
+            chat.user_id,
+            chat.channel,
+        )
+        return bool(self.active_run(chat.id)) or any(
+            key == bound for _, _, bound in self._session_tasks.values()
+        )
+
+    @asynccontextmanager
+    async def edit_idle_chat(self, chat, *, or_running=False):
+        """Yield whether the chat is idle, holding its writer lock if it is.
+
+        An execution takes that lock before it reads the chat. A run start
+        that checks the chat inside this guard is registered before another
+        holder resumes, which then finds the chat busy.
+
+        What only the next turn reads may also be edited while one is already
+        running, which holds that lock.
+        """
+        identity = chat.session_id, chat.user_id, chat.channel
+        key = session_storage_identity(*identity)
+
+        def closing():
+            return (
+                chat.id in self._closing_chats or key in self._blocked_sessions
+            )
+
+        if closing() or self.is_replying(chat):
+            yield or_running and not closing()
+            return
+        async with self.state_writer(identity):
+            yield not (closing() or self.is_replying(chat))
+
     async def resolve_direct_target(
         self,
         workspace,
@@ -213,18 +251,22 @@ class SessionRegistry:
     ):
         """Register a direct caller with its existing chat and preserve typed output."""
         channel = getattr(request, "channel", "") or ""
-        key, chat_id = await self.resolve_direct_target(
-            workspace,
-            request.session_id,
-            request.user_id,
-            channel,
-            wait_ready,
-        )
-        steerable = (
-            chat_id is not None
-            and channel == "console"
-            and workspace.config.backend == "qwenpaw"
-        )
+        while True:
+            key, chat_id = await self.resolve_direct_target(
+                workspace,
+                request.session_id,
+                request.user_id,
+                channel,
+                wait_ready,
+            )
+            steerable = chat_id is not None and channel == "console"
+            if steerable:
+                # A chat a user opened in the Console runs the Harness it
+                # chose. Another run may have started during the lookup.
+                harness = await session_harness(workspace, chat_id)
+                steerable = harness == "qwenpaw"
+            if self.active_run(key) is None:
+                break
         run = self.start_if_idle(
             key,
             RunRequest(
@@ -937,6 +979,19 @@ class SessionRegistry:
         work.receipt = item.receipt
         return work
 
+    @staticmethod
+    def _joins(run, work):
+        """Whether a selection may join the reply that is starting.
+
+        One that follows its chat is not refused for the permission it was
+        written with. Where that differs from the reply's, joining leaves
+        it a turn of its own, and the chat decides then.
+        """
+        context = getattr(work.payload, "request_context", None) or {}
+        if context.get("follows_chat_selection") is True:
+            work = replace(work, stream=None)
+        return run.request.accepts_control_from(work)
+
     def _interrupt(self, session, work, cancel_tools=None):
         """Reserve one successor before closing the exact run's output and task."""
         run = session.active
@@ -998,13 +1053,12 @@ class SessionRegistry:
                 except Exception:
                     receipt.status = "paused"
                     raise
-            if join and not run.request.accepts_control_from(work):
+            if join and not self._joins(run, work):
                 return receipt, "queue_changed"
             session.paused.remove(selected)
         else:
             if join and not any(
-                item.receipt is receipt
-                and run.request.accepts_control_from(item)
+                item.receipt is receipt and self._joins(run, item)
                 for item in session.pending
             ):
                 return receipt, "queue_changed"

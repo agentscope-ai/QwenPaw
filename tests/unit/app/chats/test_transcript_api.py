@@ -26,6 +26,7 @@ from qwenpaw.app.chats.api import (
     delete_chat,
     get_chat,
     get_chat_messages,
+    get_fork_capability,
     get_chat_user_messages,
     get_chat_user_message_text,
     recover_pending_forks,
@@ -45,6 +46,7 @@ from qwenpaw.app.chats.session import (
 )
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.plugins.harnesses import HarnessEvent, HarnessEventKind
 from qwenpaw.schemas import AgentRequest, Message, Role, RunStatus, TextContent
 from qwenpaw.token_usage.turn_usage import TURN_USAGE_META_KEY
 
@@ -1220,6 +1222,9 @@ async def test_fork_cancellation_waits_for_consistent_finish(
 
     store = SimpleNamespace(
         fork_at_turn=fork_at_turn,
+        read_provider_state=Mock(
+            return_value={"binding": None, "boundaries": {}},
+        ),
         delete_session=Mock(),
     )
     manager = SimpleNamespace(
@@ -1358,7 +1363,10 @@ async def test_delete_cleanup_failure_keeps_durable_retry_owner() -> None:
 
 
 @pytest.mark.asyncio
-async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_native_fork_registration_failure_keeps_provider_owner(
+    confirmed: bool,
+) -> None:
     parent = _chat()
     store = SimpleNamespace(
         fork_at_turn=Mock(return_value=1),
@@ -1380,11 +1388,24 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
         mark_pending_fork_bound=Mock(),
         finish_pending_fork=Mock(),
     )
+    saved = Mock()
+    saved.attach_mock(store.record_provider_fact, "binding")
+    saved.attach_mock(store.mark_pending_fork_bound, "recoverable")
     manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=parent),
         create_chat=AsyncMock(side_effect=OSError("chats.json write failed")),
     )
-    backend_call = AsyncMock(return_value="provider-child-1")
+    # A fork whose account and project were confirmed names all of it.
+    binding = {
+        "external_session_id": "provider-child-1",
+        "namespace": "account",
+        "cwd": "/project",
+        "fork_receipt": "provider-turn-1",
+    }
+    bound = HarnessEvent(HarnessEventKind.SESSION_BOUND, data=binding)
+    backend_call = AsyncMock(
+        return_value=bound if confirmed else "provider-child-1",
+    )
     workspace = SimpleNamespace(
         transcript_store=store,
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
@@ -1419,7 +1440,10 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
     store.mark_pending_fork_bound.assert_called_once_with(
         store.begin_pending_fork.call_args.args[0].id,
         "provider-child-1",
+        {**binding, "provider": "codex"} if confirmed else None,
     )
+    # The pending row comes first: recovery registers the fork from it.
+    assert [call[0] for call in saved.mock_calls] == ["recoverable", "binding"]
     store.finish_pending_fork.assert_not_called()
     store.delete_session.assert_not_called()
 
@@ -1529,7 +1553,19 @@ async def test_concurrent_native_forks_keep_live_local_copy(
 
 
 @pytest.mark.asyncio
-async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
+@pytest.mark.parametrize(
+    "own, replaced",
+    [(True, False), (True, True), (True, "cleared"), (False, False)],
+)
+async def test_history_reads_fork_capability_without_starting_codex(
+    tmp_path,
+    own,
+    replaced,
+):
+    """In a chat that a user opened in the Console. Any other has its
+    imported turns matched on each read, as it always had. A new thread
+    of such a chat does not hold them, and is not read for them. Nor is
+    there one to read once its thread was cleared."""
     store = TranscriptCatalog(tmp_path)
     identity = dict(
         session_id="session-1",
@@ -1554,9 +1590,32 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
         data={
             "provider": "codex",
             "external_session_id": "native-parent",
+            **({"namespace": "account"} if replaced is True else {}),
         },
     )
+    if replaced == "cleared":
+        store.record_provider_fact(
+            **identity,
+            kind="session_bound",
+            data={"provider": "codex", "external_session_id": None},
+        )
+
+    def match(turn_id):
+        store.record_provider_fact(
+            **identity,
+            kind="turn_boundary",
+            turn_id=turn_id,
+            data={
+                "provider": "codex",
+                "external_session_id": "native-parent",
+                "boundary_kind": "turn",
+                "boundary_id": turn_id,
+            },
+        )
+
     call = AsyncMock(return_value=[])
+    chat = _chat() if own else _chat().model_copy(update={"source": "cron"})
+    manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
     workspace = SimpleNamespace(
         transcript_store=store,
         config=SimpleNamespace(backend="codex"),
@@ -1575,57 +1634,69 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
             request_cache = {}
             result = await _history_fork_capabilities(
                 page.messages,
-                _chat(),
-                SimpleNamespace(get_chat=AsyncMock(return_value=_chat())),
+                chat,
+                manager,
                 workspace,
                 native_capabilities=request_cache,
             )
             assert len(result) == 5
-            assert not any(result.values())
-            assert call.await_count == 1
+            # An imported turn of the chat's own thread is matched when a
+            # fork asks. Elsewhere the thread was read, and held none.
+            assert set(result.values()) == {own and not replaced}
+            reads = 0 if own else 1
+            assert call.await_count == reads
             # Budget retries share this request's capability snapshot.
             assert (
                 await _history_fork_capabilities(
                     page.messages,
-                    _chat(),
+                    chat,
                     None,
                     workspace,
                     native_capabilities=request_cache,
                 )
                 == result
             )
-            assert call.await_count == 1
+            assert call.await_count == reads
+            if own:
+                # Asking for one turn reads the imported thread, and so
+                # answers.
+                turn = next(iter(result))
+                asked = (chat.id, turn, manager, workspace)
+                call.side_effect = lambda *_, **__: match(turn) or []
+                reads = 0 if replaced else 1
+                assert await get_fork_capability(*asked) == {
+                    "can_fork": not replaced,
+                    "reason": "This turn has no completed native fork boundary"
+                    if replaced
+                    else None,
+                }
+                assert call.await_count == reads
             for turn_id in result:
-                store.record_provider_fact(
-                    **identity,
-                    kind="turn_boundary",
-                    turn_id=turn_id,
-                    data={
-                        "provider": "codex",
-                        "external_session_id": "native-parent",
-                        "boundary_kind": "turn",
-                        "boundary_id": turn_id,
-                    },
-                )
+                match(turn_id)
             descriptor.capabilities.fork_mode = "latest"
             refreshed = await _history_fork_capabilities(
                 page.messages,
-                _chat(),
+                chat,
                 None,
                 workspace,
             )
             assert sum(refreshed.values()) == 1
             assert refreshed[next(reversed(result))]
-            assert call.await_count == 1
+            assert call.await_count == reads
     finally:
         store.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("already_registered", [False, True])
+@pytest.mark.parametrize(
+    "written",
+    ["binding", "pending row", "thread only", "{thread}", '{"thread": 1}'],
+)
 async def test_pending_native_fork_recovers_from_recorded_binding(
     tmp_path: Path,
     already_registered: bool,
+    written: str,
 ) -> None:
     store = TranscriptCatalog(tmp_path)
     child = ChatSpec(
@@ -1649,16 +1720,32 @@ async def test_pending_native_fork_recovers_from_recorded_binding(
     )
     store.begin_pending_fork(child, "codex")
     store.mark_pending_fork_calling(child.id)
-    store.record_provider_fact(
-        session_id=child.session_id,
-        user_id=child.user_id,
-        channel=child.channel,
-        kind="session_bound",
-        data={
-            "provider": "codex",
-            "external_session_id": "provider-child-1",
-        },
-    )
+    thread = {"provider": "codex", "external_session_id": "provider-child-1"}
+    binding = {
+        **thread,
+        "namespace": "account",
+        "cwd": "/project",
+        "fork_receipt": "turn-1-done",
+    }
+    if written == "binding":
+        # The pending row could not be written after the provider call.
+        store.record_provider_fact(
+            session_id=child.session_id,
+            user_id=child.user_id,
+            channel=child.channel,
+            kind="session_bound",
+            data=binding,
+        )
+    elif written == "pending row":
+        # The binding could not be written after it.
+        store.mark_pending_fork_bound(child.id, "provider-child-1", binding)
+    else:
+        # An older row, or a fork whose account was not confirmed. Its
+        # thread is the one stored, whatever the identity looks like.
+        if written.startswith("{"):
+            thread["external_session_id"] = written
+        store.mark_pending_fork_bound(child.id, thread["external_session_id"])
+        binding = thread
     manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=child if already_registered else None),
         create_chat=AsyncMock(return_value=child),
@@ -1675,6 +1762,13 @@ async def test_pending_native_fork_recovers_from_recorded_binding(
         else:
             manager.create_chat.assert_awaited_once_with(child)
         assert store.pending_forks() == []
+        # What the fork was verified with is still there.
+        kept = store.read_provider_state(
+            session_id=child.session_id,
+            user_id=child.user_id,
+            channel=child.channel,
+        )
+        assert kept["binding"] == binding
     finally:
         store.close()
 
