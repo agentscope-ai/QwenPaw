@@ -1723,6 +1723,38 @@ async def test_secondary_auth_failure_does_not_bypass_other_chain_primary() -> N
     assert (primary_m2.calls, backup_m3.calls) == (1, 0)
 
 
+async def test_zero_base_cooldown_does_not_mutate_shared_cooldown_state() -> None:
+    """A zero-second policy neither writes nor clears shared cooldowns."""
+    zero_policy = CooldownPolicy(base_seconds=0.0)
+    agent_a_primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
+    agent_a = FallbackChatModel(
+        [agent_a_primary, _ok_stream_model(f"backup", provider_id=f"p")],
+        cooldown=zero_policy,
+    )
+    agent_b_primary = FakeModel(f"primary", HttpError(503), provider_id=f"p")
+    agent_b = FallbackChatModel(
+        [agent_b_primary, _ok_stream_model(f"backup", provider_id=f"p")],
+    )
+
+    # Agent A fails with 0s cooldown: Agent B's 60s policy must not see it.
+    await _drain_stream(agent_a)
+    assert model_cooldown.is_on_cooldown(f"p:primary", CooldownPolicy()) is (
+        False
+    )
+    assert agent_b._request_plan() == (0, 1)
+
+    # Agent B cools p:primary; Agent A succeeding later must not clear it.
+    await _drain_stream(agent_b)
+    assert model_cooldown.is_on_cooldown(f"p:primary", CooldownPolicy()) is (
+        True
+    )
+    agent_a_primary.behavior = lambda: _stream(_response(f"primary-ok"))
+    await _drain_stream(agent_a)
+    assert model_cooldown.is_on_cooldown(f"p:primary", CooldownPolicy()) is (
+        True
+    )
+
+
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
     primary = FakeModel(
         "primary",

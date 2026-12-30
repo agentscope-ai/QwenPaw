@@ -18,7 +18,6 @@ from qwenpaw.providers.model_cooldown import (
     cooldown_failure_seq,
     cooldown_remaining,
     cooldown_snapshot,
-    is_cooldown_eligible,
     is_on_cooldown,
     model_cooldown_key,
     record_model_failure,
@@ -91,12 +90,12 @@ def test_backoff_doubles_to_cap_and_persists_across_expiry(
 
 @pytest.mark.parametrize(f"exc", _ELIGIBLE_ERRORS)
 def test_availability_errors_are_eligible(exc) -> None:
-    assert is_cooldown_eligible(exc) is True
+    assert record_model_failure(_KEY, exc, _POLICY) > 0.0
+    assert is_on_cooldown(_KEY) is True
 
 
 @pytest.mark.parametrize(f"exc", _INELIGIBLE_ERRORS)
 def test_request_level_errors_do_not_cool_down(exc) -> None:
-    assert is_cooldown_eligible(exc) is False
     assert record_model_failure(_KEY, exc, _POLICY) == 0.0
     assert is_on_cooldown(_KEY) is False
 
@@ -106,8 +105,11 @@ def test_request_level_errors_do_not_cool_down(exc) -> None:
     [CooldownPolicy(enabled=False), CooldownPolicy(base_seconds=0.0)],
 )
 def test_disabled_or_zero_base_policy_never_skips(policy) -> None:
+    assert policy.is_active is False
     assert record_model_failure(_KEY, _HttpError(503), policy) == 0.0
     assert is_on_cooldown(_KEY) is False
+    assert is_on_cooldown(_KEY, _POLICY) is False
+    assert _KEY not in model_cooldown._states
 
 
 def test_keys_isolation_format_and_reset() -> None:

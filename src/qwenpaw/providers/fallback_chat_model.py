@@ -270,7 +270,7 @@ class FallbackChatModel(ChatModelBase):
 
     def _is_all_cooling(self) -> bool:
         """Return whether every candidate in this chain is cooling down."""
-        if not self._cooldown.enabled:
+        if not self._cooldown.is_active:
             return False
         return all(
             self._is_candidate_cooling(model, key)
@@ -279,7 +279,7 @@ class FallbackChatModel(ChatModelBase):
 
     def _request_plan(self) -> tuple[int, ...]:
         """Return candidate indexes: healthy first, cooling as last resort."""
-        if not self._cooldown.enabled:
+        if not self._cooldown.is_active:
             return tuple(range(len(self._models)))
         ready: list[int] = []
         cooling: list[int] = []
@@ -314,7 +314,7 @@ class FallbackChatModel(ChatModelBase):
         attempt_seq: int | None = None,
     ) -> None:
         """Clear the cooldown of a leaf candidate that just served."""
-        if not self._cooldown.enabled:
+        if not self._cooldown.is_active:
             return
         key = self._key_for(model)
         if key is None:

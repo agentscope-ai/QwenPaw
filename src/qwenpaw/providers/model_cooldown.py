@@ -31,6 +31,11 @@ class CooldownPolicy:
     base_seconds: float = 60.0
     max_seconds: float = 3600.0
 
+    @property
+    def is_active(self) -> bool:
+        """Return whether this policy participates in cooldown tracking."""
+        return self.enabled and self.base_seconds > 0.0
+
 
 @dataclass
 class _CooldownState:
@@ -88,21 +93,6 @@ def cooldown_failure_seq() -> int:
     return _failure_seq
 
 
-def is_cooldown_eligible(error: Exception | ModelErrorDecision) -> bool:
-    """Return whether *error* marks the candidate unusable for fallback.
-
-    Matches ``ModelErrorDecision.fallback_eligible`` so a secondary or
-    forced-fallback ``authentication`` failure never poisons the shared
-    cooldown registry and bypasses another chain's primary-401 gate.
-    """
-    decision = (
-        error
-        if isinstance(error, ModelErrorDecision)
-        else classify_model_error(error)
-    )
-    return decision.fallback_eligible
-
-
 def is_on_cooldown(key: str, policy: CooldownPolicy | None = None) -> bool:
     """Return whether *key* is cooling down under the given policy."""
     return cooldown_remaining(key, policy) > 0.0
@@ -114,7 +104,7 @@ def cooldown_remaining(
 ) -> float:
     """Use the caller's policy, or the recorded deadline if omitted."""
     state = _states.get(key)
-    if state is None or (policy is not None and not policy.enabled):
+    if state is None or (policy is not None and not policy.is_active):
         return 0.0
     expires_at = state.expires_at
     if policy is not None:
@@ -133,7 +123,7 @@ def record_model_failure(
     snapshot: dict[str, int] | None = None,
 ) -> float:
     """Record one failure of *key* and return the cooldown duration."""
-    if not policy.enabled:
+    if not policy.is_active:
         return 0.0
     if snapshot is not None and snapshot.get(key) != _provider_epoch(key):
         return 0.0
@@ -142,7 +132,7 @@ def record_model_failure(
         if isinstance(error, ModelErrorDecision)
         else classify_model_error(error)
     )
-    if not is_cooldown_eligible(decision):
+    if not decision.fallback_eligible:
         return 0.0
     global _failure_seq
     state = _states.get(key)
