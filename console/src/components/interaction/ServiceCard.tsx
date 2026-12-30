@@ -34,6 +34,7 @@ export function ServiceCard({
   return (
     <motion.div
       layout
+      className={styles.wrapper}
       transition={{
         layout: reducedMotion
           ? { duration: 0 }
