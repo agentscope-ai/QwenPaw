@@ -110,6 +110,7 @@ const DEFAULT_COOLDOWN: CooldownDuration = {
 type CooldownDuration = { baseSeconds: number; maxSeconds: number };
 
 function formatSeconds(seconds: number): string {
+  if (seconds === 0) return "0s";
   if (seconds % 3600 === 0) return `${seconds / 3600}h`;
   if (seconds % 60 === 0) return `${seconds / 60}m`;
   return `${seconds}s`;

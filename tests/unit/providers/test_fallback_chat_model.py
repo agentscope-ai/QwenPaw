@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, cast
 
@@ -1063,7 +1064,9 @@ async def test_nested_fallback_all_cooling_uses_configured_order() -> None:
     )
 
 
-async def test_nested_fallback_all_cooling_moves_behind_ready_sibling() -> None:
+async def test_nested_fallback_all_cooling_moves_behind_ready_sibling(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """A nested chain with no ready leaves yields to a healthy sibling."""
     main_primary = FakeModel(
         f"main-primary",
@@ -1091,7 +1094,12 @@ async def test_nested_fallback_all_cooling_moves_behind_ready_sibling() -> None:
         )
 
     assert outer._request_plan() == (1, 0)
-    chunks = await _drain_stream(outer)
+    with caplog.at_level(logging.INFO, logger=FallbackChatModel.__module__):
+        chunks = await _drain_stream(outer)
+    assert (
+        f"All models in the primary chain are cooling down; "
+        f"starting from sib:sibling"
+    ) in caplog.messages
     assert chunks[-1].content[0][f"text"] == f"from-sibling"
     assert (main_primary.calls, main_backup.calls, ready_sibling.calls) == (
         0,

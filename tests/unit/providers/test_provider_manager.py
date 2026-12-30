@@ -4765,7 +4765,9 @@ async def test_async_provider_update_invalidates_cooldown_before_cleanup(
     # already updated before async cleanup completes.
     assert manager.get_provider(f"MIXEDGATEWAY").api_key == f"sk-new"
     assert model_cooldown.is_on_cooldown(key) is False
-    new_chain_snapshot = model_cooldown.cooldown_snapshot((key,))
+    new_chain_snapshot = {
+        key: model_cooldown.provider_cooldown_epoch(f"MixedGateway"),
+    }
 
     release_cleanup.set()
     assert await update_task is True

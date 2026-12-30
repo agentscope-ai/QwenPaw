@@ -97,10 +97,18 @@ vi.mock("./OAuthConfirmModal", () => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { count?: number }) =>
-      key === "modelSelector.viewMore"
-        ? `${key} (${options?.count ?? 0})`
-        : key,
+    t: (
+      key: string,
+      options?: { count?: number; base?: string; max?: string },
+    ) => {
+      if (key === "modelSelector.viewMore") {
+        return `${key} (${options?.count ?? 0})`;
+      }
+      if (key === "modelSelector.cooldownCustom") {
+        return `${key} (${options?.base}, ${options?.max})`;
+      }
+      return key;
+    },
   }),
 }));
 
@@ -1962,6 +1970,17 @@ describe("ModelSelector", () => {
     await screen.findByText(/modelSelector.cooldownCustom/);
 
     expect(await saveAndReadFallbackPolicy(user)).toEqual(policy);
+  });
+
+  it("displays a zero cooldown base in seconds", async () => {
+    await openCooldownSettings({
+      enabled: true,
+      target_scope: "configured",
+      cooldown_enabled: true,
+      cooldown_base_seconds: 0,
+      cooldown_max_seconds: 3600,
+    });
+    await screen.findByText("modelSelector.cooldownCustom (0s, 1h)");
   });
 
   it("writes the chosen cooldown preset pair", async () => {

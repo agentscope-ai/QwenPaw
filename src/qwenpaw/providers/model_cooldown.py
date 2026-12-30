@@ -88,11 +88,6 @@ def _provider_epoch(key: str) -> int:
     return provider_cooldown_epoch(key.partition(f":")[0])
 
 
-def cooldown_snapshot(keys: tuple[str | None, ...]) -> dict[str, int]:
-    """Capture the provider version of each leaf in a fallback chain."""
-    return {key: _provider_epoch(key) for key in keys if key is not None}
-
-
 def cooldown_failure_seq() -> int:
     """Return the monotonic failure counter for staleness checks."""
     return _failure_seq

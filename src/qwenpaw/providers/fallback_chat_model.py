@@ -672,14 +672,20 @@ class FallbackChatModel(ChatModelBase):
         following_key = self._cooldown_keys[plan[0]] or model_cooldown_key(
             *get_model_identity(following),
         )
-        logger.info(
-            f"Primary model %s is cooling down (%.1fs left); starting from %s",
-            primary_key,
-            cooldown_remaining(primary_key, self._cooldown)
-            if primary_key
-            else 0.0,
-            following_key,
-        )
+        if primary_key is None:
+            logger.info(
+                f"All models in the primary chain are cooling down; "
+                f"starting from %s",
+                following_key,
+            )
+        else:
+            logger.info(
+                f"Primary model %s is cooling down (%.1fs left); "
+                f"starting from %s",
+                primary_key,
+                cooldown_remaining(primary_key, self._cooldown),
+                following_key,
+            )
         event = self._event(primary, following, f"cooldown")
         self._publish_fallback(event, following)
         fallback_events.append(event)

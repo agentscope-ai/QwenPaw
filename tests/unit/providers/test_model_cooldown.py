@@ -17,9 +17,9 @@ from qwenpaw.providers.model_cooldown import (
     clear_provider_cooldowns,
     cooldown_failure_seq,
     cooldown_remaining,
-    cooldown_snapshot,
     is_on_cooldown,
     model_cooldown_key,
+    provider_cooldown_epoch,
     record_model_failure,
     record_model_success,
     reset_model_cooldowns,
@@ -155,7 +155,10 @@ def test_clear_provider_cooldowns_exact_prefix_and_empty_noop() -> None:
 
 def test_clear_invalidates_only_inflight_writes_for_that_provider() -> None:
     other = f"other:model"
-    before = cooldown_snapshot((_KEY, other))
+    before = {
+        _KEY: provider_cooldown_epoch(f"provider"),
+        other: provider_cooldown_epoch(f"other"),
+    }
     assert clear_provider_cooldowns(f"provider") == 0
 
     error = _HttpError(503)
@@ -163,7 +166,7 @@ def test_clear_invalidates_only_inflight_writes_for_that_provider() -> None:
     record_model_failure(other, error, _POLICY, snapshot=before)
     assert is_on_cooldown(other) is True
 
-    after = cooldown_snapshot((_KEY,))
+    after = {_KEY: provider_cooldown_epoch(f"provider")}
     record_model_failure(_KEY, error, _POLICY, snapshot=after)
     record_model_success(_KEY, snapshot=before)
     assert is_on_cooldown(_KEY) is True
