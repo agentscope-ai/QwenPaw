@@ -2,6 +2,7 @@ import { withPendingSessionSettings } from "@/features/session-settings/pendingS
 import { setPendingThinking } from "@/features/thinking/sessionThinkingApi";
 import { buildAuthHeaders } from "../../api/authHeaders";
 import { getApiUrl } from "../../api/config";
+import { ApiError } from "../../api/request";
 import { setPendingProjectDirectory } from "../../features/project-directory/pendingProjectDirectory";
 import { notifyProjectDirectoryChanged } from "../../features/project-directory/projectDirectoryChangeEvent";
 import i18n from "../../i18n";
@@ -35,6 +36,7 @@ import {
   waitForChatStatusIdle,
   waitForChatIdle,
 } from "./chatRunLifecycle";
+import { conflictMessage } from "./harnessAdmission";
 import sessionApi from "./sessionApi";
 
 /** Send queued inputs while no chat view owns the conversation. */
@@ -134,12 +136,16 @@ async function sendBackgroundInput(
   const inputId = item.clientMessageId ?? item.id;
   const sessionId = item.backendSessionId || backendSessionId;
   const agentId = item.agentId || DEFAULT_AGENT_ID;
+  // A queued message runs as its chat is set when its turn comes, not as
+  // the page showed the chat when the message was written.
+  const context = { ...item.requestContext, follows_chat_selection: true };
   let accepted = false;
+  let conflict: string | undefined;
   try {
     const pendingRequest = withPendingSessionSettings(
       applyChatPayloadTransforms(
         {
-          ...chatRequestOptions(item.requestContext, queuedBizParams(item)),
+          ...chatRequestOptions(context, queuedBizParams(item)),
           input: [
             {
               role: "user",
@@ -155,7 +161,7 @@ async function sendBackgroundInput(
         agentId,
         inputId,
         undefined,
-        item.requestContext,
+        context,
       ),
       agentId,
       queueKey,
@@ -200,6 +206,8 @@ async function sendBackgroundInput(
         );
       }
       await drainResponse(res.body, signal);
+    } else if (res.status === 409) {
+      conflict = conflictMessage(new ApiError(409, await res.text()));
     }
   } catch {
     // An accepted input belongs to the host even if its subscription breaks.
@@ -215,7 +223,7 @@ async function sendBackgroundInput(
       queueKey,
       item.id,
       "failed",
-      i18n.t("chat.queue.sendFailed"),
+      conflict ?? i18n.t("chat.queue.sendFailed"),
     );
   return false;
 }

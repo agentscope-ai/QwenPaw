@@ -38,3 +38,57 @@
     white-space: nowrap;
   }
 }
+
+.handoff {
+  gap: 8px;
+  margin: 0;
+  padding-top: 16px;
+  color: var(--app-text-secondary, #888);
+  font-size: 12px;
+  line-height: 20px;
+
+  .details,
+  .status,
+  .route,
+  .model {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .details {
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 2px 8px;
+  }
+
+  .status,
+  svg {
+    flex-shrink: 0;
+  }
+
+  .route,
+  .model {
+    min-width: 0;
+  }
+
+  .model {
+    max-width: 14em;
+    white-space: nowrap;
+
+    &:last-child {
+      color: var(--app-primary-color, #e56b30);
+    }
+
+    :global(.anticon) {
+      flex-shrink: 0;
+    }
+
+    bdi {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
+}
