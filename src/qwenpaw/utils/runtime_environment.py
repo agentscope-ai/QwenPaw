@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 CERTIFI_REQUIREMENT = "certifi>=2026.10.19"
+_PIP_MINIMUM = (26, 2, 2)
 
 
 _CONTROL_NAMES = {
@@ -116,6 +117,15 @@ def _require_installer_version(
     return True
 
 
+def require_ensurepip(python: str) -> bool:
+    """Reject an old bundled pip before ensurepip changes the environment."""
+    return _require_installer_version(
+        [python, "-I", "-m", "ensurepip", "--version"],
+        "pip",
+        _PIP_MINIMUM,
+    )
+
+
 def require_pip(python: str, *, isolated: bool = False) -> bool:
     """Reject old pip in the selected execution mode; return False if absent."""
     return _require_installer_version(
@@ -128,7 +138,7 @@ def require_pip(python: str, *, isolated: bool = False) -> bool:
             "--version",
         ],
         "pip",
-        (26, 2, 2),
+        _PIP_MINIMUM,
     )
 
 
