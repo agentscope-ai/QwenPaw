@@ -111,6 +111,7 @@ class HookContext:
     # ── Escape hatches ──
     mode_state: dict[str, Any] = field(default_factory=dict)
     extras: dict[str, Any] = field(default_factory=dict)
+    invoked_skill: str | None = None
 
     def inject_context(
         self,

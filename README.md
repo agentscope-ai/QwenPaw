@@ -323,6 +323,7 @@ For detailed usage instructions, troubleshooting, and common issues, see the [De
 After installation, configure your model in **Console → Settings → Models**, then explore:
 
 - [Add Skills](https://qwenpaw.agentscope.io/docs/skills) to extend capabilities (PDF, Office, browser, news, etc.)
+- Use [skill_models](https://qwenpaw.agentscope.io/docs/config) to choose a model for an explicit skill command.
 - [Set up Channels](https://qwenpaw.agentscope.io/docs/channels) for DingTalk, Lark, Discord, and more
 - [Configure Cron](https://qwenpaw.agentscope.io/docs/cron) for scheduled tasks and automation
 - See the full [Quick Start guide](https://qwenpaw.agentscope.io/docs/quickstart) for all options and verification steps

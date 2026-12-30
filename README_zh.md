@@ -323,6 +323,7 @@ docker run -p 127.0.0.1:8088:8088 \
 安装完成后，在 **控制台 → 设置 → 模型** 中配置模型，然后探索：
 
 - [添加 Skills](https://qwenpaw.agentscope.io/docs/skills) 扩展能力（PDF、Office、浏览器、新闻等）
+- 用 [skill_models](https://qwenpaw.agentscope.io/docs/config) 为显式调用的技能指定单轮模型。
 - [配置频道](https://qwenpaw.agentscope.io/docs/channels) 连接钉钉、飞书、Discord 等
 - [配置 Cron](https://qwenpaw.agentscope.io/docs/cron) 实现定时任务与自动化
 - 查看完整 [快速开始指南](https://qwenpaw.agentscope.io/docs/quickstart) 了解所有选项与验证步骤
