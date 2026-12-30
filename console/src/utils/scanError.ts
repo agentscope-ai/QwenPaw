@@ -54,11 +54,12 @@ function renderFindings(findings: BlockedSkillFinding[], t: TFunction) {
           { style: { marginBottom: 4, display: "block" } },
           f.title,
         ),
-        React.createElement(
-          "div",
-          { style: { fontSize: 12, color: "#666" } },
-          f.file_path + (f.line_number ? `:${f.line_number}` : ""),
-        ),
+        f.file_path &&
+          React.createElement(
+            "div",
+            { style: { fontSize: 12, color: "#666" } },
+            f.file_path + (f.line_number ? `:${f.line_number}` : ""),
+          ),
         f.description &&
           React.createElement(
             "div",

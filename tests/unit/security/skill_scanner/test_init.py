@@ -17,6 +17,8 @@ Covers:
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -872,3 +874,157 @@ class TestGetBlockedHistoryPath:
             # Just verify the function returns a Path
             result = _get_blocked_history_path()
             assert isinstance(result, Path)
+
+
+# ---------------------------------------------------------------------------
+# scan_skill_directory: timeout handling
+# ---------------------------------------------------------------------------
+
+
+class TestScanTimeoutHandling:
+    """A scan that runs past the timeout must not let the skill through."""
+
+    @staticmethod
+    def _slow_scanner(release, tmp_path):
+        """Scanner mock that blocks until *release* is set."""
+
+        def _scan(*_args, **_kwargs):
+            release.wait(timeout=10)
+            return ScanResult(
+                skill_name="slow-skill",
+                skill_directory=str(tmp_path),
+                findings=[
+                    Finding(
+                        id="R1",
+                        rule_id="R1",
+                        category=ThreatCategory.COMMAND_INJECTION,
+                        severity=Severity.CRITICAL,
+                        title="Dangerous",
+                        description="test",
+                    ),
+                ],
+            )
+
+        scanner = MagicMock()
+        scanner.scan_skill.side_effect = _scan
+        return scanner
+
+    def _patches(self, mode, scanner, history_path):
+        return (
+            patch(
+                "qwenpaw.security.skill_scanner._get_scan_mode",
+                return_value=mode,
+            ),
+            patch(
+                "qwenpaw.security.skill_scanner.is_skill_whitelisted",
+                return_value=False,
+            ),
+            patch(
+                "qwenpaw.security.skill_scanner._load_scanner_config",
+                return_value=None,
+            ),
+            patch(
+                "qwenpaw.security.skill_scanner._get_scanner",
+                return_value=scanner,
+            ),
+            patch(
+                "qwenpaw.security.skill_scanner._get_cached_result",
+                return_value=None,
+            ),
+            patch(
+                "qwenpaw.security.skill_scanner._get_blocked_history_path",
+                return_value=history_path,
+            ),
+        )
+
+    def test_block_mode_raises_without_waiting_for_scan(self, tmp_path):
+        release = threading.Event()
+        scanner = self._slow_scanner(release, tmp_path)
+        history = tmp_path / "history.json"
+        p = self._patches("block", scanner, history)
+        try:
+            with p[0], p[1], p[2], p[3], p[4], p[5], patch(
+                "qwenpaw.security.skill_scanner._store_cached_result",
+            ) as store:
+                start = time.monotonic()
+                with pytest.raises(SkillScanError) as exc_info:
+                    scan_skill_directory(
+                        str(tmp_path),
+                        skill_name="slow-skill",
+                        timeout=0.2,
+                    )
+                elapsed = time.monotonic() - start
+        finally:
+            release.set()
+
+        # Returned at the timeout, not when the scan would have finished.
+        assert elapsed < 2
+        findings = exc_info.value.result.findings
+        assert [f.rule_id for f in findings] == ["SCAN_TIMEOUT"]
+        assert findings[0].severity == Severity.HIGH
+        assert "timed out after" in findings[0].title
+        # No file to point at, so the message must not end in "(None)".
+        assert str(exc_info.value).endswith(findings[0].title)
+        # A timed-out scan says nothing about the content: don't cache it.
+        store.assert_not_called()
+        records = json.loads(history.read_text(encoding="utf-8"))
+        assert records[-1]["action"] == "blocked"
+        assert records[-1]["findings"][0]["rule_id"] == "SCAN_TIMEOUT"
+
+    def test_warn_mode_records_alert_and_proceeds(self, tmp_path):
+        release = threading.Event()
+        scanner = self._slow_scanner(release, tmp_path)
+        history = tmp_path / "history.json"
+        p = self._patches("warn", scanner, history)
+        try:
+            with p[0], p[1], p[2], p[3], p[4], p[5], patch(
+                "qwenpaw.security.skill_scanner._store_cached_result",
+            ) as store:
+                result = scan_skill_directory(
+                    str(tmp_path),
+                    skill_name="slow-skill",
+                    timeout=0.2,
+                )
+        finally:
+            release.set()
+
+        assert result is not None
+        assert not result.is_safe
+        store.assert_not_called()
+        records = json.loads(history.read_text(encoding="utf-8"))
+        assert records[-1]["action"] == "warned"
+        assert records[-1]["findings"][0]["rule_id"] == "SCAN_TIMEOUT"
+
+    def test_scan_finishing_in_time_is_cached(self, tmp_path):
+        release = threading.Event()
+        release.set()  # scanner returns immediately
+        scanner = self._slow_scanner(release, tmp_path)
+        history = tmp_path / "history.json"
+        p = self._patches("warn", scanner, history)
+        with p[0], p[1], p[2], p[3], p[4], p[5], patch(
+            "qwenpaw.security.skill_scanner._store_cached_result",
+        ) as store:
+            result = scan_skill_directory(
+                str(tmp_path),
+                skill_name="slow-skill",
+                timeout=5,
+            )
+        assert result is not None
+        assert [f.rule_id for f in result.findings] == ["R1"]
+        store.assert_called_once()
+
+    def test_scanner_error_still_propagates(self, tmp_path):
+        scanner = MagicMock()
+        scanner.scan_skill.side_effect = RuntimeError("analyzer crashed")
+        history = tmp_path / "history.json"
+        p = self._patches("block", scanner, history)
+        with p[0], p[1], p[2], p[3], p[4], p[5], patch(
+            "qwenpaw.security.skill_scanner._store_cached_result",
+        ) as store:
+            with pytest.raises(RuntimeError, match="analyzer crashed"):
+                scan_skill_directory(
+                    str(tmp_path),
+                    skill_name="broken-skill",
+                    timeout=5,
+                )
+        store.assert_not_called()
