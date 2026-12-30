@@ -1459,7 +1459,8 @@ class AutoTitleConfig(BaseModel):
     to 500 characters and spawns a background task that asks the active
     LLM for a concise title. Each new chat costs one short extra LLM
     call; flip ``enabled`` to ``False`` to keep the placeholder and
-    avoid the spend.
+    avoid the spend. An optional ``model`` slot lets title generation use
+    a separate model while the active chat model remains the default.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -1480,6 +1481,14 @@ class AutoTitleConfig(BaseModel):
             "Hard timeout for the title-generation LLM call. The "
             "background task is swallowed if this fires, leaving the "
             "placeholder name in place."
+        ),
+    )
+
+    model: Optional[ModelSlotConfig] = Field(
+        default=None,
+        description=(
+            "Optional model slot used for title generation. When unset, "
+            "the active chat model is used."
         ),
     )
 
