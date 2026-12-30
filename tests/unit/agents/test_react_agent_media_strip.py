@@ -2384,6 +2384,29 @@ def test_an_accepted_rendition_is_reused_in_the_same_turn():
     assert formatter.max_image_side == 1000
 
 
+def test_accepted_rendition_is_scoped_to_its_formatter() -> None:
+    """A recovered primary must use its own budget for the same image."""
+    agent, backup = _tightening_agent()
+    backup.max_bytes = 8 * 1024 * 1024
+    backup._qwenpaw_last_wire_max_image_side = 2000
+    saved = agent._tighten_media_limits()
+    assert backup.max_bytes == 4 * 1024 * 1024
+    agent._accept_media_rendition()
+    agent._restore_media_limits(saved)
+
+    # The next call in this turn starts on the primary after cooldown.
+    agent._media_tighten_history = None
+    agent._media_rendition_source = None
+    primary = _formatter()
+    primary.max_image_side = 2000
+    primary.max_bytes = 2 * 1024 * 1024
+    primary._qwenpaw_last_wire_max_image_side = 2000
+    agent.formatter = primary
+
+    assert agent._tighten_media_limits() == (2000, 2 * 1024 * 1024)
+    assert (primary.max_image_side, primary.max_bytes) == (1000, 1024 * 1024)
+
+
 # ---------------------------------------------------------------------------
 # Boundary coverage for the resize/report path
 # ---------------------------------------------------------------------------
@@ -2513,7 +2536,11 @@ def test_accepting_twice_is_a_no_op():
     agent._accept_media_rendition()
     agent._accept_media_rendition()
 
-    assert agent._media_rendition_target == (2000, (1000, 1024 * 1024))
+    assert agent._media_rendition_target == (
+        formatter,
+        2000,
+        (1000, 1024 * 1024),
+    )
     assert agent._media_rendition_pending is None
 
 
@@ -2800,12 +2827,10 @@ async def test_media_retry_does_not_cache_backup_limits_after_cooldown_switch(
     # backup's larger 4096 / 4 MiB limits on a subsequent media rejection.
     clear_provider_cooldowns(f"p")
     assert fallback.formatter is formatter_a
+    agent._media_tighten_history = None
+    agent._media_rendition_source = None
+    assert agent._tighten_media_limits() == (2000, 2 * 1024 * 1024)
     assert (formatter_a.max_image_side, formatter_a.max_bytes) == (
-        2000,
-        2 * 1024 * 1024,
-    )
-    assert agent._tighten_media_limits() is None
-    assert (formatter_a.max_image_side, formatter_a.max_bytes) == (
-        2000,
-        2 * 1024 * 1024,
+        1000,
+        1024 * 1024,
     )

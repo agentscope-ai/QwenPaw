@@ -1001,7 +1001,11 @@ async def test_accepted_rendition_is_keyed_by_the_size_that_succeeded():
 
     agent._accept_media_rendition()
 
-    assert agent._media_rendition_target == (512, (512, 128 * 1024))
+    assert agent._media_rendition_target == (
+        agent.formatter,
+        512,
+        (512, 128 * 1024),
+    )
 
 
 async def test_unreadable_image_is_returned_without_reopening(monkeypatch):

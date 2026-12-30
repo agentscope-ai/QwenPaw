@@ -1118,21 +1118,23 @@ class QwenPawAgent(Agent):
         # size moved (the earlier attempt was still too large), fall through
         # and compute a smaller target.
         #
-        # The key is the source image, not the last rejected rendition: one
-        # recovery chain walks 2000 -> 1000 -> 512, so the accepted limits
-        # belong to the source that entered the chain. Keying the rendition
-        # made the next call start from the original again and replay the
-        # whole chain.
+        # Only the formatter that accepted the rendition can reuse its
+        # limits. Match the original side across retries (2000 -> 1000
+        # -> 512) so the next call can go directly from 2000 to 512.
         if (
             getattr(self, "_media_rendition_source", None) is None
             and observed_side > 0
         ):
             self._media_rendition_source = observed_side
-        accepted = getattr(self, "_media_rendition_target", None)
-        if isinstance(accepted, tuple) and len(accepted) == 2:
+        accepted = getattr(self, f"_media_rendition_target", None)
+        if accepted is not None:
             # pylint: disable=unpacking-non-sequence
-            accepted_key, accepted_limits = accepted
-            if observed_side > 0 and accepted_key == observed_side:
+            owner, accepted_key, accepted_limits = accepted
+            if (
+                owner is formatter
+                and observed_side > 0
+                and accepted_key == observed_side
+            ):
                 formatter.max_image_side, formatter.max_bytes = accepted_limits
                 setattr(formatter, "_qwenpaw_media_limits_tightened", True)
                 setattr(
@@ -1290,7 +1292,7 @@ class QwenPawAgent(Agent):
         key = getattr(self, "_media_rendition_source", None)
         if not key:
             key = observed if observed > 0 else pending[0]
-        self._media_rendition_target = (key, limits)
+        self._media_rendition_target = (formatter, key, limits)
         self._media_rendition_pending = None
         self._media_rendition_formatter = None
 
