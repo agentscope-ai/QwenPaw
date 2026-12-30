@@ -105,6 +105,8 @@ Docker 模式要求 Hub 能访问运行 Linux 容器的 Docker Engine。Windows 
 
 修改运行方式、镜像或资源限制后，已经在运行的环境不会立即中断。重启对应环境后，新设置才会应用；更换镜像版本时使用“重建”。
 
+GPU 透传默认关闭。将 `runtime.docker.gpu` 设为 `true` 后，宿主机上的全部 NVIDIA GPU 会透传给所有托管容器（等价于 Docker 的 `--gpus all`）。宿主机需要安装 NVIDIA 显卡驱动和 NVIDIA Container Toolkit。修改后需重启已有环境才能生效。
+
 当前 Docker 资源限制是由管理员为所有容器统一设置的上限。Hub 尚未支持按用户配置不同配额、资源用量统计、多机容量调度或弹性扩缩容；Local 也没有与容器相同的资源限制能力。
 
 ![系统设置中的 Local/Docker 后端选择](https://img.alicdn.com/imgextra/i2/O1CN01KqJADV78L2J3FPfU_!!6000000005825-2-tps-1600-1000.png)

@@ -175,6 +175,7 @@ export interface HubDockerConfig {
   memory_limit_mb: number | null;
   pids_limit: number | null;
   shm_size_mb: number;
+  gpu: boolean;
 }
 
 export interface HubDockerImage {

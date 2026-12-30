@@ -49,6 +49,7 @@ capacity:
     config = load_hub_config(config_path)
 
     assert config.control_plane.registration.mode == "closed"
+    assert config.runtime.docker.gpu is False
     assert (
         config.control_plane.public_base_url
         == "https://qwenpaw.example.com/root"
@@ -85,6 +86,7 @@ runtime:
     memory_limit_mb: 6144
     pids_limit: 768
     shm_size_mb: 1024
+    gpu: true
 """.strip(),
         encoding="utf-8",
     )
@@ -100,6 +102,7 @@ runtime:
         memory_limit_mb=6144,
         pids_limit=768,
         shm_size_mb=1024,
+        gpu=True,
     )
     assert set(config.runtime.docker.model_dump()) == {
         "source",
@@ -109,6 +112,7 @@ runtime:
         "memory_limit_mb",
         "pids_limit",
         "shm_size_mb",
+        "gpu",
     }
 
 
@@ -130,6 +134,10 @@ runtime:
             "version: 1\nruntime:\n  docker:\n"
             "    allowed_registries: [docker.io]",
             "Extra inputs are not permitted",
+        ),
+        (
+            "version: 1\nruntime:\n  docker:\n    gpu: nvidia",
+            "valid boolean",
         ),
         (
             "version: 1\ncontrol_plane:\n  public_base_url: localhost",

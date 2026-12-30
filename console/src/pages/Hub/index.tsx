@@ -228,6 +228,7 @@ export default function HubPage() {
         result.config.runtime.docker.memory_limit_mb ?? undefined,
       dockerPidsLimit: result.config.runtime.docker.pids_limit ?? undefined,
       dockerShmSizeMb: result.config.runtime.docker.shm_size_mb,
+      dockerGpu: result.config.runtime.docker.gpu ?? false,
       maxRunningRuntimes:
         result.config.capacity.max_running_runtimes ?? undefined,
       ipBlacklist: result.config.control_plane.security.ip_blacklist,
@@ -420,6 +421,7 @@ export default function HubPage() {
             memory_limit_mb: values.dockerMemoryLimitMb ?? null,
             pids_limit: values.dockerPidsLimit ?? null,
             shm_size_mb: values.dockerShmSizeMb,
+            gpu: values.dockerGpu ?? false,
           },
         },
         capacity: {
@@ -1771,6 +1773,14 @@ function SettingsPanel({
                           rules={[{ required: true }]}
                         >
                           <InputNumber min={64} precision={0} />
+                        </Form.Item>
+                        <Form.Item
+                          name="dockerGpu"
+                          label={t("hub.settings.docker.gpu")}
+                          valuePropName="checked"
+                          extra={t("hub.settings.docker.gpuHint")}
+                        >
+                          <Switch />
                         </Form.Item>
                       </div>
                     </article>

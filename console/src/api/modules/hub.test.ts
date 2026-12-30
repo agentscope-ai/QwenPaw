@@ -102,6 +102,7 @@ describe("hubApi pagination", () => {
           memory_limit_mb: 4096,
           pids_limit: 1024,
           shm_size_mb: 512,
+          gpu: false,
         },
       },
       capacity: {

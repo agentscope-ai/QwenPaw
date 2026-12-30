@@ -568,8 +568,43 @@ describe("HubPage", () => {
               memory_limit_mb: 4096,
               pids_limit: 1024,
               shm_size_mb: 512,
+              gpu: false,
             },
           },
+        }),
+      );
+    });
+  });
+
+  it("saves Docker GPU passthrough when enabled", async () => {
+    vi.mocked(hubApi.updateSettings).mockImplementation(
+      async (revision, config) => ({
+        config,
+        revision: revision + 1,
+        updated_at: "2026-01-02T00:00:00Z",
+        available_provisioners: ["local"],
+      }),
+    );
+    renderHubPage();
+
+    fireEvent.click(await screen.findByText("hub.navigation.settings"));
+    fireEvent.click(await screen.findByText("hub.settings.tabs.runtime"));
+    fireEvent.click(
+      await screen.findByText("hub.settings.runtime.dockerBackend"),
+    );
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "hub.settings.docker.gpu" }),
+    );
+    fireEvent.click(screen.getByText("hub.settings.save"));
+
+    await waitFor(() => {
+      expect(hubApi.updateSettings).toHaveBeenCalledWith(
+        3,
+        expect.objectContaining({
+          runtime: expect.objectContaining({
+            provisioner: "docker",
+            docker: expect.objectContaining({ gpu: true }),
+          }),
         }),
       );
     });

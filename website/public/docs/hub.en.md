@@ -105,6 +105,8 @@ Administrators can use an official image or provide a custom image reference. Fo
 
 Changing the backend, image, or limits does not interrupt a running runtime. Restart the runtime to apply new settings; use **Rebuild** when moving to a different image version.
 
+GPU passthrough is disabled by default. Set `runtime.docker.gpu: true` to pass all NVIDIA GPUs on the Hub host into every managed container (equivalent to Docker's `--gpus all`). The host must have an NVIDIA GPU and the NVIDIA Container Toolkit installed. Restart existing runtimes to apply the change.
+
 The current Docker limits are one administrator-defined policy applied to all containers. Hub does not yet support different quotas per user, resource-usage accounting, multi-node capacity scheduling, or autoscaling. Local also does not provide the same resource controls as containers.
 
 ![Local/Docker backend selector in System Settings](https://img.alicdn.com/imgextra/i1/O1CN01EVgTK8l0AZJ3FPfU_!!6000000006132-2-tps-1600-1000.png)
