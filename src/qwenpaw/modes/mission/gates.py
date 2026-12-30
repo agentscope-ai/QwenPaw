@@ -261,11 +261,15 @@ class MissionGate(LoopGate):
             title = s.get("title", "?")
             lines.append(f"  - {sid}: {title}")
         tail = (
-            "\nContinue with the "
-            "**worker - verifier** pipeline:\n"
-            "1. Dispatch **workers** for remaining\n"
-            "2. Dispatch **verifiers** for completed\n"
-            "3. Update prd.json passes accordingly"
+            "\nContinue the current batch:\n"
+            "1. Dispatch **workers** for remaining stories and wait "
+            "for them to finish. Run in-place stories one at a time.\n"
+            "2. For successful forks, have one **integration** worker "
+            "(`fork=False`) merge and confirm each branch in the project "
+            "checkout. Skip merging for in-place work.\n"
+            "3. Dispatch **verifiers** only after successful integration "
+            "or completion of in-place work.\n"
+            "4. Mark stories passed in prd.json only on VERDICT: PASS."
             f"\n\nMax iterations: {max_iter}"
         )
         lines.append(tail)

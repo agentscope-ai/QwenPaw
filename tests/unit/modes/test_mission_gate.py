@@ -204,6 +204,39 @@ class TestEvalPrd:
 
 
 class TestContinuation:
+    async def test_resumed_mission_integrates_before_verification(
+        self,
+        tmp_path,
+    ):
+        _write_loop_config(tmp_path, "execution", max_iterations=8)
+        _write_prd(tmp_path, [{"id": "s1", "title": "pending"}])
+        gate = MissionGate()
+        result = await gate.check(
+            {
+                "mode_state": {
+                    "mission": {"active": True, "loop_dir": str(tmp_path)},
+                },
+            },
+        )
+        assert result.action == StopAction.INTERRUPT_AND_CONTINUE
+        summary = gate.build_continuation()
+        workers = summary.index("**workers**")
+        integrate = summary.index("fork=False")
+        verify = summary.index("**verifiers**")
+        assert workers < integrate < verify < summary.index("prd.json")
+        assert "merge" in summary[workers:verify]
+        assert "in-place" in summary
+        assert "s1: pending" in summary
+        assert "Max iterations: 8" in summary
+
+    async def test_missing_loop_dir_cannot_resume_workers(self):
+        gate = MissionGate()
+        result = await gate.check(
+            {"mode_state": {"mission": {"active": True}}},
+        )
+        assert result.action == StopAction.TERMINATE
+        assert gate.build_continuation() == ""
+
     def test_no_state_returns_empty(self):
         gate = MissionGate()
         assert gate.build_continuation() == ""
