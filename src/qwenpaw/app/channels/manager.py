@@ -276,7 +276,7 @@ def live_channel_managers() -> list[Any]:
 
 @dataclass
 class _ChannelStartContext:
-    """One immutable input baseline, retained until start or cleanup finishes."""
+    """Track the validated inputs until start or cleanup finishes."""
 
     key: str
     config: Any
@@ -369,6 +369,17 @@ class _ChannelStartContext:
         self.identity = channel._identity()
         self.owner = channel._runtime_lease
         manager._start_contexts[channel] = self
+
+    def accept_host_config(self, channel):
+        """Follow an approved host-only update without rebinding identity."""
+        self.config_ref = channel_cfg_for_key(self.config, self.key, raw=True)
+        self.config_snapshot = deepcopy(
+            channel_cfg_for_key(self.config, self.key),
+        )
+        self.execution = replace(
+            self.execution,
+            config=deepcopy(dict(channel._launch_spec.config)),
+        )
 
     def validate(self, manager, channel=None, *, initial=False):
         from ... import constant
@@ -3223,6 +3234,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         show_tool_details: bool | None = None,
     ) -> None:
         """Apply verified host-only fields in place without restart."""
+        context = self._start_contexts.get(channel)
+        if context is not None:
+            context.validate(self, channel)
         if isinstance(channel, IsolatedChannelProxy):
             await channel.apply_host_config_async(
                 target_cfg,
@@ -3233,8 +3247,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 target_cfg,
                 show_tool_details=show_tool_details,
             )
-        self._applied_channel_configs[channel.channel] = deepcopy(target_cfg)
-        self._sync_workspace_channel_config(channel.channel, target_cfg)
+        applied = deepcopy(target_cfg)
+        self._applied_channel_configs[channel.channel] = applied
+        self._sync_workspace_channel_config(channel.channel, applied)
+        if context is not None:
+            context.accept_host_config(channel)
+            self._channel_targets[channel.channel].config_snapshot = applied
         self._failed_target_configs.pop(channel.channel, None)
         self._config_apply_statuses[channel.channel] = ChannelApplyStatus(
             state="applied",

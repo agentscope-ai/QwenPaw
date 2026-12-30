@@ -18,6 +18,7 @@ from qwenpaw.app.channels.config_apply import (
     canonicalize_channel_config,
     classify_channel_change,
 )
+from qwenpaw.app.channels.isolated_proxy import IsolatedChannelProxy
 from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.sessions import SessionRegistry
@@ -1454,3 +1455,34 @@ async def test_cancel_before_replacement_runs(monkeypatch):
         await manager.replace_channel(replacement, config)
     assert replacement.stopped and not replacement.started
     assert not manager.has_channel(f"demo")
+
+
+@pytest.mark.asyncio
+async def test_hot_apply_during_same_channel_start(host, monkeypatch):
+    ws = await host.workspace(f"hot-apply")
+    manager = ws.channel_manager
+    await host.loader.install_plugin_files(host.artifact())
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    prepare = IsolatedChannelProxy.start_prepare
+
+    async def pause(proxy, **options):
+        entered.set()
+        await release.wait()
+        await prepare(proxy, **options)
+
+    monkeypatch.setattr(IsolatedChannelProxy, f"start_prepare", pause)
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        channel = await manager.get_channel(KEY)
+        update = _host_channel_update(ws, show_tool_calls=False)
+        assert await manager.apply_channel_config(KEY, update) == f"hot_apply"
+    finally:
+        release.set()
+    await manager._channel_targets[KEY].task
+    assert await manager.get_channel(KEY) is channel
+    assert channel._display_config.show_tool_calls is False
+    assert manager._applied_channel_configs[KEY][f"show_tool_calls"] is False
+    assert await manager.apply_channel_config(KEY, update) == f"noop"

@@ -33,6 +33,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from ...plugins.errors import SDKRestartRequiredError
 from ...plugins.lifecycle import PluginReloadError
 from ...plugins.archive import find_plugin_root, safe_extract_zip
 from ...plugins.dependency_upgrade import (
@@ -580,8 +581,13 @@ async def _run_correlated_install(
             raise HTTPException(status_code=409, detail=exc.detail) from exc
         except (ValueError, MarketProviderBusyError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except PluginReloadError as exc:
-            report = exc.report
+        except (PluginReloadError, SDKRestartRequiredError) as exc:
+            reload_error = (
+                exc if isinstance(exc, PluginReloadError) else exc.__cause__
+            )
+            if not isinstance(reload_error, PluginReloadError):
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            report = reload_error.report
             detail = {
                 f"code": f"PLUGIN_RELOAD_FAILED",
                 **({f"operation_id": op_id} if op_id else {}),
@@ -591,7 +597,7 @@ async def _run_correlated_install(
                 f"committed": False,
                 f"rolled_back": report.rolled_back,
                 f"needs_restart": report.needs_restart,
-                f"effective_version": exc.effective_version,
+                f"effective_version": reload_error.effective_version,
                 f"diagnostics": report.errors,
             }
             raise HTTPException(status_code=400, detail=detail) from exc

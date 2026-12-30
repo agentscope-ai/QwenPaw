@@ -155,7 +155,6 @@ class SharedResponseDriver:
 
     async def _flush_restored_responses(self):
         """Archive deferred receipts and checkpoint once activation commits."""
-        self._activated = True
         pending = list(self._pending_archive_receipts)
         needs_checkpoint = self._pending_restore_checkpoint
         for index, snapshot in enumerate(pending):
@@ -173,6 +172,8 @@ class SharedResponseDriver:
         if needs_checkpoint:
             await self._checkpoint()
             self._pending_restore_checkpoint = False
+        # Stop may replace the checkpoint only after receipts are durable.
+        self._activated = True
 
     async def _restore_responses(self):
         await self._restore_responses_readonly()

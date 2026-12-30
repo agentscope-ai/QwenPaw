@@ -425,8 +425,6 @@ class WorkspaceProjector:
     async def _drain(
         intent: WorkspaceIntent,
         key: str | None = None,
-        *,
-        cancel: bool = False,
     ) -> None:
         tasks = [
             task
@@ -434,10 +432,6 @@ class WorkspaceProjector:
             if key is None or workspace_key == key
         ]
         if tasks:
-            if cancel:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
             _, pending = await asyncio.wait(
                 tasks,
                 timeout=PROJECTION_DRAIN_TIMEOUT,

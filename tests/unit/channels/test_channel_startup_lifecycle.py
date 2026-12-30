@@ -16,11 +16,12 @@ import logging
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from click.testing import CliRunner
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 import httpx
 import psutil
 import pytest
@@ -39,6 +40,8 @@ from qwenpaw.channel_protocol.response_receipts import (
 from qwenpaw.channel_protocol.shared import SharedChannelDescriptor
 from qwenpaw.cli import plugin_commands as pc
 from qwenpaw.config.config import load_agent_config, save_agent_config
+from qwenpaw.plugins import provision, settings
+from qwenpaw.plugins.activity import PluginBusyError
 from qwenpaw.plugins.architecture import PluginManifest
 from qwenpaw.plugins.dependency_gate import admit_shared_dependencies
 from qwenpaw.plugins.execution.dependencies import (
@@ -58,7 +61,12 @@ from qwenpaw.plugins.install_receipts import (
     write_install_commit,
     write_install_pending,
 )
-from qwenpaw.plugins.lifecycle import UnloadMode
+from qwenpaw.plugins.errors import SDKRestartRequiredError
+from qwenpaw.plugins.lifecycle import (
+    PluginReloadError,
+    ReloadReport,
+    UnloadMode,
+)
 from qwenpaw.plugins.updates import (
     STATUS_COMMITTED,
     marker_path,
@@ -242,9 +250,7 @@ async def test_a1_shared_dep_site_concurrent_and_independent_serve_first(
         # Hold concurrent read observation for A while B (same site) and
         # C (independent site) audit, probe, and start to completion.
         async with environment_read_observation((site_ab,)):
-            task_a = asyncio.create_task(
-                proc_a.start(_spec(f"feishu", pkg_a, site_ab, f"run")),
-            )
+            await proc_a.start(_spec(f"feishu", pkg_a, site_ab, f"run"))
             await eventually(lambda: entered_a.exists(), timeout=10.0)
             wait_a = asyncio.create_task(proc_a.wait_prepared())
             assert not wait_a.done()
@@ -286,7 +292,6 @@ async def test_a1_shared_dep_site_concurrent_and_independent_serve_first(
 
             # Release A; only 1 generation runs and reaches connected.
             gate_a.write_text(f"go", encoding=f"utf-8")
-            await task_a
             await wait_a
             await proc_a.activate()
             await eventually(
@@ -568,10 +573,13 @@ async def test_a4_five_minute_offline_recovery_and_stop_interrupts_backoff(
     assert channel.channel_process.health_snapshot()[f"pid"] == pid_before
     assert len(rows(host.ledger, f"connected")) == 1
     await host.emit(ws, room=f"after-5m")
-    await eventually(lambda: bool(rows(host.ledger, f"sent")), timeout=10.0)
+    await eventually(
+        lambda: bool(rows(host.ledger, f"finished")),
+        timeout=10.0,
+    )
     assert rows(host.ledger, f"sent")[-1][f"room"] == f"after-5m"
 
-    # Trigger 60s backoff sleep, then stop -> must interrupt immediately (<3s).
+    # Disconnect after delivery closes so only the 60s backoff is pending.
     drop_flag.write_text(f"drop", encoding=f"utf-8")
     await eventually(
         lambda: bool(rows(host.ledger, f"reconnecting_backoff")),
@@ -2014,3 +2022,157 @@ async def test_worker_crash_before_commit_cannot_restart(host, monkeypatch):
         )
     assert not rows(host.ledger, f"connected")
     assert not host.installed.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"operation", [f"install", f"enable", f"config"])
+async def test_cancel_before_outer_commit_never_activates(
+    host,
+    monkeypatch,
+    operation,
+):
+    await host.workspace(f"cancel-{operation}")
+    source = host.artifact()
+    lifecycle = host.loader.lifecycle
+    if operation == f"install":
+        change = host.loader.load_plugin_from_path(source)
+    else:
+        await host.loader.load_plugin_from_path(source)
+        if operation == f"enable":
+            await lifecycle.set_enabled(KEY, False)
+            change = lifecycle.set_enabled(KEY, True)
+        else:
+            change = lifecycle.update_config(KEY, {f"custom": f"new"})
+    entered = threading.Event()
+    release = threading.Event()
+    commit = provision.commit_migrations
+
+    def pause(plugin_id):
+        entered.set()
+        assert release.wait(10)
+        return commit(plugin_id)
+
+    monkeypatch.setattr(provision, f"commit_migrations", pause)
+    task = asyncio.create_task(change)
+    try:
+        assert await asyncio.to_thread(entered.wait, 15)
+        candidate = rows(host.ledger, f"prepared")[-1][f"pid"]
+        task.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert all(
+        row[f"pid"] != candidate for row in rows(host.ledger, f"connected")
+    )
+    if operation == f"install":
+        assert not host.installed.exists()
+        assert host.loader.get_loaded_plugin(KEY) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"operation", [f"reload", f"config"])
+async def test_rollback_requires_worker_activation(
+    host,
+    monkeypatch,
+    operation,
+):
+    ws = await host.workspace(f"rollback")
+    await host.loader.load_plugin_from_path(host.artifact())
+
+    async def fail_activation(*_args, **_kwargs):
+        raise RuntimeError(f"activation rejected")
+
+    monkeypatch.setattr(ChannelProcess, f"activate", fail_activation)
+    if operation == f"reload":
+        with pytest.raises(PluginReloadError) as error:
+            await host.loader.load_plugin_from_path(
+                host.artifact(f"2.0.0", fail_start=True),
+                force=True,
+            )
+        report = error.value.report
+        assert not report.rolled_back
+        assert error.value.effective_version == f"1.0.0"
+    else:
+        monkeypatch.setattr(
+            settings,
+            f"persist_plugin_settings",
+            Mock(side_effect=OSError(f"disk full")),
+        )
+        report = await host.loader.lifecycle.update_config(
+            KEY,
+            {f"custom": f"new"},
+        )
+        assert f"disk full" in report.errors
+    assert report.needs_restart
+    assert any(f"activation rejected" in e for e in report.errors)
+    assert await ws.channel_manager.get_channel(KEY) is None
+
+
+@pytest.mark.asyncio
+async def test_busy_unload_preserves_starting_probe(host, monkeypatch):
+    ws = await host.workspace(f"busy")
+    await host.loader.install_plugin_files(host.artifact())
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    probe = ChannelProcess.probe
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await probe(*args, **kwargs)
+
+    monkeypatch.setattr(ChannelProcess, f"probe", pause)
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        task = ws.channel_manager._channel_targets[KEY].task
+        with host.loader.lifecycle.activity(KEY).sync_invocation():
+            with pytest.raises(PluginBusyError):
+                await host.loader.unload_plugin(KEY)
+    finally:
+        release.set()
+    await task
+    await eventually(lambda: bool(rows(host.ledger, f"connected")))
+    assert await ws.channel_manager.get_channel(KEY)
+
+
+@pytest.mark.asyncio
+async def test_sdk_reload_error_preserves_report():
+    report = ReloadReport(
+        plugin_id=KEY,
+        ok=False,
+        needs_restart=True,
+        errors=[f"activation failed"],
+    )
+
+    async def install():
+        error = PluginReloadError(report, f"1.0.0")
+        raise SDKRestartRequiredError(str(error)) from error
+
+    with pytest.raises(HTTPException) as caught:
+        await plugins_router._run_correlated_install(
+            None,
+            None,
+            install,
+            fingerprint=(),
+        )
+    assert caught.value.status_code == 400
+    detail = caught.value.detail
+    assert detail[f"code"] == f"PLUGIN_RELOAD_FAILED"
+    assert detail[f"needs_restart"] and not detail[f"rolled_back"]
+    assert detail[f"effective_version"] == f"1.0.0"
+    assert detail[f"diagnostics"] == report.errors
+
+
+@pytest.mark.asyncio
+async def test_ready_worker_does_not_report_uptime_as_startup():
+    process = ChannelProcess()
+    process._startup_started_at = asyncio.get_running_loop().time() - 60
+    process._state = f"ready"
+    process._startup_stage = f"process_ready"
+    process.log_startup(f"control")
+    snapshot = process.health_snapshot()
+    assert snapshot[f"stage"] == f"process_ready"
+    assert snapshot[f"startup_elapsed_ms"] is None

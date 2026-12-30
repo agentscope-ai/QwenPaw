@@ -2343,7 +2343,7 @@ class PluginApi:  # pylint: disable=too-many-public-methods
                     getattr(workspace, "_config", None),
                     expected_registration=registration,
                     batch=batch,
-                    cold_start=batch is None
+                    cold_start=registration is not None
                     and registration.runtime_settings is not None,
                 )
             except Exception as exc:

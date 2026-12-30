@@ -1043,6 +1043,7 @@ class PluginLifecycle:
                 await self._loader.activate_plugin_unlocked(
                     plugin_id,
                     preserve_instance_on_failure=True,
+                    startup_mode=f"restore",
                 )
                 inst.config = previous
                 inst.state = previous_state

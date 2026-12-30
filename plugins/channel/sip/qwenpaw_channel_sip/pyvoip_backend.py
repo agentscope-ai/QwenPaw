@@ -82,21 +82,10 @@ class PyVoIPBackend:
         self.on_call_ended = None
         self.on_state_changed = None
 
-    async def start(self):
-        from ._audioop_compat import audioop
-
-        if audioop is None:
-            raise RuntimeError("SIP_AUDIOOP_UNAVAILABLE")
+    def _new_phone(self):
         from pyVoIP.VoIP import VoIPPhone
 
-        self._loop = asyncio.get_running_loop()
-        self._claim = ResourceClaim(
-            "sip://localhost:" + str(self._sip_port),
-            "dev-listener",
-            reason_code="SIP_PORT_ALREADY_IN_USE",
-        )
-        self._claim.acquire()
-        self._phone = VoIPPhone(
+        return VoIPPhone(
             self._server,
             self._port,
             self._username,
@@ -107,6 +96,26 @@ class PyVoIPBackend:
             rtpPortLow=self._rtp_port_low,
             rtpPortHigh=self._rtp_port_high,
         )
+
+    def _stop_phone(self):
+        """Clear ownership with the native stop, even on task cancellation."""
+        if self._phone is not None:
+            self._phone.stop()
+            self._phone = None
+
+    async def start(self):
+        from ._audioop_compat import audioop
+
+        if audioop is None:
+            raise RuntimeError("SIP_AUDIOOP_UNAVAILABLE")
+        self._loop = asyncio.get_running_loop()
+        self._claim = ResourceClaim(
+            "sip://localhost:" + str(self._sip_port),
+            "dev-listener",
+            reason_code="SIP_PORT_ALREADY_IN_USE",
+        )
+        self._claim.acquire()
+        self._phone = self._new_phone()
         self._running = True
         try:
             await run_native(self._phone.start)
@@ -135,47 +144,33 @@ class PyVoIPBackend:
 
     async def _supervise_registration(self) -> None:
         """Take over recovery only after pyVoIP SDK gives up registration."""
-        from pyVoIP.VoIP import VoIPPhone
-
         delay = 2.0
         while self._running:
             await asyncio.sleep(1.0)
             if not self._running or self._phone is None:
                 return
             if not self._phone_gave_up(self._phone):
-                delay = 2.0
                 continue
             if self.on_state_changed:
                 await self.on_state_changed(f"disconnected")
-            old_phone = self._phone
-            self._phone = None
-            try:
-                await run_native(old_phone.stop)
-            except Exception as exc:
-                logger.warning(
-                    f"PyVoIP registration stop failed ({type(exc).__name__})",
-                )
             while self._running:
+                try:
+                    await run_native(self._stop_phone)
+                except Exception as exc:
+                    logger.error(
+                        f"PyVoIP stop failed ({type(exc).__name__})",
+                    )
+                    if self.on_state_changed:
+                        await self.on_state_changed(f"failed")
+                    return
                 if self.on_state_changed:
                     await self.on_state_changed(f"connecting")
                 await asyncio.sleep(delay)
                 if not self._running:
                     return
-                phone = VoIPPhone(
-                    self._server,
-                    self._port,
-                    self._username,
-                    self._password,
-                    callCallback=self._on_call,
-                    myIP=self._bind_ip,
-                    sipPort=self._sip_port,
-                    rtpPortLow=self._rtp_port_low,
-                    rtpPortHigh=self._rtp_port_high,
-                )
                 try:
-                    await run_native(phone.start)
-                except asyncio.CancelledError:
-                    raise
+                    self._phone = self._new_phone()
+                    await run_native(self._phone.start)
                 except Exception as exc:
                     logger.warning(
                         f"PyVoIP registration retry failed "
@@ -183,7 +178,6 @@ class PyVoIPBackend:
                     )
                     delay = min(delay * 2.0, 60.0)
                     continue
-                self._phone = phone
                 delay = 2.0
                 if self.on_state_changed:
                     await self.on_state_changed(f"connected")
@@ -221,13 +215,10 @@ class PyVoIPBackend:
                 await self._hangup(call)
             except Exception as exc:
                 failures.append(exc)
-        if self._phone is not None:
-            try:
-                await run_native(self._phone.stop)
-            except Exception as exc:
-                failures.append(exc)
-            else:
-                self._phone = None
+        try:
+            await run_native(self._stop_phone)
+        except Exception as exc:
+            failures.append(exc)
         # Callbacks need the event loop while each native reader settles.
         with self._guard:
             readers = list(self._readers)

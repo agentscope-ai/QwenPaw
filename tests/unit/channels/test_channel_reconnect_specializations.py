@@ -15,13 +15,23 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 import httpx
 
-from qwenpaw.channel_protocol.models import PREPARE_LIFECYCLE_CAPABILITY
+from qwenpaw.channel_protocol.models import (
+    PREPARE_LIFECYCLE_CAPABILITY,
+    ResponseOutcome,
+)
+from qwenpaw.channel_protocol.response_lifecycle import (
+    ResponseCleanupState,
+    ResponseResourceRef,
+    ResponseRouteKind,
+    ResponseRouteSnapshot,
+)
 from qwenpaw.config.config import QQConfig
 from qwenpaw.plugins.execution.dependencies import validate_driver
 
@@ -70,7 +80,7 @@ def test_official_channel_declares_prepare_contract_and_min_version(
     descriptor = json.loads((pkg_dir / f"channel.json").read_text(f"utf-8"))
 
     qver = manifest.get(f"qwenpaw_version") or {}
-    assert qver.get(f"min") == f"2.3.1.post1"
+    assert qver.get(f"min") == f"2.3.2b1"
     if channel_key == f"azure_bot":
         assert qver.get(f"max") == f"2.4.0"
 
@@ -565,3 +575,129 @@ async def test_wechat_offline_then_qr_expired(monkeypatch, tmp_path):
     ]
     auth.assert_awaited_once()
     client.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    f"proxy",
+    [f"http://localhost:bad", f"bad://host", f"http://"],
+)
+def test_telegram_rejects_invalid_proxy_before_activation(proxy):
+    mod = _import_plugin_module(
+        f"telegram",
+        f"qwenpaw_channel_telegram.platform",
+    )
+    platform = mod.TelegramPlatform(
+        {f"bot_token": f"123:abc", f"http_proxy": proxy},
+        AsyncMock(),
+        AsyncMock(),
+        AsyncMock(),
+    )
+    with pytest.raises(mod.TelegramDeliveryError, match=f"PROXY"):
+        platform.prepare_local()
+
+
+@pytest.mark.asyncio
+async def test_telegram_accepts_local_proxy_with_auth():
+    mod = _import_plugin_module(
+        f"telegram",
+        f"qwenpaw_channel_telegram.platform",
+    )
+    platform = mod.TelegramPlatform(
+        {
+            f"bot_token": f"123:abc",
+            f"http_proxy": f"localhost:8050",
+            f"http_proxy_auth": f"user:password",
+        },
+        AsyncMock(),
+        AsyncMock(),
+        AsyncMock(),
+    )
+    platform.prepare_local()
+    assert platform._proxy.auth == (f"user", f"password")
+    await platform._teardown(platform._build_application())
+
+
+@pytest.mark.asyncio
+async def test_failed_archive_keeps_checkpoint_on_stop():
+    mod = _import_plugin_module(
+        f"dingtalk",
+        f"qwenpaw_channel_dingtalk.driver",
+    )
+    driver = mod.DingTalkDriver()
+    attempt = ResponseResourceRef.create(
+        f"dingtalk.attempt",
+        f"first",
+        {f"state": f"unknown"},
+    )
+    snapshot = ResponseRouteSnapshot(
+        f"response",
+        ResponseRouteKind.TERMINAL,
+        2,
+        resource_refs=(attempt,),
+        outcome=ResponseOutcome.FAILED,
+        cleanup_state=ResponseCleanupState.COMPLETE,
+        closed_at_ms=0,
+        cleanup_completed_at_ms=1,
+        expires_at_ms=2,
+    )
+    driver._state = AsyncMock(return_value={f"value": [snapshot.to_mapping()]})
+    driver._archived = AsyncMock(return_value=None)
+    driver._receipt = AsyncMock(side_effect=OSError(f"disk full"))
+    await driver._restore_responses_readonly()
+    with pytest.raises(OSError, match=f"disk full"):
+        await driver._flush_restored_responses()
+    await driver.stop()
+    driver._state.assert_awaited_once_with(f"get", driver._state_key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"operation", [f"stop", f"start"])
+async def test_sip_stop_during_native_reconnect(operation):
+    mod = _import_plugin_module(f"sip", f"qwenpaw_channel_sip.pyvoip_backend")
+    backend = mod.PyVoIPBackend(f"server", 5060, f"user", f"password")
+    entered = threading.Event()
+    release = threading.Event()
+
+    def pause():
+        entered.set()
+        assert release.wait(10)
+
+    old = backend._phone = Mock()
+    old.get_status.return_value = f"FAILED"
+    replacement = Mock()
+    backend._new_phone = Mock(return_value=replacement)
+    if operation == f"stop":
+        old.stop.side_effect = pause
+    else:
+        replacement.start.side_effect = pause
+    backend._running = True
+    backend._watchdog = asyncio.create_task(backend._supervise_registration())
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+    finally:
+        asyncio.get_running_loop().call_soon(release.set)
+        await backend.stop()
+    old.stop.assert_called_once()
+    if operation == f"start":
+        replacement.stop.assert_called_once()
+    else:
+        backend._new_phone.assert_not_called()
+    assert backend._phone is None
+
+
+@pytest.mark.asyncio
+async def test_sip_failed_stop_does_not_replace_phone():
+    mod = _import_plugin_module(f"sip", f"qwenpaw_channel_sip.pyvoip_backend")
+    backend = mod.PyVoIPBackend(f"server", 5060, f"user", f"password")
+    old = backend._phone = Mock()
+    old.get_status.return_value = f"FAILED"
+    old.stop.side_effect = [RuntimeError(f"busy"), None]
+    backend._new_phone = Mock()
+    backend.on_state_changed = AsyncMock()
+    backend._running = True
+    await asyncio.wait_for(backend._supervise_registration(), 5)
+    backend.on_state_changed.assert_awaited_with(f"failed")
+    backend._new_phone.assert_not_called()
+    assert backend._phone is old
+    await backend.stop()
+    assert backend._phone is None

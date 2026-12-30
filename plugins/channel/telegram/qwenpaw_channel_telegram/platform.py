@@ -610,8 +610,7 @@ class TelegramPlatform:
         self.on_callback = on_callback
         self._bot_token = config.get("bot_token") or ""
         self._base_url = (config.get("base_url") or "").strip().rstrip("/")
-        self._http_proxy = config.get("http_proxy") or ""
-        self._http_proxy_auth = config.get("http_proxy_auth") or ""
+        self._proxy = None
         workspace = config.get("workspace_dir")
         media = config.get("media_dir")
         if not media and not workspace:
@@ -676,18 +675,11 @@ class TelegramPlatform:
             )
 
     def _build_application(self):
-        proxy = self._http_proxy.strip() or None
-        if proxy:
-            if "://" not in proxy:
-                proxy = "http://" + proxy
-            if self._http_proxy_auth and "@" not in proxy:
-                scheme, rest = proxy.split("://", 1)
-                proxy = scheme + "://" + self._http_proxy_auth + "@" + rest
         requests = [
-            TelegramRequest(self._poll_success, proxy=proxy),
+            TelegramRequest(self._poll_success, proxy=self._proxy),
             TelegramRequest(
                 self._poll_success,
-                proxy=proxy,
+                proxy=self._proxy,
                 read_timeout=_GET_UPDATES_READ_TIMEOUT_S,
                 connect_timeout=10,
             ),
@@ -887,6 +879,22 @@ class TelegramPlatform:
         _telegram_base_urls(self._base_url)
         if Application is None:
             raise TelegramDeliveryError(f"TELEGRAM_SDK_UNAVAILABLE")
+        proxy = (self.config.get(f"http_proxy") or f"").strip()
+        if not proxy:
+            return
+        if f"://" not in proxy:
+            proxy = f"http://{proxy}"
+        auth = self.config.get(f"http_proxy_auth")
+        if auth and f"@" not in proxy:
+            scheme, rest = proxy.split(f"://", 1)
+            proxy = f"{scheme}://{auth}@{rest}"
+        try:
+            parsed = httpx.Proxy(proxy)
+        except (httpx.InvalidURL, ValueError):
+            raise TelegramDeliveryError(f"INVALID_HTTP_PROXY") from None
+        if not parsed.url.host:
+            raise TelegramDeliveryError(f"INVALID_HTTP_PROXY")
+        self._proxy = parsed
 
     async def _run_polling(self):
         while not self._stopping:
@@ -936,7 +944,6 @@ class TelegramPlatform:
                 await asyncio.sleep(jittered)
 
     async def start(self):
-        self.prepare_local()
         self._stopping = False
         self._task = asyncio.create_task(self._run_polling())
         logger.debug(f"Telegram polling task created")

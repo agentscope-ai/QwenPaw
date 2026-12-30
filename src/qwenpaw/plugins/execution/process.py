@@ -361,10 +361,7 @@ class PluginProcess(Generic[_Launch]):
     def health_snapshot(self) -> dict[str, Any]:
         """Return bounded safe diagnostics without starting any work."""
         elapsed_ms = None
-        if self._startup_started_at is not None and self._state in {
-            f"starting",
-            f"ready",
-        }:
+        if self._startup_started_at is not None and self._state == f"starting":
             elapsed_ms = (
                 round(
                     (
@@ -415,9 +412,12 @@ class PluginProcess(Generic[_Launch]):
         del spec
         return False
 
+    def _enter_startup_stage(self, stage, **fields):
+        self._startup_stage = stage
+        self.log_startup(stage, **fields)
+
     def log_startup(self, event, *, error=None, **fields):
         """Observe a launch without altering health, protocol or exceptions."""
-        self._startup_stage = str(event)
         if self._diagnostics is None:
             return
         try:
@@ -734,10 +734,10 @@ class PluginProcess(Generic[_Launch]):
         try:
 
             async def prepare_and_open():
-                self.log_startup("prepare_paths")
+                self._enter_startup_stage("prepare_paths")
                 prepared = await run_sync_io(self._prepare_spec, spec)
                 self._spec = prepared
-                self.log_startup("open_transport")
+                self._enter_startup_stage("open_transport")
                 await self._open(prepared)
 
             if self._diagnostics is not None:
@@ -757,7 +757,7 @@ class PluginProcess(Generic[_Launch]):
                 if self._diagnostics is not None:
                     self._diagnostics.cancel_watch()
             self._state = "ready"
-            self.log_startup(
+            self._enter_startup_stage(
                 "process_ready",
                 platform_state=self._platform,
                 total_elapsed_ms=round(
@@ -942,7 +942,7 @@ class PluginProcess(Generic[_Launch]):
         process.stdin.write(packet)
         await process.stdin.drain()
         await self._peer.start()
-        self.log_startup("await_ready")
+        self._enter_startup_stage("await_ready")
         closed = asyncio.create_task(self._peer.wait_closed())
         self._closed_task = closed
         try:
@@ -1148,13 +1148,14 @@ class PluginProcess(Generic[_Launch]):
         closed = self._closed_task
         if self._state != f"ready" or closed is None:
             raise self.error_type(f"NOT_READY", stage=f"prepare")
-        self.log_startup(f"await_driver_prepare")
+        self._enter_startup_stage(f"await_driver_prepare")
 
         async def _await() -> None:
             waiters = (prepared, closed)
             await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
             if prepared.done():
                 prepared.result()
+                self._startup_stage = f"driver_prepared"
                 return
             self._prepare_state = f"failed"
             self._last_error = f"WORKER_EXITED"
@@ -1202,6 +1203,7 @@ class PluginProcess(Generic[_Launch]):
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError(f"timeout must be positive")
         payload = self._identity(spec).to_mapping()
+        self._startup_stage = f"activate"
         self._platform = self.connecting_state
         for attempt in range(2):
             if (
@@ -1225,7 +1227,10 @@ class PluginProcess(Generic[_Launch]):
                     and not self._peer.is_closed
                     and not self._worker_exited()
                 ):
-                    self.log_startup(f"activate_retry", attempt=attempt + 1)
+                    self._enter_startup_stage(
+                        f"activate_retry",
+                        attempt=attempt + 1,
+                    )
                     continue
                 raise self.error_type(
                     f"ACTIVATE_TIMEOUT",
@@ -1243,7 +1248,7 @@ class PluginProcess(Generic[_Launch]):
             ):
                 raise self.error_type(f"ACTIVATE_REJECTED", stage=f"activate")
             self._activated = True
-            self.log_startup(
+            self._enter_startup_stage(
                 f"driver_activated",
                 platform_state=self._platform,
             )

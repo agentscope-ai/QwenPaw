@@ -739,10 +739,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         batch,
         *,
         plugin_id: str,
-    ) -> None:
+    ) -> list[str]:
         """Finish all committed targets even if the request is cancelled."""
         if batch is None:
-            return
+            return []
         instance = self.lifecycle.get_instance(plugin_id)
         record = self._loaded_plugins.get(plugin_id)
         if instance is not None:
@@ -754,14 +754,16 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             record.status = f"active"
 
         async def release():
-            for message in await batch.release():
+            errors = await batch.release()
+            for message in errors:
                 if instance is not None:
                     instance.add_diagnostic(message)
                 if record is not None:
                     record.diagnostics.append(message)
             await self.registry.projector.finish_activation(batch)
+            return errors
 
-        await run_async_to_completion(release())
+        return await run_async_to_completion(release())
 
     @asynccontextmanager
     async def _plugin_lifecycle_lock(
@@ -2520,6 +2522,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         backend_binding=None,
         prepared=False,
         dependency_admission=None,
+        startup_mode: str = f"transactional",
     ) -> PluginRecord:
         """Load through a binding; retain public registration and ledger."""
         from ..utils.io_utils import run_sync_io
@@ -2698,7 +2701,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         allow_install=False,
                         probe=True,
                     )
-                await self.activate_plugin_unlocked(plugin_id)
+                await self.activate_plugin_unlocked(
+                    plugin_id,
+                    startup_mode=startup_mode,
+                )
             except BaseException as exc:
                 if (
                     instance.activated
@@ -3351,7 +3357,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     generation=old_generation,
                 )
             old_unloaded = True
-            self._channel_backend.cancel_probes(plugin_id)
             await _invoke_after_unload(after_unload, plugin_id)
             swapped = await self._swap_plugin_dir(
                 plugin_id,
@@ -3974,6 +3979,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 backend_binding=restored_binding,
                 prepared=True,
                 dependency_admission=dependency_admission,
+                startup_mode=f"restore",
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception(
@@ -5160,7 +5166,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         """Unload a plugin and release a failed unload reservation."""
         from qwenpaw.market import market_registry
 
-        self._channel_backend.cancel_probes(plugin_id)
         async with self.lifecycle.activity(plugin_id).mutation(
             interrupt_tasks=interrupt_tasks or mode is UnloadMode.SHUTDOWN,
         ):
@@ -5294,9 +5299,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         errors=[f"CloudPaw agent shutdown: {exc}"],
                     )
 
+        self._channel_backend.cancel_probes(plugin_id)
+        report = UnloadReport(plugin_id=plugin_id, mode=mode)
         # Author hooks must run while they are still in the registry.
         # Ledger teardowns only drop the rows; they do not invoke them.
-        report = UnloadReport(plugin_id=plugin_id, mode=mode)
         await self._run_shutdown_hooks(
             plugin_id,
             report,
@@ -6254,11 +6260,20 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         if instance is not None:
             for item in cleanup_errors:
                 instance.add_diagnostic(f"post-commit cleanup: {item}")
-        if defer_channel_activate and not cancelled:
+        if defer_channel_activate:
+            # Only the outer transaction can authorize these workers.
+            if cancelled:
+                raise asyncio.CancelledError
             return batch
-        await self.release_prepared_channels(batch, plugin_id=plugin_id)
+        errors = await self.release_prepared_channels(
+            batch,
+            plugin_id=plugin_id,
+        )
         if cancelled:
             raise asyncio.CancelledError
+        # Recovery requires the previous workers to accept activation.
+        if startup_mode == f"restore" and errors:
+            raise RuntimeError(f" | ".join(errors))
         return None
 
     async def activate_all_loaded(self) -> None:
