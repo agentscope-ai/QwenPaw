@@ -19,6 +19,7 @@ _CONTROL_NAMES = {
     "HOME",
     "HOMEDRIVE",
     "HOMEPATH",
+    "NODE_OPTIONS",
     "PATH",
     "PATHEXT",
     "PSMODULEPATH",
@@ -39,6 +40,7 @@ _CONTROL_NAMES = {
 _CONTROL_PREFIXES = (
     "CONDA_",
     "DYLD_",
+    "GIT_",
     "LD_",
     "PIP_",
     "PYTHON",
