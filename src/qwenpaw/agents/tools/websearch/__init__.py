@@ -15,12 +15,14 @@ from .base import SearchProvider, format_search_results
 from .firecrawl import FirecrawlProvider
 from .factory import get_search_provider
 from .tavily import TavilyProvider
+from .you import YouProvider
 
 __all__ = [
     "SearchProvider",
     "TavilyProvider",
     "AnySearchProvider",
     "FirecrawlProvider",
+    "YouProvider",
     "get_search_provider",
     "format_search_results",
     "_current_agent_anysearch_key",
