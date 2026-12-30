@@ -185,6 +185,29 @@ describe("WebSearchConfigModal", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("lists contextdev and loads its credential slot when selected", async () => {
+    hoisted.getToolConfig.mockResolvedValueOnce({ provider: "tavily" });
+    renderModal();
+
+    await waitFor(() => {
+      expect(selectedProvider()).toBe("tavily");
+    });
+
+    await switchProvider("Context.dev");
+
+    expect(
+      document.querySelector(
+        'a[href="https://www.context.dev/dashboard/api-keys"]',
+      ),
+    ).toBeTruthy();
+    expect(passwordInput()).not.toBeNull();
+    await waitFor(() => {
+      expect(hoisted.getToolConfig).toHaveBeenLastCalledWith("web_search", {
+        provider: "contextdev",
+      });
+    });
+  });
+
   it("lists firecrawl and loads its credential slot when selected", async () => {
     hoisted.getToolConfig.mockResolvedValueOnce({ provider: "tavily" });
     renderModal();

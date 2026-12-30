@@ -9,6 +9,7 @@ from ....app.agent_context import get_current_agent_id
 from ....config.config import load_agent_config
 from .anysearch import AnySearchProvider
 from .base import SearchProvider
+from .contextdev import ContextDevProvider
 from .firecrawl import FirecrawlProvider
 from .tavily import TavilyProvider
 
@@ -39,11 +40,13 @@ def get_search_provider() -> SearchProvider:
         return TavilyProvider()
     if choice in {"", "anysearch"}:
         return AnySearchProvider()
+    if choice == "contextdev":
+        return ContextDevProvider()
     if choice == "firecrawl":
         return FirecrawlProvider()
     raise ValueError(
         f"Unknown web_search provider: {choice!r} "
-        "(expected 'tavily', 'anysearch' or 'firecrawl')",
+        "(expected 'tavily', 'anysearch', 'firecrawl' or 'contextdev')",
     )
 
 
