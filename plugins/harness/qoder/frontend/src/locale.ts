@@ -1,6 +1,5 @@
 export const messages = {
   zh: {
-    hint: "Qoder 账户或 PAT · 智能体工作区",
     account: "Qoder 账户",
     binary: "Qoder 可执行文件",
     binaryHelp:
@@ -35,7 +34,6 @@ export const messages = {
     copyFailed: "复制到剪贴板失败",
   },
   ja: {
-    hint: "Qoder アカウントまたは PAT · エージェントワークスペース",
     account: "Qoder アカウント",
     binary: "Qoder 実行ファイル",
     binaryHelp:
@@ -71,7 +69,6 @@ export const messages = {
     copyFailed: "クリップボードへのコピーに失敗しました",
   },
   ru: {
-    hint: "Учётная запись Qoder или PAT · Рабочая область агента",
     account: "Учётная запись Qoder",
     binary: "Исполняемый файл Qoder",
     binaryHelp:
@@ -107,7 +104,6 @@ export const messages = {
     copyFailed: "Не удалось скопировать в буфер обмена",
   },
   en: {
-    hint: "Qoder account or PAT · Agent workspace",
     account: "Qoder account",
     binary: "Qoder executable",
     binaryHelp:
@@ -143,7 +139,6 @@ export const messages = {
     copyFailed: "Failed to copy to clipboard",
   },
   "pt-br": {
-    hint: "Conta Qoder ou PAT · Workspace do agente",
     account: "Conta do Qoder",
     binary: "Executável do Qoder",
     binaryHelp:
@@ -180,7 +175,6 @@ export const messages = {
     copyFailed: "Falha ao copiar para a area de transferencia",
   },
   vi: {
-    hint: "Tài khoản Qoder hoặc PAT · Không gian làm việc của tác nhân",
     account: "Tài khoản Qoder",
     binary: "Tệp thực thi Qoder",
     binaryHelp:
@@ -216,7 +210,6 @@ export const messages = {
     copyFailed: "Sao chép thất bại",
   },
   id: {
-    hint: "Akun Qoder atau PAT · Ruang kerja agen",
     account: "Akun Qoder",
     binary: "File executable Qoder",
     binaryHelp:

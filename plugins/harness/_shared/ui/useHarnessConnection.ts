@@ -18,7 +18,7 @@ interface Operation {
   deadline?: ReturnType<typeof setTimeout>;
   popup?: Window | null;
 }
-type Options = Pick<HarnessSettingsProps, "value" | "open"> &
+type Options = Pick<HarnessSettingsProps, "value" | "open" | "devicePreview"> &
   Pick<SharedSettingsProps, "backendId" | "loginMode"> & { text: HarnessText };
 const errorMessage = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
@@ -26,6 +26,7 @@ const errorMessage = (cause: unknown) =>
 export function useHarnessConnection({
   value,
   open,
+  devicePreview,
   backendId,
   loginMode,
   text,
@@ -35,12 +36,21 @@ export function useHarnessConnection({
   const latest = React.useRef({
     value,
     open,
+    devicePreview,
     backendId,
     agentId,
     text,
     message,
   });
-  latest.current = { value, open, backendId, agentId, text, message };
+  latest.current = {
+    value,
+    open,
+    devicePreview,
+    backendId,
+    agentId,
+    text,
+    message,
+  };
   const [status, setStatus] = React.useState<HarnessStatus | null>(null);
   const [checking, setChecking] = React.useState(false);
   const [connecting, setConnecting] = React.useState(false);
@@ -116,6 +126,8 @@ export function useHarnessConnection({
             body: JSON.stringify({
               settings: latest.current.value,
               device_code: false,
+              // Omitted for an Agent, whose empty field inherits the device's.
+              device_preview: latest.current.devicePreview,
             }),
             signal: controller.signal,
           },
