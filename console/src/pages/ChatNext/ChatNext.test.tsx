@@ -109,6 +109,7 @@ import type {
 } from "../../features/conversation/transport/execution";
 import { submitForComposer } from "../../features/conversation/runtime/submissionReceipt";
 import { createConversationDraft } from "../../features/conversation/runtime/creation";
+import { createConversationActivation } from "../../features/conversation/runtime/activation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useMessageQueueStore } from "../../stores/messageQueueStore";
 import { chatApi } from "../../api/modules/chat";
@@ -3413,6 +3414,138 @@ it("reuses the queue id when the receipt lookup returns no admission", async () 
     queue.mockRestore();
   }
 });
+
+it("checks the original queue receipt before approval settings reload", async () => {
+  const { factory } = setup();
+  const visit = () =>
+    createConversationActivation(
+      { kind: "chat", session },
+      { createRuntime: factory },
+    );
+  const submit = vi
+    .spyOn(chatApi, "submitChatInput")
+    .mockRejectedValue(new Error("lost response"));
+  const receipts = vi
+    .spyOn(chatApi, "getInputReceipts")
+    .mockResolvedValue([{ disposition: "followup_queued", status: "pending" }]);
+  let active = visit();
+  try {
+    await expect(active.enqueueInput("busy", [], "AUTO")).rejects.toThrow(
+      "lost response",
+    );
+    active.dispose();
+    active = visit();
+    const original = submit.mock.calls[0][1];
+    await expect(active.enqueueInput("busy", [])).resolves.toEqual({
+      outcome: "accepted",
+      queuedId: original,
+    });
+    expect(receipts).toHaveBeenCalledWith("chat", [original], "A");
+    expect(submit).toHaveBeenCalledTimes(1);
+  } finally {
+    active.dispose();
+    submit.mockRestore();
+    receipts.mockRestore();
+  }
+});
+
+it.each(["accepted", "missing", "offline", "late"])(
+  "reconciles queue input across chat visits (%s)",
+  async (scenario) => {
+    const { factory } = setup();
+    const accepted = {
+      disposition: "followup_queued",
+      status: "completed",
+    } as const;
+    let finish!: () => void;
+    const submit = vi
+      .spyOn(chatApi, "submitChatInput")
+      .mockResolvedValue(accepted);
+    if (scenario === "late")
+      submit.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(accepted);
+          }),
+      );
+    else submit.mockRejectedValueOnce(new Error("lost response"));
+    const receipts = vi
+      .spyOn(chatApi, "getInputReceipts")
+      .mockResolvedValue([accepted]);
+    if (scenario === "missing") receipts.mockResolvedValueOnce([null]);
+    if (scenario === "offline")
+      receipts.mockRejectedValueOnce(new Error("offline"));
+    const queue = vi.spyOn(chatApi, "getChatQueue").mockResolvedValue([]);
+    const chat = (chatId: string) => (
+      <ChatNext
+        draftVisit="queue"
+        target={{ kind: "chat", session: { ...session, chatId } }}
+        createRuntime={factory}
+      />
+    );
+    const id = "queue-" + scenario;
+    const view = await renderWithComposer(chat(id));
+    const input = () => view.container.querySelector("textarea")!;
+    const type = () => fireEvent.change(input(), { target: { value: id } });
+    const add = () =>
+      fireEvent.keyDown(
+        view.container.querySelector("[data-lexical-editor]")!,
+        { key: "Enter", ctrlKey: true },
+      );
+    const cleared = () => waitFor(() => expect(input()).toHaveValue(""));
+    try {
+      type();
+      add();
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      const original = submit.mock.calls[0][1];
+      if (scenario !== "late") await screen.findByText("lost response");
+      view.rerender(chat(id + "-other"));
+      await screen.findByRole("textbox");
+      if (scenario === "late") await act(async () => finish());
+      if (scenario === "accepted") {
+        type();
+        add();
+        await cleared();
+        expect(submit.mock.calls[1][1]).not.toBe(original);
+        expect(receipts).not.toHaveBeenCalled();
+      }
+      view.rerender(chat(id));
+      await screen.findByRole("textbox");
+      expect(input()).toHaveValue(id);
+      add();
+      if (scenario === "offline") {
+        await screen.findByText("offline");
+        expect(input()).toHaveValue(id);
+        expect(submit).toHaveBeenCalledTimes(1);
+        add();
+      }
+      await cleared();
+      expect(receipts).toHaveBeenLastCalledWith(id, [original], "A");
+      expect(submit).toHaveBeenCalledTimes(
+        ["accepted", "missing"].includes(scenario) ? 2 : 1,
+      );
+      if (scenario === "missing")
+        expect(submit.mock.calls[1][1]).toBe(original);
+      if (scenario === "accepted") {
+        view.rerender(chat(id + "-other"));
+        await screen.findByRole("textbox");
+        view.rerender(chat(id));
+        await screen.findByRole("textbox");
+        expect(input()).toHaveValue("");
+        type();
+        add();
+        await waitFor(() => expect(submit).toHaveBeenCalledTimes(3));
+        expect(submit.mock.calls[2][1]).not.toBe(original);
+        await cleared();
+      }
+    } finally {
+      view.unmount();
+      submit.mockRestore();
+      receipts.mockRestore();
+      queue.mockRestore();
+    }
+  },
+);
 
 it("reconciles a lost queue response before retrying a fast follow-up", async () => {
   const { factory, transport } = setup();

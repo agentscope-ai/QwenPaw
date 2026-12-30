@@ -2,6 +2,7 @@ import { ExecutionIssue } from "./executionIssue";
 import { chatApi } from "../../../api/modules/chat";
 import { createClientMessageId } from "../../../utils/clientMessageId";
 import type { ConversationRow } from "../domain/conversationRows";
+import { draftKey } from "../domain/inputDraft";
 import { conversationActivity } from "../../conversation-host/activityGate";
 import type { SubmissionPreparation } from "./execution";
 import { createConversationAttachments } from "./attachments";
@@ -28,6 +29,10 @@ export function conversationTargetKey(target: ConversationTarget): string {
         target.session.channel,
       ]);
 }
+
+// A restored draft can outlive its activation. Keep ambiguous queue attempts
+// in this tab, including edits followed by a retry of the original content.
+const unconfirmedInputs = new Map<string, string>();
 
 /** One frontend visit, including the transition from draft to confirmed chat. */
 export function createConversationActivation(
@@ -79,9 +84,6 @@ export function createConversationActivation(
   };
   let submitting = false;
   let admitting = false;
-  // Keep ambiguous submissions scoped to this activation, including edits
-  // followed by a retry of the original draft.
-  const unconfirmedInputs = new Map<string, string>();
   let error: unknown;
   const inputBlocked = () => {
     const current = runtime?.read.getSnapshot();
@@ -341,11 +343,10 @@ export function createConversationActivation(
           ...(text.trim() ? [{ type: "text", text }] : []),
           ...attachments.capture(attachmentIds),
         ];
+        // Approval settings may still be loading when the draft reappears.
         const key = JSON.stringify([
-          owner.agentId,
-          owner.chatId,
+          draftKey(owner.agentId, owner.chatId, ""),
           content,
-          approvalLevel,
         ]);
         const previous = unconfirmedInputs.get(key);
         const inputId = previous ?? createClientMessageId();
@@ -371,7 +372,8 @@ export function createConversationActivation(
           ));
         if (receipt.disposition === "accepted_pending")
           throw new Error(receipt.reason || "Queue submission is unconfirmed");
-        unconfirmedInputs.delete(key);
+        // A late success cannot clear the saved draft in a departed visit.
+        if (!disposed) unconfirmedInputs.delete(key);
         if (
           (receipt.disposition !== "followup_queued" &&
             receipt.disposition !== "started") ||
