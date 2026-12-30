@@ -18,6 +18,7 @@ interface MCPClientUpdate {
   command?: string;
   enabled?: boolean;
   transport?: "stdio" | "streamable_http" | "sse";
+  protocol_mode?: "auto" | "legacy";
   url?: string;
   headers?: Record<string, string>;
   args?: string[];
@@ -84,6 +85,9 @@ export const MCPClientCard = React.memo(function MCPClientCard({
     const config = { ...client };
     delete config.connection_status;
     delete config.connection_error;
+    // A copied response value is not a fresh opt-in. Omission lets the
+    // server preserve same-origin legacy mode or reset it on endpoint edits.
+    delete config.protocol_mode;
     const jsonStr = JSON.stringify(config, null, 2);
     setEditedJson(jsonStr);
     setJsonModalOpen(true);

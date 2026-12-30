@@ -11,12 +11,14 @@ from urllib.parse import parse_qs
 import uvicorn
 
 from mcp.server.fastmcp import FastMCP
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 transport, port, evidence = sys.argv[1:]
 mcp = FastMCP("optional-runtime-peer", host="127.0.0.1", port=int(port))
 _sessions = {}
 _requests = []
+_rpc_methods = []
 _admission = {"blocked": False, "deny": False}
 
 
@@ -42,6 +44,44 @@ class _ObserveSessions:
                         receive,
                         send,
                     )
+                if transport == "legacy-streamable-http":
+                    request = Request(scope, receive)
+                    body = await request.body()
+                    message = json.loads(body)
+                    _rpc_methods.append(message.get("method"))
+                    if message.get("method") == "server/discover":
+                        # Issue #8424's observed legacy response. All other
+                        # requests still use the real MCP SDK transport.
+                        return await JSONResponse(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "error": {
+                                    "code": -32601,
+                                    "message": "Method not found",
+                                    "data": "api not found",
+                                },
+                            },
+                            status_code=404,
+                        )(scope, receive, send)
+                    receive = request.receive
+
+                    # Forward the consumed body exactly once to the SDK.
+                    original_receive = receive
+                    consumed = False
+
+                    async def replay_body():
+                        nonlocal consumed
+                        if not consumed:
+                            consumed = True
+                            return {
+                                "type": "http.request",
+                                "body": body,
+                                "more_body": False,
+                            }
+                        return await original_receive()
+
+                    receive = replay_body
 
         async def observed(message):
             if message["type"] == "http.response.start":
@@ -77,6 +117,11 @@ async def control(request):
 @mcp.custom_route("/requests", methods=["GET"])
 async def requests(_request):
     return JSONResponse(_requests)
+
+
+@mcp.custom_route("/rpc-methods", methods=["GET"])
+async def rpc_methods(_request):
+    return JSONResponse(_rpc_methods)
 
 
 @mcp.custom_route("/sessions", methods=["GET"])
@@ -141,7 +186,7 @@ async def token(request):
 
 
 if __name__ == "__main__":
-    if transport == "streamable-http":
+    if transport in ("streamable-http", "legacy-streamable-http"):
         app = mcp.streamable_http_app()
         app.add_middleware(_ObserveSessions)
         uvicorn.run(app, host="127.0.0.1", port=int(port), log_level="warning")

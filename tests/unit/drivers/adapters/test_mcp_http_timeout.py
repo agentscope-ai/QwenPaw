@@ -3,7 +3,9 @@
 
 from types import SimpleNamespace
 
-from qwenpaw.app.mcp.schemas import MCPClientCreateRequest
+import pytest
+
+from qwenpaw.app.mcp.schemas import MCPClientCreateRequest, MCPClientInfo
 from qwenpaw.config.config import MCPClientConfig
 from qwenpaw.drivers.adapters.mcp_card_builder import (
     build_mcp_client_info_payload,
@@ -66,3 +68,26 @@ def test_legacy_http_migration_copies_http_timeout() -> None:
         ),
     )
     assert card.endpoint["http_timeout"] == 1200.0
+
+
+@pytest.mark.parametrize("mode", [None, "auto", "legacy"])
+def test_protocol_mode_card_roundtrip(mode):
+    request = MCPClientCreateRequest(
+        name="actions",
+        transport="streamable_http",
+        url=URL,
+        **({"protocol_mode": mode} if mode is not None else {}),
+    )
+    card = build_mcp_driver_card("actions", request, "mcp/actions")
+    assert card.endpoint.get("protocol_mode", "auto") == (mode or "auto")
+    info = MCPClientInfo.model_validate(
+        build_mcp_client_info_payload(card, None),
+    )
+    assert info.protocol_mode == (mode or "auto")
+    edited = build_mcp_driver_card(
+        "actions",
+        {"name": "Renamed"},
+        "mcp/actions",
+        existing=card,
+    )
+    assert edited.endpoint.get("protocol_mode", "auto") == (mode or "auto")

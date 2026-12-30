@@ -29,7 +29,8 @@ from qwenpaw.app.mcp.schemas import (
     MCPClientUpdateRequest,
 )
 from qwenpaw.drivers.capabilities import DriverInvocation
-from qwenpaw.drivers.storage import load_card
+from qwenpaw.drivers.contracts import DriverCard
+from qwenpaw.drivers.storage import dump_card, load_card
 from qwenpaw.plugins.testing import PluginTestHost
 from qwenpaw.plugins import SDKError
 
@@ -40,7 +41,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.p1]
 
 
 @asynccontextmanager
-async def local_peer(tmp_path, transport):
+async def local_peer(tmp_path, transport, *, legacy_discover=False):
     """The host owns stdio; this fixture owns only the HTTP server process."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     endpoint = {"transport": transport}
@@ -62,7 +63,9 @@ async def local_peer(tmp_path, transport):
             sys.executable,
             "-B",
             str(PEER),
-            "sse" if transport == "sse" else "streamable-http",
+            "legacy-streamable-http"
+            if legacy_discover
+            else transport.replace("_", "-"),
             str(port),
             str(evidence),
             stdout=log,
@@ -376,3 +379,189 @@ async def test_qwenpaw_mcp_management_and_authentication(tmp_path):
                 endpoint,
             )
             await assert_sessions_terminated(endpoint)
+
+
+async def test_mcp_explicit_legacy_protocol_mode(tmp_path):
+    async with local_peer(
+        tmp_path,
+        "streamable_http",
+        legacy_discover=True,
+    ) as endpoint:
+        base = endpoint["url"].removesuffix("/mcp")
+        async with PluginTestHost(tmp_path / "host") as host:
+            await host.install(PLUGIN)
+            host._http_app.state.plugin_loader = host._loader
+            host._http_app.include_router(mcp.router, prefix="/api")
+            async with httpx.AsyncClient() as http:
+
+                async def methods():
+                    return (await http.get(base + "/rpc-methods")).json()
+
+                async def api(method, path, status=200, **kwargs):
+                    result = await host.request(
+                        method,
+                        "/api/mcp" + path,
+                        user_id="alice",
+                        headers={"X-Agent-Id": "test"},
+                        **kwargs,
+                    )
+                    assert result.status == status, result.text
+                    return result.json()
+
+                source = {
+                    "name": "probe",
+                    "protocol": "mcp",
+                    "endpoint": endpoint,
+                    "policy": {"default_effect": "allow"},
+                }
+                for mode in ({}, {"protocol_mode": "auto"}):
+                    before = len(await methods())
+                    probe = {**source, "endpoint": {**endpoint, **mode}}
+                    with pytest.raises(SDKError, match="code=-32601"):
+                        await host.open_driver(probe)
+                    assert (await methods())[before:] == ["server/discover"]
+                await host.close_driver("probe")
+
+                request = {
+                    "name": "Legacy",
+                    **endpoint,
+                    "enabled": False,
+                    "protocol_mode": "legacy",
+                    "http_timeout": 10.0,
+                    "headers": {"Authorization": "Bearer controlled-legacy"},
+                }
+                created = await api(
+                    "POST",
+                    "",
+                    201,
+                    json={"client_key": "legacy", "client": request},
+                )
+                assert created["protocol_mode"] == "legacy"
+                updated = await api(
+                    "PUT",
+                    "/legacy",
+                    json={"name": "Renamed"},
+                )
+                assert updated["protocol_mode"] == "legacy"
+                path = (
+                    host._workspaces["test"].workspace_dir
+                    / "drivers/mcp/legacy.yaml"
+                )
+                saved = load_card(path)
+                assert saved.endpoint["protocol_mode"] == "legacy"
+                assert saved.endpoint["http_timeout"] == 10.0
+                assert (await api("GET", "/legacy"))[
+                    "protocol_mode"
+                ] == "legacy"
+
+                before = len(await methods())
+                auth_before = len((await http.get(base + "/requests")).json())
+                source = asdict(saved)
+                source["enabled"] = True
+                source["policy"] = {"default_effect": "allow"}
+                await host.open_driver(source)
+                tools = await host.list_driver_capabilities("legacy")
+                assert {tool["name"] for tool in tools} == {
+                    "echo",
+                    "process_info",
+                }
+                await echo(host, key="legacy", text="legacy transport")
+                await host.close_driver("legacy")
+                used = (await methods())[before:]
+                assert used.count("initialize") == 1
+                assert "server/discover" not in used
+                assert "tools/list" in used and "tools/call" in used
+                auth = (await http.get(base + "/requests")).json()[
+                    auth_before:
+                ]
+                assert auth and set(auth) == {"Bearer controlled-legacy"}
+                await assert_sessions_terminated(endpoint)
+
+                # Invalid mode and an incompatible partial update must be
+                # reported before a configuration is persisted.
+                await api("PUT", "/legacy", 422, json={"protocol_mode": False})
+                await api(
+                    "PUT",
+                    "/legacy",
+                    422,
+                    json={"transport": "sse", "protocol_mode": "legacy"},
+                )
+                assert load_card(path).endpoint["protocol_mode"] == "legacy"
+                await api(
+                    "PUT",
+                    "/legacy",
+                    json={"enabled": False, "protocol_mode": "auto"},
+                )
+                assert (
+                    load_card(path).endpoint.get("protocol_mode", "auto")
+                    == "auto"
+                )
+                await api("PUT", "/legacy", json={"protocol_mode": "legacy"})
+                changed = await api(
+                    "PUT",
+                    "/legacy",
+                    json={"url": "https://another.example/mcp"},
+                )
+                assert changed["protocol_mode"] == "auto"
+
+
+async def test_mcp_invalid_protocol_mode_management(tmp_path):
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.install(PLUGIN)
+        host._http_app.state.plugin_loader = host._loader
+        host._http_app.include_router(mcp.router, prefix="/api")
+
+        async def api(method, path, status=200, **kwargs):
+            result = await host.request(
+                method,
+                "/api/mcp" + path,
+                user_id="alice",
+                headers={"X-Agent-Id": "test"},
+                **kwargs,
+            )
+            assert result.status == status, result.text
+            return result.json()
+
+        workspace = await host._workspace("test")
+        for name, transport, mode in (
+            ("healthy", "streamable_http", "auto"),
+            ("bad-bool", "streamable_http", True),
+            ("bad-name", "streamable_http", "unknown"),
+            ("bad-transport", "sse", "legacy"),
+        ):
+            card = DriverCard(
+                name=name,
+                protocol="mcp",
+                enabled=False,
+                endpoint={
+                    "transport": transport,
+                    "url": "http://127.0.0.1:1/mcp",
+                    "protocol_mode": mode,
+                },
+            )
+            path = workspace.workspace_dir / f"drivers/mcp/{name}.yaml"
+            dump_card(card, path)
+        rows = {row["key"]: row for row in await api("GET", "")}
+        assert rows["healthy"]["protocol_mode"] == "auto"
+        for name, old in (
+            ("bad-bool", True),
+            ("bad-name", "unknown"),
+            ("bad-transport", "legacy"),
+        ):
+            path = workspace.workspace_dir / f"drivers/mcp/{name}.yaml"
+            assert rows[name]["connection_status"] == "disabled"
+            assert rows[name]["connection_error"] == "invalid_protocol_mode"
+            assert rows[name]["protocol_mode"] is None
+            assert (await api("GET", f"/{name}"))["protocol_mode"] is None
+            await api("PUT", f"/{name}", 422, json={"name": name + "-renamed"})
+            assert load_card(path).endpoint["protocol_mode"] == old
+            repaired = await api(
+                "PUT",
+                f"/{name}",
+                json={"protocol_mode": "auto"},
+            )
+            assert repaired["protocol_mode"] == "auto"
+            assert repaired["connection_error"] is None
+            assert (
+                load_card(path).endpoint.get("protocol_mode", "auto") == "auto"
+            )
