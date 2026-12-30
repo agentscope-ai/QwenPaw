@@ -470,9 +470,19 @@ cd ..
 # 将控制台构建产物复制到包目录
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
+```
 
-# 安装 Python 包
-pip install -e .
+在 `uv venv` 新建的虚拟环境中，用 uv 一次安装 QwenPaw 和安装插件依赖所需的 pip。
+
+```bash
+uv pip install "pip>=26.2.2" -e .
+```
+
+如果当前 Python 环境已有 pip，也可以改用以下命令。
+
+```bash
+python -m pip install --upgrade "pip>=26.2.2"
+python -m pip install -e .
 ```
 
 - **开发**（测试、格式化）：`pip install -e ".[dev,test,full]"`

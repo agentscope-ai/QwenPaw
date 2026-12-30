@@ -11,8 +11,9 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 import logging
+import shlex
 import subprocess
 import sys
 
@@ -500,9 +501,79 @@ def test_dependency_installer_security_versions(
     if safe:
         check()
     else:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError) as exc_info:
             check()
+        if tool == "pip":
+            message = str(exc_info.value)
+            assert "chosen-python" in message
+            assert "-I -m pip install --upgrade" in message
+            assert "pip>=26.2.2" in message
     assert calls == [expected]
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_pip_upgrade_hint_quotes_the_selected_python(monkeypatch, platform):
+    from qwenpaw.utils import runtime_environment
+
+    python = (
+        r"C:\Sam's $env\python.exe"
+        if platform == "win32"
+        else "/Sam's $env/bin/python"
+    )
+    monkeypatch.setattr(
+        runtime_environment,
+        "sys",
+        SimpleNamespace(platform=platform),
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        Mock(return_value=subprocess.CompletedProcess([], 0, "pip 24.0", "")),
+    )
+    with pytest.raises(RuntimeError, match="Unsafe pip") as exc_info:
+        runtime_environment.require_pip(python)
+    message = str(exc_info.value)
+    if platform == "win32":
+        assert "PowerShell" in message
+        assert r"& 'C:\Sam''s $env\python.exe' -m pip" in message
+    else:
+        assert f"{shlex.quote(python)} -m pip" in message
+
+
+@pytest.mark.asyncio
+async def test_missing_pip_bootstrapped_to_old_version_stops_before_wheels(
+    tmp_path,
+    monkeypatch,
+):
+    loader = PluginLoader([tmp_path])
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("sample-sdk==1\n", encoding="utf-8")
+    probe = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 1, "", "No module named pip"),
+            subprocess.CompletedProcess([], 0, "pip 24.0", ""),
+        ],
+    )
+    monkeypatch.setattr(subprocess, "run", probe)
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(loader, "_run_subprocess_with_streaming_log", run)
+    spec = SimpleNamespace(python_executable="chosen-python")
+    audit = AsyncMock(return_value=SimpleNamespace(snapshot=SimpleNamespace()))
+    with pytest.raises(RuntimeError, match="Unsafe pip") as exc_info:
+        await loader._acquire_dependency_wheels(
+            SimpleNamespace(audit=audit),
+            spec,
+            SimpleNamespace(distributions={}, marker_environment={}),
+            tmp_path / "site",
+            "sample-plugin",
+            requirements,
+        )
+    run.assert_called_once()
+    assert run.call_args.args[0] == ["chosen-python", "-I", "-m", "ensurepip"]
+    audit.assert_awaited_once_with(spec)
+    assert probe.call_count == 2
+    assert "-I -m pip install --upgrade" in str(exc_info.value)
+    assert "pip>=26.2.2" in str(exc_info.value)
 
 
 @pytest.mark.asyncio
