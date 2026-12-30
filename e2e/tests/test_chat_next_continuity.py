@@ -31,6 +31,7 @@ def _open(
     steer=False,
     locale="en",
     dark=False,
+    short_history=False,
 ):
     page.set_viewport_size({"width": 390 if compact else 1366, "height": 705})
     page.add_init_script("""
@@ -50,6 +51,14 @@ def _open(
     )
     reads = []
     messages = _chat_history()["messages"]
+    if short_history:
+        page.route(
+            "**/api/console/chat/queue/**", lambda r: r.fulfill(json=[]),
+        )
+        messages = [
+            {"id": f"user-{i}", "role": "user", "content": f"Question {i}"}
+            for i in range(1, 61)
+        ]
     if steer:
         messages[-18].update(
             content="Extra instruction",
@@ -88,6 +97,34 @@ def _open(
             )
             return
         before = parse_qs(url.query).get("before")
+        if short_history:
+            after = parse_qs(url.query).get("after_message_id")
+            index = int(before[0].split("-")[1]) if before else 60
+            if after:
+                index = int(after[0].split("-")[1]) + 1
+            reads.append(index)
+            rows = []
+            if index <= 60:
+                rows = [
+                    messages[index - 1],
+                    {
+                        "id": f"answer-{index}",
+                        "role": "assistant",
+                        "content": f"Answer {index}" + " detail" * 32,
+                    },
+                ]
+            route.fulfill(
+                json={
+                    "messages": rows,
+                    "has_more": not after and index > 1,
+                    "next_before": (
+                        f"anchor-{index - 1}" if not after and index > 1
+                        else None
+                    ),
+                    "snapshot": "snapshot",
+                },
+            )
+            return
         reads.append(before)
         route.fulfill(
             json={
@@ -397,6 +434,104 @@ def test_next_old_window(page):
     expect(
         region.get_by_text("history message 1", exact=True)
     ).to_be_in_viewport()
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.parametrize(
+    "width,height,zh",
+    [
+        (1366, 504, False),
+        (1366, 508, False),
+        (1366, 768, True),
+        (390, 740, True),
+    ],
+)
+def test_next_history_button_targets(page, width, height, zh):
+    _, _, reads = _open(
+        page,
+        short_history=True,
+        native=True,
+        locale="zh" if zh else "en",
+        dark=zh,
+    )
+    page.set_viewport_size({"width": width, "height": height})
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    if width < 600:
+        button("更多对话操作").click()
+    title = "用户消息目录" if zh else "User message directory"
+    page.get_by_role("button", name=title).click()
+    page.get_by_role("button", name=re.compile(r"Question 1$")).click()
+    region = page.locator(SCROLL)
+    first = region.get_by_text("Question 1", exact=True)
+    expect(first).to_be_in_viewport()
+    newer = button("加载较新消息" if zh else "Load newer messages")
+    latest = button("回到最新消息" if zh else "Back to latest messages")
+    expect(newer).to_be_enabled()
+    expect(latest).to_be_visible()
+    page.set_viewport_size({"width": width, "height": height + 4})
+    page.set_viewport_size({"width": width, "height": height})
+    # Avoid locator.click() auto-scrolling the covered target to safety.
+    newer.evaluate("""e => {
+        const root = e.closest('[data-code-scroll-root]');
+        const bottom = root.getBoundingClientRect().bottom;
+        const diff = e.getBoundingClientRect().bottom - bottom;
+        if (diff > 0) root.scrollTop += Math.ceil(diff);
+    }""")
+    expect(newer).to_be_in_viewport(ratio=0.99)
+    box = newer.bounding_box()
+    gap = latest.bounding_box()["y"] - box["y"] - box["height"]
+    x = box["x"] + box["width"] / 2
+    y = box["y"] + box["height"] / 2
+    hit = newer.evaluate(
+        "(e, p) => e.contains(document.elementFromPoint(...p))", [x, y]
+    )
+    count = len(reads)
+    with page.expect_response("**/messages?*"):
+        page.mouse.click(x, y)
+    assert gap >= 0 and hit, (gap, hit, reads)
+    assert reads[count] == reads[count - 1] + 1
+    next_question = region.get_by_text(f"Question {reads[count]}", exact=True)
+    expect(next_question).to_be_attached()
+    expect(latest).to_be_enabled()
+    if height <= 508:
+        assert reads[count] == 2
+        expect(first).to_be_attached()
+    if zh:
+        latest.focus()
+        expect(latest).to_be_focused()
+        latest.press("Enter")
+    else:
+        latest.click()
+    expect(region.get_by_text("Question 60")).to_be_in_viewport()
+    expect(newer).to_have_count(0)
+
+
+@pytest.mark.ui_smoke
+def test_next_history_paging_exhausted(page):
+    _, _, reads = _open(page, short_history=True, native=True)
+    page.set_viewport_size({"width": 1366, "height": 504})
+    region = page.locator(SCROLL)
+    # Start outside the latest window so 59 is an anchor, not a prepend.
+    directory = page.get_by_role("button", name="User message directory")
+    directory.click()
+    page.get_by_role("button", name=re.compile(r"Question 1$")).click()
+    expect(region.get_by_text("Question 1", exact=True)).to_be_in_viewport()
+    directory.click()
+    page.get_by_role("button", name=re.compile(r"Question 59$")).click()
+    expect(region.get_by_text("Question 59")).to_be_in_viewport()
+    newer = page.get_by_role("button", name="Load newer messages")
+    newer.click()
+    expect(region.get_by_text("Question 60")).to_be_attached()
+    newer.click()
+    expect(newer).to_have_count(0)
+    assert reads[-3:] == [59, 60, 61]
+    latest = page.get_by_role("button", name="Back to latest messages")
+    latest.click()
+    expect(region.get_by_text("Question 60")).to_be_in_viewport()
+    expect(latest).to_have_count(0)
 
 
 def _grow(region):

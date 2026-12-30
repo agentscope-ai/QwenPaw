@@ -40,7 +40,7 @@
     margin-inline: auto;
   }
   &.newer {
-    margin-block-end: 64px;
+    margin-block-end: 4px;
   }
   &.latest {
     position: absolute;
@@ -70,6 +70,17 @@
   }
   &[aria-busy] svg {
     animation: spin 1s linear infinite;
+  }
+}
+// Keep the return action outside the scrollable paging button's hit area.
+.root:has(.newer) {
+  .scroll {
+    scroll-padding-block-end: 12px;
+  }
+  > .pill.latest {
+    position: static;
+    flex: none;
+    margin-block: 8px 12px;
   }
 }
 .caption {
