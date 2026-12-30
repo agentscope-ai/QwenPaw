@@ -152,6 +152,7 @@ export function WebSearchConfigModal({
 
   const isAnysearch = providerValue === "anysearch" || !providerValue;
   const isTavily = providerValue === "tavily";
+  const isYou = providerValue === "you";
   const isLoading = loadState.status === "loading";
   const isError = loadState.status === "error";
 
@@ -190,6 +191,7 @@ export function WebSearchConfigModal({
               <Select.Option value="tavily">tavily</Select.Option>
               <Select.Option value="anysearch">anysearch</Select.Option>
               <Select.Option value="firecrawl">firecrawl</Select.Option>
+              <Select.Option value="you">you</Select.Option>
             </Select>
           </Form.Item>
           <Form.Item name="api_key" label={t("tools.webSearchApiKeyLabel")}>
@@ -256,6 +258,22 @@ export function WebSearchConfigModal({
                 tavily.com
               </Typography.Link>
               {t("tools.webSearchTavilyKeyHintAfter")}
+            </Typography.Text>
+          )}
+          {isYou && !isError && (
+            <Typography.Text
+              type="secondary"
+              style={{ fontSize: 12, lineHeight: "20px", display: "block" }}
+            >
+              {t("tools.webSearchYouHintBefore")}
+              <Typography.Link
+                href="https://you.com/platform/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                you.com/platform
+              </Typography.Link>
+              {t("tools.webSearchYouHintAfter")}
             </Typography.Text>
           )}
         </Form>

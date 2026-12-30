@@ -11,6 +11,7 @@ from .anysearch import AnySearchProvider
 from .base import SearchProvider
 from .firecrawl import FirecrawlProvider
 from .tavily import TavilyProvider
+from .you import YouProvider
 
 
 def get_search_provider() -> SearchProvider:
@@ -41,9 +42,11 @@ def get_search_provider() -> SearchProvider:
         return AnySearchProvider()
     if choice == "firecrawl":
         return FirecrawlProvider()
+    if choice == "you":
+        return YouProvider()
     raise ValueError(
         f"Unknown web_search provider: {choice!r} "
-        "(expected 'tavily', 'anysearch' or 'firecrawl')",
+        "(expected 'tavily', 'anysearch', 'firecrawl' or 'you')",
     )
 
 

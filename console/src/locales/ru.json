@@ -3162,6 +3162,8 @@
     "webSearchQuotaHintAfter": ": 1000/день.",
     "webSearchTavilyKeyHintBefore": "Необязательно. Если ключ не задан или аутентификация не удалась, используется бесплатный поиск. Ключ: ",
     "webSearchTavilyKeyHintAfter": ".",
+    "webSearchYouHintBefore": "Запросы без ключа имеют дневной лимит. Бесплатный API-ключ: ",
+    "webSearchYouHintAfter": " — повышенные лимиты.",
     "active": "активно",
     "available": "Доступно",
     "noEnabled": "Нет включённых инструментов",

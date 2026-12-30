@@ -3145,6 +3145,8 @@
     "webSearchQuotaHintAfter": "で登録すると1日1,000回無料に。",
     "webSearchTavilyKeyHintBefore": "任意。未設定または認証に失敗した場合は無料検索を使用します。キーは ",
     "webSearchTavilyKeyHintAfter": " で取得。",
+    "webSearchYouHintBefore": "キーなしのリクエストには1日の上限があります。無料のAPIキーは ",
+    "webSearchYouHintAfter": " で取得（上限アップ）。",
     "active": "個が有効",
     "available": "利用可能",
     "noEnabled": "有効なツールはありません",

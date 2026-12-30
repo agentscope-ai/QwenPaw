@@ -2144,6 +2144,8 @@
     "webSearchQuotaHintAfter": " để nhận 1.000 lần/ngày.",
     "webSearchTavilyKeyHintBefore": "Tùy chọn. Nếu chưa cấu hình hoặc xác thực thất bại, sẽ dùng tìm kiếm miễn phí. Lấy khóa tại ",
     "webSearchTavilyKeyHintAfter": ".",
+    "webSearchYouHintBefore": "Yêu cầu không có khóa có giới hạn hàng ngày. Nhận khóa API miễn phí tại ",
+    "webSearchYouHintAfter": " để có hạn mức cao hơn.",
     "active": "đang hoạt động",
     "available": "Có sẵn",
     "noEnabled": "Không có công cụ nào được bật",

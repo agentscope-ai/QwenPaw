@@ -4294,6 +4294,8 @@
     "webSearchQuotaHintAfter": " for 1,000/day.",
     "webSearchTavilyKeyHintBefore": "Optional. If unconfigured or authentication fails, free search will be used. Get a key at ",
     "webSearchTavilyKeyHintAfter": ".",
+    "webSearchYouHintBefore": "Keyless requests have a daily limit. Get a free API key at ",
+    "webSearchYouHintAfter": " for higher limits.",
     "active": "active",
     "available": "Available",
     "noEnabled": "No tools enabled",

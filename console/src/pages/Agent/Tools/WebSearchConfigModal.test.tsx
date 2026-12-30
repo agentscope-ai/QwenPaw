@@ -159,6 +159,22 @@ describe("WebSearchConfigModal", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows the optional api_key field and You.com hint while provider is you", async () => {
+    hoisted.getToolConfig.mockResolvedValueOnce({ provider: "you" });
+    renderModal();
+
+    await waitFor(() => {
+      expect(selectedProvider()).toBe("you");
+    });
+    expect(passwordInput()).not.toBeNull();
+    const link = screen.getByRole("link", { name: "you.com/platform" });
+    expect(link).toHaveAttribute("href", "https://you.com/platform/");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(
+      screen.queryByRole("link", { name: "tavily.com" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("defaults to anysearch with the api_key field, quota hint and register link", async () => {
     hoisted.getToolConfig.mockResolvedValueOnce({});
     renderModal();
@@ -199,6 +215,24 @@ describe("WebSearchConfigModal", () => {
     await waitFor(() => {
       expect(hoisted.getToolConfig).toHaveBeenLastCalledWith("web_search", {
         provider: "firecrawl",
+      });
+    });
+  });
+
+  it("lists you and loads its credential slot when selected", async () => {
+    hoisted.getToolConfig.mockResolvedValueOnce({ provider: "tavily" });
+    renderModal();
+
+    await waitFor(() => {
+      expect(selectedProvider()).toBe("tavily");
+    });
+
+    await switchProvider("you");
+
+    expect(passwordInput()).not.toBeNull();
+    await waitFor(() => {
+      expect(hoisted.getToolConfig).toHaveBeenLastCalledWith("web_search", {
+        provider: "you",
       });
     });
   });

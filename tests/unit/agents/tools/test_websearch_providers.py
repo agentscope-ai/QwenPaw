@@ -16,6 +16,7 @@ from qwenpaw.agents.tools.websearch import (
     FirecrawlProvider,
     SearchProvider,
     TavilyProvider,
+    YouProvider,
     format_search_results,
     get_search_provider,
 )
@@ -93,6 +94,20 @@ def test_get_search_provider_selects_tavily_explicit(
     assert isinstance(get_search_provider(), TavilyProvider)
 
 
+def test_get_search_provider_selects_you(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.websearch.factory.get_current_agent_id",
+        lambda: "default",
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.websearch.factory.load_agent_config",
+        lambda agent_id: _agent_config_with_provider("you"),
+    )
+    assert isinstance(get_search_provider(), YouProvider)
+
+
 def test_get_search_provider_rejects_unknown_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -115,6 +130,8 @@ def test_providers_are_search_provider_subclasses() -> None:
     assert TavilyProvider.name == "tavily"
     assert issubclass(FirecrawlProvider, SearchProvider)
     assert FirecrawlProvider.name == "firecrawl"
+    assert issubclass(YouProvider, SearchProvider)
+    assert YouProvider.name == "you"
 
 
 @pytest.mark.asyncio
@@ -559,6 +576,66 @@ async def test_tavily_provider_does_not_fallback_on_other_errors(
     with pytest.raises(httpx.HTTPStatusError) as exc_info:
         await provider.search("qwen")
     assert exc_info.value.response.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_you_provider_parses_response_without_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_post(url, headers, payload):
+        assert url == "https://api.you.com/v1/agents/search"
+        assert "X-API-Key" not in headers
+        assert payload == {"query": "qwen", "count": 3}
+        return {
+            "results": {
+                "web": [
+                    {
+                        "title": "T",
+                        "url": "https://example.com",
+                        "description": "D",
+                        "snippets": ["S1", "S2"],
+                    },
+                ],
+            },
+        }
+
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.websearch.you._post",
+        fake_post,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.websearch.you._current_agent_you_key",
+        AsyncMock(return_value=""),
+    )
+    results = await YouProvider().search("qwen", max_results=3)
+    assert results == [
+        {
+            "title": "T",
+            "url": "https://example.com",
+            "snippet": "D",
+            "content": "S1 S2",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_you_provider_sends_key_when_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_post(url, headers, payload):
+        del url, payload
+        assert headers["X-API-Key"] == "yd-test"
+        return {"results": {"web": []}}
+
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.websearch.you._post",
+        fake_post,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.websearch.you._current_agent_you_key",
+        AsyncMock(return_value="yd-test"),
+    )
+    assert await YouProvider().search("qwen") == []
 
 
 def test_format_search_results() -> None:

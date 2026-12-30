@@ -4120,6 +4120,8 @@
     "webSearchQuotaHintAfter": " 注册可享每日 1000 次免费额度。",
     "webSearchTavilyKeyHintBefore": "可选。未配置或鉴权失败时将使用免费搜索。前往 ",
     "webSearchTavilyKeyHintAfter": " 获取密钥。",
+    "webSearchYouHintBefore": "未配置 API key 时每日免费次数有限，前往 ",
+    "webSearchYouHintAfter": " 注册获取 API key 可提高额度。",
     "active": "个已激活",
     "available": "可用",
     "noEnabled": "暂无已启用的工具",
