@@ -525,6 +525,22 @@ class TestCloneProject:
         )
         assert response.status_code == 400
 
+    def test_option_like_url_returns_400(self, client, monkeypatch):
+        called = False
+
+        async def fake_start(cmd, stdout=None, stderr=None):
+            nonlocal called
+            called = True
+            return _FakeProc([b"ok\n"], 0)
+
+        monkeypatch.setattr(pd, "start_command_async", fake_start)
+        response = client.post(
+            "/api/workspace/project-directory/clone",
+            json={"url": "--upload-pack=echo"},
+        )
+        assert response.status_code == 400
+        assert called is False
+
     def test_unnameable_url_returns_400(self, client):
         # The last URL segment is ".git" alone: stripping the suffix
         # leaves an empty repo name.
@@ -543,7 +559,7 @@ class TestCloneProject:
         monkeypatch,
     ):
         async def fake_start(cmd, stdout=None, stderr=None):
-            assert cmd[:2] == ["git", "clone"]
+            assert cmd[:4] == ["git", "clone", "--progress", "--"]
             return _FakeProc([b"Cloning into...\r\nDone.\n"], 0)
 
         monkeypatch.setattr(pd, "start_command_async", fake_start)

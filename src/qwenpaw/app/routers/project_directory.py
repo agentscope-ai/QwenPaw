@@ -376,6 +376,8 @@ async def clone_project(
     url = body.url.strip()
     if not url:
         raise HTTPException(status_code=400, detail="URL cannot be empty")
+    if url.startswith("-") or any(c in url for c in ("\x00", "\r", "\n")):
+        raise HTTPException(status_code=400, detail="Invalid repository URL")
 
     base = _projects_base(workspace.workspace_dir)
     # Derive repo name from URL when not explicitly provided
@@ -399,7 +401,7 @@ async def clone_project(
             base.mkdir(parents=True, exist_ok=True)
 
             proc = await start_command_async(
-                ["git", "clone", "--progress", url, str(target)],
+                ["git", "clone", "--progress", "--", url, str(target)],
                 stdout=asyncio.subprocess.PIPE,
                 # git writes progress to stderr
                 stderr=asyncio.subprocess.STDOUT,
