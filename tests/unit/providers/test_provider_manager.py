@@ -4720,3 +4720,63 @@ async def test_provider_removal_clears_only_its_cooldown(
     assert manager.get_provider(provider_id).id == provider_id
     assert not model_cooldown.is_on_cooldown(key)
     assert model_cooldown.is_on_cooldown(other)
+
+
+async def test_async_provider_update_invalidates_cooldown_before_cleanup(
+    isolated_secret_dir,
+) -> None:
+    """New chains built during async cleanup must inherit the new epoch."""
+    _ = isolated_secret_dir
+    manager = ProviderManager()
+    await manager.add_custom_provider(
+        OpenAIProvider(
+            id=f"MixedGateway",
+            name=f"Mixed Gateway",
+            base_url=f"https://old.example/v1",
+            api_key=f"sk-old",
+            models=[ModelInfo(id=f"m1", name=f"M1")],
+        ),
+    )
+    key = f"MixedGateway:m1"
+    policy = CooldownPolicy()
+    model_cooldown.record_model_failure(key, ConnectionError(f"old"), policy)
+    assert model_cooldown.is_on_cooldown(key) is True
+
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    original_clear = manager.clear_invalid_default_models
+
+    async def slow_cleanup(provider_id: str, snapshot):
+        cleanup_started.set()
+        await release_cleanup.wait()
+        return await original_clear(provider_id, snapshot)
+
+    manager.clear_invalid_default_models = slow_cleanup
+    update_task = asyncio.create_task(
+        manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        ),
+    )
+    await cleanup_started.wait()
+
+    # The rebuilt provider is already installed and its cooldown epoch is
+    # already updated before async cleanup completes.
+    assert manager.get_provider(f"MIXEDGATEWAY").api_key == f"sk-new"
+    assert model_cooldown.is_on_cooldown(key) is False
+    new_chain_snapshot = model_cooldown.cooldown_snapshot((key,))
+
+    release_cleanup.set()
+    assert await update_task is True
+
+    # A chain created during cleanup keeps working after the update finishes.
+    assert (
+        model_cooldown.record_model_failure(
+            key,
+            ConnectionError(f"new outage"),
+            policy,
+            snapshot=new_chain_snapshot,
+        )
+        == 60.0
+    )
+    assert model_cooldown.is_on_cooldown(key) is True

@@ -31,6 +31,7 @@ from .ollama_provider import OllamaProvider
 from .openai_provider import OpenAIProvider
 from .openai_response_provider import OpenAIResponseProvider
 from .openrouter_provider import OpenRouterProvider
+from .model_cooldown import clear_provider_cooldowns
 from .model_sync import invalidate_api_metadata
 from .provider import ModelInfo, Provider, ProviderInfo
 from .provider_manager_host import ProviderManagerHost
@@ -452,13 +453,18 @@ class ProviderManagerPersistenceMixin(
         self,
         provider_id: str,
         snapshot: Provider,
+        *,
+        clear_cooldowns: bool = False,
     ) -> None:
         """Replace runtime instances only after configuration is saved."""
-        current = await run_sync_io(
-            self._install_provider_snapshot,
-            provider_id,
-            snapshot,
-        )
+        # Install the rebuilt provider and invalidate its cooldown epoch in the
+        # same event-loop turn so no request can pair the new connection with
+        # the pre-update epoch during async cleanup below.
+        current = self._install_provider_snapshot(provider_id, snapshot)
+        if clear_cooldowns:
+            clear_provider_cooldowns(snapshot.id)
+            if snapshot.id != provider_id:
+                clear_provider_cooldowns(provider_id)
         await self.clear_invalid_default_models(provider_id, snapshot)
         if current is not None:
             try:

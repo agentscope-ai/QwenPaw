@@ -428,11 +428,13 @@ class ProviderManager(
         if current is None:
             await self._restore_latest_snapshot(provider_id, provider_path)
             return False
-        await self._commit_provider_snapshot(provider_id, candidate)
-        if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
-            clear_provider_cooldowns(candidate.id)
-            if candidate.id != provider_id:
-                clear_provider_cooldowns(provider_id)
+        await self._commit_provider_snapshot(
+            provider_id,
+            candidate,
+            clear_cooldowns=bool(
+                _CONNECTION_CONFIG_FIELDS.intersection(changed_fields),
+            ),
+        )
         if changed_fields:
             self._bump_provider_revision(provider_id)
         return True

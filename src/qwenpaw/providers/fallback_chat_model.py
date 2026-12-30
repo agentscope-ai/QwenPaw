@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar, Token
 from typing import Any, AsyncGenerator
 
@@ -361,11 +362,13 @@ class FallbackChatModel(ChatModelBase):
         """Return the active or planned model's capabilities."""
         return getattr(self._active_model, f"resolved_model_info", None)
 
-    async def __call__(
+    async def _invoke_with_fallback(
         self,
-        *args: Any,
-        **kwargs: Any,
-    ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
+        invoke: Callable[[ChatModelBase], Awaitable[Any]],
+        *,
+        stream_args: tuple[tuple[Any, ...], dict[str, Any]] | None = None,
+    ) -> Any:
+        """Run *invoke* across the request plan with fallback and cooldown."""
         errors: dict[int, Exception] = {}
         fallback_events: list[dict[str, str]] = []
         token: Token | None
@@ -377,7 +380,7 @@ class FallbackChatModel(ChatModelBase):
                 self._activate_model(model)
                 attempt_seq = cooldown_failure_seq()
                 try:
-                    response = await model(*args, **kwargs)
+                    response = await invoke(model)
                 except Exception as exc:
                     errors[index] = exc
                     decision = classify_model_error(exc)
@@ -397,7 +400,10 @@ class FallbackChatModel(ChatModelBase):
                         self._record_fallback(model, following, exc, decision),
                     )
                     continue
-                if isinstance(response, AsyncGenerator):
+                if stream_args is not None and isinstance(
+                    response,
+                    AsyncGenerator,
+                ):
                     stream_token = token
                     assert stream_token is not None
                     token = None  # the stream wrapper owns the reset now
@@ -405,8 +411,8 @@ class FallbackChatModel(ChatModelBase):
                         response,
                         position,
                         plan,
-                        args,
-                        kwargs,
+                        stream_args[0],
+                        stream_args[1],
                         fallback_events,
                         stream_token,
                         errors,
@@ -422,6 +428,16 @@ class FallbackChatModel(ChatModelBase):
         finally:
             if token is not None:
                 self._end_request(token)
+
+    async def __call__(
+        self,
+        *args: Any,
+        **kwargs: Any,
+    ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
+        return await self._invoke_with_fallback(
+            lambda model: model(*args, **kwargs),
+            stream_args=(args, kwargs),
+        )
 
     async def _consume_with_fallback(
         self,
@@ -729,45 +745,6 @@ class FallbackChatModel(ChatModelBase):
         *args: Any,
         **kwargs: Any,
     ) -> Any:
-        errors: dict[int, Exception] = {}
-        fallback_events: list[dict[str, str]] = []
-        token, plan = self._begin_request()
-        try:
-            self._seed_cooldown_event(plan, fallback_events)
-            for position, index in enumerate(plan):
-                model = self._models[index]
-                self._activate_model(model)
-                attempt_seq = cooldown_failure_seq()
-                try:
-                    response = await model.generate_structured_output(
-                        *args,
-                        **kwargs,
-                    )
-                except Exception as exc:
-                    errors[index] = exc
-                    decision = classify_model_error(exc)
-                    if not self._can_try_next(position, plan, decision):
-                        selected = self._finish_failed_attempt(
-                            model,
-                            index,
-                            errors,
-                            exc,
-                            decision,
-                        )
-                        if selected is exc:
-                            raise
-                        raise selected
-                    following = self._models[plan[position + 1]]
-                    fallback_events.append(
-                        self._record_fallback(model, following, exc, decision),
-                    )
-                    continue
-                self._record_success(model, attempt_seq)
-                return self._annotate_response(
-                    response,
-                    fallback_events,
-                    model,
-                )
-            raise AssertionError(f"Unreachable fallback loop exit")
-        finally:
-            self._end_request(token)
+        return await self._invoke_with_fallback(
+            lambda model: model.generate_structured_output(*args, **kwargs),
+        )

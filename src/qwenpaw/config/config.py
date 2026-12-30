@@ -2306,8 +2306,9 @@ class FallbackPolicyConfig(BaseModel):
     cooldown_enabled: bool = Field(
         default=True,
         description=(
-            "Skip a candidate that just failed a fallback hop until its "
-            "cooldown expires."
+            f"Deprioritize a candidate that recently failed with an "
+            f"availability error until its cooldown expires; cooling "
+            f"candidates remain last-resort fallbacks."
         ),
     )
     cooldown_base_seconds: float = Field(

@@ -80,13 +80,32 @@ const EMPTY_KEY = "";
 
 /** Cooldown (base, max) presets; unrecognized API pairs display as custom. */
 const COOLDOWN_PRESETS = [
-  { value: "short", baseSeconds: 30, maxSeconds: 600 },
-  { value: "standard", baseSeconds: 60, maxSeconds: 3600 },
-  { value: "long", baseSeconds: 300, maxSeconds: 21600 },
+  {
+    value: "short",
+    labelKey: "modelSelector.cooldownShort",
+    baseSeconds: 30,
+    maxSeconds: 600,
+  },
+  {
+    value: "standard",
+    labelKey: "modelSelector.cooldownStandard",
+    baseSeconds: 60,
+    maxSeconds: 3600,
+  },
+  {
+    value: "long",
+    labelKey: "modelSelector.cooldownLong",
+    baseSeconds: 300,
+    maxSeconds: 21600,
+  },
 ] as const;
 
 const CUSTOM_COOLDOWN = "custom";
-const DEFAULT_COOLDOWN = { baseSeconds: 60, maxSeconds: 3600 };
+const STANDARD_COOLDOWN = COOLDOWN_PRESETS[1];
+const DEFAULT_COOLDOWN: CooldownDuration = {
+  baseSeconds: STANDARD_COOLDOWN.baseSeconds,
+  maxSeconds: STANDARD_COOLDOWN.maxSeconds,
+};
 
 type CooldownDuration = { baseSeconds: number; maxSeconds: number };
 
@@ -190,11 +209,12 @@ export function AgentModelSettings({
         preset.maxSeconds === cooldownDuration.maxSeconds,
     )?.value ?? CUSTOM_COOLDOWN;
   const cooldownOptions = useMemo(() => {
-    const items = [
-      { value: "short", label: t("modelSelector.cooldownShort") },
-      { value: "standard", label: t("modelSelector.cooldownStandard") },
-      { value: "long", label: t("modelSelector.cooldownLong") },
-    ];
+    const items: Array<{ value: string; label: string }> = COOLDOWN_PRESETS.map(
+      (preset) => ({
+        value: preset.value,
+        label: t(preset.labelKey),
+      }),
+    );
     if (cooldownPreset === CUSTOM_COOLDOWN) {
       items.push({
         value: CUSTOM_COOLDOWN,
