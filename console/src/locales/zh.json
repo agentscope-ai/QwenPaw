@@ -2758,6 +2758,7 @@
     "anthropicEndpointHint": "Anthropic 端点，例如 https://api.anthropic.com",
     "ollamaEndpointHint": "Ollama 端点，例如 http://localhost:11434",
     "lmstudioEndpointHint": "LM Studio 端点，例如 http://localhost:1234/v1",
+    "typeSafeEndpointHint": "可填写托管服务或自建 SystemOne 兼容服务的地址（例如 http://127.0.0.1:21435）。",
     "apiEndpointHint": "API 端点，例如 https://api.example.com",
     "pleaseEnterBaseURL": "请输入 API 基础 URL",
     "selectBaseURL": "请选择基础 URL",

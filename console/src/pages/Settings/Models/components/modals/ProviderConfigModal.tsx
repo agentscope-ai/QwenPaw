@@ -409,6 +409,9 @@ export function ProviderConfigModal({
     if (!canEditBaseUrl) {
       return undefined;
     }
+    if (provider.id === "typesafe") {
+      return t("models.typeSafeEndpointHint");
+    }
     if (useBaseUrlSelect) {
       return t("models.selectBaseURLHint");
     }

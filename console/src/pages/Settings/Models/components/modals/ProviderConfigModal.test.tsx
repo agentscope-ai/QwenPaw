@@ -132,6 +132,23 @@ describe("ProviderConfigModal", () => {
   });
 
   describe("render and hints", () => {
+    it("shows the self-hosted SystemOne hint only for TypeSafe", () => {
+      const { unmount } = renderModal(
+        makeProvider({
+          id: "typesafe",
+          name: "TypeSafe",
+          is_custom: false,
+          chat_model: "",
+        }),
+      );
+      expect(screen.getByText("models.typeSafeEndpointHint")).toBeVisible();
+      unmount();
+      renderModal();
+      expect(
+        screen.queryByText("models.typeSafeEndpointHint"),
+      ).not.toBeInTheDocument();
+    });
+
     it("shows the platform API key link alongside the key field", () => {
       renderModal(
         makeProvider({
