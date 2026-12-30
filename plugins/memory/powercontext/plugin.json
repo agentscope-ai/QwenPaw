@@ -1,15 +1,15 @@
 {
   "id": "memory-powercontext",
   "name": "PowerContext Memory",
-  "version": "1.0.0",
-  "description": "PowerContext memory backend",
+  "version": "1.2.0",
+  "description": "PowerContext context preparation, memory, and Artifact tools",
   "author": "QwenPaw Team",
   "type": "memory",
   "entry": {
     "backend": "plugin.py",
     "frontend": "frontend/dist/index.js"
   },
-  "qwenpaw_version": { "min": "2.2.1b1" },
+  "qwenpaw_version": { "min": "2.3.1" },
   "pack_exclude": [
     "tests",
     "frontend/src",

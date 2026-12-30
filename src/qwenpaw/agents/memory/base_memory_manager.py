@@ -104,6 +104,15 @@ class BaseMemoryManager(ABC):
     async def start(self) -> None:
         """Initialize the storage backend. Called once after instantiation."""
 
+    def can_reuse_on_reload(self) -> bool:
+        """Whether an unchanged workspace may keep this initialized manager.
+
+        Reused managers do not receive ``start()`` again. Backends with a
+        terminal initialization failure can return False to request a fresh
+        instance. The retiring workspace remains responsible for cleanup.
+        """
+        return True
+
     async def close(self) -> bool:
         """Stop shared workers, then release backend-specific resources.
 
