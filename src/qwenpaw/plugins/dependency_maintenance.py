@@ -315,7 +315,17 @@ def state_root():
 def _sidecar(site, suffix):
     root = canonical(site)
     identity = hashlib.sha256(os.fsencode(root)).hexdigest()
-    return state_root() / identity / f".{root.name}.dependencies{suffix}"
+    path = state_root() / identity / f".{root.name}.dependencies{suffix}"
+    if os.name != "nt":
+        return path
+    # Reader leases append another filename to this path. Use the verbatim
+    # namespace so those files can exceed MAX_PATH without changing layout.
+    text = str(path)
+    if text.startswith("\\\\?\\"):
+        return path
+    if text.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + text[2:])
+    return Path("\\\\?\\" + text)
 
 
 def marker(site):
