@@ -370,17 +370,18 @@ export function createConversationActivation(
           ));
         if (receipt.disposition === "accepted_pending")
           throw new Error(receipt.reason || "Queue submission is unconfirmed");
-        // A late success cannot clear the saved draft in a departed visit.
-        if (!disposed) attempt.forget(inputId);
         if (
           (receipt.disposition !== "followup_queued" &&
             receipt.disposition !== "started") ||
           !["pending", "paused", "claimed", "applied", "completed"].includes(
             receipt.status,
           )
-        )
+        ) {
+          if (!disposed) attempt.forget(inputId);
           throw new Error(receipt.reason || "Queue submission was rejected");
+        }
         if (!disposed) {
+          attempt.confirm(inputId);
           attachments.settle(attachmentIds, "accepted");
           if (
             receipt.disposition === "started" &&

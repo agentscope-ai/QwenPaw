@@ -23,9 +23,29 @@ it("keeps retries across edits but isolates replacement drafts and logout", () =
   expect(queueAttempt(key, "A", []).previous).toBeUndefined();
   queueAttempt(key, "A", []).remember("second");
   old.forget("first");
+  old.confirm("first");
   expect(queueAttempt(key, "A", []).previous).toBe("second");
   clearInputDrafts();
   expect(queueAttempt(key, "A", []).previous).toBeUndefined();
+});
+
+it("ends only the confirmed retry cycle and preserves edits and selection", () => {
+  const key = draftKey("a", "chat", "");
+  const other = draftKey("a", "other", "");
+  const draft = { text: "A", start: 0, end: 1 };
+  queueAttempt(other, "A", []).remember("other");
+  queueAttempt(key, "A", []).remember("first");
+  const pending = queueAttempt(key, "B", [{ type: "image" }]);
+  pending.remember("second");
+  writeDraft(key, draft);
+  pending.confirm("stale");
+  expect(queueAttempt(key, "A", []).previous).toBe("first");
+  expect(sessionStorage.getItem(key + ":queue")).toContain("first");
+  pending.confirm("second");
+  expect(sessionStorage.getItem(key + ":queue")).toBeNull();
+  expect(queueAttempt(key, "A", []).previous).toBeUndefined();
+  expect(readDraft(key).value).toEqual(draft);
+  expect(queueAttempt(other, "A", []).previous).toBe("other");
 });
 
 it("retains retries in memory on quota failure without storing attachments", () => {

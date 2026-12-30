@@ -33,7 +33,6 @@ export function queueAttempt(scope: string, text: string, files: unknown[]) {
   }
   const journal = entries;
   function save() {
-    if (files.length) return;
     const rows = [...journal].filter(([name]) => name.startsWith("text:"));
     try {
       if (rows.length) sessionStorage.setItem(storage, JSON.stringify(rows));
@@ -47,13 +46,21 @@ export function queueAttempt(scope: string, text: string, files: unknown[]) {
     remember(id: string) {
       if (attempts.get(scope) !== journal) return;
       journal.set(key, id);
-      save();
+      if (!files.length) save();
     },
     forget(id: string) {
       if (attempts.get(scope) !== journal || journal.get(key) !== id) return;
       journal.delete(key);
-      save();
+      if (!files.length) save();
       if (!journal.size) attempts.delete(scope);
+    },
+    confirm(id: string) {
+      if (attempts.get(scope) !== journal || journal.get(key) !== id) return;
+      // A successful send ends this retry cycle even if the editor has
+      // already advanced to the next draft. Leave its text and cursor intact.
+      journal.clear();
+      attempts.delete(scope);
+      save();
     },
   };
 }

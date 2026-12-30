@@ -687,20 +687,30 @@ def test_next_draft_keyup_before_selectionchange(page):
 
 
 @pytest.mark.ui_smoke
-@pytest.mark.parametrize("scenario", ["reload", "missing", "new-draft"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["reload", "missing", "new-draft", "editing", "rejected", "offline"],
+)
 def test_next_queue_retry_identity(page, scenario):
     _open(page, native=True)
     editor = page.locator(EDITOR).first
     posted = []
+    texts = []
+    held = []
     lookups = []
     accepted = {"disposition": "followup_queued", "status": "completed"}
 
     def submit(route):
         body = route.request.post_data_json
         posted.append(body["input_id"])
+        texts.append(body["input"][0]["content"][0]["text"])
         if len(posted) == 1:
             # The client cannot tell whether A was admitted.
             route.abort()
+        elif len(posted) == 2 and scenario in (
+            "editing", "rejected", "offline",
+        ):
+            held.append(route)
         else:
             route.fulfill(json=accepted)
 
@@ -725,14 +735,32 @@ def test_next_queue_retry_identity(page, scenario):
     ):
         editor.press("Control+Enter")
     expect(editor).to_have_text("Queue A")
-    if scenario != "new-draft":
+    send = page.get_by_role("button", name="Send", exact=True)
+    expect(send).to_be_enabled()
+    if scenario in ("reload", "missing"):
         page.reload()
         expect(editor).to_have_text("Queue A")
-    else:
+    elif scenario == "new-draft":
         editor.fill("Queue B")
         editor.press("Control+Enter")
         expect(editor).to_have_text("")
         editor.fill("Queue A")
+    else:
+        editor.fill("Queue B")
+        with page.expect_request("**/api/console/chat/input"):
+            editor.press("Control+Enter")
+        editor.fill("Queue A")
+        expect(send).to_be_disabled()
+        if scenario == "offline":
+            held[0].abort()
+        elif scenario == "rejected":
+            held[0].fulfill(
+                json={"disposition": "rejected", "status": "failed"},
+            )
+        else:
+            held[0].fulfill(json=accepted)
+        expect(send).to_be_enabled()
+        expect(editor).to_have_text("Queue A")
     editor.press("Control+Enter")
     expect(editor).to_have_text("")
     if scenario == "reload":
@@ -742,8 +770,13 @@ def test_next_queue_retry_identity(page, scenario):
         assert len(posted) == 2
         assert posted[0] == posted[1]
         assert posted[0] in lookups
+    elif scenario in ("rejected", "offline"):
+        assert texts == ["Queue A", "Queue B"]
+        assert posted[0] in lookups
     else:
+        assert texts == ["Queue A", "Queue B", "Queue A"]
         assert len(posted) == len(set(posted)) == 3
+        assert posted[0] not in lookups
 
 
 @pytest.mark.parametrize("new", [False, True])
