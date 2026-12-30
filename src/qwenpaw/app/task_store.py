@@ -604,7 +604,7 @@ async def find_by_client_request(
 async def list_notifiable(
     *,
     caller_session_id: str | None = None,
-    limit: int = 500,
+    limit: int | None = 500,
 ) -> list[dict[str, Any]]:
     """Return newest-first terminal records that still owe a notification.
 
@@ -614,6 +614,9 @@ async def list_notifiable(
     woken and are left alone. Only records whose server-derived
     ``notify_policy`` is ``user`` are notifiable; internal/nested tasks
     and legacy records missing the field are skipped (fail-closed).
+
+    ``limit`` caps the returned records; ``None`` returns every retained
+    pending record (the store keeps at most ``_MAX_TASKS``).
     """
     tasks = await run_sync_io(_load_tasks)
     pending = [
@@ -630,6 +633,8 @@ async def list_notifiable(
         )
     ]
     pending.sort(key=_sort_key, reverse=True)
+    if limit is None:
+        return pending
     return pending[: max(0, min(int(limit), _MAX_TASKS))]
 
 

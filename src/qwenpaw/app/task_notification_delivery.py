@@ -496,8 +496,11 @@ async def sweep_once(multi_agent_manager: Any) -> int:
     Each delivery runs in a bounded background task, so this coroutine
     does not wait for a wake turn to finish. Groups are ordered by their
     latest scheduling attempt so retries cannot starve unattempted callers.
+    Every retained pending record is read, not only the newest page: a
+    caller whose chat no longer exists stays unclaimed and is retried, so
+    its records must not push an older valid caller out of the window.
     """
-    records = await list_notifiable(limit=500)
+    records = await list_notifiable(limit=None)
     groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     for record in records:
         agent_id = record.get("caller_agent_id") or ""
