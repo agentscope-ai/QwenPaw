@@ -8,7 +8,11 @@ from agentscope.classifier import ChoiceAnswer, ChoiceQuestion
 
 from .transcript import count_value
 
-_CLAUSE = re.compile(r"[，,。！？!?；;：:\n]|然后|接着|\b(?:and\s+)?then\b", re.I)
+_CLAUSE = re.compile(
+    r"[，,。！？!?；;：:\n]|\.(?=\s)|然后|接着|\b(?:and\s+)?then\b",
+    re.I,
+)
+_OPENING_BOUNDARY = re.compile(r"[，,。]|[.!](?=\s)")
 _APP = re.compile(
     r"(?:(?:请(?:你)?|帮我|please)\s*)?"
     r"(?:(?P<launch>打开|启动|open\s+|launch\s+)|切(?:换)?到|switch to\s+)"
@@ -21,7 +25,7 @@ _UI_TARGET = re.compile(
     re.I,
 )
 _CORRECTION = re.compile(
-    r"(?:^|[，,。;；])\s*(?:不对|不(?=[，,])|改成|no(?=,)|actually\b)[，,\s]*",
+    r"(?:^|[，,。;；.])\s*(?:不对|不(?=[，,])|改成|no(?=,)|actually\b)[，,\s]*",
     re.IGNORECASE,
 )
 _STOP = re.compile(
@@ -44,6 +48,8 @@ _SCROLL = re.compile(
 )
 READ_VIEW = re.compile(
     r"(?:what (?:does|do) [^,;?!]+ (?:say|read|show|display)|"
+    r"tell me (?:the )?(?:result|output) (?:on|in) (?:the )?(?:screen|window|page)|"
+    r"(?:请)?告诉我(?:屏幕|窗口|页面)(?:上|里|中)?的(?:结果|输出|内容)|"
     r"(?:请|帮我)?(?:读出|念出|读一下)[^，。；！？]+|"
     r"[^，。；！？]+(?:显示|写着|写的)(?:的是|了|是)?什么)[?？。.]*",
     re.I,
@@ -158,23 +164,34 @@ def _local(text):
     return None
 
 
+def simple_action(text):
+    """Only one complete, explicit local instruction."""
+    request = text.strip().rstrip("。.!！")
+    if _CLAUSE.search(request) or re.search(r"[?？]|[吗么呢]$", request):
+        return None
+    return _local(request)
+
+
 def interrupted(text):
     return bool(_CORRECTION.search(text) or _STOP.search(text))
 
 
 def opening_action(text, *, allow_window=False):
     """Only prepare an explicit app clause after hearing a continuation."""
-    first, sep, tail = text.replace("，", ",").partition(",")
-    tail = tail.strip()
-    if not sep or len(tail) < 2 or interrupted(text):
+    boundary = _OPENING_BOUNDARY.search(text)
+    if not boundary or interrupted(text):
+        return None
+    tail = text[boundary.end() :].strip()
+    if len(tail) < 2:
         return None
     if re.match(
-        r"不|别|先[别不]|等|改|停|取消|算|错|no|wait|stop|actually|instead",
+        r"不|别|先[别不]|等|改|停|取消|算了|错|"
+        r"(?:no|wait|stop|cancel|actually|instead|do not|don't)\b",
         tail,
         re.I,
     ):
         return None
-    first = first.strip()
+    first = text[: boundary.start()].strip()
     if allow_window and (window := _WINDOW.fullmatch(first)):
         return {"type": "switch_window", **window.groupdict()}
     action = _local(first)
@@ -183,12 +200,15 @@ def opening_action(text, *, allow_window=False):
     return None
 
 
-def current_request(text):
+def current_request(text, *, standalone=False):
     """A full replacement names its own app. A revised detail needs context."""
     parts = _CORRECTION.split(text)
     if len(parts) > 1 and not re.search(r'["“”]', "".join(parts[:-1])):
         latest = parts[-1].lstrip()
-        if opening_action(latest, allow_window=True):
+        if (standalone and simple_action(latest)) or opening_action(
+            latest,
+            allow_window=True,
+        ):
             return latest
     return text
 
@@ -267,7 +287,7 @@ async def route_with_classifier(classify, context, *, allow_plan):
     choices = {
         "listen": (
             {"route": "listen", "until": "speech"},
-            "Missing target, value, or new intent.",
+            "Wait for speech when the user has yet to state a complete actionable request.",
         ),
         "reply": (
             _reply(text, "收到。", "Got it."),
@@ -297,7 +317,8 @@ async def route_with_classifier(classify, context, *, allow_plan):
             plan["app"] = match[1]
         choices["plan"] = (
             plan,
-            "Inspect the screen or perform other or multi-step UI tasks.",
+            "Carry out a clear interactive or multi-step task. Use this even if some "
+            "later steps depend on future screen or sound cues.",
         )
     unsupported = "Needs a generated answer" + (
         " without UI work." if allow_plan else " or visual planning."

@@ -4,11 +4,19 @@
 import base64
 import io
 import re
+import shutil
+import subprocess
 from copy import copy
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from .transcript import quantity
+
+TESSERACT = shutil.which("tesseract") or shutil.which(
+    "tesseract",
+    path="/opt/homebrew/bin:/usr/local/bin",
+)
+EDGE_MARKS = re.compile(r"^(?:(?:[^\w\s]|_)+ )+|(?: (?:[^\w\s]|_)+)+$")
 
 
 def repeat_limit(text):
@@ -34,9 +42,133 @@ def repeat_limit(text):
     return count if count < 100 else 0
 
 
-def _image(view):
+def _image(view, mode="L"):
     with Image.open(io.BytesIO(base64.b64decode(view["jpeg"]))) as image:
-        return image.convert("L")
+        return image.convert(mode)
+
+
+def _region(jpeg, bounds, mode="L"):
+    image = _image({"jpeg": jpeg}, mode)
+    x, y, x2, y2 = bounds
+    return image.crop(
+        (
+            round(x * image.width),
+            round(y * image.height),
+            round(x2 * image.width),
+            round(y2 * image.height),
+        ),
+    )
+
+
+def region_signature(jpeg, bounds, mode="L"):
+    return _region(jpeg, bounds, mode).resize((48, 32))
+
+
+def changed_region(before, after, min_pixels=16):
+    bins = ImageChops.difference(before, after).histogram()
+    return sum(bins[24:]) >= min_pixels
+
+
+def region_sequence(frames, bounds):
+    if len(frames) < 3:
+        return None
+    crops = [
+        _region(frames[index][1], bounds, "RGB")
+        for index in (0, len(frames) // 2, len(frames) - 1)
+    ]
+    if min(crops[0].size) < 4 or any(
+        crop.size != crops[0].size for crop in crops
+    ):
+        return None
+    signatures = [crop.convert("L").resize((48, 32)) for crop in crops]
+    if not all(map(changed_region, signatures, signatures[1:])):
+        return None
+    for crop in crops:
+        crop.thumbnail((320, 180))
+    width, height = crops[0].size
+    sequence = Image.new("RGB", (3 * width + 8, height), "white")
+    for index, crop in enumerate(crops):
+        sequence.paste(crop, (index * (width + 4), 0))
+    with io.BytesIO() as out:
+        sequence.save(out, format="JPEG", quality=80)
+        return base64.b64encode(out.getvalue()).decode("ascii")
+
+
+def region_has_color(jpeg, bounds, color):
+    image = region_signature(jpeg, bounds, "RGB")
+    red, green, blue = (
+        channel.point(lambda value: 255 if abs(value - expected) <= 28 else 0)
+        for channel, expected in zip(image.split(), color)
+    )
+    matching = ImageChops.darker(ImageChops.darker(red, green), blue)
+    return matching.histogram()[255] * 4 >= image.width * image.height
+
+
+def region_has_text(jpeg, bounds, label):
+    with io.BytesIO() as out:
+        _region(jpeg, bounds).save(out, format="PNG")
+        pixels = out.getvalue()
+    try:
+        result = subprocess.run(
+            [TESSERACT, "stdin", "stdout", "--psm", "7", "-l", "eng"],
+            input=pixels,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=0.3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    actual = result.stdout.decode("utf-8", errors="replace").casefold().split()
+    actual = " ".join(actual)
+    expected = " ".join(label.casefold().split())
+    return result.returncode == 0 and expected in (
+        actual,
+        EDGE_MARKS.sub("", actual),
+    )
+
+
+def relative_region(view, bounds):
+    return tuple(
+        coordinate / view[key]
+        for coordinate, key in zip(
+            bounds,
+            ("width", "height", "width", "height"),
+        )
+    )
+
+
+def region_changed(old, new, bounds):
+    """Measure visual change within the region the planner selected."""
+    if (old["width"], old["height"]) != (new["width"], new["height"]):
+        return True
+    region = relative_region(old, bounds)
+    return changed_region(
+        region_signature(old["jpeg"], region),
+        region_signature(new["jpeg"], region),
+    )
+
+
+def drag_endpoints_unchanged(old, new, args):
+    width, height = old["width"], old["height"]
+    points = args.get("points") or [
+        (args["x"], args["y"]),
+        (args["x2"], args["y2"]),
+    ]
+    radius = max(8, min(width, height) // 32)
+    return not any(
+        region_changed(
+            old,
+            new,
+            (
+                max(0, x - radius),
+                max(0, y - radius),
+                min(width, x + radius),
+                min(height, y + radius),
+            ),
+        )
+        for x, y in (points[0], points[-1])
+    )
 
 
 def local_change(old, new, origin):

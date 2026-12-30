@@ -1,8 +1,9 @@
 //! Map an Accessibility window to its CoreGraphics window number.
 
 use accessibility::{AXAttribute, AXUIElement};
-use accessibility_sys::{AXError, AXUIElementRef};
+use accessibility_sys::{AXError, AXUIElementCopyElementAtPosition, AXUIElementRef};
 use core_foundation::{base::TCFType, boolean::CFBoolean, string::CFString};
+use core_graphics::geometry::CGPoint;
 use accessibility_sys::kAXRaiseAction;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 
@@ -16,6 +17,20 @@ pub(crate) fn ax_window_number(element: &AXUIElement) -> Option<u32> {
     let mut id = 0;
     let result = unsafe { _AXUIElementGetWindow(element.as_concrete_TypeRef(), &mut id) };
     (result == 0 && id != 0).then_some(id)
+}
+
+pub(crate) fn interactive_element_at_point(point: CGPoint) -> Option<AXUIElement> {
+    let system = AXUIElement::system_wide();
+    let mut hit: AXUIElementRef = std::ptr::null_mut();
+    let status = unsafe {
+        AXUIElementCopyElementAtPosition(
+            system.as_concrete_TypeRef(),
+            point.x as f32,
+            point.y as f32,
+            &mut hit,
+        )
+    };
+    (status == 0 && !hit.is_null()).then(|| unsafe { AXUIElement::wrap_under_create_rule(hit) })
 }
 
 pub(crate) fn find_ax_window(app: &AXUIElement, target: u32) -> Option<AXUIElement> {

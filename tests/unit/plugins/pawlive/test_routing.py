@@ -187,6 +187,7 @@ async def test_negation_never_becomes_a_positive_action(router):
 def test_only_a_self_contained_correction_replaces_the_request(router):
     latest = "打开预览，向下滚动一页"
     assert router.current_request("打开文稿，打印，不对，" + latest) == latest
+    assert router.current_request("打开日历，不对，打开时钟。", standalone=True) == "打开时钟。"
     for text in ("打开文稿，输入两行，不对，改成三行", "输入“开始，不对，打开预览，滚动”"):
         assert router.current_request(text) == text
 

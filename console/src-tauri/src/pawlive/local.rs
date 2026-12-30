@@ -205,6 +205,12 @@ impl LocalRuntime {
         }
     }
 
+    pub fn poll_hold(&mut self) -> bool {
+        self.vision
+            .as_mut()
+            .is_some_and(|session| session.pointer.poll_hold())
+    }
+
     fn ticket(&self, version: u64) -> LiveResult<Ticket> {
         let ticket = Ticket::new(self.version.clone(), version);
         ticket.check()?;
@@ -232,6 +238,7 @@ impl LocalRuntime {
         }
         let session = self.vision.as_mut().unwrap();
         if session.target.ticket.as_ref().is_some_and(|old| old.1 != ticket.1) {
+            session.pointer.release();
             session.frame = None;
             session.controls.clear();
             session.observed_focus = None;
@@ -367,7 +374,7 @@ impl LocalRuntime {
                 }
             }
         };
-        Ok(json!({"app": app, "title": title, "receipt": receipt}))
+        Ok(json!({"app": app, "title": title, "receipt": receipt, "source": target.candidate().observation_identity()}))
     }
 }
 

@@ -27,6 +27,7 @@ class PawLivePlugin:
         app = PawApp(name="PawLive", app_id="pawlive")
         app.include_router(live.router())
         app.register(api)
+        api.register_http_router(live.media_router(), prefix="/pawlive-media")
         api.effect("pawlive input session", None, live.close)
 
         class EndHook(LifecycleHook):

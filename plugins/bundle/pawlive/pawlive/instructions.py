@@ -4,17 +4,22 @@
 import json
 import math
 import re
+import string
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, time
 
+from .transcript import keypad_groups
+
 ARROWS = {"left", "right", "up", "down"}
 NAVIGATION_KEYS = ARROWS | {"pageup", "pagedown"}
 KEYS = "tab shift+tab escape return space left right up down home end pageup pagedown cmd+a cmd+f cmd+l cmd+n cmd+t"
+SINGLE_KEY = re.compile(r"[a-z0-9]")
 MAX_LINES = 6
 GRID_LINES = 32
 MAX_LINE = 8192
-MAX_WAIT_MS = 3000
+MAX_WAIT_MS = 10000
+MAX_DRAG_POINTS = 16
 SCROLL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
 
 # One table defines the prompt and the parser. X/Y are points, I is an integer.
@@ -24,6 +29,9 @@ FORMS = (
     ("click X Y right", "xy=right", "click"),
     ("double X Y", "xy", "click"),
     ("drag X Y X2 Y2", "xyxy", "drag"),
+    ("hold X Y", "xy", "hold"),
+    ("drag_to X Y", "xy", "drag_to"),
+    ("release", "", "release"),
     ("scroll X Y DIRECTION PIXELS", "xyii", "scroll"),
     ("press #N", "r", "click"),
     ("click #N", "r", "click"),
@@ -42,11 +50,18 @@ FORMS = (
     ('window "app"', "s", "window"),
     ('window "app" "title"', "ss", "window"),
     ("wait MS", "i", "wait"),
+    ("watch X Y X2 Y2 MS", "xyxyi", "watch"),
+    ("cue_key X Y X2 Y2 CHANGE_OR_RRGGBB MS KEY", "xyxyhik", "cue_key"),
+    ('cue_key X Y X2 Y2 "exact text" MS KEY', "xyxysik", "cue_key"),
+    ("cue_key MS KEY sound", "ik=sound", "cue_key"),
+    ("listen MS", "i", "listen"),
+    ('remember "topic" "fact"', "ss", "remember"),
     ('done "summary"', "s", "done"),
     ('say "reason"', "s", "say"),
 )
 VERBS = {form.split()[0] for form, _, _ in FORMS} | {
     "begin",
+    "digits",
     "row",
     "follow",
     "start",
@@ -61,7 +76,11 @@ CONTROL_VERBS = {
 QUOTED = r'"(?:\\.|[^"\\])*"'
 TOKEN = re.compile(rf'\s*(?:{QUOTED}|[^"\s]+)(?=\s|$)')
 PAIR = re.compile(rf"click\s+({QUOTED})\s+({QUOTED})")
+REMEMBER_WAIT = re.compile(
+    rf"(remember\s+{QUOTED}\s+{QUOTED})\s+(wait\s+[0-9]+)",
+)
 INT = re.compile(r"-?[0-9]{1,9}")
+RGB = re.compile(r"[0-9a-fA-F]{6}")
 NUMBER = re.compile(r"-?[0-9]{1,9}(?:\.[0-9]{1,9})?")
 AX_REF = re.compile(r"#[1-9][0-9]{0,3}")
 EXTREMA = {"min", "max"}
@@ -133,7 +152,37 @@ def _forms(view, follow=False):
             yield "target X Y", "xy", "click"
         yield from (row for row in FORMS if row[2] in {"wait", "say", "done"})
     else:
-        yield from FORMS
+        for row in FORMS:
+            native = row[2]
+            if native == "remember" and "task_facts" not in view:
+                continue
+            if native == "cue_key" and not view.get("cue_keys"):
+                continue
+            if row[1] == "xyxysik" and not view.get("text_cues"):
+                continue
+            if row[1] == "ik=sound" and "sound_revision" not in view:
+                continue
+            if (
+                native == "drag"
+                and view.get("pointer_hold")
+                and not view.get("pointer_held")
+            ):
+                yield (
+                    f"drag X Y X2 Y2 X3 Y3 ... (up to {MAX_DRAG_POINTS} points)",
+                    "xy+",
+                    "drag_path",
+                )
+            if native == "hold" and (
+                not view.get("pointer_hold") or view.get("pointer_held")
+            ):
+                continue
+            if native == "drag_to" and not (
+                view.get("pointer_hold") and view.get("pointer_held")
+            ):
+                continue
+            if native == "release" and not view.get("pointer_held"):
+                continue
+            yield row
 
 
 def command_help(view, labels):
@@ -210,6 +259,14 @@ def named_buttons(view, *, compact=True):
             and c.get("role") == "AXMenuItem"
         )
     }
+
+
+def keypad_values(view, request):
+    if view.get("truncated") or view.get("surface"):
+        return ()
+    if set(string.digits).issubset(named_buttons(view)):
+        return tuple(n for n in keypad_groups(request) if len(n) <= MAX_LINES)
+    return ()
 
 
 def button_rows(view, buttons):
@@ -333,6 +390,7 @@ class LineParser:
         allow_follow=False,
         timed=False,
         navigation_only=False,
+        request="",
     ):
         self.view = view
         self.grid_start = blank_cell(view) if view.get("new_grid") else None
@@ -341,10 +399,12 @@ class LineParser:
         self.allow_follow = allow_follow
         self.timed = timed
         self.navigation_only = navigation_only
+        self.keypad = keypad_values(view, request) if request else ()
         self.controls = {c["ref"]: c for c in view.get("controls", ())}
         self.normalized = normalized
         self.tail = ""
         self.paired = False
+        self.remembered = False
         self.count = self.bytes = 0
 
     def field_value(self, step):
@@ -479,6 +539,32 @@ class LineParser:
                         continue
                     if self.count or not line.startswith(("wait ", "say ")):
                         raise InvalidCommand("planner_invalid_command")
+                if line.startswith("remember "):
+                    if self.remembered or self.count or self.navigation_only:
+                        raise InvalidCommand("planner_invalid_command")
+                    if combined := REMEMBER_WAIT.fullmatch(line):
+                        remember, wait = combined.groups()
+                        self.parse(wait)
+                        yield from self._lines(
+                            (remember, wait),
+                            expanded=expanded,
+                        )
+                        continue
+                    step = self.parse(line)
+                    self.remembered = True
+                    self.line_limit -= 1
+                    yield step
+                    continue
+                if line.startswith("digits ") and not self.navigation_only:
+                    value = line.removeprefix("digits ")
+                    if value not in self.keypad:
+                        raise InvalidCommand("planner_invalid_command")
+                    if self.count + len(value) > self.line_limit:
+                        raise InvalidCommand("planner_output_limit")
+                    yield from self._lines(
+                        f'click "{digit}"' for digit in value
+                    )
+                    continue
                 if self.count >= self.line_limit:
                     raise ValueError("planner_output_limit")
                 self.count += 1
@@ -534,6 +620,9 @@ class LineParser:
             )
 
     def parse(self, line):
+        if line.startswith("watch "):
+            # A leaked DeepSeek delimiter may follow a read-only observation.
+            line = line.removesuffix("</｜DSML｜ parameter>").rstrip()
         if self.count == 1 and (url := self.view.get("visit_url")):
             # A model may echo the approved URL. Never navigate to a model-supplied alternative.
             if line in (
@@ -546,6 +635,11 @@ class LineParser:
         # Typographic quotes are harmless only in non-executable reports.
         if report := re.fullmatch(r"(done|say)\s+“([^“”]+)”", line):
             line = report[1] + " " + json.dumps(report[2], ensure_ascii=False)
+        if report := re.fullmatch(
+            rf'(done|say)\s+{{\s*"(?:answer|result)"\s*:\s*({QUOTED})\s*}}',
+            line,
+        ):
+            line = f"{report[1]} {report[2]}"
         # Some models wrap a readback in an extra, unescaped answer object.
         if self.view.get("read_only"):
             line = re.sub(
@@ -555,7 +649,7 @@ class LineParser:
             )
         # Some planners serialize a point as X,Y. Only normalize pointer commands.
         if '"' not in line and re.match(
-            r"(?:move|click|double|drag|scroll|follow|start|target)\s",
+            r"(?:move|click|double|drag|hold|drag_to|scroll|follow|start|target|cue_key)\s",
             line,
         ):
             line = re.sub(r"(?<=\d),\s*(?=-?\d)", " ", line)
@@ -576,10 +670,19 @@ class LineParser:
             tokens[2:] = [str(d * int(tokens[3])) for d in SCROLL[tokens[2]]]
         reason = "planner_invalid_command"
         for form, spec, native in _forms(self.view, self.allow_follow):
+            if form.split()[0] != verb:
+                continue
             pattern, _, literal = spec.partition("=")
-            if form.split()[0] != verb or len(tokens) != len(pattern) + bool(
-                literal,
-            ):
+            if pattern == "xy+":
+                if len(tokens) > 2 * MAX_DRAG_POINTS:
+                    reason = "planner_drag_path_too_long"
+                if (
+                    not 6 <= len(tokens) <= 2 * MAX_DRAG_POINTS
+                    or len(tokens) % 2
+                ):
+                    continue
+                pattern = "xy" * (len(tokens) // 2)
+            if len(tokens) != len(pattern) + bool(literal):
                 continue
             if literal and tokens[-1] != literal:
                 continue
@@ -666,25 +769,35 @@ class LineParser:
                 self.view.get("focus_ref") == ref
                 and args.get("key") != "escape"
             )
-        if "x" not in args:
-            return False
-        x, y, w, h = self.controls[ref]["image_rect"]
-        return any(
-            x <= args[a] < x + w and y <= args[b] < y + h
+        points = args.get("points") or [
+            (args[a], args[b])
             for a, b in (("x", "y"), ("x2", "y2"))
             if a in args
-        )
+        ]
+        if not points:
+            return False
+        x, y, w, h = self.controls[ref]["image_rect"]
+        return any(x <= px < x + w and y <= py < y + h for px, py in points)
 
     def _args(self, verb, native, pattern, tokens, literal):
         values = []
         for kind, token in zip(pattern, tokens):
+            if kind == "k" and token.startswith('"'):
+                token = json.loads(token)
             if kind == "s" and token.startswith('"'):
                 value = json.loads(token)
                 if value.strip() and len(value.encode()) <= 4096:
                     values.append(value)
                     continue
-            if kind == "k" and token in KEYS.split():
+            if kind == "k" and (
+                token in KEYS.split() or SINGLE_KEY.fullmatch(token)
+            ):
                 values.append(token)
+                continue
+            if kind == "h" and (
+                token.lower() == "change" or RGB.fullmatch(token)
+            ):
+                values.append(token.lower())
                 continue
             if kind == "r" and AX_REF.fullmatch(token):
                 ref = int(token[1:])
@@ -783,7 +896,46 @@ class LineParser:
                     search_field(self.view),
                 )
             return args, verb != "set"
+        if verb == "cue_key":
+            *cue, ms, key = values
+            if (
+                self.count > 1
+                or not 50 <= ms <= MAX_WAIT_MS
+                or not (
+                    SINGLE_KEY.fullmatch(key)
+                    or key in ARROWS
+                    or key == "space"
+                )
+            ):
+                raise ValueError
+            result = {"signal": "sound", "ms": ms, "key": key}
+            if cue:
+                x, y, x2, y2, signal = cue
+                if pattern == "xyxysik":
+                    label, signal = signal.strip(), "text"
+                    if not 1 <= len(label) <= 48 or not label.isprintable():
+                        raise ValueError
+                    result["text"] = label
+                if (
+                    x >= x2
+                    or y >= y2
+                    or (
+                        signal in {"change", "text"}
+                        and (x2 - x) * (y2 - y)
+                        > self.view["width"] * self.view["height"] * 0.15
+                    )
+                ):
+                    raise ValueError
+                result.update(x=x, y=y, x2=x2, y2=y2, signal=signal)
+            return result, True
         if pattern.startswith("xy"):
+            if native == "drag_path":
+                return {"points": list(zip(values[::2], values[1::2]))}, True
+            if verb == "watch":
+                x, y, x2, y2, ms = values
+                if x >= x2 or y >= y2 or not 50 <= ms <= MAX_WAIT_MS:
+                    raise ValueError
+                return {"x": x, "y": y, "x2": x2, "y2": y2, "ms": ms}, True
             fields = {"drag": ("x2", "y2"), "scroll": ("dx", "dy")}
             args = dict(zip(("x", "y", *fields.get(verb, ())), values))
             if verb == "scroll" and not 0 < max(map(abs, values[-2:])) <= 2400:
@@ -793,13 +945,26 @@ class LineParser:
             if verb == "double":
                 args["count"] = 2
             return args, verb != "move"
-        if verb == "wait" and not 50 <= values[0] <= MAX_WAIT_MS:
+        if verb == "listen" and "sound_revision" not in self.view:
+            raise InvalidCommand("planner_control_unavailable")
+        if verb == "remember":
+            topic, fact = (value.strip() for value in values)
+            if (
+                len(topic) > 48
+                or len(fact) > 180
+                or not all(value.isprintable() for value in (topic, fact))
+            ):
+                raise ValueError
+            return {"topic": topic, "fact": fact}, False
+        if verb in {"wait", "listen"} and not 50 <= values[0] <= MAX_WAIT_MS:
             raise ValueError
         names = {
             "type": ("text",),
             "press": ("key",),
             "window": ("app", "title"),
+            "release": (),
             "wait": ("ms",),
+            "listen": ("ms",),
             "done": ("text",),
             "say": ("text",),
         }

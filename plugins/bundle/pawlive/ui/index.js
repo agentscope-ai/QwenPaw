@@ -4,7 +4,94 @@ const app = host.paw.forApp("pawlive");
 const isDesktop = () => window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label === "pawlive";
 const modelKey = (model) => JSON.stringify([model.provider_id, model.model]);
 const isDecision = (model) => model?.model_type === "decision";
+const isRealtime = (model) => model?.model_type === "realtime";
 const canSelect = (model, forRouting) => isDecision(model) ? forRouting : model.image_support !== false;
+
+const micWorklet = `
+class Mic extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.frame = new Int16Array(320);
+    this.used = 0;
+  }
+  process([[samples = []] = []]) {
+    for (const sample of samples) {
+      this.frame[this.used++] = Math.max(-1, Math.min(1, sample)) * 32767;
+      if (this.used === this.frame.length) {
+        this.port.postMessage(this.frame.buffer);
+        this.used = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("pawlive-mic", Mic);
+`;
+
+async function openVoice(signal) {
+  const context = new AudioContext({ sampleRate: 16000 });
+  let stream, socket, clock = 0;
+  const queued = new Set();
+  const clear = () => {
+    for (const source of queued) source.stop();
+    queued.clear();
+    clock = 0;
+  };
+  const close = () => {
+    stream?.getTracks().forEach((track) => track.stop());
+    socket?.close();
+    if (context.state !== "closed") void context.close();
+  };
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    if (context.sampleRate !== 16000) throw new Error("microphone_sample_rate");
+    await context.resume();
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    signal.throwIfAborted();
+    const worklet = URL.createObjectURL(new Blob([micWorklet], { type: "text/javascript" }));
+    try {
+      await context.audioWorklet.addModule(worklet);
+    } finally {
+      URL.revokeObjectURL(worklet);
+    }
+    const mic = context.createMediaStreamSource(stream);
+    const tap = new AudioWorkletNode(context, "pawlive-mic", { channelCount: 1, channelCountMode: "explicit" });
+    mic.connect(tap).connect(context.destination);
+    return {
+      attach(url, token) {
+        socket = new WebSocket(url);
+        socket.binaryType = "arraybuffer";
+        socket.onopen = () => socket.send(token);
+        tap.port.onmessage = ({ data }) => {
+          if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 16000) socket.send(data);
+        };
+        socket.onmessage = ({ data }) => {
+          if (data === "clear") return clear();
+          if (!(data instanceof ArrayBuffer)) return;
+          const pcm = new Int16Array(data);
+          const buffer = context.createBuffer(1, pcm.length, 24000);
+          buffer.getChannelData(0).set(Float32Array.from(pcm, (sample) => sample / 32768));
+          const source = context.createBufferSource();
+          source.buffer = buffer;
+          source.connect(context.destination);
+          queued.add(source);
+          source.onended = () => queued.delete(source);
+          const at = Math.max(context.currentTime + 0.02, clock);
+          source.start(at);
+          clock = at + buffer.duration;
+        };
+      },
+      mute(muted) {
+        stream.getAudioTracks().forEach((track) => { track.enabled = !muted; });
+      },
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
 
 const errors = {
   desktop_locked: "桌面已锁定。解锁后可重新开始。",
@@ -50,6 +137,7 @@ const errors = {
   router_request_failed: "模型请求失败，请重试或检查模型配置和图片支持。",
   router_timeout: "模型响应超时，请重试。",
   router_invalid_output: "模型返回的路由结果不符合格式，请重试。",
+  realtime_model_failed: "无法继续连接百炼实时模型，请检查模型权限与网络。",
 };
 
 const direction = { up: "上", down: "下", left: "左", right: "右" };
@@ -57,10 +145,12 @@ const direction = { up: "上", down: "下", left: "左", right: "右" };
 const visualAction = {
   click: "点击", target_click: "后台目标点击 (⌘)", move: "移动指针", type: "输入文字", type_text: "输入文字",
   set_value: "设定数值", select: "选择", confirm: "确认", drag: "拖拽", press_key: "按键",
+  hold: "按住鼠标", drag_to: "按住移动", release: "松开鼠标",
 };
 const planPhase = {
   authorizing: "正在定位后台窗口", observing: "正在看图", planning: "正在规划",
   waiting_for_paint: "等待网页更新 · 可以让后台窗口露出一角",
+  listening: "等待应用声音",
   executing: "正在后台执行", done: "规划结束", model_done: "模型判断完成 · 未独立核验",
   blocked: "需要你处理", cancelled: "已停止",
 };
@@ -151,6 +241,8 @@ function PawLiveInput() {
   const [hedge, setHedge] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const [catalogVersion, setCatalogVersion] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [spoken, setSpoken] = useState("");
 
   useEffect(() => {
     if (!isDesktop()) return;
@@ -192,11 +284,21 @@ function PawLiveInput() {
     const { signal } = active.controller;
     run.current = active;
     setText("");
+    setSpoken("");
+    setMuted(false);
     setTick(null);
     setExecution(null);
     setError("");
     setPhase("starting");
     try {
+      if (isRealtime(model)) {
+        try {
+          active.voice = await openVoice(signal);
+        } catch {
+          if (!signal.aborted) setError("无法使用麦克风。请检查 QwenPaw 的麦克风权限。");
+          return;
+        }
+      }
       const visual = (key) => models.find((item) => modelKey(item) === key && canSelect(item, false));
       const chosen = planning && visual(planner);
       const backup = chosen && visual(recovery);
@@ -217,9 +319,14 @@ function PawLiveInput() {
         if (data.execution) setExecution(data.execution);
         if (event.event === "ready") {
           active.id = data.session_id;
+          if (active.voice) active.voice.attach(data.media_url, data.media_token);
           setPhase("ready");
         } else if (["tick", "route", "execution"].includes(event.event)) {
           setTick(data);
+          if (active.voice) {
+            setText(data.caption ?? "");
+            setSpoken(data.voice_reply ?? "");
+          }
         } else if (event.event === "error") {
           setError(errors[data.code] ?? `PawLive 无法继续（${data.code}）`);
           break;
@@ -313,12 +420,14 @@ function PawLiveInput() {
   if (!isDesktop()) {
     return h("p", null, "请在 macOS 的 QwenPaw 桌面端打开 PawLive。");
   }
-  const status = phase === "starting" ? "正在启动屏幕采集"
-    : phase === "ready" ? "正在采集主显示器 · 每秒提交一次"
-    : phase === "stopping" ? "正在停止" : "开始后可输入文字，模拟实时转写";
+  const routerModel = models.find((model) => modelKey(model) === selected);
+  const realtime = isRealtime(routerModel);
+  const status = phase === "starting" ? "正在连接"
+    : phase === "ready" ? (realtime ? "语音已连接 · 只共享当前选中的窗口" : "正在采集主显示器 · 每秒提交一次")
+    : phase === "stopping" ? "正在停止" : realtime ? "开始后可以直接说话" : "开始后可输入文字，模拟实时转写";
   const frame = (number) => number == null ? "缺帧" : `F${number}`;
   const routing = tick?.routing;
-  const isCurrent = routing?.text_length === Array.from(text).length;
+  const isCurrent = realtime || routing?.text_length === Array.from(text).length;
   const rawDecision = routing?.decision;
   const decision = isCurrent && rawDecision && (planning || rawDecision.route !== "plan")
     ? describeDecision(rawDecision, planner) : null;
@@ -329,7 +438,6 @@ function PawLiveInput() {
     h("small", null, `${result.target ? windowName(result.target) + " · " : ""}${result.elapsed_ms} ms`),
   );
   const plan = planning && execution?.planner;
-  const routerModel = models.find((model) => modelKey(model) === selected);
   const plannerModel = models.find((model) => modelKey(model) === planner);
   const modelSelect = (name, value, setValue, placeholder, forRouting = false, exclude = "") => h("label", null, name,
       h("select", {
@@ -337,10 +445,10 @@ function PawLiveInput() {
         onChange: (event) => setValue(event.currentTarget.value),
       },
         h("option", { value: "" }, placeholder),
-        ...models.filter((model) => (forRouting || !isDecision(model)) && modelKey(model) !== exclude).map((model) => h("option", {
+        ...models.filter((model) => (forRouting || canSelect(model, false)) && modelKey(model) !== exclude).map((model) => h("option", {
           key: modelKey(model), value: modelKey(model), disabled: !canSelect(model, forRouting),
         }, `${model.provider_name} / ${model.model_name}${
-          isDecision(model) ? "（决策模型 · 文字）"
+          isRealtime(model) ? "（实时音视频）" : isDecision(model) ? "（决策模型 · 文字）"
             : model.image_support == null ? "（图片能力未确认）" : model.image_support ? "" : "（不支持图片）"}`)),
       ),
     );
@@ -373,7 +481,9 @@ function PawLiveInput() {
     }), "主模型 2 秒未响应时并行补发一次（可能额外计费）"),
     phase === "idle" && h("button", { onClick: () => setCatalogVersion((version) => version + 1) }, "刷新模型列表"),
     phase === "idle" && h("small", null,
-      isDecision(routerModel)
+      realtime
+        ? "开启后，麦克风和当前选中窗口的画面会发送给百炼。"
+        : isDecision(routerModel)
         ? "决策模型根据转写和任务进度分类，直接回复使用固定短句。"
         : "主屏与转写会发送给快速路由模型。应用名未匹配时也会发送应用名称列表。",
       planning && plannerModel
@@ -382,10 +492,22 @@ function PawLiveInput() {
       planning && planner && recovery && "规划受阻时，备用模型也会收到任务、画面、控件和近期操作，可能产生额外费用。",
       planning && planner && navigation && "计时任务连续按键时，导航模型会收到任务、窗口画面和近期按键，可能产生额外费用。"),
     h("p", { role: "status" }, status),
+    realtime && phase === "ready" && h("div", { className: "pawlive-models" },
+      h("button", { onClick: () => {
+        run.current?.voice?.mute(!muted);
+        setMuted(!muted);
+      } }, muted ? "打开麦克风" : "关闭麦克风"),
+      h("button", { onClick: () => {
+        const active = run.current;
+        if (active?.id) void app.api.post(`/live/${active.id}/stop-task`, undefined, {
+          signal: active.controller.signal,
+        }).catch(() => setError("未能停止当前任务。"));
+      } }, "停止任务"),
+    ),
     h("label", null, "实时转写",
       h("textarea", {
-        value: text, disabled: phase !== "ready",
-        placeholder: "输入文字模拟转写，继续在末尾追加",
+        value: text, disabled: phase !== "ready", readOnly: realtime,
+        placeholder: realtime ? "语音转写会显示在这里" : "输入文字模拟转写，继续在末尾追加",
         onChange: (event) => {
           const value = event.currentTarget.value;
           setText(value);
@@ -401,12 +523,13 @@ function PawLiveInput() {
         },
       }),
     ),
+    realtime && spoken && h("p", null, spoken),
     phase === "ready" && h("section", { "aria-label": "路由结果", "aria-live": "polite" },
       isCurrent && routing?.error
         ? h("div", null, h("p", { role: "alert" }, errors[routing.error]), h("button", { onClick: retry }, "重试"))
         : decision
           ? h("div", null, h("strong", null, decision[0]), decision[1] && h("p", null, decision[1]),
-              h("small", null, `F${routing.source_tick} · ${routing.latency_ms} ms`))
+              !realtime && h("small", null, `F${routing.source_tick} · ${routing.latency_ms} ms`))
           : h("p", null, text ? (isCurrent && routing?.phase === "running" ? "正在判断…" : "等待判断…") : "继续听"),
     ),
     (phase === "ready" || recent.length > 0 || plan) && h("section",

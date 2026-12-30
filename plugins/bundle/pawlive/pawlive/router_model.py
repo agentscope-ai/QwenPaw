@@ -22,6 +22,8 @@ from qwenpaw.providers.typesafe_provider import (
 from qwenpaw.token_usage.model_wrapper import TokenRecordingModelWrapper
 from qwenpaw.utils.model_response import consume_model_response
 
+from .realtime import MODEL, PROVIDER, endpoint, planner_model
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,7 +36,8 @@ class RouterModel(RouterSlot):
     provider_name: str
     model_name: str
     image_support: bool | None
-    model_type: Literal["chat", "decision"] = "chat"
+    audio_support: bool | None = None
+    model_type: Literal["chat", "decision", "realtime"] = "chat"
 
 
 async def list_router_models() -> list[RouterModel]:
@@ -46,6 +49,7 @@ async def list_router_models() -> list[RouterModel]:
             provider_name=provider.name,
             model=model.id,
             model_name=model.name,
+            audio_support=model.supports_audio,
             image_support=(
                 False
                 if model.supports_image is None
@@ -81,6 +85,23 @@ async def list_router_models() -> list[RouterModel]:
             for model in {model.id: model for model in candidates}.values()
             if model.id not in excluded and provider.model_available(model)
         )
+    if endpoint():
+        models = [
+            item
+            for item in models
+            if (item.provider_id, item.model) != (PROVIDER, MODEL)
+        ]
+        models.append(
+            RouterModel(
+                provider_id=PROVIDER,
+                provider_name="阿里云百炼",
+                model=MODEL,
+                model_name=MODEL,
+                model_type="realtime",
+                image_support=True,
+                audio_support=True,
+            ),
+        )
     return models
 
 
@@ -101,6 +122,9 @@ async def _close_model(model):
 
 @asynccontextmanager
 async def open_model(agent_id: str, selected: RouterSlot):
+    if (selected.provider_id, selected.model) == (PROVIDER, MODEL):
+        yield planner_model
+        return
     config = await load_agent_config_async(agent_id)
     config = config.model_copy(
         update={

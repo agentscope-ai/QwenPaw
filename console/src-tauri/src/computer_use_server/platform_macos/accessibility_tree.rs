@@ -5,8 +5,8 @@
 
 use accessibility::{AXAttribute, AXUIElement};
 use accessibility_sys::{
-    kAXPressAction, kAXValueTypeCGPoint, kAXValueTypeCGSize, AXUIElementCopyElementAtPosition,
-    AXUIElementGetPid, AXUIElementRef, AXValueGetType, AXValueGetValue, AXValueRef,
+    kAXPressAction, kAXValueTypeCGPoint, kAXValueTypeCGSize, AXUIElementGetPid, AXValueGetType,
+    AXValueGetValue, AXValueRef,
 };
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
@@ -23,7 +23,7 @@ use super::super::state::{
 };
 use super::{target_is_frontmost, transient_surface_points};
 pub(super) use crate::desktop_ax::find_ax_window;
-use crate::desktop_ax::ax_window_number;
+use crate::desktop_ax::{ax_window_number, interactive_element_at_point};
 
 const AX_CONFIRM_ACTION: &str = "AXConfirm";
 const AX_OPEN_ACTION: &str = "AXOpen";
@@ -144,21 +144,6 @@ pub(crate) fn element_point_by_id(
         position.x + size.width / 2.0,
         position.y + size.height / 2.0,
     ))
-}
-
-fn interactive_element_at_point(point: CGPoint) -> Option<AXUIElement> {
-    let system = AXUIElement::system_wide();
-    let mut hit_ref: AXUIElementRef = std::ptr::null_mut();
-    let status = unsafe {
-        AXUIElementCopyElementAtPosition(
-            system.as_concrete_TypeRef(),
-            point.x as f32,
-            point.y as f32,
-            &mut hit_ref,
-        )
-    };
-    (status == 0 && !hit_ref.is_null())
-        .then(|| unsafe { AXUIElement::wrap_under_create_rule(hit_ref) })
 }
 
 /// Find an interior point that currently resolves to the observed element.

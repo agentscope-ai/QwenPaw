@@ -8,13 +8,18 @@ import base64
 import json
 import re
 import sys
+import tempfile
+import wave
 from collections import Counter
+from contextlib import AsyncExitStack
 from datetime import datetime
 from pathlib import Path
 from statistics import median
 from time import monotonic
 
 import httpx
+from websockets.asyncio.client import connect
+from websockets.exceptions import WebSocketException
 
 TOKEN = re.compile(r"[A-Za-z0-9]+(?:[.'-][A-Za-z0-9]+)*|[^\s]")
 PAUSE = {char: 0.17 for char in ",，、:："}
@@ -54,7 +59,7 @@ def window_rule(value):
     return app.strip().casefold(), title.strip().casefold()
 
 
-def outcome(body, text_length):
+def outcome(body, text_length, *, fixed_input=False):
     routing = body.get("routing") or {}
     execution = body.get("execution") or {}
     version = execution.get("version")
@@ -67,6 +72,14 @@ def outcome(body, text_length):
         return {"outcome": "failed", "reason": routing.get("error")}
     decision = routing.get("decision") or {}
     route = decision.get("route")
+    if (
+        fixed_input
+        and route == "listen"
+        and decision.get("until") == "speech"
+        and not execution.get("pending")
+        and (execution.get("planner") or {}).get("version") != version
+    ):
+        return {"outcome": "failed", "reason": "router_needs_more_input"}
     if route == "reply":
         return {"outcome": "reply", "message": decision.get("text")}
     if route == "plan":
@@ -132,6 +145,9 @@ class TerminalTrace:
             route = data.get("routing") or {}
             if route.get("phase") == "idle":
                 yield "路由", "已丢弃过时的结果"
+            elif route.get("source") == "omni":
+                label = "语音预备动作" if route.get("partial") else "语音委派"
+                yield label, trace_json(route.get("decision"))
             elif route:
                 label = f"路由 #{route['calls']} · F{route['source_tick']}"
                 if route["phase"] == "running":
@@ -147,11 +163,29 @@ class TerminalTrace:
             ] else "采用原请求"
         elif name == "planner_stream_started":
             yield f"规划 · 第 {data['turn']} 轮", f"首个响应块 {data['elapsed_ms']} ms"
+        elif name == "planner_audio":
+            yield (
+                f"规划 · 第 {data['turn']} 轮",
+                f"应用音频 {data['start_ms']}–{data['end_ms']} ms",
+            )
+        elif name in {"window_watch", "window_idle"}:
+            label = "已找回历史提示帧" if data.get("buffered") else "本地等待结束"
+            yield f"观察 · 第 {data['turn']} 轮", f"{label} · {data['elapsed_ms']} ms"
+        elif name == "cue_key":
+            label = "已确认提示" if data["matched"] else "提示未获确认"
+            yield (
+                f"定时按键 · 第 {data['turn']} 轮",
+                f"{label} · {data['key']} · {data['elapsed_ms']} ms",
+            )
+        elif name == "cue_region_moving":
+            yield "定时按键", f"提示区域在等待前已发生变化 · {trace_json(data['region'])}"
         elif name == "planner_error":
             yield "规划请求失败", trace_json(data)
         elif name in {"instruction", "instruction_rejected"}:
             source = "本地展开" if data.get("prepared") else "规划"
             label = f"{source} · 第 {data['turn']} 轮第 {data['line']} 行"
+            if data.get("verb") == "remember":
+                label = f"记录事实 · 第 {data['turn']} 轮"
             if data.get("paired"):
                 label = f"成对点击 · 第 {data['turn']} 轮第 {data['line']} 步"
             if name == "instruction":
@@ -180,6 +214,8 @@ class TerminalTrace:
             yield "找应用", trace_json(data)
         elif name == "input":
             yield f"输入 #{data['part']}", trace_json(data["text"])
+        elif name == "speech_final":
+            yield "语音转写", trace_json(data["text"])
         elif name == "case":
             yield "模型", trace_json(
                 {
@@ -261,8 +297,16 @@ def timings(records):
     activity_version = deadline = None
     commands = []
     prefetched = 0
+    voice_events = {}
     for event in records:
         at, data = event["elapsed_ms"], event["data"]
+        if event["event"] in {
+            "audio_start",
+            "speech_final",
+            "handoff",
+            "first_reply_audio",
+        }:
+            voice_events.setdefault(event["event"], at)
         if event["event"] == "ready":
             ready = at
         elif event["event"] == "input":
@@ -316,7 +360,13 @@ def timings(records):
         execution = data.get("execution") or {}
         plan = execution.get("planner") or {}
         if reported is None and text_length is not None:
-            result = outcome(data, text_length)
+            route = data.get("routing") or {}
+            expected = (
+                route.get("text_length")
+                if route.get("source") == "omni" and not route.get("partial")
+                else text_length
+            )
+            result = outcome(data, expected)
             if result and result["outcome"] in {"planner_done", "model_done"}:
                 reported = at
         if event["event"] != "execution":
@@ -443,9 +493,30 @@ def timings(records):
                 *activity_gaps,
                 deadline - active[-1],
             )
+
+    def between(start, finish):
+        return (
+            finish - start
+            if start is not None and finish is not None
+            else None
+        )
+
     return {
         **activity,
         **target,
+        "audio_start_to_final_transcript_ms": between(
+            voice_events.get("audio_start"),
+            voice_events.get("speech_final"),
+        ),
+        "speech_end_to_handoff_ms": between(end, voice_events.get("handoff")),
+        "speech_end_to_reply_audio_ms": between(
+            end,
+            voice_events.get("first_reply_audio"),
+        ),
+        "handoff_to_planner_ms": between(
+            voice_events.get("handoff"),
+            next(iter(planning.values()), None),
+        ),
         "session_ready_ms": ready,
         "ready_to_planner_done_ms": reported - ready
         if reported is not None and ready is not None
@@ -546,6 +617,15 @@ class RunLog:
             encoding="utf-8",
         ) as events_file:
             metrics = timings(map(json.loads, events_file))
+        if "window_audio_chunks" in self.counts:
+            metrics["window_audio"] = {
+                "relayed_chunks": self.counts["window_audio_chunks"],
+                "audible_chunks": self.counts.get(
+                    "window_audio_audible_chunks",
+                    0,
+                ),
+                "planner_turns": self.counts.get("planner_audio", 0),
+            }
         result = {
             "timings": metrics,
             **result,
@@ -596,6 +676,95 @@ async def feed(client, path, args, log):
                 "scheduled_ms": round(offset * 1000),
             },
         )
+
+
+async def render_speech(text, speed):
+    voice = "Tingting" if re.search(r"[\u3400-\u9fff]", text) else "Samantha"
+    with tempfile.TemporaryDirectory(prefix="pawlive-speech-") as folder:
+        source, converted = (
+            Path(folder) / "speech.aiff",
+            Path(folder) / "speech.wav",
+        )
+        for command in (
+            (
+                "/usr/bin/say",
+                "-v",
+                voice,
+                "-r",
+                str(round(180 * speed)),
+                "-o",
+                str(source),
+                text,
+            ),
+            (
+                "/usr/bin/afconvert",
+                "-f",
+                "WAVE",
+                "-d",
+                "LEI16@16000",
+                "-c",
+                "1",
+                source,
+                converted,
+            ),
+        ):
+            process = await asyncio.create_subprocess_exec(*command)
+            if await process.wait():
+                raise ValueError("speech_synthesis_failed")
+        with wave.open(str(converted), "rb") as wav:
+            speech = wav.readframes(wav.getnframes())
+    if not speech:
+        raise ValueError("speech_synthesis_empty")
+    return speech
+
+
+async def feed_audio(socket, speech, text, log):
+    start = monotonic()
+    log.event("audio_start", {})
+    pcm = speech + bytes(32000 * 2)
+    for offset in range(0, len(pcm), 640):
+        await asyncio.sleep(max(0, start + offset / 32000 - monotonic()))
+        await socket.send(pcm[offset : offset + 640])
+        if offset <= len(speech) < offset + 640:
+            log.event(
+                "input",
+                {
+                    "part": 1,
+                    "text": text,
+                    "scheduled_ms": round(len(speech) / 32),
+                },
+            )
+
+
+async def collect_audio(socket, log):
+    with wave.open(str(log.directory / "reply.wav"), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        first = True
+        async for data in socket:
+            if isinstance(data, bytes):
+                if first:
+                    log.event("first_reply_audio", {})
+                    first = False
+                wav.writeframesraw(data)
+
+
+async def feed_window_audio(client, path, queue, log):
+    while True:
+        end_ms, pcm = await queue.get()
+        reply = await client.post(
+            path + "/window-audio",
+            params={"end_ms": end_ms},
+            content=pcm,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        reply.raise_for_status()
+        log.counts["window_audio_chunks"] = (
+            log.counts.get("window_audio_chunks", 0) + 1
+        )
+        if any(pcm):
+            log.counts["window_audio_audible_chunks"] = (
+                log.counts.get("window_audio_audible_chunks", 0) + 1
+            )
 
 
 async def fetch_evidence(client, path, cached, *, prefer_window=False):
@@ -653,6 +822,15 @@ async def run_case(client, args, log, *, completion=None):
     }
     if getattr(args, "save_frames", False):
         requested["record_frames"] = True
+    if getattr(args, "window_history", False):
+        requested["window_history"] = True
+    if getattr(args, "voice_audio_only", False):
+        requested["voice_audio_only"] = True
+    if completion is not None:
+        requested["external_timeout_s"] = args.timeout
+    window_audio = getattr(args, "window_audio", None)
+    if window_audio is not None:
+        requested["window_audio"] = True
     options = window_options(args)
     requested.update({key: value for key, value in options.items() if value})
     planner = args.planner if mode == "full" else None
@@ -673,6 +851,7 @@ async def run_case(client, args, log, *, completion=None):
             "recovery_planner": requested.get("recovery_planner"),
             "navigation_planner": requested.get("navigation_planner"),
             "routing_mode": mode,
+            "voice_audio_only": requested.get("voice_audio_only", False),
             "speed": args.speed,
             "allowed_windows": args.window,
             **options,
@@ -680,21 +859,29 @@ async def run_case(client, args, log, *, completion=None):
     )
     path = None
     pending_read = None
-    feeder = None
+    feeder = player = app_audio = None
     cached = None
     last_state = {}
     result = {"outcome": "failed", "reason": "stream_ended"}
-    async with client.stream(
-        "POST",
-        "/live",
-        json=requested,
-        timeout=None,
-    ) as response:
+    spoken_result = None
+    spoken_deadline = None
+    voice = args.router["model"] == "qwen3.8-omni-flash-realtime"
+    speech = await render_speech(args.task, args.speed) if voice else None
+    async with (
+        AsyncExitStack() as media,
+        client.stream(
+            "POST",
+            "/live",
+            json=requested,
+            timeout=None,
+        ) as response,
+    ):
         response.raise_for_status()
         stream = events(response)
         try:
             async with asyncio.timeout(args.consent_timeout):
                 kind, data = await anext(stream)
+            token = data.pop("media_token", None)
             log.event(kind, data)
             if kind != "ready":
                 return {"outcome": "failed", "reason": data.get("code", kind)}
@@ -705,17 +892,46 @@ async def run_case(client, args, log, *, completion=None):
                     "reason": "routing_mode_mismatch",
                 }
                 return result
-            feeder = asyncio.create_task(feed(client, path, args, log))
+            if voice:
+                socket = await media.enter_async_context(
+                    connect(data["media_url"], proxy=None),
+                )
+                await socket.send(token)
+                player = asyncio.create_task(collect_audio(socket, log))
+                feeder = asyncio.create_task(
+                    feed_audio(socket, speech, args.task, log),
+                )
+            else:
+                feeder = asyncio.create_task(feed(client, path, args, log))
+            if window_audio is not None:
+                app_audio = asyncio.create_task(
+                    feed_window_audio(client, path, window_audio, log),
+                )
             answered = set()
             async with asyncio.timeout(args.timeout):
                 while True:
                     # Keep SSE alive through /stop so a timeout still returns evidence.
                     pending_read = asyncio.ensure_future(anext(stream))
-                    if completion is not None:
+                    if completion is not None or spoken_deadline or app_audio:
+                        sources = [pending_read]
+                        if completion is not None:
+                            sources.append(completion)
+                        if app_audio:
+                            sources.append(app_audio)
                         done, _ = await asyncio.wait(
-                            (pending_read, completion),
+                            sources,
+                            timeout=(
+                                max(0, spoken_deadline - monotonic())
+                                if spoken_deadline
+                                else None
+                            ),
                             return_when=asyncio.FIRST_COMPLETED,
                         )
+                        if not done:
+                            result = spoken_result
+                            break
+                        if app_audio and app_audio in done:
+                            await app_audio
                         if completion in done:
                             log.event("benchmark_finished", {})
                             result = {"outcome": "benchmark_done"}
@@ -734,13 +950,42 @@ async def run_case(client, args, log, *, completion=None):
                     if kind not in {"tick", "route", "execution"}:
                         continue
                     last_state = data
-                    final_input = feeder.done()
+                    route = data.get("routing", {})
+                    if (
+                        voice
+                        and data.get("voice_reply")
+                        and not route.get("decision")
+                        and log.counts.get("input")
+                    ):
+                        result = {
+                            "outcome": "reply",
+                            "message": data["voice_reply"],
+                        }
+                        break
+                    final_input = (
+                        feeder.done()
+                        if not voice
+                        else not route.get("partial")
+                    )
+                    request_length = (
+                        route.get("text_length") if voice else len(args.task)
+                    )
                     if final_input:
-                        await feeder
-                        terminal = outcome(data, len(args.task))
+                        if feeder.done():
+                            await feeder
+                        terminal = outcome(
+                            data,
+                            request_length,
+                            fixed_input=completion is not None
+                            and feeder.done(),
+                        )
                         if terminal:
-                            result = terminal
-                            break
+                            if not voice or data.get("voice_reply"):
+                                result = terminal
+                                break
+                            if not spoken_deadline:
+                                spoken_result = terminal
+                                spoken_deadline = monotonic() + 8
                     pending = (data.get("execution") or {}).get(
                         "pending",
                     ) or {}
@@ -751,7 +996,7 @@ async def run_case(client, args, log, *, completion=None):
                             or (
                                 final_input
                                 and pending.get("text_length")
-                                == len(args.task)
+                                == request_length
                             )
                         )
                         and pending["action_id"] not in answered
@@ -781,11 +1026,19 @@ async def run_case(client, args, log, *, completion=None):
                 "outcome": "timeout",
                 "reason": "task_timeout" if path else "consent_timeout",
             }
-        except (httpx.HTTPError, ValueError, StopAsyncIteration) as exc:
+        except (
+            httpx.HTTPError,
+            WebSocketException,
+            ValueError,
+            StopAsyncIteration,
+        ) as exc:
             result = {"outcome": "failed", "reason": type(exc).__name__}
         except asyncio.CancelledError:
             result = {"outcome": "cancelled", "reason": "interrupted"}
         finally:
+            if app_audio:
+                app_audio.cancel()
+                await asyncio.gather(app_audio, return_exceptions=True)
             if feeder:
                 feeder.cancel()
                 await asyncio.gather(feeder, return_exceptions=True)
@@ -824,6 +1077,9 @@ async def run_case(client, args, log, *, completion=None):
                         "evidence_unavailable",
                         {"reason": type(exc).__name__},
                     )
+            if player:
+                player.cancel()
+                await asyncio.gather(player, return_exceptions=True)
 
     return {
         **result,
@@ -833,8 +1089,8 @@ async def run_case(client, args, log, *, completion=None):
 
 
 async def available(client):
-    # The stop response can arrive just before the SSE connection releases its slot.
-    for delay in (0, 0.1, 0.2, 0.4, 0.8):
+    # After stop, the SSE slot also waits for the realtime socket to close.
+    for delay in (0, 0.1, 0.2, 0.4, 0.8, 1.6, 1.6):
         await asyncio.sleep(delay)
         status = (await client.get("/status")).raise_for_status().json()
         if not status["busy"]:
@@ -848,7 +1104,14 @@ async def run_selected_benchmark(client, args, directory):
     from scripts.verify.pawlive_arena import SkydiveArena
     from scripts.verify.pawlive_benchmark import run_benchmark
 
-    arena = SkydiveArena(args.arena_dir, args.arena_language)
+    arena = SkydiveArena(
+        args.arena_dir,
+        args.arena_language,
+        capture_audio=args.arena_audio,
+        foreground=args.foreground,
+    )
+    if unknown := set(args.bench_case or ()) - set(arena.cases):
+        raise ValueError(f"未知 Arena 题号 {', '.join(sorted(unknown))}")
     async with arena.serve():
         return await run_benchmark(
             arena,
@@ -891,7 +1154,11 @@ async def main(args):
                 file=sys.stderr,
             )
             return 2
-        for flag in ("navigation_planner", "hedge_planner"):
+        for flag in (
+            "navigation_planner",
+            "hedge_planner",
+            "voice_audio_only",
+        ):
             if getattr(args, flag) and not status.get(flag):
                 print(f"请先更新支持 {flag} 的 PawLive。", file=sys.stderr)
                 return 2
@@ -994,7 +1261,6 @@ def configure_benchmark(parser, args):
     if args.bench_repeats < 1 or len(set(cases)) != len(cases):
         parser.error("每题运行次数必须为正，--bench-case 请每题只指定一次")
     args.routing_mode = "full"
-    args.foreground = True
 
 
 def arguments():
@@ -1008,11 +1274,15 @@ def arguments():
     )
     parser.add_argument("--arena-language", choices=["en", "zh"], default="en")
     parser.add_argument(
+        "--arena-audio",
+        action="store_true",
+        help="向支持音频的视觉规划模型提供 Arena 原应用音频",
+    )
+    parser.add_argument(
         "--bench-case",
-        choices=["a1", "b3"],
         type=str.lower,
         action="append",
-        help="可重复指定题目，默认跑 A1 Cups 和 B3 Foley",
+        help="可重复指定 Arena 题号，默认运行全部题目",
     )
     parser.add_argument(
         "--bench-repeats",
@@ -1041,6 +1311,11 @@ def arguments():
         "--hedge-planner",
         action="store_true",
         help="主规划模型 2 秒无首块时并行补发一次，可能额外计费",
+    )
+    parser.add_argument(
+        "--voice-audio-only",
+        action="store_true",
+        help="语音路由仅接收音频，授权窗口画面仍可交给视觉规划。",
     )
     parser.add_argument(
         "--recovery-planner",
@@ -1083,7 +1358,7 @@ def arguments():
     parser.add_argument(
         "--refocus-once",
         action="store_true",
-        help="仅限前台测试。表单失焦时允许重新聚焦一次，核验控件后继续未派发的操作。",
+        help="仅限前台测试。AX 按钮或表单操作因失焦未派发时，核验控件后可重新聚焦一次。",
     )
     parser.add_argument(
         "--foreground",
@@ -1120,6 +1395,8 @@ def arguments():
         args.timeout = 360.0 if args.benchmark else 100.0
     if args.benchmark:
         configure_benchmark(parser, args)
+    elif args.arena_audio:
+        parser.error("--arena-audio 需要 --benchmark skydive-arena")
     if not args.list_models:
         if not args.benchmark and (
             not args.task or not args.task.strip() or not args.router

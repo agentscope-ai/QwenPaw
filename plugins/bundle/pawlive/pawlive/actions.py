@@ -5,12 +5,23 @@ import asyncio
 from collections import Counter, deque
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import dataclass, replace
+from functools import partial
 from time import monotonic
 
 from .client import NativeError
+from .instructions import Command
 from .planner import VisualPlanner, same_controls, stream_text
 from .routing import LaunchApp, Local, Plan, PreviousWindow, SwitchWindow
 from .scheduler import Frame, Progress, RouteInput
+from .tracking import (
+    TESSERACT,
+    changed_region,
+    region_has_color,
+    region_has_text,
+    region_sequence,
+    region_signature,
+    relative_region,
+)
 
 LOST_CONNECTION = {
     "native_connection_lost",
@@ -26,6 +37,7 @@ class Window:
     title: str
     scope: str = "local"
     alias: str | None = None
+    source: dict | None = None
 
     def display(self) -> dict:
         return {"app": self.app, "title": self.title}
@@ -91,6 +103,9 @@ class LocalExecutor:
         background_fields=False,
         min_window_width=None,
         record_frames=False,
+        window_audio=None,
+        window_frames=None,
+        external_timeout_s=None,
         trace=None,
     ):
         self._factory = client_factory
@@ -119,6 +134,9 @@ class LocalExecutor:
             )
         )
         self._trace = trace
+        self.window_audio = window_audio
+        self.window_frames = window_frames
+        self._external_timeout_s = external_timeout_s
         self.find_app = None
         self.suggest_app = None
         self.latest_view = None
@@ -127,6 +145,7 @@ class LocalExecutor:
         self._job = None
         self._stop_version = asyncio.Event()
         self._last_event_time = None
+        self._held_grant = None
         self._closed = False
         self._client = None
         self._connected = False
@@ -145,6 +164,35 @@ class LocalExecutor:
         if self._armed and self._current and self._current.scope == "visual":
             self._queue = Preview(self.version, self._current.grant)
             self._wake.set()
+
+    def window_source(self):
+        return self._current.source if self._armed and self._current else None
+
+    def history_target(self):
+        source = (
+            self.window_source() if self.window_frames is not None else None
+        )
+        if source and (
+            self._window_rules is None
+            or self._matches_rule(self._current.app, self._current.title)
+        ):
+            return (self.version, self._current.grant), source
+        return None
+
+    def _audio_source(self):
+        if self.window_audio is None:
+            return None
+        source = self.window_source()
+        if source and self._matches_rule(
+            self._current.app,
+            self._current.title,
+        ):
+            return self.version, self._current.grant, source
+        return None
+
+    def add_window_audio(self, end_ms, pcm):
+        if source := self._audio_source():
+            self.window_audio.append(source, end_ms, pcm)
 
     def offer(
         self,
@@ -200,6 +248,7 @@ class LocalExecutor:
     def invalidate(self, *, prepared=False):
         self.version += 1
         self._preview = None
+        self._held_grant = None
         if not prepared and self._deferred_focus:
             # A cancelled preview never acquired focus. Require a fresh
             # selection rather than reusing it as an active target.
@@ -628,6 +677,7 @@ class LocalExecutor:
             result["title"],
             scope,
             alias,
+            result.get("source"),
         )
         if self._current is None or self._current.grant != grant:
             self._previous = self._current
@@ -833,8 +883,10 @@ class LocalExecutor:
                     and monotonic() - cached[1] < 1
                 ):
                     view = cached[2]
+                    observed_at = cached[1]
                 else:
                     view = await self._read_view(item, pixels_only)
+                    observed_at = monotonic()
                 self.check_job(job)
             except NativeError as exc:
                 if self._trace:
@@ -908,11 +960,43 @@ class LocalExecutor:
                                 "focus_role": view.get("focus_role"),
                             },
                         )
-                    return {
+                    view = {
                         **view,
                         "app_alias": self._current.alias,
                         "background": not self._foreground,
                     }
+                    if not pixels_only and (source := self._audio_source()):
+                        view["sound_revision"] = self.window_audio.revision
+                        view["window_audio"] = self.window_audio.snapshot(
+                            source,
+                        )
+                    if (
+                        not pixels_only
+                        and not view.get("surface")
+                        and (target := self.history_target())
+                    ):
+                        scope, _ = target
+                        view["history_cursor"] = scope, observed_at
+                        view["cue_keys"] = (
+                            view.get("coordinate_available", True)
+                            and not view.get("pointer_held")
+                            and not view.get("truncated")
+                            and view.get("focus_role")
+                            not in {
+                                "AXTextField",
+                                "AXTextArea",
+                                "AXComboBox",
+                                "AXSpinButton",
+                            }
+                        )
+                        if TESSERACT and view["cue_keys"]:
+                            view["text_cues"] = True
+                        if view.get("window_audio"):
+                            view["sound_frames"] = self.window_frames.around(
+                                scope,
+                                self.window_audio.onset_at,
+                            )
+                    return view
         raise NativeError("capture_failed")
 
     async def wait(self, job, ms):
@@ -921,6 +1005,177 @@ class LocalExecutor:
         except TimeoutError:
             pass
         self.check_job(job)
+
+    async def listen(self, job, ms, revision):
+        self.check_job(job)
+        if self.window_audio.revision > revision:
+            return True
+        self.window_audio.onset.clear()
+        return await self._wait_for_read(job, self.window_audio.onset, ms)
+
+    async def _wait_for_read(self, job, signal, ms):
+        tasks = (
+            asyncio.create_task(signal.wait()),
+            asyncio.create_task(self.wait(job, ms)),
+        )
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.check_job(job)
+        return signal.is_set()
+
+    async def watch_frames(self, job, view, bounds, until):
+        region = relative_region(view, bounds)
+        baseline = await asyncio.to_thread(
+            region_signature,
+            view["jpeg"],
+            region,
+        )
+
+        def first_change(frames):
+            for index, (_, jpeg) in enumerate(frames):
+                if changed_region(baseline, region_signature(jpeg, region)):
+                    sequence = region_sequence(frames[index:], region)
+                    return sequence or jpeg, sequence is not None
+
+        return await self._pick_window_frame(job, view, until, first_change)
+
+    async def wait_for_activity(self, job, view, ms):
+        """Wait locally when the planner keeps polling an unchanged view."""
+        until = monotonic() + ms / 1000
+        bounds = (0, 0, view["width"], view["height"])
+        watchers = [self.watch_frames(job, view, bounds, until)]
+        if "sound_revision" in view:
+            watchers.append(self.listen(job, ms, view["sound_revision"]))
+        tasks = tuple(map(asyncio.create_task, watchers))
+        try:
+            for event in asyncio.as_completed(tasks):
+                if signal := await event:
+                    return signal if isinstance(signal, tuple) else None
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await self.wait(job, max(0, 1000 * (until - monotonic())))
+        return None
+
+    async def _pick_window_frame(self, job, view, until, pick):
+        history = self.window_frames
+        scope, after = view["history_cursor"]
+        while True:
+            self.check_job(job)
+            history.changed.clear()
+            if samples := history.after(scope, after):
+                after = samples[-1][0]
+                hit = await asyncio.to_thread(pick, samples)
+                self.check_job(job)
+                if hit:
+                    return hit
+            remaining = until - monotonic()
+            if remaining <= 0 or not history.fresh(scope):
+                return None
+            await self._wait_for_read(
+                job,
+                history.changed,
+                min(400, remaining * 1000),
+            )
+
+    async def wait_for_cue(self, job, view, args, until):
+        condition = args["signal"]
+        if condition == "sound":
+            audio = self.window_audio
+            if not self._audio_source() or not await self.listen(
+                job,
+                max(0, (until - monotonic()) * 1000),
+                audio.revision,
+            ):
+                return None
+            if audio.onset_at is None:
+                return None
+            return await self._confirm_cue(
+                job,
+                view,
+                min(until, audio.onset_at + 0.3),
+            )
+
+        bounds = tuple(args[key] for key in ("x", "y", "x2", "y2"))
+        region = relative_region(view, bounds)
+        if condition == "change":
+            baseline = await asyncio.to_thread(
+                region_signature,
+                view["jpeg"],
+                region,
+            )
+
+            def matches(image):
+                return changed_region(
+                    baseline,
+                    region_signature(image, region),
+                    min_pixels=120,
+                )
+
+            scope, observed_at = view["history_cursor"]
+            before = [
+                image
+                for at, image in self.window_frames.after(
+                    scope,
+                    observed_at - 0.5,
+                )
+                if at < observed_at
+            ]
+            if before and await asyncio.to_thread(
+                lambda: any(map(matches, before)),
+            ):
+                if self._trace:
+                    self._trace("cue_region_moving", {"region": bounds})
+                return None
+
+        else:
+            matches = (
+                partial(region_has_text, bounds=region, label=args["text"])
+                if condition == "text"
+                else partial(
+                    region_has_color,
+                    bounds=region,
+                    color=bytes.fromhex(condition),
+                )
+            )
+            if await asyncio.to_thread(matches, view["jpeg"]):
+                return None
+
+        def newest(frames):
+            _, jpeg = frames[-1]
+            return matches(jpeg)
+
+        if not await self._pick_window_frame(job, view, until, newest):
+            return None
+        fresh = await self._confirm_cue(job, view, until)
+        if (
+            fresh
+            and await asyncio.to_thread(matches, fresh["jpeg"])
+            and monotonic() < until
+        ):
+            return {**fresh, "cue_region": bounds}
+        return None
+
+    async def _confirm_cue(self, job, view, until):
+        if monotonic() >= until:
+            return None
+        fresh = await self.observe(job)
+        if (
+            fresh.get("cue_keys")
+            and fresh["history_cursor"][0] == view["history_cursor"][0]
+            and (fresh["width"], fresh["height"])
+            == (view["width"], view["height"])
+            and fresh.get("focus_ref") == view.get("focus_ref")
+            and fresh.get("focus_role") == view.get("focus_role")
+            and monotonic() < until
+        ):
+            return fresh
+        return None
 
     def _named_target(self, job, app, title, *, initial=False):
         text = job.request.casefold()
@@ -1002,6 +1257,10 @@ class LocalExecutor:
             self._last_event_time = (
                 data.get("event_time") or self._last_event_time
             )
+            if "pointer_held" in data and self.version == item.version:
+                self._held_grant = (
+                    item.target.grant if data["pointer_held"] else None
+                )
             return {**data["receipt"], "refresh": data.get("refresh", False)}
 
         receipt = await self._perform(action, dispatch)
@@ -1033,7 +1292,11 @@ class LocalExecutor:
             and receipt["dispatch"] == "none"
             and origin
             and origin == self._current
-            and view.get("surface") in {"sheet", "popover", "dialog"}
+            and (
+                view.get("surface") in {"sheet", "popover", "dialog"}
+                or not view.get("surface")
+                and step.native == "click"
+            )
             and not view.get("truncated")
             and "ref" in args
         ):
@@ -1046,7 +1309,12 @@ class LocalExecutor:
                 return await self.execute_step(job, fresh, step)
         if windows and receipt["dispatch"] == "sent" and not receipt["error"]:
             await self._follow_new_window(job, origin, windows)
-        if "x" in args and step.barrier and receipt["dispatch"] == "sent":
+        if (
+            "x" in args
+            and step.barrier
+            and step.native not in {"hold", "drag_to"}
+            and receipt["dispatch"] == "sent"
+        ):
             # Allow event-driven views to render before taking the next frame.
             await self.wait(job, 50)
         return {**receipt, "elapsed_ms": action.elapsed_ms}
@@ -1066,6 +1334,18 @@ class LocalExecutor:
         # Keep the exact window grant acquired while the user was speaking.
         # Re-resolving by name can switch windows or steal focus back.
         current = self._current if self._armed else None
+        if (
+            not (app or title or current)
+            and self._window_rules
+            and len(self._window_rules) == 1
+        ):
+            allowed_app, allowed_title = self._window_rules[0]
+            if allowed_title:
+                request = SwitchWindow(
+                    type="switch_window",
+                    app=allowed_app,
+                    title=allowed_title,
+                )
         same = current and (
             not app
             or (
@@ -1129,6 +1409,7 @@ class LocalExecutor:
                     stream,
                     model_id,
                     trace=self._trace,
+                    external_timeout_s=self._external_timeout_s,
                     **roles,
                 )
 
@@ -1141,7 +1422,20 @@ class LocalExecutor:
                 if self._navigation
                 else None,
             )
-        await self._planner.run(job, self)
+        try:
+            await self._planner.run(job, self)
+        finally:
+            if (
+                job.version == self.version
+                and self._armed
+                and self._current
+                and self._held_grant == self._current.grant
+            ):
+                await self.execute_step(
+                    job,
+                    {"frame": ""},
+                    Command("release", "release", {}, 1, True),
+                )
 
     async def run(self):
         async with AsyncExitStack() as models:

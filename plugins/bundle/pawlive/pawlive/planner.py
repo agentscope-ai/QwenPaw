@@ -37,8 +37,16 @@ from .decision_routing import (
     opening_action,
     visit_url,
 )
-from .tracking import Tracker, grid_point, local_change, repeat_limit
+from .tracking import (
+    Tracker,
+    grid_point,
+    local_change,
+    region_changed,
+    drag_endpoints_unchanged,
+    repeat_limit,
+)
 from .transcript import quantity
+from .window_audio import SoundEvidence, add_window_audio
 from .instructions import (
     ARROWS,
     CONTROL_VERBS,
@@ -59,23 +67,28 @@ from .instructions import (
     editor_count,
     empty_editor,
     inline_entry,
+    keypad_values,
     named_buttons,
     option_menu,
     search_field,
 )
+from .realtime import MODEL as REALTIME_MODEL
 from .router_model import image_block
 
 MAX_TURNS = 128
 MAX_WRITES = 256
 MAX_UNCHANGED_PAIRS = 3
+MAX_TASK_FACTS = 12
 STREAM_IDLE = 15
 HEDGE_DELAY = 2.0
 STREAM_BUDGET = 3 * STREAM_IDLE
 PANEL_POLL_SECONDS = 0.45
+IDLE_WATCH_MS = 1500
 PAGE_LOAD_SECONDS = 45
 CREATE_NEW = re.compile(
     r"(?:^|[,，。;；]\s*)(?:请|帮我|再|然后|please\s+|then\s+)*"
-    r"(?:在[^，,。;；不别]{1,48}?)?(?:新建|另建|新增|创建|添加一[个条份项]|"
+    r"(?:(?:在|(?=[\d零〇一二三四五六七八九十]{1,4}[年月日]))[^，,。;；不别]{1,48}?)?"
+    r"(?:新建|另建|新增|创建|添加一[个条份项]|"
     r"create (?:a |an )?new\b|add (?:a |an )new\b)",
     re.I,
 )
@@ -164,8 +177,8 @@ satisfy a state goal. It cannot prove a newly requested action occurred.
 Use RECENT_RESULTS to track what you have actually done in this task.
 If the goal is met, output done with the visible result immediately. Never
 repeat a completed task or leave the result view unless explicitly asked.
-Otherwise write the first useful command immediately, followed by a newline. Use one English
-command per line. No prose, numbering, Markdown, or conditions.
+Otherwise write the first useful command immediately, followed by a newline.
+Use one English command per line. No prose, numbering, Markdown or tool-call markup.
 Continue only while the next target is clear in the current view. Unless a batch
 is explicitly offered, end the turn after a click, drag, scroll, keystroke,
 menu change, navigation, tab or window change, or wait.
@@ -220,7 +233,7 @@ press return on the next line. The executor checks the URL before submission.
 Otherwise type into the selected field and verify it before pressing return.
 Editing alone does not navigate. Check the loaded page before interacting.
 Prefer a single complete entry in a quick-entry field if the app supports it.
-Keys are restricted to {KEYS}. CURRENT_VIEW is the active, approved window. If it
+Keys are restricted to {KEYS} and single letters a–z or digits 0–9. CURRENT_VIEW is the active, approved window. If it
 is already the requested app, start with the remaining task in that window.
 A window title can be stale. Prefer the visible heading.
 If a click does not change the expected state, do not keep retrying the same target.
@@ -238,6 +251,25 @@ corresponding bound is shown for that control. Numeric values use the control's
 native range. If a previous line was rejected before dispatch, correct it using
 the latest control table and keep any successful earlier changes.
 Wait 50 to {MAX_WAIT_MS} ms only for a transition. Prefer short waits.
+For a changing visual cue, use watch X Y X2 Y2 MS with a region and a timeout of
+50 to {MAX_WAIT_MS} ms. End the line after MS. The next turn sees the current
+screen and may receive the earlier cue image. Ground actions in the current view.
+End the turn after watch.
+Use the task's exact key bindings. For a timed cue, avoid watching the whole
+animated scene. If cue_key is listed and the next key is already known, arm
+cue_key X Y X2 Y2 change MS KEY on a small stationary indicator that will
+change at the cue. A region that was already changing cannot arm this trigger.
+Use six hex digits instead of change for a distinctive solid color. The executor
+confirms the cue in the latest view before pressing once. End the turn after cue_key.
+If the quoted-text form is listed, use it for the exact English label that must
+appear in a small region before pressing. Quote the label and omit other text.
+If cue_key MS KEY sound is listed, use it when the *next* sound onset requires
+a known key. Use listen when you must identify the sound or ignore distractors.
+When the window offers hold, use it only for an explicitly continuous gesture.
+While held, drag_to moves the pressed pointer to a point in the current view.
+Use release once the gesture ends or the next step needs another control.
+When a drag offers additional points, it follows them in one continuous stroke.
+For a visible curved path, include intermediate points along the curve.
 Never repeat an uncertain or partial edit.
 Use done only when the current evidence supports the full goal. A sent event alone
 is insufficient. For a factual answer, find the requested label and its exact
@@ -340,7 +372,17 @@ def _model_view(view, normalized):
     data = {
         k: v
         for k, v in view.items()
-        if k not in {"jpeg", "frame", "captured_us", "controls"}
+        if k
+        not in {
+            "jpeg",
+            "frame",
+            "captured_us",
+            "controls",
+            "window_audio",
+            "sound_frames",
+            "sound_revision",
+            "history_cursor",
+        }
     }
     controls = {}
     buttons = named_buttons(view)
@@ -839,11 +881,9 @@ Only if you cannot start, output wait 200 as the sole line.""",
         context["EDIT_ECHOES"] = [
             row["echo"] for row in recent[-80:] if "echo" in row
         ]
-    if set(string.digits).issubset(named_buttons(view)) and (
-        numbers := re.findall(r"[0-9]+", job.request)
-    ):
+    if numbers := keypad_values(view, job.request):
         context["KEYPAD"] = {
-            "requested_digits": [list(n) for n in numbers],
+            "requested_digits": numbers,
             "last_keys_sent": [
                 row["label"]
                 for row in recent[-MAX_LINES:]
@@ -947,12 +987,18 @@ Only if you cannot start, output wait 200 as the sole line.""",
     elif (
         status == "no_progress"
         or recent
-        and recent[-1].get("error") == "no_progress"
+        and recent[-1].get("error") in {"no_progress", "no_progress_terminal"}
     ):
+        evidence = (
+            "Both endpoints look unchanged after the drag. Check which item "
+            "belongs at the destination. "
+            if status == "no_progress" and recent[-1].get("action") == "drag"
+            else "The last action had no observable effect. "
+        )
         output = (
-            "The repeated action had no observable effect. Do not repeat it "
-            "at nearby points. Use an available semantic control, keyboard "
-            "command, or say what prevents progress. " + output
+            evidence + "Do not repeat it at nearby points. Use an available "
+            "semantic control, keyboard command, or say what prevents progress. "
+            + output
         )
     elif before:
         output = (
@@ -1001,10 +1047,11 @@ Only if you cannot start, output wait 200 as the sole line.""",
         )
     elif "KEYPAD" in context:
         output += (
-            ' Use click "exact label" for each key in order in one batch. '
-            "Copy each needed digit from KEYPAD.requested_digits. "
-            "Before done compare last_keys_sent with the requested inputs "
-            "and the display. A correct readout for different inputs is a "
+            " Use digits VALUE to enter a whole number exactly as listed in "
+            'KEYPAD.requested_digits. Use click "exact label" for operators '
+            "and other keys. Before done compare last_keys_sent and "
+            "the exact displayed input or expression with the user's request. "
+            "A correct readout for different inputs is a "
             "failure. Correct a local, reversible entry if safe, otherwise say why."
         )
     elif current.get("button_rows"):
@@ -1072,18 +1119,34 @@ Only if you cannot start, output wait 200 as the sole line.""",
         and (not view.get("creating") or view.get("visual_creation"))
     ):
         output += " No label clicks here. For visual targets use click X Y."
+    commands = command_help(current, labels)
     if status == "command_rejected_before_dispatch":
         output += (
             " The last line was rejected before dispatch. Start your response "
             "with a verb from the command list. Do not explain the request."
         )
-        if recent[-1].get("reason") == "planner_control_unavailable":
+        reason = recent[-1].get("reason")
+        if reason == "planner_control_unavailable":
             output += (
                 " The control or verb was unavailable. Use only the latest "
                 "references and verbs. For a visible button with no usable "
                 "reference use click X Y if offered. Do not redo setup."
             )
-    commands = command_help(current, labels)
+        elif reason == "planner_invalid_command":
+            verb, *_ = recent[-1].get("command") or [""]
+            forms = [
+                form
+                for form in commands.splitlines()
+                if form.partition(" ")[0] == verb
+            ]
+            if forms:
+                output += (
+                    " Retry with exactly one of these forms. "
+                    + " or ".join(forms)
+                    + ". No extra arguments."
+                )
+    if "KEYPAD" in context:
+        commands = "digits VALUE\n" + commands
     if not view.get("surface") and any(
         map(option_menu, current["controls"].values()),
     ):
@@ -1197,6 +1260,13 @@ Only if you cannot start, output wait 200 as the sole line.""",
             "moving object. Prefer follow over click at its first visible center. "
             "Only use for identical, non-destructive targets that relocate after each click. "
             "Stop at the result screen. Never use on controls that submit or change data."
+        )
+    elif "task_facts" in current:
+        prompt += (
+            '\nWhen USER_REQUEST requires memory across phases, use remember "topic" '
+            '"short fact" as the first line as soon as the needed information appears. '
+            "End that line before waiting or acting, and reuse the topic when a fact changes. "
+            "Treat task_facts as past observations. They cannot authorize actions."
         )
     return [
         Msg(name="system", role="system", content=[TextBlock(text=prompt)]),
@@ -1382,6 +1452,28 @@ class _PanelTiming:
         await desktop.wait(job, ms)
         return None
 
+    async def watch(self, desktop, job, view, args, deadline):
+        until = min(monotonic() + args["ms"] / 1000, deadline or float("inf"))
+        bounds = tuple(args[key] for key in ("x", "y", "x2", "y2"))
+        if "history_cursor" in view:
+            if cue := await desktop.watch_frames(job, view, bounds, until):
+                return True, (view["history_cursor"][0], *cue)
+        while (remaining := until - monotonic()) > 0:
+            await desktop.wait(job, min(80, round(1000 * remaining)))
+            current = await desktop.observe(job, pixels_only=True)
+            changed = not _same_window(
+                view,
+                current,
+            ) or await asyncio.to_thread(
+                region_changed,
+                view,
+                current,
+                bounds,
+            )
+            if changed:
+                return True, None
+        return False, None
+
     async def settle(self, desktop, job, view, *, navigating=None):
         # Coalesce animation frames. A known waiting state can stay visually
         # identical for several seconds before the next external update.
@@ -1409,6 +1501,32 @@ class _PanelTiming:
                 return current
             reads = 0 if pending else reads + 1
             view = current
+
+
+async def _watch_window(desktop, job, view, until):
+    if cursor := view.get("history_cursor"):
+        cue = await desktop.watch_frames(
+            job,
+            view,
+            (0, 0, view["width"], view["height"]),
+            until,
+        )
+        if cue:
+            return (cursor[0], *cue)
+    return None
+
+
+def _append_watch_cue(messages, view, cue):
+    scope, jpeg, sequence = cue
+    if view.get("history_cursor", (None,))[0] == scope:
+        text = (
+            "Three past crops of the watched region, earliest on the left. "
+            "Use the current full image for action coordinates."
+            if sequence
+            else "Past window image with the watched cue. "
+            "Ground any action in the current view."
+        )
+        messages[-1].content.extend([TextBlock(text=text), image_block(jpeg)])
 
 
 def _editing(view):
@@ -1841,7 +1959,7 @@ def _cycling(history, view, step, *, moving=False, timed=False):
         and view.get("jpeg")
     ):
         # Unrelated controls may update while the same target stays put.
-        for _, _, patch, _, point in reversed(history):
+        for _, _, patch, _, point, _ in reversed(history):
             if isinstance(patch, bytes) and all(
                 abs(intent[k] - point[k]) <= Tracker.radius // 2
                 for k in ("x", "y")
@@ -1858,6 +1976,7 @@ def _cycling(history, view, step, *, moving=False, timed=False):
             controls,
             step.native,
             intent,
+            view.get("sound_revision"),
         ),
     )
     states = list(history)
@@ -1911,13 +2030,15 @@ class VisualPlanner:
         hedge=False,
         recovery=None,
         navigation=None,
+        external_timeout_s=None,
     ):
         self._stream = stream
         self._hedge = hedge
         self._recovery = recovery
         self._navigation = navigation
+        self._external_timeout_s = external_timeout_s
         self._trace = trace
-        self._normalized = bool(
+        self._normalized = model_id == REALTIME_MODEL or bool(
             re.search(
                 r"(^|/)(qwen3-vl|qwen3\.5|holo-?3)(?:$|[-:.])|gemini",
                 model_id.lower(),
@@ -2055,7 +2176,7 @@ class VisualPlanner:
                     now = clock()
                     if now >= end:
                         raise TimeoutError
-                    if report_start:
+                    if report_start and chunk.strip():
                         report_start(
                             "planner_stream_started",
                             {
@@ -2139,7 +2260,7 @@ class VisualPlanner:
                 if blocked_refs:
                     raise InvalidCommand("no_progress_terminal")
                 queue.put_nowait(held)
-            if not parser.count:
+            if not (parser.count or parser.remembered):
                 raise ValueError("planner_empty_output")
         except Exception as exc:
             if self._trace and isinstance(exc, InvalidCommand):
@@ -2196,6 +2317,7 @@ class VisualPlanner:
         recent = []
         writes = reused = discarded = 0
         can_correct = True
+        recovered_external_stall = False
         retried_cycle = None
         nav_frame = None
         nav_keys = set()
@@ -2206,7 +2328,7 @@ class VisualPlanner:
         original_records = None
         history = deque(maxlen=24)
         started = monotonic()
-        duration = _duration(job.request)
+        duration = 0 if self._external_timeout_s else _duration(job.request)
         armed = False
         deadline = None
         navigation_delay = 0
@@ -2216,7 +2338,7 @@ class VisualPlanner:
         navigating = False
         checkpoints = deque(maxlen=3)
         uncertain_edit = None
-        before = None
+        before = drag_origin = None
         readouts = {}
         panel = refreshed = None
         menu_source = menu_origin = menu_choice = None
@@ -2226,6 +2348,9 @@ class VisualPlanner:
         failed_pairs = []
         animated = False
         timing = _PanelTiming()
+        watch_cue = None
+        sound_evidence = SoundEvidence()
+        fact_scope, facts = None, {}
         limit = repeat_limit(job.request)
         allow_start = True
         moving = limit > 1
@@ -2236,7 +2361,9 @@ class VisualPlanner:
         visiting = None
         read_only = single_button = False
         turn = 0
-        turn_limit, write_limit = MAX_TURNS, MAX_WRITES
+        seconds = ceil(self._external_timeout_s or 0)
+        turn_limit = MAX_TURNS + seconds
+        write_limit = MAX_WRITES + seconds * MAX_LINES
         while turn < turn_limit:
             turn += 1
             desktop.check_job(job)
@@ -2341,6 +2468,27 @@ class VisualPlanner:
             timing.remember(view)
             refreshed = None
             desktop.check_job(job)
+            if drag_origin:
+                if (
+                    view.get("jpeg")
+                    and _same_window(drag_origin, view)
+                    and await asyncio.to_thread(
+                        drag_endpoints_unchanged,
+                        drag_origin,
+                        view,
+                        recent[-1]["args"],
+                    )
+                ):
+                    recent[-1]["status"] = "no_progress"
+                    if self._trace:
+                        self._trace(
+                            "tracking",
+                            {
+                                "status": "drag_endpoints_unchanged",
+                                "turn": turn - 1,
+                            },
+                        )
+                drag_origin = None
             choices = _creation_controls(view) if creating else {}
             if creating:
                 view = {
@@ -2486,6 +2634,18 @@ class VisualPlanner:
             if not duration and not view.get("surface"):
                 if rows := _daily_rows(view.get("controls", ()), date.today()):
                     view = dict(view, daily_rows=rows)
+            planning_view = view
+            if cursor := view.get("history_cursor"):
+                if cursor[0] != fact_scope:
+                    facts.clear()
+                    fact_scope = cursor[0]
+                if not (
+                    read_only
+                    or creating
+                    or moving
+                    or "creation_review" in view
+                ):
+                    planning_view = dict(view, task_facts=facts.copy())
             # Switch only between turns, with a fresh observation. The same
             # executor owns both streams, including cancellation and receipts.
             planner = self
@@ -2528,11 +2688,12 @@ class VisualPlanner:
             if fast:
                 planner = navigator
             parser = LineParser(
-                view,
+                planning_view,
                 planner._normalized or bool(target_page),
                 allow_follow=allowed > 1,
                 timed=bool(duration),
                 navigation_only=navigation_only,
+                request=job.request,
             )
             queue = asyncio.Queue(maxsize=parser.line_limit + 2)
             budget = retry_budget.get(writes, STREAM_BUDGET)
@@ -2542,39 +2703,92 @@ class VisualPlanner:
                 # Keep one idle window for recovery without cutting off an
                 # active primary stream at the first idle interval.
                 budget = min(budget, STREAM_BUDGET - STREAM_IDLE)
+            if prepared:
+                messages = []
+            elif navigation_only:
+                messages = _navigation_messages(
+                    job,
+                    view,
+                    recent,
+                    remaining,
+                    fast=arrows,
+                )
+            else:
+                messages = _messages(
+                    job,
+                    planning_view,
+                    recent,
+                    planner._normalized,
+                    now - started,
+                    _timing_prompt(duration, remaining) if duration else None,
+                    before,
+                    allowed,
+                    checkpoints if finalizing else (),
+                )
+            if messages and self._external_timeout_s:
+                messages[0].content.append(
+                    TextBlock(
+                        text=(
+                            "The application runs the trial clock. Do not create "
+                            "a task timer from countdowns or inter-round delays. "
+                            "After a missed or unclear cue, wait for the next "
+                            "attempt. Report completion only when the screen "
+                            "shows the final result for the whole task."
+                        ),
+                    ),
+                )
+                if "history_cursor" in view:
+                    messages[0].content.append(
+                        TextBlock(
+                            text="For wait MS, MS is the maximum wait. A screen "
+                            "change or new sound can resume planning sooner. "
+                            "Use watch for small cues in a known region.",
+                        ),
+                    )
+            if messages and "sound_revision" in view:
+                audio, sound_frames = sound_evidence.update(view, monotonic())
+                messages[-1].content.append(
+                    TextBlock(
+                        text=(
+                            "If the audio already contains a cue that is still "
+                            "actionable in the current view, act on it now. "
+                            "Use listen 1500 when a new sound is needed. "
+                            "It wakes immediately on the next onset. Only use "
+                            "retained cue evidence if it matches the current scene."
+                        ),
+                    ),
+                )
+                if audio:
+                    if self._trace:
+                        self._trace(
+                            "planner_audio",
+                            {
+                                "turn": turn,
+                                "start_ms": audio[1],
+                                "end_ms": audio[2],
+                            },
+                        )
+                    add_window_audio(messages, audio)
+                for offset, jpeg in sound_frames:
+                    messages[-1].content.extend(
+                        [
+                            TextBlock(
+                                text=(
+                                    f"Past image near sound onset ({offset:+d} ms). "
+                                    "Use it as evidence only."
+                                ),
+                            ),
+                            image_block(jpeg),
+                        ],
+                    )
+            if messages and watch_cue:
+                _append_watch_cue(messages, view, watch_cue)
+                watch_cue = None
             producer = self._producer = asyncio.create_task(
                 planner._produce(
                     queue,
                     parser,
-                    (
-                        []
-                        if prepared
-                        else (
-                            _navigation_messages(
-                                job,
-                                view,
-                                recent,
-                                remaining,
-                                fast=arrows,
-                            )
-                            if navigation_only
-                            else _messages(
-                                job,
-                                view,
-                                recent,
-                                planner._normalized,
-                                now - started,
-                                (
-                                    _timing_prompt(duration, remaining)
-                                    if duration
-                                    else None
-                                ),
-                                before,
-                                allowed,
-                                checkpoints if finalizing else (),
-                            )
-                        )
-                    ),
+                    messages,
                     job.version,
                     turn,
                     timeout=STREAM_IDLE * (2 if writes in retry_budget else 1),
@@ -2642,10 +2856,17 @@ class VisualPlanner:
                             )
                         # A final Return can still be committing the last cell.
                         if sequence == "next_cell" and parser.grid_start:
-                            if parser.grid_wait:
-                                await desktop.wait(job, parser.grid_wait)
-                            refreshed = await _observe_edit(desktop, job, view)
-                            if not _at_cell(view, refreshed, next_cell):
+                            for delay in (parser.grid_wait, 120, 240, 480):
+                                if delay:
+                                    await desktop.wait(job, delay)
+                                refreshed = await _observe_edit(
+                                    desktop,
+                                    job,
+                                    view,
+                                )
+                                if _at_cell(view, refreshed, next_cell):
+                                    break
+                            else:
                                 raise NativeError("keyboard_target_unknown")
                         break
                     desktop.check_job(job)
@@ -2741,20 +2962,44 @@ class VisualPlanner:
                     if step.verb == "begin":
                         armed = True
                         continue
+                    if step.verb == "remember":
+                        topic = step.args["topic"]
+                        facts.pop(topic, None)
+                        facts[topic] = step.args["fact"]
+                        if len(facts) > MAX_TASK_FACTS:
+                            facts.pop(next(iter(facts)))
+                        continue
                     if step.native == "already_selected":
                         recent.append(
                             {"action": "window", "status": "already_selected"},
                         )
                         continue
+                    if step.verb in {"say", "done"}:
+                        if step.verb == "done" and needs_observation:
+                            break
+                        if self._external_timeout_s and (
+                            cue := await _watch_window(
+                                desktop,
+                                job,
+                                view,
+                                started + self._external_timeout_s,
+                            )
+                        ):
+                            watch_cue = cue
+                            recent.append(
+                                {"status": "intermediate_report", **step.args},
+                            )
+                            can_correct = True
+                            before = None
+                            break
                     if step.verb == "say":
                         desktop.report_plan(
                             phase="blocked",
                             message=step.args["text"],
                         )
                         return
-                    if creating and not (
-                        step.verb in {"window", "wait"}
-                        or step.args.get("key") == "cmd+n"
+                    opens_creation = creating and (
+                        step.args.get("key") == "cmd+n"
                         or (
                             step.native == "click"
                             and (
@@ -2763,6 +3008,9 @@ class VisualPlanner:
                                 and "x" in step.args
                             )
                         )
+                    )
+                    if creating and not (
+                        opens_creation or step.verb in {"window", "wait"}
                     ):
                         if any(
                             r.get("status") == "creation_unobserved"
@@ -2776,8 +3024,6 @@ class VisualPlanner:
                         recent.append({"status": "creation_unobserved"})
                         break
                     if step.verb == "done":
-                        if needs_observation:
-                            break
                         issue = _report_issue(view, step.args["text"])
                         if issue:
                             status, message = issue
@@ -2840,6 +3086,103 @@ class VisualPlanner:
                             message="计时结束，未能确认最终结果。",
                         )
                         return
+                    if step.verb == "watch":
+                        watch_started = monotonic()
+                        changed, watch_cue = await timing.watch(
+                            desktop,
+                            job,
+                            view,
+                            step.args,
+                            deadline,
+                        )
+                        if changed:
+                            can_correct = True
+                        if self._trace:
+                            self._trace(
+                                "window_watch",
+                                {
+                                    "turn": turn,
+                                    "buffered": watch_cue is not None,
+                                    "sequence": bool(
+                                        watch_cue and watch_cue[2],
+                                    ),
+                                    "elapsed_ms": round(
+                                        1000 * (monotonic() - watch_started),
+                                    ),
+                                },
+                            )
+                        recent.append(
+                            {
+                                "action": "watch",
+                                "args": step.args,
+                                "cue_frame": watch_cue is not None,
+                            },
+                        )
+                        before = None
+                        break
+                    if step.verb == "listen":
+                        max_ms = (
+                            max(0, round(1000 * (deadline - monotonic())))
+                            if deadline
+                            else MAX_WAIT_MS
+                        )
+                        desktop.report_plan(phase="listening")
+                        ms = step.args["ms"]
+                        if recent and recent[-1].get("sound") is False:
+                            ms = max(ms, IDLE_WATCH_MS)
+                        heard = await desktop.listen(
+                            job,
+                            min(ms, max_ms),
+                            view["sound_revision"],
+                        )
+                        if heard:
+                            can_correct = True
+                        recent.append({"action": "listen", "sound": heard})
+                        before = None
+                        break
+                    if step.verb == "cue_key":
+                        cue_started = monotonic()
+                        until = min(
+                            cue_started + step.args["ms"] / 1000,
+                            deadline or float("inf"),
+                        )
+                        ready = await desktop.wait_for_cue(
+                            job,
+                            view,
+                            step.args,
+                            until,
+                        )
+                        if self._trace:
+                            self._trace(
+                                "cue_key",
+                                {
+                                    "turn": turn,
+                                    "matched": ready is not None,
+                                    "key": step.args["key"],
+                                    "elapsed_ms": round(
+                                        1000 * (monotonic() - cue_started),
+                                    ),
+                                },
+                            )
+                        if not ready:
+                            recent.append(
+                                {
+                                    "action": "cue_key",
+                                    "status": "cue_not_confirmed",
+                                },
+                            )
+                            before = None
+                            break
+                        view = ready
+                        key_args = {"key": step.args["key"]}
+                        if "cue_region" in ready:
+                            key_args["cue_region"] = ready["cue_region"]
+                        step = replace(
+                            step,
+                            verb="press",
+                            native="press_key",
+                            args=key_args,
+                        )
                     if step.verb == "wait":
                         if (
                             target_page
@@ -2854,12 +3197,56 @@ class VisualPlanner:
                                 message="连续等待后仍未定位到目标。请检查窗口是否显示了完整的操作区域。",
                             )
                             return
-                        refreshed = await timing.wait(
-                            desktop,
-                            job,
-                            view,
-                            step.args["ms"],
+                        ms = step.args["ms"]
+                        if deadline and not finalizing:
+                            ms = min(
+                                ms,
+                                max(0, round(1000 * (deadline - monotonic()))),
+                            )
+                        idle_recheck = (
+                            not (
+                                duration
+                                or deadline
+                                or self._external_timeout_s
+                            )
+                            and same_after_wait
+                            and ms < IDLE_WATCH_MS
                         )
+                        if "history_cursor" in view and (
+                            self._external_timeout_s or idle_recheck
+                        ):
+                            timing.waited = view
+                            desktop.report_plan(phase="observing")
+                            idle_started = monotonic()
+                            cue = await desktop.wait_for_activity(
+                                job,
+                                view,
+                                IDLE_WATCH_MS if idle_recheck else ms,
+                            )
+                            if cue:
+                                watch_cue = (view["history_cursor"][0], *cue)
+                                can_correct = True
+                            if self._trace:
+                                self._trace(
+                                    "window_idle",
+                                    {
+                                        "turn": turn,
+                                        "buffered": cue is not None,
+                                        "elapsed_ms": round(
+                                            1000
+                                            * (monotonic() - idle_started),
+                                        ),
+                                    },
+                                )
+                        else:
+                            refreshed = await timing.wait(
+                                desktop,
+                                job,
+                                view,
+                                ms,
+                            )
+                        if refreshed and not same_controls(view, refreshed):
+                            can_correct = True
                         recent.append({"action": "wait", "args": step.args})
                         before = None
                         break
@@ -3090,7 +3477,7 @@ class VisualPlanner:
                         cycle = (
                             (view["jpeg"], ARROWS <= nav_keys)
                             if timed_key
-                            else True
+                            else (view.get("sound_revision"),)
                         )
                         if retried_cycle == cycle:
                             raise NativeError("no_progress_terminal")
@@ -3234,6 +3621,12 @@ class VisualPlanner:
                         and step.verb != "window"
                         else None
                     )
+                    if (
+                        before
+                        and not previous["error"]
+                        and step.verb == "drag"
+                    ):
+                        drag_origin = view
                     if previous["dispatch"] == "sent":
                         if timed_key:
                             key_ms = previous.get("elapsed_ms", 0)
@@ -3396,15 +3789,14 @@ class VisualPlanner:
                         can_correct = False
                         recent[-1]["status"] = "replan_after_window_recovery"
                         break
-                    # AXPress can time out while a new editor opens. Require
-                    # the editor itself as evidence and never replay the click.
+                    # An opening editor can take focus before the receipt is
+                    # verified. Check for the new form without replaying.
                     if (
-                        creating
+                        opens_creation
                         and not view.get("surface")
-                        and step.native == "click"
-                        and step.args.get("ref") in choices
-                        and previous["dispatch"] == "unknown"
-                        and error == "effect_unknown"
+                        and previous["dispatch"] in {"sent", "unknown"}
+                        and error
+                        in {"effect_unknown", "window_focus_unverified"}
                     ):
                         creating = False
                         creation_origin = {**view, "uncertain_open": True}
@@ -3470,6 +3862,34 @@ class VisualPlanner:
                         and limit
                         and error == "window_not_found"
                     )
+                    if (
+                        error == "no_progress_terminal"
+                        and previous["dispatch"] == "none"
+                        and self._external_timeout_s
+                        and not recovered_external_stall
+                        and view.get("history_cursor")
+                        and not view.get("pointer_held")
+                    ):
+                        producer.cancel()
+                        desktop.report_plan(
+                            phase="observing",
+                            retry_reason=error,
+                        )
+                        cue = await _watch_window(
+                            desktop,
+                            job,
+                            view,
+                            min(
+                                started + self._external_timeout_s,
+                                monotonic() + MAX_WAIT_MS / 1000,
+                            ),
+                        )
+                        if cue:
+                            recovered_external_stall = True
+                            watch_cue = cue
+                            recent[-1]["status"] = "new_scene_after_stall"
+                            before = None
+                            break
                     if (
                         error
                         and not recovering

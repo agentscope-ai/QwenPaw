@@ -64,6 +64,22 @@ impl FrameGrid {
             > 36
     }
 
+    pub fn region_changed(&self, next: &Self, [x, y, x2, y2]: [u32; 4], w: u32, h: u32) -> bool {
+        let column = |pixel: u32| (pixel as usize * Self::WIDTH).div_ceil(w as usize);
+        let row = |pixel: u32| (pixel as usize * Self::HEIGHT).div_ceil(h as usize);
+        let columns = column(x)..column(x2);
+        let mut rows = row(y)..row(y2);
+        if columns.is_empty() || rows.is_empty() {
+            return self.layout_changed(next);
+        }
+        rows.any(|y| {
+            columns.clone().any(|x| {
+                let index = y * Self::WIDTH + x;
+                self.0[index].abs_diff(next.0[index]) > 25
+            })
+        })
+    }
+
     pub fn point_changed(&self, next: &Self, x: u32, y: u32, w: u32, h: u32) -> bool {
         let cx = x as usize * Self::WIDTH / w as usize;
         let cy = y as usize * Self::HEIGHT / h as usize;

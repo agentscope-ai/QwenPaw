@@ -1,9 +1,89 @@
 # -*- coding: utf-8 -*-
 import asyncio
+from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gesture", ["steps", "path"])
+async def test_plan_uses_one_stroke_or_releases_its_held_pointer(
+    monkeypatch,
+    gesture,
+):
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).parents[4] / "plugins/bundle/pawlive"),
+    )
+    from pawlive.actions import Job, LocalExecutor, Window
+    from pawlive.client import NativeError
+    from pawlive.instructions import Command
+    from pawlive.routing import Plan
+
+    native = []
+    executor = LocalExecutor(None, lambda: None)
+    executor._armed = True
+    executor._current = Window("test-window", "Safari", "test", "visual")
+    job = Job(0, 0, 4, Plan(route="plan", goal="drag"), "drag")
+
+    async def request(_, method, **fields):
+        assert method == "act_local" and fields["grant"] == "test-window"
+        action = fields["action"]["type"]
+        if action == "drag_path":
+            assert fields["action"]["points"] == [(2, 3), (3, 5), (4, 3)]
+        native.append((action, fields["frame"]))
+        return {
+            "receipt": {
+                "effect": "unverified",
+                "dispatch": "sent",
+                "error": None,
+            },
+            "pointer_held": action in {"hold", "drag_to"},
+        }
+
+    async def run(job, desktop):
+        if gesture == "path":
+            frame = {"frame": "frame-1", "width": 80, "height": 60}
+            command = Command(
+                "drag",
+                "drag_path",
+                {"points": [(2, 3), (3, 5), (4, 3)]},
+                1,
+                True,
+            )
+            assert (await desktop.execute_step(job, frame, command))[
+                "dispatch"
+            ] == "sent"
+            return
+        for index, verb in enumerate(("hold", "drag_to"), 1):
+            command = Command(verb, verb, {"x": index, "y": 3}, index, True)
+            await desktop.execute_step(
+                job,
+                {"frame": f"frame-{index}"},
+                command,
+            )
+        raise NativeError("planner_timeout")
+
+    executor._request = request
+    executor._planner = SimpleNamespace(run=run)
+    async with AsyncExitStack() as clients:
+        if gesture == "path":
+            await executor._run_plan(job, clients)
+        else:
+            with pytest.raises(NativeError, match="planner_timeout"):
+                await executor._run_plan(job, clients)
+    assert (
+        native
+        == {
+            "steps": [
+                ("hold", "frame-1"),
+                ("drag_to", "frame-2"),
+                ("release", ""),
+            ],
+            "path": [("drag_path", "frame-1")],
+        }[gesture]
+    )
 
 
 @pytest.mark.asyncio
@@ -639,7 +719,12 @@ async def test_missing_window_requires_same_grant_and_replan(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changed", [False, True])
-async def test_refocus_once_never_replays_a_write(monkeypatch, changed):
+@pytest.mark.parametrize("surface", ["sheet", None])
+async def test_refocus_once_never_replays_a_write(
+    monkeypatch,
+    changed,
+    surface,
+):
     from unittest.mock import AsyncMock, Mock
 
     monkeypatch.syspath_prepend(
@@ -656,11 +741,12 @@ async def test_refocus_once_never_replays_a_write(monkeypatch, changed):
     executor._armed = executor._connected = True
     executor._current = Window("A", "App", "Draft", "visual")
     job = Job(0, 1, 1, None, "edit")
-    view = dict(frame="before", surface="sheet", controls=[dict(ref=2)])
+    view = dict(frame="before", surface=surface, controls=[dict(ref=2)])
     fresh = dict(view, frame="after", captured_us=1)
     if changed:
         fresh["controls"] = [dict(ref=2, value="other")]
-    step = SimpleNamespace(verb="set", native="set_value", args={"ref": 2})
+    verb, native = ("set", "set_value") if surface else ("click", "click")
+    step = SimpleNamespace(verb=verb, native=native, args={"ref": 2})
     lost = NativeError("focus_lost")
     sent = dict(dispatch="sent", effect="verified", error=None)
     request = AsyncMock(side_effect=[lost, {}, fresh, {"receipt": sent}, lost])
@@ -678,6 +764,43 @@ async def test_refocus_once_never_replays_a_write(monkeypatch, changed):
     assert [c.kwargs["frame"] for c in calls if c.args[0] == "act_local"] == (
         ["before"] if changed else ["before", "after", "after"]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rules", "expected"),
+    [
+        ([("Excel", "workbook 3")], ("excel", "workbook 3")),
+        ([("Excel", "")], None),
+        ([("Excel", "workbook 2"), ("Excel", "workbook 3")], None),
+    ],
+)
+async def test_plan_can_default_to_only_one_explicitly_granted_window(
+    monkeypatch,
+    rules,
+    expected,
+):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).parents[4] / "plugins/bundle/pawlive"),
+    )
+    from pawlive.actions import Job, LocalExecutor
+    from pawlive.routing import Plan
+
+    executor = LocalExecutor(None, lambda: None, window_rules=rules)
+    executor._choose_visual = AsyncMock()
+    executor._planner = SimpleNamespace(run=AsyncMock())
+    job = Job(
+        0,
+        1,
+        1,
+        Plan(route="plan", goal="Fill the rows"),
+        "Fill the rows",
+    )
+    await executor._run_plan(job, None)
+    request = executor._choose_visual.await_args.args[-1]
+    assert ((request.app, request.title) if request else None) == expected
 
 
 @pytest.mark.asyncio

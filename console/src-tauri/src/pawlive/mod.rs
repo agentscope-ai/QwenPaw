@@ -34,6 +34,7 @@ type LiveResult<T> = Result<T, &'static str>;
 enum Command {
     BeginInput {},
     ReadInput { seq: u64 },
+    ReadWindowInput { source: observe::WindowSource },
     BeginLocal { #[serde(default)] foreground: bool },
     AdvanceLocal { version: u64 },
     ResolveLocal { version: u64, app: Option<String>, title: Option<String>, #[serde(default)] scope: local::Scope },
@@ -96,6 +97,8 @@ struct ActionRequest {
     y: Option<u32>,
     x2: Option<u32>,
     y2: Option<u32>,
+    #[serde(skip)]
+    waypoints: Vec<[u32; 2]>,
     #[serde(default)]
     button: Button,
     count: Option<u8>,
@@ -287,7 +290,7 @@ impl Runtime {
             | Command::UseLocal { .. } | Command::ObserveLocal { .. } | Command::ActLocal { .. } => {
                 Err("invalid_local_mode")
             }
-            Command::BeginInput { .. } | Command::ReadInput { .. } => Err("invalid_input_mode"),
+            Command::BeginInput { .. } | Command::ReadInput { .. } | Command::ReadWindowInput { .. } => Err("invalid_input_mode"),
             Command::ListApps { query, cursor } => {
                 apps::list_apps(query.as_deref(), cursor.as_deref())
             }
@@ -710,13 +713,21 @@ impl Session {
                     json!([a.button as u8, a.count.unwrap_or(1)]),
                 ),
                 "drag" => {
-                    let end = self.point(
-                        id,
-                        a.x2.ok_or("invalid_action")?,
-                        a.y2.ok_or("invalid_action")?,
-                    )?;
-                    (Gesture::Drag(a.button, end), json!([a.x2, a.y2]))
+                    let waypoints = if a.waypoints.is_empty() {
+                        vec![[
+                            a.x2.ok_or("invalid_action")?,
+                            a.y2.ok_or("invalid_action")?,
+                        ]]
+                    } else {
+                        a.waypoints
+                    };
+                    let points = waypoints.iter()
+                        .map(|&[x, y]| self.point(id, x, y))
+                        .collect::<LiveResult<Vec<_>>>()?;
+                    (Gesture::Drag(a.button, points), json!(waypoints))
                 }
+                "hold" if self.target.ticket.is_some() => (Gesture::Hold, Value::Null),
+                "drag_to" if self.target.ticket.is_some() => (Gesture::DragTo, Value::Null),
                 "scroll"
                     if (a.dx != 0 || a.dy != 0)
                         && a.dx.unsigned_abs().max(a.dy.unsigned_abs()) <= 2400 =>
@@ -768,7 +779,7 @@ impl Session {
                     json!([variant, flags.bits()])
                 },
             };
-            if action != "move" {
+            if !matches!(action, "move" | "hold" | "drag_to") {
                 self.progress.check(&signature)?;
                 *intent = Some(signature);
             }

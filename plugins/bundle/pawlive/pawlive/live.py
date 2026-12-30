@@ -5,20 +5,42 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from functools import partial
+from secrets import compare_digest, token_urlsafe
 from time import monotonic
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from anyio import CancelScope
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.requests import HTTPConnection
 
 from qwenpaw.app.auth import is_loopback_ip, resolve_client_ip
 from qwenpaw.pawapp import get_scoped_ctx
 
 from .actions import LocalExecutor
 from .client import Client, NativeError
+from .decision_routing import (
+    current_request,
+    direct_route,
+    interrupted,
+    opening_action,
+    simple_action,
+)
+from .realtime import open_omni
 from .router_model import (
     RouterSlot,
     list_router_models,
@@ -26,12 +48,34 @@ from .router_model import (
     open_model as open_planner_model,
     open_router_model,
 )
-from .routing import FastRouter, RoutingMode, identify_app, propose_app
-from .scheduler import Frame, LatestInput, Scheduler
+from .routing import (
+    DECISION,
+    FastRouter,
+    Local,
+    Plan,
+    RoutingMode,
+    identify_app,
+    propose_app,
+)
+from .scheduler import Frame, LatestInput, RouteInput, Scheduler, Speech
 from .transcript import ManualTranscript
+from .window_audio import PCM_BYTES, WindowAudio
+from .window_frames import WindowFrames
 
 logger = logging.getLogger(__name__)
 RETRYABLE_FRAME_ERRORS = {"capture_timeout", "capture_failed"}
+STOP_REQUEST = re.compile(
+    r"(?:请)?(?:先)?(?:停止|停下|别动|取消|算了|stop|cancel)(?:任务|操作)?[。！.! ]*",
+    re.I,
+)
+PROGRESS_REQUEST = re.compile(
+    r"(?:现在)?(?:进度如何|做到哪[里了]*|执行到哪[里了]*|what.s the progress)[？?。.! ]*",
+    re.I,
+)
+
+
+def _stop_request(text):
+    return STOP_REQUEST.fullmatch(re.split(r"[，,；;]", text)[-1].strip())
 
 
 class LiveSession:
@@ -56,6 +100,11 @@ class LiveSession:
         routing_mode: RoutingMode = "three_routes",
         window_rules=(),
         decision_model=False,
+        realtime=False,
+        voice_audio_only=False,
+        window_audio=False,
+        window_history=False,
+        external_timeout_s=None,
     ):
         self.id = uuid4().hex
         self.transcript = ManualTranscript()
@@ -67,7 +116,17 @@ class LiveSession:
         self.routing_mode = routing_mode
         self._planning = routing_mode == "full" and open_planner is not None
         self._open_model = open_model
+        self._history = (
+            WindowFrames()
+            if window_history or realtime and self._planning
+            else None
+        )
+        self._history_client = (
+            client_factory() if window_history and not realtime else None
+        )
         self._decision_model = decision_model
+        self.realtime = realtime
+        self._voice_audio_only = voice_audio_only
         self._inbox = LatestInput()
         self._scheduler = Scheduler(self.id, period_s, self._inbox)
         self._tick = {}
@@ -98,11 +157,24 @@ class LiveSession:
             background_fields=background_fields,
             min_window_width=min_window_width,
             record_frames=record and record_frames,
+            window_audio=WindowAudio() if window_audio else None,
+            window_frames=self._history,
+            external_timeout_s=external_timeout_s,
             trace=self._emit if record else None,
         )
         self._execution_task = None
         self._cleanup = None
         self._terminal = asyncio.Event()
+        self._voice = None
+        self._voice_token = token_urlsafe(32) if realtime else None
+        self._voice_changed = asyncio.Event()
+        self._window_wake = asyncio.Event()
+        self._caption = ""
+        self._voice_reply = ""
+        self._voice_prefix = None
+        self._voice_goal = ""
+        self._voice_stopped = False
+        self._observed_source = None
 
     async def _read(self, seq: int):
         data = await self._client.request("read_input", seq=seq)
@@ -187,7 +259,18 @@ class LiveSession:
             self._routing = body
             self._snapshot("route")
 
+    def _capture_target(self):
+        if self._history is None:
+            return None, self._executor.window_source()
+        return self._executor.history_target() or (None, None)
+
     def _execution_update(self):
+        self._voice_changed.set()
+        if self.realtime or self._history is not None:
+            source = self._capture_target()
+            if self._observed_source != source:
+                self._observed_source = source
+                self._window_wake.set()
         if not self._closing:
             self._snapshot("execution")
             if self._waiting and not self._preparing():
@@ -203,6 +286,14 @@ class LiveSession:
                 **self._tick,
                 "routing": self._routing,
                 "execution": self._executor.snapshot(),
+                **(
+                    {
+                        "caption": self._caption,
+                        "voice_reply": self._voice_reply,
+                    }
+                    if self.realtime
+                    else {}
+                ),
             },
         )
 
@@ -262,6 +353,318 @@ class LiveSession:
     def retry(self):
         self._router.retry()
 
+    def stop_task(self):
+        self._voice_stopped = True
+        self._voice_goal = ""
+        self._voice_prefix = None
+        self._executor.invalidate()
+
+    def _speech_start(self, continuing):
+        self._voice_stopped = False
+        if self._voice_prefix:
+            state = self._executor.snapshot()
+            if not continuing or state["pending"] or not state["target"]:
+                self._executor.invalidate()
+                self._voice_prefix = None
+        self._voice_reply = ""
+        self._window_wake.set()
+        self._emit("speech_start", {"continuing": continuing})
+
+    def _transcribed(self, stable, partial_text, final):
+        self._caption = stable + partial_text
+        self._snapshot("execution")
+        if final:
+            self._emit("speech_final", {"text": stable})
+        if not stable or self._voice_stopped:
+            return
+        if _stop_request(stable):
+            self.stop_task()
+        elif interrupted(stable):
+            if self._voice_prefix or self._executor.progress().in_flight:
+                self._executor.invalidate()
+                self._voice_prefix = None
+        elif not final and not self._executor.progress().in_flight:
+            if (action := opening_action(stable, allow_window=True)) and (
+                action != self._voice_prefix
+            ):
+                self._executor.invalidate()
+                decision = Local.model_validate(
+                    {"route": "local", "action": action},
+                )
+                if self._offer_voice(decision, stable, pending=True):
+                    self._voice_prefix = action
+
+    def _spoken_reply(self, text):
+        self._voice_reply = text
+        self._snapshot("execution")
+
+    def _offer_voice(self, decision, request, *, pending=False):
+        self._routing = {
+            "phase": "ready",
+            "decision": decision.model_dump(exclude_none=True),
+            "version": self._executor.version,
+            "partial": pending,
+            "source": "omni",
+            "text_length": len(request),
+            "calls": self._routing.get("calls", 0) + int(not pending),
+        }
+        packet = RouteInput(
+            self.id,
+            0,
+            0,
+            0,
+            0,
+            Speech(text=request, source="omni", pending=pending),
+            None,
+            None,
+            "unknown",
+            None,
+            self._executor.progress(),
+        )
+        accepted = self._executor.offer(packet, decision, request)
+        self._snapshot("route")
+        return accepted
+
+    def _task_result(self, version):
+        state = self._executor.snapshot()
+        plan = state["planner"] or {}
+        if plan.get("version") == version and plan["phase"] in {
+            "done",
+            "model_done",
+            "blocked",
+            "cancelled",
+        }:
+            return {
+                "status": plan["phase"],
+                "summary": plan.get("message"),
+                "reason": plan.get("reason"),
+            }
+        receipt = next(
+            (r for r in state["recent"] if r["version"] == version),
+            None,
+        )
+        if receipt and not (
+            state["pending"] or self._executor.progress().in_flight
+        ):
+            return {
+                "status": receipt["effect"],
+                "dispatch": receipt["dispatch"],
+                "error": receipt["error"],
+            }
+        return None
+
+    async def _handoff(self, text, current, *, earlier=""):
+        self._emit("handoff", {"text": text})
+        if not current():
+            return {"status": "superseded"}
+        if self._voice_stopped or _stop_request(text):
+            return {"status": "stopped"}
+        if PROGRESS_REQUEST.fullmatch(text.strip()):
+            state = self._executor.snapshot()
+            return {
+                "status": "progress",
+                "target": state["target"],
+                "planner": state["planner"],
+            }
+        request = current_request(text, standalone=True)
+        correction = interrupted(text)
+        has_target = opening_action(request, allow_window=True)
+        action = simple_action(request)
+        if (
+            earlier
+            and not (correction or has_target or action)
+            and (
+                opening_action(earlier, allow_window=True)
+                or (opening := simple_action(earlier))
+                and opening["type"] in {"launch_app", "switch_window"}
+            )
+        ):
+            request = earlier.rstrip("。.!！,， ") + "，" + request
+            has_target = opening_action(request, allow_window=True)
+        if correction and self._voice_goal and not (has_target or action):
+            request = self._voice_goal + "\n" + request
+        prefix = self._voice_prefix
+        target = has_target or action or {}
+        reuse = bool(
+            prefix
+            and not correction
+            and target.get("app", prefix["app"]).casefold()
+            == prefix["app"].casefold()
+            and target.get("title", prefix.get("title"))
+            == prefix.get("title"),
+        )
+        if reuse:
+            while current() and self._preparing():
+                self._voice_changed.clear()
+                await self._voice_changed.wait()
+            if not current() or self._voice_stopped:
+                return {"status": "superseded"}
+        self._voice_prefix = None
+        self._executor.invalidate(prepared=reuse)
+        self._voice_goal = request
+        route = (
+            direct_route(request, self._executor.progress())
+            if self._planning
+            else None
+        )
+        if action:
+            decision = Local.model_validate(
+                {"route": "local", "action": action},
+            )
+        elif route:
+            decision = DECISION.validate_python(route)
+        elif self._planning:
+            decision = Plan(
+                route="plan",
+                goal=request,
+                **{
+                    k: has_target[k]
+                    for k in ("app", "title")
+                    if has_target and has_target.get(k)
+                },
+            )
+        else:
+            return {"status": "blocked", "reason": "visual_planning_disabled"}
+        version = self._executor.version
+        if not self._offer_voice(decision, request):
+            return {"status": "superseded"}
+        while version == self._executor.version:
+            self._voice_changed.clear()
+            if result := self._task_result(version):
+                return result
+            await self._voice_changed.wait()
+        return {"status": "superseded"}
+
+    async def _stream_window(self, client):
+        last_source = None
+        last_sent = 0.0
+        interval = 0.15 if self._history is not None else 1.0
+        while not self._closing:
+            began = monotonic()
+            woke = self._window_wake.is_set()
+            self._window_wake.clear()
+            scope, source = target = self._capture_target()
+            if source:
+                try:
+                    frame = await client.request(
+                        "read_window_input",
+                        source=source,
+                    )
+                except NativeError as exc:
+                    if str(exc) == "native_connection_lost":
+                        raise
+                else:
+                    now = monotonic()
+                    same_target = target == self._capture_target()
+                    if same_target and scope is not None:
+                        self._history.append(
+                            scope,
+                            (began + now) / 2,
+                            frame["jpeg"],
+                        )
+                    if (
+                        same_target
+                        and self._voice
+                        and not self._voice_audio_only
+                        and self._voice.speaking
+                        and (
+                            woke
+                            or source != last_source
+                            or now - last_sent >= 1
+                        )
+                    ):
+                        await self._voice.image(frame["jpeg"])
+                        last_sent, last_source = now, source
+            try:
+                timeout = (
+                    max(0.01, began + interval - monotonic()) if source else 1
+                )
+                async with asyncio.timeout(timeout):
+                    await self._window_wake.wait()
+            except TimeoutError:
+                pass
+
+    async def _read_history(self):
+        client = self._history_client
+        try:
+            await client.start()
+            await self._stream_window(client)
+        except NativeError as exc:
+            logger.warning("PawLive window history unavailable (%s)", exc)
+        finally:
+            await client.close()
+
+    async def _realtime(self, ready):
+        async with self._open_model() as voice:
+            self._voice = voice
+            await self._client.start()
+            self._execution_task = asyncio.create_task(self._executor.run())
+            self.ready = True
+            ready.set_result(
+                (
+                    "ready",
+                    {
+                        "session_id": self.id,
+                        "routing_mode": self.routing_mode,
+                        "media_token": self._voice_token,
+                    },
+                ),
+            )
+            async with asyncio.TaskGroup() as tasks:
+                if self._history is not None or not self._voice_audio_only:
+                    tasks.create_task(self._stream_window(self._client))
+                tasks.create_task(
+                    voice.run(
+                        self._speech_start,
+                        self._transcribed,
+                        self._spoken_reply,
+                        self._handoff,
+                    ),
+                )
+
+    async def media(self, socket: WebSocket, token: str):
+        if not (
+            self.ready
+            and self._voice_token
+            and token.isascii()
+            and compare_digest(self._voice_token, token)
+        ):
+            await socket.close(1008)
+            return
+        self._voice_token = None
+
+        async def upload():
+            while True:
+                frame = await socket.receive()
+                if frame["type"] == "websocket.disconnect":
+                    return
+                pcm = frame.get("bytes")
+                if not pcm or len(pcm) % 2 or len(pcm) > 3200:
+                    await socket.close(1003)
+                    return
+                await self._voice.audio(pcm)
+
+        async def download():
+            while True:
+                pcm = await self._voice.output.get()
+                if pcm is None:
+                    await socket.send_text("clear")
+                else:
+                    await socket.send_bytes(pcm)
+
+        workers = [
+            asyncio.create_task(upload()),
+            asyncio.create_task(download()),
+            asyncio.create_task(self._terminal.wait()),
+        ]
+        try:
+            await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            self._begin_close()
+
     def confirm_launch(self, action_id, confirmed):
         return self._executor.confirm_launch(action_id, confirmed)
 
@@ -297,6 +700,11 @@ class LiveSession:
             asyncio.create_task(self._router.run()),
             self._execution_task,
         }
+        history = (
+            asyncio.create_task(self._read_history())
+            if self._history_client is not None
+            else None
+        )
         try:
             self.ready = True
             ready.set_result(
@@ -363,6 +771,8 @@ class LiveSession:
         finally:
             self.ready = False
             readers = tasks - {self._execution_task}
+            if history:
+                readers.add(history)
             for task in readers:
                 task.cancel()
             await asyncio.gather(*readers, return_exceptions=True)
@@ -371,6 +781,10 @@ class LiveSession:
     async def _run(self, ready):
         code = "pawlive_input_failed"
         try:
+            if self.realtime:
+                code = "realtime_model_failed"
+                await self._realtime(ready)
+                return
             await self._client.start()
             display = await self._client.request("begin_input")
             code = "router_model_unavailable"
@@ -474,6 +888,10 @@ class LiveStart(RouterSlot):
     background_fields: bool = False
     min_window_width: int | None = Field(None, ge=320, le=4096)
     record_frames: bool = False
+    voice_audio_only: bool = False
+    window_audio: bool = False
+    window_history: bool = False
+    external_timeout_s: float | None = Field(None, gt=0, allow_inf_nan=False)
     window_rules: tuple[tuple[str, str], ...] = ()
 
 
@@ -505,7 +923,7 @@ class SessionResponse(StreamingResponse):
             await self._release()
 
 
-def _local(request: Request):
+def _local(request: HTTPConnection):
     if (
         not request.client
         or not is_loopback_ip(request.client.host)
@@ -539,6 +957,39 @@ class LiveApp:
         if session:
             await session.close()
 
+    def media_router(self) -> APIRouter:
+        router = APIRouter(dependencies=[Depends(_local)])
+
+        @router.websocket("/{session_id}")
+        async def media(socket: WebSocket, session_id: str):
+            origin = socket.headers.get("origin")
+            if origin and urlsplit(origin).hostname not in {
+                "localhost",
+                "127.0.0.1",
+                "::1",
+                "tauri.localhost",
+            }:
+                await socket.close(1008)
+                return
+            session = self._session
+            if not session or session.id != session_id or not session.realtime:
+                await socket.close(1008)
+                return
+            await socket.accept()
+            try:
+                token = await asyncio.wait_for(
+                    socket.receive_text(),
+                    timeout=5,
+                )
+            except WebSocketDisconnect:
+                return
+            except TimeoutError:
+                await socket.close(1008)
+                return
+            await session.media(socket, token)
+
+        return router
+
     def router(self) -> APIRouter:
         router = APIRouter(dependencies=[Depends(_local)])
 
@@ -564,6 +1015,7 @@ class LiveApp:
                 "recording": 2,
                 "navigation_planner": True,
                 "hedge_planner": True,
+                "voice_audio_only": True,
                 "window_options": [
                     "refocus_once",
                     "background_fields",
@@ -583,7 +1035,11 @@ class LiveApp:
             }
 
         @router.post("/live")
-        async def start(slot: LiveStart, ctx=Depends(get_scoped_ctx)):
+        async def start(
+            slot: LiveStart,
+            ctx=Depends(get_scoped_ctx),
+            request: Request = None,
+        ):
             catalog = {
                 (item.provider_id, item.model): item
                 for item in await self._catalog()
@@ -606,17 +1062,41 @@ class LiveApp:
             )
             routing_mode = slot.routing_mode
             planner_slot = slot.planner if routing_mode == "full" else None
-            decision_model = (
-                find(router_slot, "router").model_type == "decision"
-            )
+            model_type = find(router_slot, "router").model_type
+            decision_model = model_type == "decision"
+            realtime = model_type == "realtime"
+            if slot.voice_audio_only and not realtime:
+                raise HTTPException(400, "voice_audio_only_requires_realtime")
             planner = find(planner_slot, "planner") if planner_slot else None
+            if (
+                slot.window_audio
+                or slot.window_history
+                or slot.external_timeout_s
+            ):
+                titles = {
+                    title.strip().casefold() for _, title in slot.window_rules
+                }
+                if (
+                    not planner
+                    or not slot.record
+                    or len(titles) != 1
+                    or "" in titles
+                ):
+                    raise HTTPException(400, "media_requires_exact_window")
+            if slot.window_audio and planner.audio_support is not True:
+                raise HTTPException(400, "audio_requires_compatible_planner")
 
             def optional_model(selected, role):
                 if not selected:
                     return None
                 if not planner or selected == planner_slot:
                     raise HTTPException(400, f"invalid_{role}_planner")
-                find(selected, "planner")
+                model = find(selected, "planner")
+                if slot.window_audio and model.audio_support is not True:
+                    raise HTTPException(
+                        400,
+                        "audio_requires_compatible_planner",
+                    )
                 return (
                     partial(self._open_planner, ctx.agent_id, selected),
                     selected.model,
@@ -646,6 +1126,8 @@ class LiveApp:
                     router_slot,
                 )
             )
+            if realtime:
+                open_router = open_omni
             session = self._session = LiveSession(
                 self._client_factory(),
                 open_router,
@@ -668,11 +1150,24 @@ class LiveApp:
                 routing_mode=routing_mode,
                 window_rules=slot.window_rules,
                 decision_model=decision_model,
+                realtime=realtime,
+                voice_audio_only=slot.voice_audio_only,
+                window_audio=slot.window_audio,
+                window_history=slot.window_history,
+                external_timeout_s=slot.external_timeout_s,
             )
             self._owner = ctx.user_id
 
             async def stream():
                 async for event, data in session.events():
+                    if realtime and event == "ready":
+                        data["media_url"] = str(
+                            request.url.replace(
+                                scheme="ws",
+                                path=f"/api/pawlive-media/{session.id}",
+                                query="",
+                            ),
+                        )
                     yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
                     if event == "ready" and not record:
                         try:
@@ -710,6 +1205,8 @@ class LiveApp:
         ):
             session = owned_session(session_id, ctx)
             try:
+                if session.realtime:
+                    raise ValueError("pawlive_uses_microphone")
                 session.update_transcript(update.text, update.final)
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
@@ -718,6 +1215,26 @@ class LiveApp:
         @router.post("/live/{session_id}/retry", status_code=204)
         async def retry(session_id: str, ctx=Depends(get_scoped_ctx)):
             owned_session(session_id, ctx).retry()
+            return Response(status_code=204)
+
+        @router.post("/live/{session_id}/window-audio", status_code=204)
+        async def window_audio(
+            session_id: str,
+            pcm: bytes = Body(media_type="application/octet-stream"),
+            end_ms: int = Query(ge=0),
+            ctx=Depends(get_scoped_ctx),
+        ):
+            session = owned_session(session_id, ctx)
+            if session._executor.window_audio is None:
+                raise HTTPException(409, "window_audio_not_enabled")
+            if len(pcm) != PCM_BYTES:
+                raise HTTPException(400, "invalid_window_audio_chunk")
+            session._executor.add_window_audio(end_ms, pcm)
+            return Response(status_code=204)
+
+        @router.post("/live/{session_id}/stop-task", status_code=204)
+        async def stop_task(session_id: str, ctx=Depends(get_scoped_ctx)):
+            owned_session(session_id, ctx).stop_task()
             return Response(status_code=204)
 
         @router.post("/live/{session_id}/launch-confirmation", status_code=204)

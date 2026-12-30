@@ -9,6 +9,7 @@ import os
 import secrets
 import struct
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 BUNDLE = Path(__file__).resolve().parents[1] / "native/QwenPaw PawLive.app"
@@ -50,6 +51,17 @@ class Client:
         self._next_id = 0
 
     async def start(self) -> None:
+        try:
+            await self._connect()
+        except NativeError as exc:
+            if self.closed or str(exc) != "pawlive_helper_unavailable":
+                raise
+            await self._close_process()
+            await self._connect()
+
+    async def _connect(self) -> None:
+        if self.closed:
+            raise NativeError("pawlive_stopped")
         if not (BUNDLE / EXECUTABLE).is_file():
             raise NativeError("pawlive_helper_missing")
         token = secrets.token_hex(32)
@@ -181,15 +193,21 @@ class Client:
     async def close(self) -> None:
         self.closed = True
         if self._writer is not None:
-            self._writer.close()
+            self._writer.transport.abort()
+        await self._close_process()
+
+    async def _close_process(self) -> None:
         process = self._process
         if process is not None and process.returncode is None:
             try:
                 await asyncio.wait_for(process.wait(), 2)
             except TimeoutError:
-                if process.returncode is None:
-                    try:
-                        process.terminate()
-                    except ProcessLookupError:
-                        pass
+                with suppress(ProcessLookupError):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), 2)
+                    return
+                except TimeoutError:
+                    with suppress(ProcessLookupError):
+                        process.kill()
                 await process.wait()

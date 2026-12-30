@@ -2,12 +2,16 @@
 """Core contracts for streaming and versioned visual work."""
 
 import asyncio
+import base64
 import importlib
 import json
+from io import BytesIO
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 pytestmark = pytest.mark.asyncio
 
@@ -18,6 +22,526 @@ def visual(monkeypatch):
         str(Path(__file__).parents[4] / "plugins/bundle/pawlive"),
     )
     return importlib.import_module("pawlive.planner")
+
+
+@pytest.mark.parametrize("status", ["completed", "cancelled"])
+async def test_realtime_planner_sends_media_and_checks_completion(
+    visual,
+    monkeypatch,
+    status,
+):
+    from contextlib import asynccontextmanager
+
+    from agentscope.message import Msg, TextBlock
+
+    from pawlive import realtime
+    from pawlive.window_audio import add_window_audio
+
+    out = BytesIO()
+    Image.new("RGB", (2000, 1100), "green").save(out, format="JPEG")
+    image = base64.b64encode(out.getvalue()).decode()
+    messages = [
+        Msg(
+            name="system",
+            role="system",
+            content=[TextBlock(text="Use one command.")],
+        ),
+        Msg(
+            name="user",
+            role="user",
+            content=[
+                TextBlock(text="Current"),
+                visual.image_block(image),
+                TextBlock(text="Earlier"),
+                visual.image_block(image),
+            ],
+        ),
+    ]
+    pcm = b"\x01\x00" * 3200
+    add_window_audio(messages, (pcm, 100, 300))
+    sent = []
+    events = iter(
+        [
+            {"type": "session.created"},
+            {"type": "session.updated"},
+            {"type": "input_audio_buffer.committed"},
+            {"type": "response.text.delta", "delta": "press "},
+            {"type": "response.text.delta", "delta": "4"},
+            {"type": "response.done", "response": {"status": status}},
+        ],
+    )
+
+    class Socket:
+        async def send(self, data):
+            sent.append(json.loads(data))
+
+        async def recv(self):
+            return json.dumps(next(events))
+
+    @asynccontextmanager
+    async def connection(**_):
+        yield realtime.Omni(Socket())
+
+    monkeypatch.setattr(realtime, "_connection", connection)
+    stream = visual.stream_text(realtime.planner_model, messages)
+    assert await anext(stream) == "press "
+    assert await anext(stream) == "4"
+    if status == "completed":
+        assert [part async for part in stream] == ["\n"]
+    else:
+        with pytest.raises(ValueError, match="planner_stream_incomplete"):
+            await anext(stream)
+
+    assert [event["type"] for event in sent] == [
+        "session.update",
+        "input_audio_buffer.append",
+        "input_image_buffer.append",
+        "input_audio_buffer.append",
+        "input_image_buffer.append",
+        "input_audio_buffer.append",
+        "input_audio_buffer.commit",
+        "response.create",
+    ]
+    assert sent[0]["session"]["modalities"] == ["text"]
+    assert sent[0]["session"]["turn_detection"] is None
+    assert "[attached image 1]" in sent[0]["session"]["instructions"]
+    assert "[attached image 2]" in sent[0]["session"]["instructions"]
+    assert base64.b64decode(sent[1]["audio"]) == pcm.ljust(32000, b"\0")
+    assert base64.b64decode(sent[3]["audio"]) == bytes(32000)
+    with Image.open(BytesIO(base64.b64decode(sent[2]["image"]))) as frame:
+        assert frame.width <= 1920 and frame.height <= 1080
+
+
+@pytest.mark.parametrize(
+    ("command", "sequence"),
+    [
+        ("watch 10 10 80 80 500</｜DSML｜ parameter>", False),
+        ("watch 10 10 80 80 500</｜DSML｜ parameter>", True),
+        ("wait 2500", False),
+    ],
+)
+async def test_watch_recovers_a_cue_that_ended_during_planning(
+    visual,
+    command,
+    sequence,
+):
+    from pawlive.actions import LocalExecutor, Window
+    from pawlive.window_frames import WindowFrames
+
+    def jpeg(size, color):
+        with BytesIO() as out:
+            Image.new("RGB", (size, size), color).save(out, format="JPEG")
+            return base64.b64encode(out.getvalue()).decode()
+
+    current = jpeg(100, "black")
+    flash = jpeg(48, "white")
+    recovered = []
+    history = WindowFrames()
+    desktop = LocalExecutor(
+        None,
+        lambda: None,
+        window_rules=[("Safari", "test")],
+        window_frames=history,
+    )
+    desktop._armed = True
+    desktop._current = Window(
+        "same",
+        "Safari",
+        "test",
+        "visual",
+        source={"id": 1},
+    )
+
+    async def observe(*_, **__):
+        return {
+            "app": "Safari",
+            "title": "test",
+            "frame": "current",
+            "captured_us": 1,
+            "jpeg": current,
+            "width": 100,
+            "height": 100,
+            "coordinate_available": True,
+            "controls": [],
+        }
+
+    desktop._read_view = observe
+
+    async def stream(messages):
+        pictures = [
+            block.source.data
+            for block in messages[-1].content
+            if block.type == "data"
+        ]
+        recovered.append(pictures)
+        if len(recovered) == 1:
+            yield "watch 10 10 80 80 500 cue_frame\n"
+        elif len(recovered) == 2:
+            scope, _ = desktop.history_target()
+            history.append((1, "old"), monotonic(), jpeg(48, "red"))
+            history.append(scope, monotonic(), flash)
+            if sequence:
+                history.append(scope, monotonic(), jpeg(48, "gray"))
+            history.append(scope, monotonic(), jpeg(48, "black"))
+            yield command + "\n"
+        elif len(recovered) == 3:
+            yield "click 100 100?\n"
+        else:
+            yield 'done "The flash ended."\n'
+
+    job = SimpleNamespace(
+        version=0,
+        request="Watch for a brief flash",
+        decision=SimpleNamespace(goal="Watch"),
+    )
+    planner = visual.VisualPlanner(
+        stream,
+        external_timeout_s=0.5 if command.startswith("wait") else None,
+    )
+    await asyncio.wait_for(planner.run(job, desktop), 1)
+    assert recovered[:2] == [[current], [current]]
+    assert recovered[3] == [current]
+    live, cue = recovered[2]
+    assert live == current
+    if sequence:
+        with Image.open(BytesIO(base64.b64decode(cue))) as result:
+            panel = (result.width - 8) // 3
+            colors = [
+                result.getpixel((index * (panel + 4) + panel // 2, 10))[0]
+                for index in range(3)
+            ]
+            assert colors == [255, 128, 0]
+    else:
+        assert cue == flash
+
+
+async def test_planner_remembers_and_revises_facts_only_for_the_same_window(
+    visual,
+):
+    from unittest.mock import AsyncMock
+
+    from pawlive.actions import LocalExecutor, Window
+    from pawlive.window_frames import WindowFrames
+
+    desktop = LocalExecutor(None, lambda: None, window_frames=WindowFrames())
+    desktop._armed = True
+    desktop._current = Window(
+        "one",
+        "Safari",
+        "First",
+        "visual",
+        source={"id": 1},
+    )
+    desktop.execute_step = AsyncMock()
+    observed = 0
+
+    async def observe(*_, **__):
+        nonlocal observed
+        observed += 1
+        if observed == 4:
+            desktop._current = Window(
+                "two",
+                "Safari",
+                "Second",
+                "visual",
+                source={"id": 2},
+            )
+        return {
+            "app": "Safari",
+            "title": desktop._current.title,
+            "frame": str(observed),
+            "captured_us": observed,
+            "controls": [],
+        }
+
+    desktop._read_view = observe
+    notes = []
+
+    async def stream(messages):
+        view = json.loads(messages[-1].content[0].text)["CURRENT_VIEW"]
+        notes.append(view.get("task_facts"))
+        yield (
+            'remember "delivery" "blue parcel"\n',
+            'remember "delivery" "green parcel"\n',
+            'remember "label" "plain sticker"\n',
+            'done "Observed the second window."\n',
+        )[len(notes) - 1]
+
+    job = SimpleNamespace(
+        version=0,
+        request="Follow the displayed delivery instructions",
+        decision=SimpleNamespace(goal="Check the delivery"),
+    )
+    await asyncio.wait_for(visual.VisualPlanner(stream).run(job, desktop), 1)
+    assert notes == [
+        {},
+        {"delivery": "blue parcel"},
+        {"delivery": "green parcel"},
+        {},
+    ]
+    desktop.execute_step.assert_not_awaited()
+    with pytest.raises(visual.InvalidCommand, match="planner_invalid_command"):
+        list(
+            visual.LineParser({}).feed('remember "delivery" "green parcel"\n'),
+        )
+
+
+async def test_planner_splits_a_joined_fact_and_wait_but_not_ui_actions(
+    visual,
+):
+    view = {"task_facts": {}, "width": 100, "height": 100}
+    steps = list(
+        visual.LineParser(view).feed(
+            'remember "cue" "said wait 500" wait 4000\n',
+        ),
+    )
+    assert [(step.verb, step.args) for step in steps] == [
+        ("remember", {"topic": "cue", "fact": "said wait 500"}),
+        ("wait", {"ms": 4000}),
+    ]
+    with pytest.raises(visual.InvalidCommand):
+        list(
+            visual.LineParser(view).feed(
+                'remember "cue" "ready" click 20 20\n',
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("trigger", "still_visible", "already_moving"),
+    [
+        (signal, visible, False)
+        for signal in ("ffffff", "change", "sound", '"Play now"')
+        for visible in (True, False)
+    ]
+    + [("change", True, True)],
+)
+async def test_cue_key_uses_a_current_confirmed_trigger(
+    visual,
+    still_visible,
+    trigger,
+    already_moving,
+    monkeypatch,
+):
+    from pawlive import actions
+    from pawlive.actions import LocalExecutor, Window
+    from pawlive.window_audio import WindowAudio
+    from pawlive.window_frames import WindowFrames
+
+    def picture(color):
+        with BytesIO() as out:
+            Image.new("RGB", (100, 100), color).save(out, format="PNG")
+            return base64.b64encode(out.getvalue()).decode()
+
+    dark, light = picture("black"), picture("white")
+    monkeypatch.setattr(actions, "TESSERACT", "tesseract")
+    monkeypatch.setattr(
+        actions,
+        "region_has_text",
+        lambda jpeg, bounds, label: jpeg == light and label == "Play now",
+    )
+    history = WindowFrames()
+    audio = WindowAudio() if trigger == "sound" else None
+    desktop = LocalExecutor(
+        None,
+        lambda: None,
+        window_frames=history,
+        window_audio=audio,
+        window_rules=(("safari", "test"),) if audio else None,
+    )
+    desktop._armed = True
+    desktop._current = Window(
+        "same",
+        "Safari",
+        "test",
+        "visual",
+        source={"id": 1},
+    )
+    observed = sent = 0
+    turns = []
+
+    async def observe(*_, **__):
+        nonlocal observed
+        observed += 1
+        return {
+            "app": "Safari",
+            "title": "test",
+            "frame": str(observed),
+            "captured_us": observed,
+            "jpeg": light if observed > 1 and still_visible else dark,
+            "width": 100,
+            "height": 100,
+            "coordinate_available": True,
+            "controls": [],
+            "focus_role": (
+                "AXTextField"
+                if audio and observed > 1 and not still_visible
+                else None
+            ),
+        }
+
+    async def dispatch(_, method, **fields):
+        nonlocal sent
+        sent += 1
+        assert method == "act_local"
+        assert fields["frame"] == "2"
+        expected = {"type": "press_key", "key": "3"}
+        if not audio:
+            expected["cue_region"] = (10, 10, 45, 45)
+        assert fields["action"] == expected
+        return {
+            "receipt": {
+                "effect": "verified",
+                "dispatch": "sent",
+                "error": None,
+            },
+        }
+
+    desktop._read_view = observe
+    desktop._request = dispatch
+    if audio:
+        listen = desktop.listen
+
+        async def onset(job, ms, revision):
+            asyncio.get_running_loop().call_soon(
+                desktop.add_window_audio,
+                100,
+                b"\x10\x00" * 1600,
+            )
+            return await listen(job, ms, revision)
+
+        desktop.listen = onset
+
+    async def stream(messages):
+        turns.append(messages)
+        if len(turns) == 1:
+            if audio:
+                yield "cue_key 500 3 sound\n"
+            else:
+                scope, _ = desktop.history_target()
+                if already_moving:
+                    history.append(scope, monotonic() - 0.2, light)
+                history.append(scope, monotonic(), light)
+                yield f"cue_key 10 10 45 45 {trigger} 500 3\n"
+        else:
+            yield 'done "Results visible."\n'
+
+    job = SimpleNamespace(
+        version=0,
+        tick=1,
+        text_length=50,
+        request="Play the full ladder. Advance after 4 seconds.",
+        decision=SimpleNamespace(goal="Play the full ladder."),
+    )
+    planner = visual.VisualPlanner(stream, external_timeout_s=30)
+    await asyncio.wait_for(planner.run(job, desktop), 2)
+    assert sent == int(still_visible and not already_moving)
+    assert any(
+        "application runs the trial clock" in block.text
+        for block in turns[0][0].content
+    )
+    assert all("for 4s" not in block.text for block in turns[0][0].content)
+
+
+@pytest.mark.parametrize("verb", ["say", "done"])
+async def test_benchmark_waits_after_an_unverified_report(visual, verb):
+    from unittest.mock import AsyncMock, Mock
+
+    view = {
+        "width": 100,
+        "height": 80,
+        "controls": [],
+        "history_cursor": ((0, "trial"), 0),
+        "jpeg": "AA==",
+    }
+    desktop = Mock()
+    desktop.observe = AsyncMock(return_value=view)
+    desktop.watch_frames = AsyncMock(side_effect=[("AA==", False), None])
+
+    async def stream(messages):
+        data = json.loads(messages[-1].content[0].text)
+        if data["RECENT_RESULTS"]:
+            assert (
+                data["RECENT_RESULTS"][-1]["status"] == "intermediate_report"
+            )
+            yield 'done "Final results."\n'
+        else:
+            yield f'{verb} "I stopped at this screen."\n'
+
+    job = SimpleNamespace(
+        version=0,
+        request="Complete all trial stages",
+        decision=SimpleNamespace(goal="Complete all trial stages"),
+    )
+    await visual.VisualPlanner(stream, external_timeout_s=10).run(job, desktop)
+    assert desktop.watch_frames.await_count == 2
+    desktop.execute_step.assert_not_called()
+    assert desktop.report_plan.call_args.kwargs["phase"] == "model_done"
+
+
+async def test_invalid_watch_lists_the_exact_form_on_retry(visual):
+    view = {"width": 100, "height": 80, "controls": []}
+    with pytest.raises(visual.InvalidCommand, match="planner_invalid_command"):
+        list(visual.LineParser(view).feed("watch 1 2 30 40 500 space\n"))
+    job = SimpleNamespace(
+        request="Wait for the cue",
+        decision=SimpleNamespace(goal="Watch"),
+    )
+    recent = [
+        {
+            "status": "command_rejected_before_dispatch",
+            "reason": "planner_invalid_command",
+            "command": ["watch", "1"],
+        },
+    ]
+    prompt = (
+        visual._messages(job, view, recent, False, 1, None, None)[-1]
+        .content[-1]
+        .text
+    )
+    assert (
+        "Retry with exactly one of these forms. watch X Y X2 Y2 MS." in prompt
+    )
+
+
+async def test_drag_feedback_checks_endpoints_despite_other_animation(visual):
+    from unittest.mock import AsyncMock, Mock
+
+    def view(background_changed):
+        image = Image.new("RGB", (160, 120), "black")
+        if background_changed:
+            image.paste("white", (0, 0, 160, 25))
+        with BytesIO() as output:
+            image.save(output, format="PNG")
+            return dict(
+                width=160,
+                height=120,
+                jpeg=base64.b64encode(output.getvalue()).decode(),
+            )
+
+    desktop = Mock()
+    desktop.observe = AsyncMock(side_effect=[view(False), view(True)])
+    desktop.execute_step = AsyncMock(
+        return_value=dict(dispatch="sent", effect="unverified", error=None),
+    )
+    statuses = []
+
+    async def stream(messages):
+        results = json.loads(messages[-1].content[0].text)["RECENT_RESULTS"]
+        if not results:
+            yield "drag 25 70 130 75\n"
+        else:
+            statuses.append(results[-1].get("status"))
+            yield 'say "The item has not moved."\n'
+
+    job = SimpleNamespace(
+        version=0,
+        request="Move the card",
+        decision=SimpleNamespace(goal="Move the card"),
+    )
+    await visual.VisualPlanner(stream).run(job, desktop)
+    desktop.execute_step.assert_awaited_once()
+    assert statuses == ["no_progress"]
 
 
 @pytest.mark.parametrize("reason", ["stop", "length", None])
@@ -85,6 +609,8 @@ async def test_normalize_quotes_only_in_reports(visual):
     reader = visual.LineParser({"read_only": True})
     wrapped = '"{"answer":"已就绪"}"'
     assert reader.parse("done " + wrapped).args == {"text": "已就绪"}
+    assert parser.parse('done {"result":"已保存"}').args == {"text": "已保存"}
+    assert parser.parse('press "2"') == parser.parse("press 2")
     with pytest.raises(ValueError):
         reader.parse("type " + wrapped)
     with pytest.raises(ValueError):
@@ -99,6 +625,35 @@ async def test_scroll_direction_matches_native_axes(visual):
         )
     with pytest.raises(ValueError):
         parser.parse("scroll 20 30 down -120")
+
+
+async def test_continuous_pointer_commands_require_the_observed_hold(visual):
+    view = {"width": 100, "height": 100, "pointer_hold": True}
+    before = visual.LineParser(view)
+    assert before.parse("hold 20 30").native == "hold"
+    path = before.parse("drag 20 30 30 10 40 30")
+    assert path.native == "drag_path"
+    assert path.args["points"] == [(20, 30), (30, 10), (40, 30)]
+    assert before.parse("drag 20 30 40 30").native == "drag"
+    assert len(before.parse("drag" + " 20 30" * 16).args["points"]) == 16
+    with pytest.raises(
+        visual.InvalidCommand,
+        match="planner_drag_path_too_long",
+    ):
+        before.parse("drag" + " 20 30" * 17)
+    with pytest.raises(visual.InvalidCommand):
+        before.parse("drag 20 30 30 100 40 30")
+    with pytest.raises(visual.InvalidCommand):
+        before.parse("drag_to 30 40")
+    with pytest.raises(visual.InvalidCommand):
+        before.parse("release")
+    held = visual.LineParser({**view, "pointer_held": True})
+    assert held.parse("drag_to 30 40").args == {"x": 30, "y": 40}
+    assert held.parse("release").args == {}
+    with pytest.raises(visual.InvalidCommand):
+        held.parse("hold 20 30")
+    with pytest.raises(visual.InvalidCommand):
+        held.parse("drag 20 30 30 10 40 30")
 
 
 async def test_offscreen_list_click_only_reveals_the_row(visual):
@@ -506,6 +1061,100 @@ async def test_wait_wakes_on_controls_not_animation(visual):
     desktop.observe = AsyncMock(side_effect=[dict(view, jpeg="AQ=="), ready])
     assert await visual._PanelTiming().wait(desktop, None, view, 1500) == ready
     assert sum(call.args[1] for call in desktop.wait.await_args_list) == 400
+
+
+async def test_repeated_wait_keeps_aligned_cue_until_the_window_changes(
+    visual,
+):
+    from unittest.mock import AsyncMock, Mock
+
+    view = dict(
+        app="Example",
+        title="Trial",
+        jpeg="AA==",
+        width=100,
+        height=100,
+        controls=[],
+        sound_revision=1,
+        history_cursor=((1, "trial"), 0),
+    )
+    cue = dict(
+        view,
+        sound_frames=[(-50, "AQ==")],
+        window_audio=(b"\x10\x00" * 1600, 0, 100),
+    )
+    next_window = dict(view, title="Next", history_cursor=((1, "next"), 0))
+    desktop = Mock()
+    desktop.observe = AsyncMock(side_effect=[cue, view, next_window])
+    desktop.wait = AsyncMock()
+    desktop.wait_for_activity = AsyncMock(return_value=None)
+    media = []
+
+    async def stream(messages):
+        media.append(
+            [
+                block.source.media_type
+                for block in messages[-1].content
+                if block.type == "data"
+            ],
+        )
+        yield "wait 100\n" if len(media) < 3 else 'done "ready"\n'
+
+    job = SimpleNamespace(
+        version=1,
+        request="React to the scene",
+        decision=SimpleNamespace(goal="React"),
+    )
+    await visual.VisualPlanner(stream).run(job, desktop)
+    assert media == [
+        ["image/jpeg", "audio/wav", "image/jpeg"],
+        ["image/jpeg", "audio/wav", "image/jpeg"],
+        ["image/jpeg"],
+    ]
+    desktop.wait_for_activity.assert_awaited_once_with(
+        job,
+        view,
+        visual.IDLE_WATCH_MS,
+    )
+
+
+async def test_quiet_window_wakes_on_new_sound_without_waiting_for_the_image(
+    visual,
+):
+    from unittest.mock import AsyncMock
+
+    from pawlive.actions import LocalExecutor, Window
+    from pawlive.window_audio import WindowAudio
+
+    desktop = LocalExecutor(
+        None,
+        lambda: None,
+        window_rules=[("Example", "Trial")],
+        window_audio=WindowAudio(),
+    )
+    desktop._armed = True
+    desktop._current = Window("grant", "Example", "Trial", source={"id": 1})
+
+    async def pending_frame(*_):
+        await asyncio.sleep(10)
+
+    desktop.watch_frames = AsyncMock(side_effect=pending_frame)
+    job = SimpleNamespace(version=0)
+    asyncio.get_running_loop().call_soon(
+        desktop.add_window_audio,
+        100,
+        b"\x20\x00" * 1600,
+    )
+    await asyncio.wait_for(
+        desktop.wait_for_activity(
+            job,
+            dict(width=100, height=100, sound_revision=0),
+            1500,
+        ),
+        0.3,
+    )
+    assert desktop.window_audio.revision == 1
+    desktop.watch_frames.assert_awaited_once()
 
 
 @pytest.mark.parametrize("submit", [None, "stable", "changed"])
@@ -968,6 +1617,8 @@ async def test_direct_create_requires_unambiguous_toolbar_action(visual):
 
     request = "打开列表，新建一条本周五的记录，名称为示例"
     assert choose(request, view) == "click #7\n"
+    assert choose("打开列表，2026年12月25日创建一条记录", view) == "click #7\n"
+    assert choose("打开列表，二零二六年十二月创建一条记录", view) == "click #7\n"
     for text in ("打开列表，如何新建记录", "新建记录，不对，停下", "新增分类"):
         assert not choose(text, view)
     assert not choose(request, dict(view, surface="sheet"))
@@ -989,7 +1640,10 @@ async def test_direct_create_requires_unambiguous_toolbar_action(visual):
 
 
 @pytest.mark.parametrize("opened", [True, False])
-@pytest.mark.parametrize("uncertain", [True, False])
+@pytest.mark.parametrize(
+    "uncertain",
+    [None, "effect_unknown", "window_focus_unverified"],
+)
 async def test_creation_never_edits_an_existing_row(visual, opened, uncertain):
     from unittest.mock import AsyncMock, Mock
 
@@ -1029,9 +1683,9 @@ async def test_creation_never_edits_an_existing_row(visual, opened, uncertain):
     )
     sent = dict(dispatch="sent", effect="unverified", error=None)
     timeout = dict(
-        dispatch="unknown",
+        dispatch="unknown" if uncertain == "effect_unknown" else "sent",
         effect="unverified",
-        error="effect_unknown",
+        error=uncertain,
     )
     desktop.execute_step = AsyncMock(
         side_effect=[timeout if uncertain else sent, sent],
@@ -1184,13 +1838,18 @@ async def test_recovery_uses_fresh_view_and_returns_to_primary(
 
 
 async def test_live_stream_can_outlast_idle_timeout_but_not_budget(visual):
+    events = []
+
     async def stream(_):
         for _ in range(5):
             await asyncio.sleep(0.03)
             yield ""
         yield 'done "ok"\n'
 
-    planner = visual.VisualPlanner(stream)
+    planner = visual.VisualPlanner(
+        stream,
+        trace=lambda kind, fields: events.append((kind, fields)),
+    )
     for budget in (1, 0.12):
         queue = asyncio.Queue()
         await planner._produce(
@@ -1207,6 +1866,11 @@ async def test_live_stream_can_outlast_idle_timeout_but_not_budget(visual):
             assert result.verb == "done"
         else:
             assert result.reason == "planner_timeout"
+    text_started = [
+        fields for kind, fields in events if kind == "planner_stream_started"
+    ]
+    assert len(text_started) == 1
+    assert text_started[0]["elapsed_ms"] >= 125
 
 
 @pytest.mark.parametrize("winner", [0, 1, None])
@@ -1687,6 +2351,16 @@ async def test_equivalent_clicks_stop_when_the_panel_does_not_change(
     for x in (75, 75, 96):
         assert not visual._cycling(history, stable, parse(f"click {x} 40"))
     assert visual._cycling(history, stable, parse("click 75 40"))
+    history = []
+    click = parse("click #1")
+    for revision in (1, 2, 3):
+        assert not visual._cycling(
+            history,
+            dict(stable, sound_revision=revision),
+            click,
+        )
+    assert not visual._cycling(history, dict(stable, sound_revision=3), click)
+    assert visual._cycling(history, dict(stable, sound_revision=3), click)
 
     from unittest.mock import AsyncMock, Mock
 
@@ -1966,6 +2640,66 @@ async def test_timed_navigation_replans_once_per_stalled_screen(visual):
     assert [
         c.args[-1].args["key"] for c in desktop.execute_step.await_args_list
     ] == ["right", "left", "right"]
+
+
+@pytest.mark.parametrize("external", [False, True])
+async def test_external_clock_can_wait_for_a_new_scene_after_a_blocked_click(
+    visual,
+    external,
+):
+    from unittest.mock import AsyncMock, Mock
+
+    old = dict(
+        app="Safari",
+        title="Trial",
+        jpeg="AA==",
+        width=100,
+        height=100,
+        history_cursor=((0, "grant"), 0),
+    )
+    new = dict(old, jpeg="AQ==")
+    desktop = Mock()
+    desktop.observe = AsyncMock(
+        side_effect=[old, new, dict(new, history_cursor=None)],
+    )
+    desktop.watch_frames = AsyncMock(return_value=(new["jpeg"], False))
+    desktop.execute_step = AsyncMock(
+        side_effect=[
+            dict(
+                dispatch="none",
+                effect="not_applicable",
+                error="no_progress_terminal",
+            ),
+            dict(dispatch="sent", effect="verified", error=None),
+        ],
+    )
+    commands = iter(
+        ["click 10 20\n", "click 50 60\n", 'done "Next scene handled."\n'],
+    )
+
+    async def stream(_):
+        yield next(commands)
+
+    job = SimpleNamespace(
+        version=0,
+        request="Respond to each new scene",
+        decision=SimpleNamespace(goal="Handle the trial"),
+    )
+    run = visual.VisualPlanner(
+        stream,
+        external_timeout_s=5 if external else None,
+    ).run(job, desktop)
+    if external:
+        await run
+        assert [
+            c.args[-1].args for c in desktop.execute_step.await_args_list
+        ] == [{"x": 10, "y": 20}, {"x": 50, "y": 60}]
+        desktop.watch_frames.assert_awaited_once()
+    else:
+        with pytest.raises(visual.NativeError, match="no_progress_terminal"):
+            await run
+        desktop.execute_step.assert_awaited_once()
+        desktop.watch_frames.assert_not_awaited()
 
 
 @pytest.mark.parametrize("exhaust", [False, True])
@@ -2487,7 +3221,11 @@ async def test_compact_buttons_preserve_distinct_targets_and_state(visual):
     assert not visual._same_panel(view, duplicate, 1)
 
 
-async def test_keypad_compares_literal_digits_with_sent_keys(visual):
+@pytest.mark.parametrize("request_text", ["Enter 07 and 35", "输入零七和三十五"])
+async def test_keypad_compares_literal_digits_with_sent_keys(
+    visual,
+    request_text,
+):
     view = {
         "controls": [
             dict(
@@ -2501,7 +3239,7 @@ async def test_keypad_compares_literal_digits_with_sent_keys(visual):
         ],
     }
     job = SimpleNamespace(
-        request="Enter 07 and 35",
+        request=request_text,
         decision=SimpleNamespace(goal="Enter numbers"),
     )
     click = dict(action="click", args={}, dispatch="sent", turn=2)
@@ -2515,9 +3253,18 @@ async def test_keypad_compares_literal_digits_with_sent_keys(visual):
         -1
     ].content
     assert json.loads(blocks[0].text)["KEYPAD"] == {
-        "requested_digits": [list("07"), list("35")],
+        "requested_digits": ["07", "35"],
         "last_keys_sent": ["8", "5"],
     }
+    parser = visual.LineParser(view, request=request_text)
+    assert not list(parser.feed("digits 0"))
+    assert [step.args["ref"] for step in parser.feed("7\n")] == [1, 8]
+    with pytest.raises(visual.InvalidCommand):
+        next(parser.feed("digits 85\n"))
+    parser.count = parser.line_limit - 1
+    with pytest.raises(visual.InvalidCommand, match="planner_output_limit"):
+        next(parser.feed("digits 35\n"))
+    assert parser.count == parser.line_limit - 1
 
 
 async def test_grid_addresses_require_unique_consistent_rows(visual):

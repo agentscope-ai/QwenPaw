@@ -2,6 +2,7 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use core_graphics::{access::ScreenCaptureAccess, display::CGDisplay};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -10,6 +11,40 @@ use crate::desktop_media::{clock_us, still, FrameGrid};
 use super::{target, LiveResult};
 
 const MAX_JPEG: usize = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+pub(super) struct WindowSource {
+    pub(super) id: u32,
+    pub(super) pid: i32,
+    pub(super) launched: f64,
+}
+
+impl WindowSource {
+    pub(super) fn capture(self) -> LiveResult<Value> {
+        if !target::desktop_ready() {
+            return Err("desktop_locked");
+        }
+        if !ScreenCaptureAccess::default().preflight() {
+            return Err("screen_recording_permission_required");
+        }
+        let source = target::observation_source(&self)?;
+        let (width, height) = still::bounded_dimensions(source.bounds[2], source.bounds[3]);
+        let scale = 1.0_f64.min(1280.0 / width as f64).min(720.0 / height as f64);
+        let rgb = still::capture(
+            still::Target::Window(source.window_id),
+            ((width as f64 * scale) as usize).max(1),
+            ((height as f64 * scale) as usize).max(1),
+            Duration::from_millis(400),
+        )?.rgb().map_err(|_| "capture_failed")?;
+        if !target::desktop_ready() || target::observation_source(&self)? != source {
+            return Err("stale_frame");
+        }
+        let jpeg = [75, 50, 28].into_iter().find_map(|quality| {
+            rgb.jpeg(quality).ok().filter(|jpeg| jpeg.len() <= 190 * 1024)
+        }).ok_or("capture_failed")?;
+        Ok(json!({"jpeg": STANDARD.encode(jpeg)}))
+    }
+}
 
 pub(super) struct Observation {
     pub(super) display_id: u32,

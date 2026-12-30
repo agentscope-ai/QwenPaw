@@ -1,4 +1,4 @@
-use crate::desktop_ax::ax_window_number;
+use crate::desktop_ax::{ax_window_number, interactive_element_at_point};
 use crate::desktop_media::Source;
 use accessibility::{AXAttribute, AXUIElement};
 use accessibility_sys::{
@@ -237,6 +237,10 @@ pub(super) fn resolve_open(app: Option<&str>, title: Option<&str>) -> Vec<Candid
 }
 
 impl Candidate {
+    pub fn observation_identity(&self) -> serde_json::Value {
+        serde_json::json!({"id": self.id, "pid": self.pid, "launched": self.launched})
+    }
+
     #[cfg(test)]
     pub fn test() -> Self {
         Self { app: String::new(), title: String::new(), bundle: String::new(),
@@ -400,7 +404,20 @@ impl Target {
     }
 
     pub fn source_with_id(&self, id: u32) -> LiveResult<Source> {
-        let pid = self.candidate.pid;
+        window_source(id, self.candidate.pid)
+    }
+}
+
+pub(super) fn observation_source(window: &super::observe::WindowSource) -> LiveResult<Source> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(window.pid)
+        .ok_or("window_not_found")?;
+    if app.launchDate().map(|d| d.timeIntervalSinceReferenceDate()) != Some(window.launched) {
+        return Err("target_changed");
+    }
+    window_source(window.id, window.pid)
+}
+
+fn window_source(id: u32, pid: i32) -> LiveResult<Source> {
         let info = windows(kCGWindowListOptionIncludingWindow, id)
             .into_iter()
             .find(|info| unsafe {
@@ -420,8 +437,9 @@ impl Target {
             pid,
             bounds,
         })
-    }
+}
 
+impl Target {
     pub fn focus(&self) -> LiveResult<()> {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.candidate.pid)
             .ok_or("window_not_found")?;
@@ -487,11 +505,22 @@ impl Target {
     }
 
     pub fn route(&self, expected: Source, point: CGPoint) -> LiveResult<()> {
+        self.route_pointer(expected, point, false)
+    }
+
+    pub fn route_pointer(
+        &self,
+        expected: Source,
+        point: CGPoint,
+        system: bool,
+    ) -> LiveResult<()> {
         self.writable()?;
         if self.action_source(expected)? != expected {
             return Err("stale_frame");
         }
-        if !self.routes_to(expected, point) {
+        if !self.routes_to(expected, point)
+            || system && hit_window(point) != Some(expected.window_id)
+        {
             return Err("ambiguous_route");
         }
         Ok(())
@@ -532,6 +561,17 @@ impl Target {
                 super::surface::descendant(node, &surface.node) && self.surface_current(surface)
             })
     }
+}
+
+fn hit_window(point: CGPoint) -> Option<u32> {
+    let hit = interactive_element_at_point(point)?;
+    ax_window_number(&hit).or_else(|| {
+        let window = hit
+            .attribute(&attr("AXWindow"))
+            .ok()?
+            .downcast::<AXUIElement>()?;
+        ax_window_number(&window)
+    })
 }
 
 pub(super) fn attr(name: &str) -> AXAttribute<CFType> {

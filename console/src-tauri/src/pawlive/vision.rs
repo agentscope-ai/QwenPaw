@@ -36,6 +36,18 @@ pub(super) enum Action {
         x2: u32,
         y2: u32,
     },
+    DragPath {
+        points: Vec<[u32; 2]>,
+    },
+    Hold {
+        x: u32,
+        y: u32,
+    },
+    DragTo {
+        x: u32,
+        y: u32,
+    },
+    Release,
     Scroll {
         x: u32,
         y: u32,
@@ -65,6 +77,8 @@ pub(super) enum Action {
     },
     PressKey {
         key: String,
+        #[serde(default)]
+        cue_region: Option<[u32; 4]>,
     },
     TypeText {
         text: String,
@@ -140,9 +154,24 @@ impl Action {
             }
             Self::Drag { x, y, x2, y2 } => {
                 point(x, y);
-                req.x2 = Some(x2);
-                req.y2 = Some(y2);
+                req.waypoints.push([x2, y2]);
                 "drag"
+            }
+            Self::DragPath { points }
+                if (3..=16).contains(&points.len()) && session.target.active_surface().is_none() =>
+            {
+                let [x, y] = points[0];
+                point(x, y);
+                req.waypoints = points.into_iter().skip(1).collect();
+                "drag"
+            }
+            Self::Hold { x, y } if session.target.active_surface().is_none() => {
+                point(x, y);
+                "hold"
+            }
+            Self::DragTo { x, y } if session.target.active_surface().is_none() => {
+                point(x, y);
+                "drag_to"
             }
             Self::Scroll { x, y, dx, dy } => {
                 point(x, y);
@@ -177,7 +206,9 @@ impl Action {
                 ax = Some(r#ref);
                 "confirm"
             }
-            Self::PressKey { key } if KEYS.split_whitespace().any(|k| k == key) => {
+            Self::PressKey { key, .. }
+                if plain_key(&key) || KEYS.split_whitespace().any(|k| k == key) =>
+            {
                 req.key = Some(key);
                 "press_key"
             }
@@ -243,6 +274,10 @@ impl Action {
 
 const KEYS: &str =
     "tab shift+tab escape return space left right up down home end pageup pagedown cmd+a cmd+f cmd+l cmd+n cmd+t";
+
+fn plain_key(key: &str) -> bool {
+    matches!(key.as_bytes(), [b'a'..=b'z' | b'0'..=b'9'])
+}
 
 impl Session {
     fn allows_target_click(&self) -> bool {
@@ -398,12 +433,28 @@ impl Session {
             "controls": list, "truncated": reason.is_some_and(|e| e != "unavailable"),
             "surface": active.map(|s| s.kind), "coordinate_available": coordinate_available,
             "target_click": self.allows_target_click() && reason.is_none(),
+            "pointer_hold": coordinate_available && active.is_none(),
+            "pointer_held": self.pointer.poll_hold(),
             "change": change, "app": self.target.candidate().app, "title": self.target.window.as_ref().and_then(|w| target::ax_string(w, "AXTitle"))
                 .unwrap_or_else(|| self.target.candidate().title.clone()),
         }))
     }
 
     pub(super) fn act_still(&mut self, id: String, action: Action, background_fields: bool) -> LiveResult<Value> {
+        if matches!(action, Action::Release) {
+            let receipt = if self.pointer.release() {
+                Receipt::sent("pid_release", false, None)
+            } else {
+                Receipt::idle(None)
+            };
+            return Ok(json!({
+                "receipt": receipt, "refresh": true, "pointer_held": false,
+                "event_time": (receipt.dispatch == "sent").then(clock_us),
+            }));
+        }
+        if !matches!(action, Action::Hold { .. } | Action::DragTo { .. }) {
+            self.pointer.release();
+        }
         self.refresh_view_target()?;
         // An explicitly enabled sheet edit can stay on the same grant after
         // deactivation. Buttons, pointer gestures and key events never qualify.
@@ -426,6 +477,10 @@ impl Session {
     fn dispatch_still(&mut self, id: String, action: Action) -> LiveResult<Value> {
         self.target.writable()?;
         self.check_frame(&id)?;
+        let cue_region = match &action {
+            Action::PressKey { cue_region, .. } => *cue_region,
+            _ => None,
+        };
         let request = action.request(self, id.clone())?;
         if request.element.is_none() {
             let frame = self.check_frame(&id)?;
@@ -433,15 +488,11 @@ impl Session {
             let grid = FrameGrid::from_rgb(&capture()?.0);
             if let Some((x, y)) = request.x.zip(request.y) {
                 frame.check_point(&grid, x, y)?;
-                if let Some((x, y)) = request.x2.zip(request.y2) {
+                for &[x, y] in &request.waypoints {
                     frame.check_point(&grid, x, y)?;
                 }
-            } else if frame
-                .pixels
-                .as_ref()
-                .is_none_or(|old| old.layout_changed(&grid))
-            {
-                return Err("stale_frame");
+            } else {
+                frame.check_layout(&grid, cue_region)?;
             }
             self.refresh_view_target()?;
             self.check_frame(&id)?;
@@ -449,7 +500,7 @@ impl Session {
         self.target.check_dispatch()?;
         let started = clock_us();
         let navigation = self.observed_navigation
-            && matches!(
+            && (request.key.as_deref().is_some_and(plain_key) || matches!(
                 request.key.as_deref(),
                 Some(
                     "left"
@@ -463,7 +514,7 @@ impl Session {
                         | "cmd+l"
                         | "cmd+f"
                 )
-            )
+            ))
             && self.target.window_navigation();
         let focus = if !navigation && matches!(request.action.as_str(), "type_text" | "press_key") {
             Some(
@@ -488,8 +539,61 @@ impl Session {
         Ok(json!({
             "app": self.target.candidate().app, "title": self.target.candidate().title,
             "receipt": receipt, "refresh": refresh, "event_time": event_time,
+            "pointer_held": self.pointer.poll_hold(),
         }))
     }
+}
+
+impl Frame {
+    fn check_layout(&self, next: &FrameGrid, region: Option<[u32; 4]>) -> LiveResult<()> {
+        let old = self.pixels.as_ref().ok_or("stale_frame")?;
+        let changed = match region {
+            Some(bounds @ [x, y, x2, y2])
+                if x < x2 && y < y2 && x2 <= self.width && y2 <= self.height =>
+            {
+                old.region_changed(next, bounds, self.width, self.height)
+            }
+            Some(_) => return Err("point_outside_window"),
+            None => old.layout_changed(next),
+        };
+        if changed {
+            return Err("stale_frame");
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn timed_key_checks_the_cue_without_rejecting_unrelated_animation() {
+    let grid = |cue, background| {
+        FrameGrid::from_rgb(&still::RgbImage {
+            width: 100,
+            height: 100,
+            pixels: (0..10_000)
+                .flat_map(|i| {
+                    let value = if i / 100 < 20 && i % 100 < 20 { cue } else { background };
+                    [value; 3]
+                })
+                .collect(),
+        })
+    };
+    let frame = Frame {
+        id: String::new(),
+        source: Source {
+            window_id: 1,
+            pid: 1,
+            bounds: [0, 0, 100, 100],
+        },
+        surface: None,
+        width: 100,
+        height: 100,
+        source_time: 0,
+        pixels: Some(grid(255, 0)),
+    };
+    let cue = Some([0, 0, 20, 20]);
+    assert_eq!(frame.check_layout(&grid(255, 128), None), Err("stale_frame"));
+    assert_eq!(frame.check_layout(&grid(255, 128), cue), Ok(()));
+    assert_eq!(frame.check_layout(&grid(0, 128), cue), Err("stale_frame"));
 }
 
 #[test]
@@ -497,6 +601,9 @@ fn only_semantic_sheet_edits_can_continue_in_background() {
     let click = Action::AxClick { r#ref: 1 };
     assert!(click.edits_field("AXCheckBox"));
     assert!(!click.edits_field("AXButton"));
-    assert!(!Action::PressKey { key: "return".into() }.edits_field("AXTextField"));
+    assert!(!Action::PressKey {
+        key: "return".into(),
+        cue_region: None,
+    }.edits_field("AXTextField"));
     assert!(Action::SetValue { r#ref: 2, value: json!("16:11") }.edits_field("AXDateTimeArea"));
 }

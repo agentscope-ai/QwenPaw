@@ -27,6 +27,7 @@ enum Connection {
     #[default]
     New,
     Input(Observation),
+    WindowInput,
     Chat(Box<Runtime>),
     Local(Box<LocalRuntime>),
 }
@@ -46,6 +47,11 @@ impl Connection {
                 Ok(value)
             }
             (Self::Input(observation), Command::ReadInput { seq }) => observation.capture(seq),
+            (connection @ (Self::New | Self::WindowInput), Command::ReadWindowInput { source }) => {
+                *connection = Self::WindowInput;
+                source.capture()
+            }
+            (Self::WindowInput, _) | (_, Command::ReadWindowInput { .. }) => Err("invalid_input_mode"),
             (Self::Input(_), _) | (_, Command::BeginInput { .. } | Command::ReadInput { .. }) => {
                 Err("invalid_input_mode")
             }
@@ -145,10 +151,26 @@ pub(crate) fn serve() -> io::Result<()> {
         std::process::exit(0);
     });
     let mut runtime = Connection::default();
-    while let Ok(Request { id, command }) = receive.recv() {
+    loop {
+        let holding = match &mut runtime {
+            Connection::Local(local) => local.poll_hold(),
+            _ => false,
+        };
+        let request = if holding {
+            match receive.recv_timeout(Duration::from_millis(50)) {
+                Ok(request) => request,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else if let Ok(request) = receive.recv() {
+            request
+        } else {
+            break;
+        };
         if stopped() {
             break;
         }
+        let Request { id, command } = request;
         let reply = objc2::rc::autoreleasepool(|_| runtime.execute(command, &version));
         let response = match reply {
             Ok(result) => json!({"id":id, "result":result}),

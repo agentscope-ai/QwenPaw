@@ -10,12 +10,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
+SCORE_GRACE_SECONDS = 60
+
 
 @dataclass(frozen=True)
 class Trial:
     prompt: str
     windows: list[tuple[str, str]]
     completion: asyncio.Future
+    audio: asyncio.Queue | None = None
+    window_history: bool = False
 
 
 class Benchmark(ABC):
@@ -57,6 +61,8 @@ async def run_benchmark(benchmark, client, args, directory, record, available):
                     **vars(args),
                     "task": trial.prompt,
                     "window": trial.windows,
+                    "window_audio": trial.audio,
+                    "window_history": trial.window_history,
                     "save_frames": True,
                 },
             )
@@ -70,15 +76,19 @@ async def run_benchmark(benchmark, client, args, directory, record, available):
             )
             if result["outcome"] == "cancelled":
                 return 130
+            agent_wall_ms = round((loop.time() - started) * 1000)
             ready_delay = (metrics.get("session_ready_ms") or 0) / 1000
-            deadline = started + ready_delay + args.timeout
-            judgement = await benchmark.score(trial, folder, deadline)
+            score_deadline = (
+                started + ready_delay + args.timeout + SCORE_GRACE_SECONDS
+            )
+            judgement = await benchmark.score(trial, folder, score_deadline)
             row = {
                 "case": case,
                 "repeat": repeat,
                 **judgement,
                 "agent_outcome": result["outcome"],
                 "agent_reason": result.get("reason"),
+                "agent_wall_ms": agent_wall_ms,
                 "trial_wall_ms": round((loop.time() - started) * 1000),
                 "timings": metrics,
                 "directory": folder.name,
@@ -91,6 +101,8 @@ async def run_benchmark(benchmark, client, args, directory, record, available):
                 "planner": args.planner,
                 "speed": args.speed,
                 "foreground": args.foreground,
+                "agent_timeout_s": args.timeout,
+                "score_grace_s": SCORE_GRACE_SECONDS,
                 "results": results,
                 "by_case": summarize(results),
             }

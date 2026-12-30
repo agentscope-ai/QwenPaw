@@ -22,6 +22,111 @@ def test_speech_updates_preserve_task_and_pace():
     assert list(runner.speech_updates(task, 2))[-1][0] == chunks[-1][0] / 2
 
 
+@pytest.mark.asyncio
+async def test_available_waits_for_realtime_socket(monkeypatch):
+    elapsed = 0
+
+    async def sleep(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    async def status(_):
+        return httpx.Response(
+            200,
+            json={"busy": elapsed < 2},
+            request=httpx.Request("GET", "http://localhost/status"),
+        )
+
+    monkeypatch.setattr(runner.asyncio, "sleep", sleep)
+    assert await runner.available(SimpleNamespace(get=status)) == {
+        "busy": False,
+    }
+
+
+@pytest.mark.parametrize("foreground", [False, True])
+def test_benchmark_preserves_foreground_preference(monkeypatch, foreground):
+    args = [
+        "pawlive_run.py",
+        "--benchmark",
+        "skydive-arena",
+        "--arena-dir",
+        "/tmp/arena",
+        "--router",
+        "provider/quick",
+        "--planner",
+        "provider/vision",
+    ]
+    if foreground:
+        args.append("--foreground")
+    monkeypatch.setattr(runner.sys, "argv", args)
+    assert runner.arguments().foreground is foreground
+
+
+@pytest.mark.asyncio
+async def test_benchmark_collects_late_score_after_agent_timeout(tmp_path):
+    from scripts.verify.pawlive_arena import Page, SkydiveArena
+    from scripts.verify.pawlive_benchmark import Trial, run_benchmark
+
+    loop = asyncio.get_running_loop()
+    page = Page("b1", "trial", "", loop.create_future(), loop.create_future())
+    page.started = True
+    arena = object.__new__(SkydiveArena)
+    arena.language, arena.metadata, arena.page = "en", {}, page
+
+    async def prepare(_case):
+        return Trial("Play", [("Safari", "Trial")], page.report)
+
+    arena.prepare = prepare
+    time_limit = 360
+
+    async def record(_, config, path, completion):
+        assert config.timeout == time_limit
+        path.mkdir()
+        completion.set_result(
+            {
+                "kind": "report",
+                "received_at": loop.time() + 389,
+                "game_ms": 389000,
+                "report": {
+                    "id": "that",
+                    "mode": "ladder",
+                    "role": "agent",
+                    "seed": "live-01",
+                    "edition": "advanced",
+                    "lang": "en",
+                    "complete": True,
+                    "rounds": [{}] * 5,
+                    "valid": 5,
+                    "average": 0,
+                },
+            },
+        )
+        return {"outcome": "timeout", "reason": "task_timeout"}, {}
+
+    async def available(_):
+        return {"busy": False}
+
+    destination = tmp_path / "trial"
+    args = SimpleNamespace(
+        bench_case=["b1"],
+        bench_repeats=1,
+        timeout=time_limit,
+        router={},
+        planner={},
+        speed=1,
+        foreground=False,
+    )
+    assert (
+        await run_benchmark(arena, None, args, destination, record, available)
+        == 0
+    )
+    report = json.loads((destination / "benchmark.json").read_text())
+    (row,) = report["results"]
+    assert row["status"] == "scored" and row["score"] == 0
+    assert row["agent_outcome"] == "timeout"
+    assert row["game_ms"] == 389000
+
+
 def test_earlier_completion_does_not_count():
     data = {
         "execution": {
@@ -53,6 +158,22 @@ def test_earlier_completion_does_not_count():
     )
     assert metrics["speech_end_to_planner_done_ms"] == 60
     assert metrics["ready_to_planner_done_ms"] == 100
+
+
+def test_fixed_input_trial_finishes_if_router_waits_for_more_speech():
+    route = {
+        "version": 1,
+        "text_length": 20,
+        "decision": {"route": "listen", "until": "speech"},
+    }
+    data = {"routing": route, "execution": {"version": 1}}
+    assert runner.outcome(data, 20) is None
+    assert (
+        runner.outcome(data, 20, fixed_input=True)["reason"]
+        == "router_needs_more_input"
+    )
+    data["execution"]["planner"] = {"version": 1, "phase": "executing"}
+    assert runner.outcome(data, 20, fixed_input=True) is None
 
 
 def test_deadline_frame_excludes_late_receipts_and_other_tasks():
@@ -309,6 +430,8 @@ async def test_runner_streams_input_and_saves_final_frame(
                 requested["planner"] = args.planner
                 requested["navigation_planner"] = args.navigation_planner
                 requested["hedge_planner"] = True
+            if scored:
+                requested["external_timeout_s"] = args.timeout
             assert json.loads(request.content) == requested
             return httpx.Response(200, stream=Stream())
         if path.endswith("/transcript"):

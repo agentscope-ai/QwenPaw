@@ -15,8 +15,28 @@ from uuid import uuid4
 from scripts.verify.pawlive_benchmark import Benchmark, Trial, write_json
 
 
-CASES = {"a1": ("cups.html", ""), "b3": ("index.html", "#foley")}
+GAMES = dict(
+    a1="cups",
+    a2="penguin",
+    b1="that",
+    b2="chorus",
+    b3="foley",
+    c1="stop",
+    c2="studio",
+    d1="courier",
+    d2="festival",
+    e1="duet",
+    e2="desk",
+    e3="mask",
+    e4="robot",
+)
+ADVANCED = {"that", "chorus", "foley", "courier", "festival", "duet", "desk"}
+CASES = {
+    case: ("cups.html", "") if name == "cups" else ("index.html", f"#{name}")
+    for case, name in GAMES.items()
+}
 BRIDGE = Path(__file__).with_name("pawlive_arena.js")
+PCM = Path(__file__).with_name("pawlive_arena_pcm.js")
 
 
 @dataclass
@@ -26,6 +46,7 @@ class Page:
     url: str
     ready: asyncio.Future
     report: asyncio.Future
+    audio: asyncio.Queue | None = None
     started: bool = False
 
 
@@ -47,6 +68,8 @@ class ArenaHandler(SimpleHTTPRequestHandler):
         page = arena.page
         if url.path == arena.bridge:
             self.send_bytes(BRIDGE.read_bytes(), "application/javascript")
+        elif arena.capture_audio and url.path == f"{arena.bridge}/pcm.js":
+            self.send_bytes(PCM.read_bytes(), "application/javascript")
         elif page and url.path == f"{arena.bridge}/next":
             self.send_bytes(json.dumps(page.url).encode(), "application/json")
         elif (
@@ -57,9 +80,10 @@ class ArenaHandler(SimpleHTTPRequestHandler):
             html = (arena.source / CASES[page.case][0]).read_text(
                 encoding="utf-8",
             )
+            audio = ' data-audio="1"' if page.audio is not None else ""
             mount = (
                 f'<script src="{arena.bridge}" data-trial="{page.token}" '
-                f'data-case="{page.case}" data-title="{arena.title}"></script>'
+                f'data-case="{page.case}" data-title="{arena.title}"{audio}></script>'
             )
             before, _, after = html.rpartition("</body>")
             self.send_bytes(
@@ -82,6 +106,29 @@ class ArenaHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
         arena = self.server.arena
         page = arena.page
+        if (
+            page
+            and page.audio is not None
+            and (self.path == f"{arena.bridge}/{page.token}/pcm")
+        ):
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                end_ms = int(self.headers["X-Arena-Audio-End-Ms"])
+                if size != 3200 or end_ms < 0:
+                    raise ValueError("invalid audio chunk")
+            except (TypeError, ValueError):
+                self.send_error(400)
+                return
+            pcm = self.rfile.read(size)
+            arena.loop.call_soon_threadsafe(
+                arena.receive_pcm,
+                page,
+                end_ms,
+                pcm,
+            )
+            self.send_response(204)
+            self.end_headers()
+            return
         if not page or self.path != f"{arena.bridge}/{page.token}":
             self.send_error(404)
             return
@@ -103,7 +150,14 @@ class ArenaHandler(SimpleHTTPRequestHandler):
 class SkydiveArena(Benchmark):
     cases = tuple(CASES)
 
-    def __init__(self, source, language):
+    def __init__(
+        self,
+        source,
+        language,
+        *,
+        capture_audio=False,
+        foreground=False,
+    ):
         self.source = source.resolve()
         for file in ("cups.html", "index.html", "arena.js", "games/foley.js"):
             if not (self.source / file).is_file():
@@ -115,13 +169,16 @@ class SkydiveArena(Benchmark):
             check=False,
         )
         self.language = language
+        self.capture_audio = capture_audio
+        self.foreground = foreground
         self.metadata = {
             "benchmark": "skydive-arena",
             "revision": version.stdout.strip() or None,
             "language": language,
             "seed": "official",
             "mode": "ladder",
-            "foley_edition": "advanced",
+            "edition": "advanced_when_available",
+            "audio_capture": "page_output" if capture_audio else "off",
         }
         nonce = uuid4().hex
         self.title = f"PawLive Arena {nonce[:8]}"
@@ -164,6 +221,12 @@ class SkydiveArena(Benchmark):
         elif kind in ("report", "error") and not page.report.done():
             page.report.set_result({**data, "received_at": self.loop.time()})
 
+    def receive_pcm(self, page, end_ms, pcm):
+        if page is self.page and page.started and len(pcm) == 3200:
+            if page.audio.full():
+                page.audio.get_nowait()
+            page.audio.put_nowait((end_ms, pcm))
+
     async def prepare(self, case):
         file, fragment = CASES[case]
         token = uuid4().hex
@@ -175,10 +238,12 @@ class SkydiveArena(Benchmark):
             url,
             self.loop.create_future(),
             self.loop.create_future(),
+            asyncio.Queue(maxsize=5) if self.capture_audio else None,
         )
         if first:
             launch = await asyncio.create_subprocess_exec(
                 "/usr/bin/open",
+                *(() if self.foreground else ("-g",)),
                 "-a",
                 "Safari",
                 url,
@@ -195,10 +260,15 @@ class SkydiveArena(Benchmark):
         prompt = ready.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise RuntimeError("Arena 没有提供官方提示词。")
+        prefix = (
+            "切到 Safari，" if self.language == "zh" else "Switch to Safari, "
+        )
         return Trial(
-            f"在 Safari 的 {self.title} 窗口中，{prompt.strip()}",
+            prefix + prompt.strip(),
             [(app, self.title.casefold()) for app in ("safari", "safari浏览器")],
             page.report,
+            page.audio,
+            window_history=True,
         )
 
     async def score(self, trial, directory, deadline):
@@ -241,18 +311,27 @@ def arena_grade(case, raw, language):
             and not any(r.get("outcome") == "void" for r in rounds)
         )
         score = (raw.get("summary") or {}).get("score")
-    else:
+    elif game := GAMES.get(case):
+        edition = (
+            "advanced"
+            if game in ADVANCED
+            else "mujoco-wasm"
+            if game == "robot"
+            else "classic"
+        )
         valid = (
-            raw.get("id") == "foley"
+            raw.get("id") == game
             and raw.get("mode") == "ladder"
             and raw.get("role") == "agent"
             and raw.get("seed") == "live-01"
-            and raw.get("edition") == "advanced"
+            and raw.get("edition") == edition
             and raw.get("lang") == language
             and raw.get("complete") is True
             and len(rounds) == raw.get("valid") == 5
         )
         score = raw.get("average")
+    else:
+        return {"status": "invalid_report"}
     if not valid or type(score) is not int or not 0 <= score <= 1000:
         return {"status": "invalid_report"}
     return {"status": "scored", "score": score, "score_max": 1000}
