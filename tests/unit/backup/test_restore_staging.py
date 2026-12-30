@@ -11,6 +11,7 @@ direct test coverage.
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -22,7 +23,12 @@ from qwenpaw.backup._utils.constants import (
     PREFIX_SKILL_POOL,
     PREFIX_WORKSPACES,
 )
-from qwenpaw.backup.models import BackupMeta, RestoreBackupRequest
+from qwenpaw.backup.models import (
+    BackupMeta,
+    BackupValidationError,
+    RestoreBackupRequest,
+)
+from qwenpaw.checkpoints import CheckpointRepository
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +248,24 @@ class TestStageSkillPool:
 # ---------------------------------------------------------------------------
 
 
+def _stage_workspace(archive, dst):
+    req = RestoreBackupRequest(
+        agent_ids=["default"],
+        include_global_config=False,
+        include_skill_pool=False,
+    )
+    with _open_zip(archive) as zf:
+        restore._stage_all(
+            zf,
+            req,
+            BackupMeta(name="test"),
+            ["default"],
+            {"default"},
+            {"default": (dst, False)},
+            {"default"},
+        )
+
+
 class TestStageAgents:
     def test_stages_requested_agent(self, backup_zip, tmp_path):
         dst = tmp_path / "ws_default"
@@ -263,7 +287,61 @@ class TestStageAgents:
         assert staged == [dst]
         assert dst_map == {"default": dst}
         assert new_aids == []  # not new
-        assert (dst.with_name("ws_default.restore_tmp") / "README.md").exists()
+        staged_workspace = dst.with_name("ws_default.restore_tmp")
+        assert (staged_workspace / "README.md").exists()
+        assert not (staged_workspace / "checkpoints").exists()
+
+    @pytest.mark.skipif(shutil.which("git") is None, reason="requires Git")
+    @pytest.mark.parametrize("packed", [False, True])
+    def test_restore_checkpoint_repo_from_files_only(self, tmp_path, packed):
+        workspace = tmp_path / "workspace"
+        repo = CheckpointRepository(workspace)
+        ref = "refs/snap/session/keep"
+        if packed:
+            tree = repo.write_workspace_tree({"note.txt": b"saved"})
+            commit = repo.run_git("commit-tree", tree, "-m", "snapshot")
+            repo.run_git("update-ref", ref, commit)
+            repo.run_git("pack-refs", "--all")
+        refs = repo.run_git("for-each-ref")
+
+        archive = tmp_path / "backup.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path in workspace.rglob("*"):
+                if path.is_file():
+                    rel = path.relative_to(workspace).as_posix()
+                    zf.write(path, f"{PREFIX_WORKSPACES}default/{rel}")
+
+        dst = tmp_path / "restored"
+        cached = CheckpointRepository(dst)
+        _stage_workspace(archive, dst)
+        restore.commit_tmp(dst)
+
+        assert cached.run_git("for-each-ref") == refs
+        if packed:
+            assert cached.read_blob(ref, "note.txt") == b"saved"
+
+    @pytest.mark.parametrize("name", ["objects", "refs"])
+    def test_reject_checkpoint_file_collision(self, tmp_path, name):
+        dst = tmp_path / "workspace"
+        dst.mkdir()
+        original = dst / "note.txt"
+        original.write_bytes(b"original")
+        archive = tmp_path / "backup.zip"
+        prefix = f"{PREFIX_WORKSPACES}default/checkpoints/shadow.git"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr(f"{prefix}/HEAD", "ref: refs/heads/main\n")
+            zf.writestr(f"{prefix}/config", "[core]\n\tbare = true\n")
+            zf.writestr(f"{prefix}/{name}", "file")
+
+        with pytest.raises(BackupValidationError) as error:
+            _stage_workspace(archive, dst)
+        assert error.value.code == "checkpoint_directory_invalid"
+        assert error.value.details == {
+            "agent_id": "default",
+            "directory": name,
+        }
+        assert original.read_bytes() == b"original"
+        assert not dst.with_name("workspace.restore_tmp").exists()
 
     def test_new_agent_tracked(self, backup_zip, tmp_path):
         dst = tmp_path / "ws_other"
