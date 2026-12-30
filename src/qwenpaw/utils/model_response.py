@@ -35,7 +35,13 @@ def safe_attr(obj: Any, name: str) -> Any:
 
 
 def _first_text_in_list(items: list) -> str:
-    """First answer text from block content, excluding reasoning blocks."""
+    """First non-empty answer text from block content, excluding reasoning
+    blocks.
+
+    Empty text blocks are skipped so a leading ``{"text": ""}`` block does
+    not mask a later real answer; ``""`` is returned only when no block has
+    non-empty text.
+    """
     for item in items:
         block_type = safe_attr(item, "type")
         if (
@@ -48,7 +54,7 @@ def _first_text_in_list(items: list) -> str:
             if isinstance(item, dict)
             else safe_attr(item, "text")
         )
-        if isinstance(got, str):
+        if isinstance(got, str) and got:
             return got
     return ""
 
