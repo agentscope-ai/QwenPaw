@@ -30,6 +30,9 @@ const cssStubPlugin: Plugin = {
   },
 };
 
+const sdkMarkdownPath =
+  /[\\/]@agentscope-ai[\\/]chat[\\/]lib[\\/]Markdown[\\/]Markdown\.js$/;
+
 export default defineConfig(({ command, mode }) => {
   // Vitest resolves the config as a dev server (`serve`) with mode "test",
   // while `vite build --mode test` is a real build that needs real CSS.
@@ -91,6 +94,22 @@ export default defineConfig(({ command, mode }) => {
             } satisfies Plugin,
           ]
         : []),
+      {
+        // The SDK's default CodeBlock pulls CodeHighlighter (sync Prism) and
+        // Mermaid into chat-vendor; defer it behind a lazy boundary instead.
+        name: "defer-chat-code-block",
+        enforce: "pre",
+        apply: "build",
+        resolveId(source, importer) {
+          if (
+            source === "./core/components/CodeBlock" &&
+            importer != null &&
+            sdkMarkdownPath.test(importer)
+          ) {
+            return path.resolve(__dirname, "src/components/LazyChatCode.tsx");
+          }
+        },
+      } satisfies Plugin,
       ...(isVitest ? [cssStubPlugin] : []),
     ],
     css: {
@@ -280,6 +299,11 @@ export default defineConfig(({ command, mode }) => {
               const chatRelativePath = id.slice(
                 chatPackageIndex + chatPackageRoot.length,
               );
+              if (
+                chatRelativePath === "lib/Markdown/core/components/CodeBlock.js"
+              ) {
+                return "chat-code-block";
+              }
               if (!chatRelativePath.includes("node_modules/")) {
                 return "chat-vendor";
               }
