@@ -28,7 +28,8 @@ export function RouteDocumentTitle({
   const unseenSessionIds = useSessionAttention(agentId, sessions, session?.id);
   const unread = !!session && unseenSessionIds.has(session.id);
   const sessionName = session?.name?.trim();
-  useSessionFavicon(unread);
+  const running = session?.generating === true || session?.status === "running";
+  useSessionFavicon(running, unread);
 
   useLayoutEffect(() => {
     const nextTitle = sessionName
