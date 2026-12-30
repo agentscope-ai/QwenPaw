@@ -486,11 +486,13 @@ class ProviderManager(
                 invalidate_api_metadata(snapshot)
                 snapshot.models_syncing = False
             self._save_provider_snapshot(provider_id, snapshot)
-            retired = self._install_provider_snapshot(provider_id, snapshot)
-            if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
-                clear_provider_cooldowns(snapshot.id)
-                if snapshot.id != provider_id:
-                    clear_provider_cooldowns(provider_id)
+            retired = self._install_provider_snapshot(
+                provider_id,
+                snapshot,
+                clear_cooldowns=bool(
+                    _CONNECTION_CONFIG_FIELDS.intersection(changed_fields),
+                ),
+            )
             if changed_fields:
                 self._bump_provider_revision(provider_id)
             if retired is not None:

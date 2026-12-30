@@ -2831,6 +2831,13 @@ def _load_agent_model_settings(
     return settings
 
 
+def _bind_cooldown_epoch(model: Any, provider: Any) -> None:
+    """Attach a provider snapshot's cooldown epoch stamp to one candidate."""
+    stamp = getattr(provider, f"_cooldown_epoch", None)
+    if stamp is not None:
+        setattr(model, f"_cooldown_epoch", stamp)
+
+
 def _apply_model_fallbacks(
     wrapped_model: ChatModelBase,
     *,
@@ -2935,6 +2942,7 @@ def _apply_model_fallbacks(
         )
         candidate.display_name = fallback_info.name
         candidate.resolved_model_info = fallback_info
+        _bind_cooldown_epoch(candidate, fallback_provider)
         fallback_models.append(candidate)
         seen_slots.add(fallback_key)
 
@@ -3231,6 +3239,7 @@ def create_model_and_formatter(
     info = provider.get_model_info(selected_model_id)
     wrapped_model.display_name = info.name if info else None
     wrapped_model.resolved_model_info = info or model_info
+    _bind_cooldown_epoch(wrapped_model, provider)
 
     wrapped_model = _apply_model_fallbacks(
         wrapped_model,

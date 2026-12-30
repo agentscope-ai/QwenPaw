@@ -457,14 +457,14 @@ class ProviderManagerPersistenceMixin(
         clear_cooldowns: bool = False,
     ) -> None:
         """Replace runtime instances only after configuration is saved."""
-        # Install the rebuilt provider and invalidate its cooldown epoch in the
-        # same event-loop turn so no request can pair the new connection with
-        # the pre-update epoch during async cleanup below.
-        current = self._install_provider_snapshot(provider_id, snapshot)
-        if clear_cooldowns:
-            clear_provider_cooldowns(snapshot.id)
-            if snapshot.id != provider_id:
-                clear_provider_cooldowns(provider_id)
+        # Invalidate cooldown epochs before rebuilding so the newly installed
+        # provider carries the incremented stamp while the retired instance
+        # keeps its pre-update stamp.
+        current = self._install_provider_snapshot(
+            provider_id,
+            snapshot,
+            clear_cooldowns=clear_cooldowns,
+        )
         await self.clear_invalid_default_models(provider_id, snapshot)
         if current is not None:
             try:
@@ -476,8 +476,14 @@ class ProviderManagerPersistenceMixin(
         self,
         provider_id: str,
         snapshot: Provider,
+        *,
+        clear_cooldowns: bool = False,
     ) -> Provider | None:
         """Install a rebuilt instance and retain the shared billing guard."""
+        if clear_cooldowns:
+            clear_provider_cooldowns(snapshot.id)
+            if snapshot.id != provider_id:
+                clear_provider_cooldowns(provider_id)
         if provider_id in self.plugin_providers:
             registration = self.plugin_providers[provider_id]
             registration["info"] = snapshot.configuration_snapshot()

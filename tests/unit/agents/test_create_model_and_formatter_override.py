@@ -34,7 +34,12 @@ from qwenpaw.providers import hub_managed
 from qwenpaw.providers import provider as provider_module
 from qwenpaw.providers.capping_formatter import _CappingOpenAIFormatter
 from qwenpaw.providers.dashscope_provider import DashScopeProvider
-from qwenpaw.providers.model_cooldown import CooldownPolicy
+from qwenpaw.providers.model_cooldown import (
+    CooldownPolicy,
+    clear_provider_cooldowns,
+    is_on_cooldown,
+)
+from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.providers.retry_chat_model import RetryChatModel
 from qwenpaw.services.session_thinking import apply_chat_model_settings
@@ -1536,3 +1541,146 @@ def test_installs_extended_formatter_for_each_protocol(formatter_class):
     assert installed is model.formatter
     assert installed is not native_formatter
     assert isinstance(installed, formatter_class)
+
+
+@pytest.mark.asyncio
+async def test_mid_build_provider_update_isolates_old_primary_cooldown(
+    monkeypatch,
+) -> None:
+    """Updating primary while building fallbacks must isolate cooldowns."""
+
+    class _StatusError(Exception):
+        def __init__(self, status_code: int) -> None:
+            super().__init__(f"HTTP {status_code}")
+            self.status_code = status_code
+
+    class _CallableFakeModel(_FakeChatModel):
+        def __init__(
+            self,
+            model_id: str,
+            *,
+            fail: bool,
+        ) -> None:
+            super().__init__(model_id)
+            self.model = model_id
+            self.stream = False
+            self.context_size = 32_768
+            self._fail = fail
+
+        async def __call__(self, *args, **kwargs):
+            _ = (args, kwargs)
+            if self._fail:
+                raise _StatusError(503)
+            return SimpleNamespace(
+                content=[{f"type": f"text", f"text": f"ok:{self.model}"}],
+                metadata={},
+            )
+
+    def make_provider(provider_id: str, model_id: str) -> OpenAIProvider:
+        return OpenAIProvider(
+            id=provider_id,
+            name=provider_id,
+            base_url=f"https://{provider_id}.example/v1",
+            api_key=f"sk-{provider_id}",
+            enabled=True,
+            models=[
+                provider_module.ModelInfo(id=model_id, name=model_id),
+            ],
+        )
+
+    providers: dict[str, OpenAIProvider] = {
+        f"primary-provider": make_provider(f"primary-provider", f"m-primary"),
+        f"backup-provider": make_provider(f"backup-provider", f"m-backup"),
+    }
+    updated_during_build = False
+
+    def create_provider_model(provider, model_id, **_kwargs):
+        nonlocal updated_during_build
+        if provider.id == f"backup-provider" and not updated_during_build:
+            updated_during_build = True
+            clear_provider_cooldowns(f"primary-provider")
+            providers[f"primary-provider"] = make_provider(
+                f"primary-provider",
+                f"m-primary",
+            )
+        return _CallableFakeModel(
+            model_id,
+            fail=provider.id == f"primary-provider",
+        )
+
+    config = _patched_load_agent_config(f"agent-1")
+    config.active_model = ModelSlotConfig(
+        provider_id=f"primary-provider",
+        model=f"m-primary",
+    )
+    config.fallback_models = [
+        ModelSlotConfig(provider_id=f"backup-provider", model=f"m-backup"),
+    ]
+    config.fallback_policy = FallbackPolicyConfig(
+        enabled=True,
+        target_scope=f"configured",
+        cooldown_enabled=True,
+        cooldown_base_seconds=60.0,
+        cooldown_max_seconds=600.0,
+    )
+    config.running.llm_retry_enabled = False
+    config.running.llm_max_concurrent = 4
+    config.running.llm_max_qpm = 0
+    config.running.llm_rate_limit_pause = 1.0
+    config.running.llm_rate_limit_jitter = 0.0
+    config.running.llm_acquire_timeout = 10.0
+
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(
+            get_instance=lambda: SimpleNamespace(
+                active_model=config.active_model,
+                get_provider=providers.get,
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"_create_provider_model",
+        create_provider_model,
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"_install_model_formatter",
+        lambda model, **_kwargs: model.formatter,
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"TokenRecordingModelWrapper",
+        TokenRecordingModelWrapper,
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"RetryChatModel",
+        RetryChatModel,
+    )
+
+    old_chain, _ = model_factory.create_model_and_formatter(
+        agent_id=f"agent-1",
+        agent_config=config,
+    )
+    new_chain, _ = model_factory.create_model_and_formatter(
+        agent_id=f"agent-1",
+        agent_config=config,
+    )
+    assert isinstance(old_chain, fallback_chat_model.FallbackChatModel)
+    assert isinstance(new_chain, fallback_chat_model.FallbackChatModel)
+    assert updated_during_build is True
+
+    # Old primary's 503 falls back to backup but must not cool the new chain.
+    response = await old_chain(messages=[], tools=[])
+    assert response.content[0][f"text"] == f"ok:m-backup"
+    assert is_on_cooldown(f"primary-provider:m-primary") is False
+    assert new_chain._request_plan() == (0, 1)
+
+    # New primary's own 503 still cools down as expected.
+    response = await new_chain(messages=[], tools=[])
+    assert response.content[0][f"text"] == f"ok:m-backup"
+    assert is_on_cooldown(f"primary-provider:m-primary") is True
+    assert new_chain._request_plan() == (1, 0)

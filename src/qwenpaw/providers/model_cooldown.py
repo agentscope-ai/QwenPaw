@@ -50,6 +50,7 @@ class _CooldownState:
 _states: dict[str, _CooldownState] = {}
 _provider_epochs: dict[str, int] = {}
 _failure_seq: int = 0
+_reset_generation: int = 0
 
 
 def _now() -> float:
@@ -81,6 +82,31 @@ def model_cooldown_key(provider_id: str, model_id: str) -> str:
 
 def _provider_epoch(key: str) -> int:
     return _provider_epochs.get(key.partition(f":")[0], 0)
+
+
+def provider_cooldown_stamp(provider_id: str) -> tuple[int, int]:
+    """Capture the reset generation and epoch for one provider instance."""
+    return (_reset_generation, _provider_epochs.get(provider_id, 0))
+
+
+def resolve_provider_cooldown_epoch(key: str, stamp: Any) -> int:
+    """Resolve a bound provider stamp against the active epoch table.
+
+    Stamps created before ``reset_model_cooldowns()`` map to epoch ``0`` in
+    the current reset generation so reused provider instances stay aligned
+    with fresh state while still losing to later updates.
+    """
+    if (
+        isinstance(stamp, tuple)
+        and len(stamp) == 2
+        and isinstance(stamp[0], int)
+        and not isinstance(stamp[0], bool)
+        and isinstance(stamp[1], int)
+        and not isinstance(stamp[1], bool)
+    ):
+        generation, epoch = stamp
+        return epoch if generation == _reset_generation else 0
+    return _provider_epoch(key)
 
 
 def cooldown_snapshot(keys: tuple[str | None, ...]) -> dict[str, int]:
@@ -204,10 +230,11 @@ def clear_provider_cooldowns(provider_id: str) -> int:
 
 def reset_model_cooldowns() -> None:
     """Drop every tracked candidate (test and diagnostics helper)."""
-    global _failure_seq
+    global _failure_seq, _reset_generation
     _states.clear()
     _provider_epochs.clear()
     _failure_seq = 0
+    _reset_generation += 1
 
 
 def _cooldown_seconds(failures: int, policy: CooldownPolicy) -> float:

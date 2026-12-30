@@ -15,11 +15,11 @@ from .model_cooldown import (
     CooldownPolicy,
     cooldown_failure_seq,
     cooldown_remaining,
-    cooldown_snapshot,
     is_on_cooldown,
     model_cooldown_key,
     record_model_failure,
     record_model_success,
+    resolve_provider_cooldown_epoch,
 )
 from .model_error_policy import (
     ModelErrorDecision,
@@ -96,8 +96,11 @@ class FallbackChatModel(ChatModelBase):
         self._cooldown_keys: tuple[str | None, ...] = tuple(
             self._key_for(model) for model in models
         )
-        # The candidates keep their original connections across requests.
-        self._cooldown_epochs = cooldown_snapshot(self._cooldown_keys)
+        # Prefer the epoch bound to each candidate's provider snapshot.
+        self._cooldown_epochs = self._snapshot_cooldown_epochs(
+            models,
+            self._cooldown_keys,
+        )
         self._thinking_omit_ids: set[str] = set()
         super().__init__(
             credential=getattr(primary, "credential", None),
@@ -293,13 +296,28 @@ class FallbackChatModel(ChatModelBase):
                 ready.append(index)
         return tuple(ready) + tuple(cooling)
 
+    @staticmethod
+    def _snapshot_cooldown_epochs(
+        models: list[ChatModelBase],
+        keys: tuple[str | None, ...],
+    ) -> dict[str, int]:
+        """Resolve each leaf candidate's bound or current cooldown epoch."""
+        return {
+            key: resolve_provider_cooldown_epoch(
+                key,
+                getattr(model, f"_cooldown_epoch", None),
+            )
+            for model, key in zip(models, keys)
+            if key is not None
+        }
+
     def _record_failure(
         self,
-        model: ChatModelBase,
+        index: int,
         error: Exception | ModelErrorDecision,
     ) -> None:
         """Cool down a leaf candidate after an eligible failure."""
-        key = self._key_for(model)
+        key = self._cooldown_keys[index]
         if key is None:
             return
         record_model_failure(
@@ -311,13 +329,13 @@ class FallbackChatModel(ChatModelBase):
 
     def _record_success(
         self,
-        model: ChatModelBase,
+        index: int,
         attempt_seq: int | None = None,
     ) -> None:
         """Clear the cooldown of a leaf candidate that just served."""
         if not self._cooldown.is_active:
             return
-        key = self._key_for(model)
+        key = self._cooldown_keys[index]
         if key is None:
             return
         record_model_success(
@@ -386,7 +404,6 @@ class FallbackChatModel(ChatModelBase):
                     decision = classify_model_error(exc)
                     if not self._can_try_next(position, plan, decision):
                         selected = self._finish_failed_attempt(
-                            model,
                             index,
                             errors,
                             exc,
@@ -395,9 +412,13 @@ class FallbackChatModel(ChatModelBase):
                         if selected is exc:
                             raise
                         raise selected
-                    following = self._models[plan[position + 1]]
                     fallback_events.append(
-                        self._record_fallback(model, following, exc, decision),
+                        self._record_fallback(
+                            index,
+                            plan[position + 1],
+                            exc,
+                            decision,
+                        ),
                     )
                     continue
                 if stream_args is not None and isinstance(
@@ -418,7 +439,7 @@ class FallbackChatModel(ChatModelBase):
                         errors,
                         attempt_seq,
                     )
-                self._record_success(model, attempt_seq)
+                self._record_success(index, attempt_seq)
                 return self._annotate_response(
                     response,
                     fallback_events,
@@ -472,7 +493,7 @@ class FallbackChatModel(ChatModelBase):
                             current_model,
                         )
                         fallback_events = []
-                    self._record_success(current_model, current_attempt_seq)
+                    self._record_success(current_index, current_attempt_seq)
                     return
                 except Exception as exc:
                     if emitted:
@@ -485,7 +506,6 @@ class FallbackChatModel(ChatModelBase):
                         decision,
                     ):
                         selected = self._finish_failed_attempt(
-                            current_model,
                             current_index,
                             errors,
                             exc,
@@ -517,7 +537,7 @@ class FallbackChatModel(ChatModelBase):
                 current_index = plan[current_position]
                 current_model = self._models[current_index]
                 if not isinstance(response, AsyncGenerator):
-                    self._record_success(current_model, current_attempt_seq)
+                    self._record_success(current_index, current_attempt_seq)
                     yield self._annotate_response(
                         response,
                         fallback_events,
@@ -543,13 +563,13 @@ class FallbackChatModel(ChatModelBase):
         last_error = error
         last_decision = decision
         for next_position in range(current_position + 1, len(plan)):
-            current_model = self._models[plan[next_position - 1]]
+            current_index = plan[next_position - 1]
             next_index = plan[next_position]
             next_model = self._models[next_index]
             fallback_events.append(
                 self._record_fallback(
-                    current_model,
-                    next_model,
+                    current_index,
+                    next_index,
                     last_error,
                     last_decision,
                 ),
@@ -568,7 +588,6 @@ class FallbackChatModel(ChatModelBase):
                 errors[next_index] = exc
                 if not self._can_try_next(next_position, plan, last_decision):
                     selected = self._finish_failed_attempt(
-                        next_model,
                         next_index,
                         errors,
                         exc,
@@ -581,7 +600,6 @@ class FallbackChatModel(ChatModelBase):
 
     def _finish_failed_attempt(
         self,
-        model: ChatModelBase,
         index: int,
         errors: dict[int, Exception],
         exc: Exception,
@@ -590,7 +608,7 @@ class FallbackChatModel(ChatModelBase):
         """Record terminal candidate health and select the error to raise."""
         if not self._allows_fallback(index, decision):
             return exc
-        self._record_failure(model, decision)
+        self._record_failure(index, decision)
         # Every earlier hop was fallback-eligible, so configured order ends
         # on the highest-indexed attempted candidate.
         return errors[max(errors)]
@@ -623,14 +641,16 @@ class FallbackChatModel(ChatModelBase):
 
     def _record_fallback(
         self,
-        current: ChatModelBase,
-        following: ChatModelBase,
+        current_index: int,
+        following_index: int,
         exc: Exception,
         decision: ModelErrorDecision,
     ) -> dict[str, str]:
         """Log one hop, cool the skipped model, and publish the hop."""
+        current = self._models[current_index]
+        following = self._models[following_index]
         self._log_fallback(current, following, exc)
-        self._record_failure(current, decision)
+        self._record_failure(current_index, decision)
         event = self._event(current, following, decision.kind)
         self._publish_fallback(event, following)
         return event

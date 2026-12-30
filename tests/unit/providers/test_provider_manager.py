@@ -24,6 +24,7 @@ from qwenpaw.providers.capping_formatter import (
     _CappingOpenAIFormatter,
 )
 from qwenpaw.providers.context_windows import DEFAULT_CONTEXT_WINDOW
+from qwenpaw.providers.ollama_provider import OllamaProvider
 from qwenpaw.providers.openai_provider import (
     OpenCodeProvider,
     OpenAIProvider,
@@ -4780,3 +4781,75 @@ async def test_async_provider_update_invalidates_cooldown_before_cleanup(
         == 60.0
     )
     assert model_cooldown.is_on_cooldown(key) is True
+
+
+@pytest.mark.parametrize(f"update_path", [f"sync", f"async"])
+async def test_provider_update_advances_instance_cooldown_epoch(
+    isolated_secret_dir,
+    update_path: str,
+) -> None:
+    """Installed providers carry incremented epoch stamps after conn edits."""
+    _ = isolated_secret_dir
+    manager = ProviderManager()
+    await manager.add_custom_provider(
+        OpenAIProvider(
+            id=f"MixedGateway",
+            name=f"Mixed Gateway",
+            base_url=f"https://old.example/v1",
+            api_key=f"sk-old",
+            models=[ModelInfo(id=f"m1", name=f"M1")],
+        ),
+    )
+    before = manager.get_provider(f"MIXEDGATEWAY")
+    assert before is not None
+    assert before._cooldown_epoch is not None
+
+    if update_path == f"sync":
+        assert manager.update_provider(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+    else:
+        assert await manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+
+    after = manager.get_provider(f"MIXEDGATEWAY")
+    assert after is not None
+    assert after is not before
+    assert after._cooldown_epoch is not None
+    assert before._cooldown_epoch != after._cooldown_epoch
+
+    key = f"MixedGateway:m1"
+    before_epoch = model_cooldown.resolve_provider_cooldown_epoch(
+        key,
+        before._cooldown_epoch,
+    )
+    after_epoch = model_cooldown.resolve_provider_cooldown_epoch(
+        key,
+        after._cooldown_epoch,
+    )
+    assert before_epoch < after_epoch
+    assert (
+        model_cooldown.record_model_failure(
+            key,
+            ConnectionError(f"old outage"),
+            CooldownPolicy(),
+            snapshot={key: before_epoch},
+        )
+        == 0.0
+    )
+    assert (
+        model_cooldown.record_model_failure(
+            key,
+            ConnectionError(f"new outage"),
+            CooldownPolicy(),
+            snapshot={key: after_epoch},
+        )
+        == 60.0
+    )
+    ollama = OllamaProvider(id=f"ollama", name=f"Ollama")
+    assert ollama._cooldown_epoch == model_cooldown.provider_cooldown_stamp(
+        f"ollama",
+    )
