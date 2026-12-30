@@ -118,15 +118,6 @@ class ChatManager:  # pylint: disable=too-many-public-methods
 
     # ----- Read Operations -----
 
-    async def can_start_run(self, chat_id: str) -> bool:
-        """Validate a resolved chat again at run registration time."""
-        chat = await self.get_chat(chat_id)
-        return chat is not None
-
-    async def can_start_session(self, _identity: tuple[str, str, str]) -> bool:
-        """Allow workspace writes unless TaskTracker holds a delete lock."""
-        return True
-
     async def list_chats(
         self,
         user_id: Optional[str] = None,
@@ -146,11 +137,6 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             List of chat specifications
         """
         async with self._lock:
-            logger.debug(
-                f"list_chats: repo path={self._repo.path}, "
-                f"filters: user_id={user_id}, channel={channel}, "
-                f"archived={archived}",
-            )
             return await self._repo.filter_chats(
                 user_id=user_id,
                 channel=channel,
@@ -168,6 +154,33 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         """
         async with self._lock:
             return await self._repo.get_chat(chat_id)
+
+    async def get_chat_by_identity(
+        self,
+        session_id: str,
+        user_id: str,
+        channel: str = DEFAULT_CHANNEL,
+    ) -> Optional[ChatSpec]:
+        """Return an existing chat by exact (session_id, user_id, channel).
+
+        Unlike ``get_or_create_chat`` this never creates a chat. Callers
+        that must not create new conversations (for example background
+        task notifications) use it to require an already-existing target.
+
+        Args:
+            session_id: Session identifier
+            user_id: Exact chat owner identifier
+            channel: Channel name
+
+        Returns:
+            Existing chat spec or None if not found
+        """
+        async with self._lock:
+            return await self._repo.get_chat_by_id(
+                session_id,
+                user_id,
+                channel,
+            )
 
     async def get_or_create_chat(
         self,
@@ -828,7 +841,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 return existing
             merged = existing.model_copy(update={"archived_at": None})
             await self._repo.upsert_chat(merged)
-            logger.debug(f"Unarchived chat: {chat_id}")
+            logger.debug("Unarchived chat: %s", sanitize_log_value(chat_id))
             return merged
 
     async def batch_archive(

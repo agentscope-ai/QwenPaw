@@ -51,6 +51,30 @@ _current_approval_route: ContextVar[Optional[dict]] = ContextVar(
     default=None,
 )
 
+# Background task id owning the current turn. Tools use it as
+# ``parent_task_id`` when they submit nested tasks, so lineage is derived
+# from the running process instead of trusting the model.
+_current_task_id: ContextVar[Optional[str]] = ContextVar(
+    "current_task_id",
+    default=None,
+)
+
+# Whether the current turn is running for a subagent rather than directly
+# for a user. Inter-agent submissions inherit this marker so tasks they
+# create are not mistaken for top-level user submissions.
+_current_is_subagent: ContextVar[bool] = ContextVar(
+    "current_is_subagent",
+    default=False,
+)
+
+# Whether the current turn is running inside a background task chain.
+# Inter-agent requests inherit this marker for notification policy without
+# reusing the ancestor task id as task ownership across sessions.
+_current_in_background_task: ContextVar[bool] = ContextVar(
+    "current_in_background_task",
+    default=False,
+)
+
 
 async def get_agent_for_request(
     request: Request,
@@ -401,3 +425,33 @@ def set_current_approval_route(route: Optional[dict]) -> None:
 def get_current_approval_route() -> Optional[dict]:
     """Return routing metadata used only for spawned-child approvals."""
     return _current_approval_route.get()
+
+
+def set_current_task_id(task_id: Optional[str]) -> None:
+    """Set the background task id that owns the current turn."""
+    _current_task_id.set(task_id or None)
+
+
+def get_current_task_id() -> Optional[str]:
+    """Return the background task id owning the current turn, if any."""
+    return _current_task_id.get()
+
+
+def set_current_is_subagent(value: bool) -> None:
+    """Set whether the current turn is running for a subagent."""
+    _current_is_subagent.set(bool(value))
+
+
+def is_current_subagent() -> bool:
+    """Return whether the current turn is running for a subagent."""
+    return _current_is_subagent.get()
+
+
+def set_current_in_background_task(value: bool) -> None:
+    """Set whether the current turn is running in a background task chain."""
+    _current_in_background_task.set(bool(value))
+
+
+def is_current_in_background_task() -> bool:
+    """Return whether the current turn is running in a background chain."""
+    return _current_in_background_task.get()

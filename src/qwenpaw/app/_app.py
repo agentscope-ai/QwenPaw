@@ -79,6 +79,7 @@ from .routers.voice import voice_router
 from .routers.remote_access import (
     callback_router as platform_callback_router,
     create_local_platform_connection,
+    hosted_platform_origin,
     runtime_router as platform_runtime_router,
 )
 from .routers.console_frontend import create_console_frontend_router
@@ -324,6 +325,24 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     auto_register_from_env()
     check_proxy_config_sanity()
 
+    # A background task can only run while this process owns its asyncio
+    # task. Anything still marked ``running`` was orphaned by a restart and
+    # would otherwise poll as running forever.
+    try:
+        from .task_store import reconcile_running
+
+        reconciled = await reconcile_running()
+        if reconciled:
+            logger.warning(
+                "Marked %d orphaned background task(s) as failed",
+                reconciled,
+            )
+    except Exception:
+        logger.warning(
+            "Background task reconciliation failed",
+            exc_info=True,
+        )
+
     try:
         from ..utils.telemetry import (
             collect_and_upload_telemetry,
@@ -377,15 +396,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
         from .workspace_registry import WorkspaceRegistry
 
         app_services = AppServiceManager()
-        await app_services.start()
         app.state.app_services = app_services
-
-        workspace_registry = WorkspaceRegistry(
-            app_services=app_services,
-            startup_plugins_ready=startup_plugins_ready,
-        )
-        app.state.workspace_registry = workspace_registry
-        logger.debug("Runtime infrastructure initialized")
 
         # --- @api_action auto-registration ---
         _api_action_command_specs: list[Any] = []
@@ -426,37 +437,19 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 exc_info=True,
             )
 
-        # --- HITL slash commands ---
-        try:
-            from .app_services._builtin_tool_commands import (
-                build_tool_command_specs,
-            )
-
-            _api_action_command_specs.extend(
-                build_tool_command_specs(app_services.tool_coordinator),
-            )
-            logger.debug("HITL tool commands registered")
-        except Exception:
-            logger.debug(
-                "HITL tool command registration skipped",
-                exc_info=True,
-            )
-
-        # --- Use shared bootstrap factory ---
         from .workspace.bootstrap_factory import WorkspaceBootstrapFactory
 
-        factory_kwargs = WorkspaceBootstrapFactory.build_bootstrap_kwargs(
-            app_services,
-            extra_command_specs=(
-                _api_action_command_specs
-                if _api_action_command_specs
-                else None
-            ),
+        bootstrap = WorkspaceBootstrapFactory.build_bootstrap_kwargs(
+            app_services.tool_coordinator,
+            extra_command_specs=_api_action_command_specs,
         )
-        # Merge factory output into workspace_registry._bootstrap_kwargs
-        for key, value in factory_kwargs.items():
-            # pylint: disable-next=protected-access
-            workspace_registry._bootstrap_kwargs[key] = value
+        workspace_registry = WorkspaceRegistry(
+            app_services=app_services,
+            bootstrap_plugins_kwargs=bootstrap,
+            startup_plugins_ready=startup_plugins_ready,
+        )
+        app.state.workspace_registry = workspace_registry
+        logger.debug("Runtime infrastructure initialized")
 
         # Warm descriptor-driven caches off the event loop so the first
         # /tools or agent-config path does not pay full import cost inline.
@@ -501,6 +494,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.plugin_loader = None
     app.state.plugin_registry = None
     app.state.pawapp_scan_pending = True
+    app.state.frontend_plugins_pending = True
     app.state.channel_management = None
     app.state.channel_qrcode_sessions = None
 
@@ -558,7 +552,16 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
     startup_display = AgentStartupDisplay(read_last_api()).start()
 
+    async def _watch_startup_loop():
+        while True:
+            started = time.monotonic()
+            await asyncio.sleep(1)
+            lag = time.monotonic() - started - 1
+            if lag >= 1:
+                logger.warning(f"Startup event loop lag: {lag:.3f}s")
+
     async def _background_startup():  # pylint: disable=too-many-statements
+        watcher = asyncio.create_task(_watch_startup_loop())
         try:
             # ---- Plugin System (phase 1: startup-critical plugins) ----
             # Channels, memory backends and Hubs register before readiness.
@@ -649,6 +652,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             )
             from .mcp_plugin_upgrade import prepare_startup_plugins
 
+            registration_start = time.monotonic()
             await prepare_startup_plugins(
                 plugin_loader,
                 workspace_registry,
@@ -656,6 +660,11 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 startup=mcp_startup,
             )
             startup_plugins_ready.set_result(None)
+            registration_time = time.monotonic() - registration_start
+            logger.info(
+                f"Workspace plugins ready in {registration_time:.3f}s "
+                f"(startup elapsed {time.time() - startup_start_time:.3f}s)",
+            )
             try:
                 seed_errors = await provision_bundled_channels(plugin_loader)
                 for plugin_id, reason in seed_errors.items():
@@ -681,6 +690,10 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 "Phase 1: workspace plugins registered and providers activated",
             )
             app.state.market_ready.set()
+            logger.info(
+                f"Providers ready after "
+                f"{time.time() - startup_start_time:.3f}s",
+            )
 
             def _mark_core_agents_ready(_results: dict[str, bool]) -> None:
                 """Publish readiness after the core agent phase."""
@@ -741,6 +754,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
             logger.debug("Activating loaded plugins...")
             await plugin_loader.activate_all_loaded()
+            app.state.frontend_plugins_pending = False
             from ..plugins._providers import restore_selected_providers
 
             restore_selected_providers(plugin_loader.registry)
@@ -824,6 +838,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 exc_info=True,
             )
         finally:
+            watcher.cancel()
             if not startup_plugins_ready.done():
                 startup_plugins_ready.set_exception(
                     RuntimeError(
@@ -833,21 +848,35 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 # Observe failure even when no request is waiting for it.
                 startup_plugins_ready.exception()
             app.state.pawapp_scan_pending = False
+            app.state.frontend_plugins_pending = False
             if not app.state.market_ready.is_set():
                 app.state.market_startup_failed = True
                 app.state.market_ready.set()
+            with suppress(asyncio.CancelledError):
+                await watcher
 
     from .community_connection import CommunityConnectionService
 
+    app.state.hosted_platform_origin = hosted_platform_origin()
     community_service = CommunityConnectionService()
     app.state.community_connection_service = community_service
     community_task = asyncio.create_task(community_service.poll_loop())
+    # Background-task completion notices: wake idle callers (see
+    # task_notification_delivery). One process-wide loop is enough while
+    # the server runs a single uvicorn worker.
+    from .task_notification_delivery import run_sweep as run_task_sweep
+    from .task_store import run_purge_loop
+
+    notification_task = asyncio.create_task(
+        run_task_sweep(workspace_registry),
+    )
+    retention_task = asyncio.create_task(run_purge_loop())
     _bg_task = asyncio.create_task(_background_startup())
     daily_telemetry = start_daily_telemetry()
     api_address = read_last_api()
     app.state.relay_runs = RelayRuns()
     app.state.platform_connection = None
-    if api_address is not None:
+    if api_address is not None and not app.state.hosted_platform_origin:
         host, port = api_address
         app.state.platform_connection = create_local_platform_connection(
             host,
@@ -881,6 +910,12 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             )
         await stop("daily telemetry", daily_telemetry.close)
         await stop("community polling", cancel_task, community_task)
+        await stop(
+            "task notification sweep",
+            cancel_task,
+            notification_task,
+        )
+        await stop("task retention", cancel_task, retention_task)
         await stop("community connection", community_service.close)
 
         if not _bg_task.done():
@@ -954,7 +989,7 @@ if CORS_ORIGINS:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", "X-QwenPaw-Run-Id"],
     )
 
 

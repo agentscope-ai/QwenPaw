@@ -403,7 +403,10 @@ async def test_repeated_cancel_keeps_session_registered_until_commit(
     await asyncio.wait_for(save_started.wait(), 1)
     close_task.cancel()
     close_task.cancel()
-    assert workspace.task_tracker._session_tasks
+    assert await workspace.sessions.snapshot_active_tasks(
+        owner=workspace,
+        channel_id="console",
+    )
 
     allow_save.set()
     with pytest.raises(asyncio.CancelledError):
@@ -417,14 +420,61 @@ async def test_repeated_cancel_keeps_session_registered_until_commit(
     )
     assert snapshot is not None
     assert snapshot.state["agent"]["state"]["context"] == ["partial"]
-    assert not workspace.task_tracker._session_tasks
+    assert not workspace.sessions._session_tasks
     catalog.close()
 
 
 @pytest.mark.asyncio
+async def test_workspace_shutdown_joins_a_control_request(
+    tmp_path,
+    monkeypatch,
+):
+    workspace = Workspace("agent-1", str(tmp_path))
+    entered, cleaning, release = (asyncio.Event() for _ in range(3))
+
+    async def stream_control(_request):
+        entered.set()
+        try:
+            await release.wait()
+            yield "done"
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    monkeypatch.setattr(workspace, "_stream_query", stream_control)
+    request = _session_request()
+    request._channel_control = True
+
+    async def consume():
+        async for _ in workspace.stream_query(request):
+            pass
+
+    writer = asyncio.create_task(consume())
+    shutdown = None
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        shutdown = asyncio.create_task(workspace.cancel_active_requests())
+        await asyncio.wait_for(cleaning.wait(), 1)
+        assert not shutdown.done()
+        release.set()
+        await asyncio.wait_for(shutdown, 1)
+        assert writer.cancelled()
+        assert not await workspace.sessions.snapshot_active_tasks(
+            owner=workspace,
+        )
+    finally:
+        release.set()
+        await asyncio.gather(writer, return_exceptions=True)
+        if shutdown is not None:
+            await asyncio.gather(shutdown, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["console", ""])
 async def test_completed_close_preserves_committed_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    channel: str,
 ) -> None:
     _select_backend(monkeypatch)
     workspace, catalog, session = _persistent_workspace(tmp_path)
@@ -451,7 +501,7 @@ async def test_completed_close_preserves_committed_turn(
             await session.save_turn_session_state(
                 session_id=request.session_id,
                 user_id=request.user_id,
-                channel=request.channel,
+                channel=getattr(request, "channel", ""),
                 turn_id=request.request_context[
                     TRANSCRIPT_TURN_ID_CONTEXT_KEY
                 ],
@@ -475,6 +525,8 @@ async def test_completed_close_preserves_committed_turn(
 
     monkeypatch.setattr(workspace_module, "Runtime", FakeRuntime)
     request = _session_request(input_text="question")
+    if not channel:
+        del request.channel
     stream = workspace.stream_query(request)
 
     response = await anext(stream)
@@ -483,14 +535,14 @@ async def test_completed_close_preserves_committed_turn(
         tmp_path,
         session_id="s",
         user_id="u",
-        channel="console",
+        channel=channel,
     )
     await stream.aclose()
     after_close = _turn_state(
         tmp_path,
         session_id="s",
         user_id="u",
-        channel="console",
+        channel=channel,
     )
 
     assert before_close == ("completed", 1)
@@ -533,5 +585,5 @@ async def test_workspace_finalization_failure_is_visible(
         user_id="u",
         channel="console",
     ) == ("failed", 0)
-    assert not workspace.task_tracker._session_tasks
+    assert not workspace.sessions._session_tasks
     catalog.close()

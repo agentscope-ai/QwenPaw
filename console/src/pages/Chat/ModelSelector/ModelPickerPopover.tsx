@@ -98,6 +98,8 @@ export function ModelPickerPopover({
         autoAdjustOverflow
         classNames={{ root: styles.pickerOverlay }}
         destroyOnHidden
+        // Let ModelChoice unmount its selector even on an immediate reopen.
+        fresh
         content={panel}
       >
         <span

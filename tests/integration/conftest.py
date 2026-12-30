@@ -41,7 +41,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -315,7 +315,7 @@ class AppServer:
 def app_server(  # pylint: disable=too-many-statements,too-many-branches
     request: pytest.FixtureRequest,
     tmp_path_factory: pytest.TempPathFactory,
-) -> Iterator[AppServer]:
+) -> AppServer:
     """Start one isolated qwenpaw app process per test module.
 
     Module-scoped: cases in the same file share one subprocess. Cross-module
@@ -417,7 +417,8 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
-        tee_thread.join(timeout=2)
+        if tee_thread.is_alive():
+            tee_thread.join(timeout=2)
 
     # 15s default lets cold-start endpoints (ACP getter, heartbeat)
     # finish without hiding real deadlocks; 30s in coverage mode
@@ -430,12 +431,11 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
     # fresh port instead of serving requests from the wrong process.
     app_launcher = [sys.executable, "-m", "qwenpaw"]
 
+    resources = ExitStack()
+    request.addfinalizer(resources.close)
     max_attempts = 3
     port = _find_free_port(host)
     while True:
-        # Not a ``with`` block: the retry loop owns the process lifetime
-        # across attempts and hands the surviving process to the fixture
-        # teardown below.
         process = subprocess.Popen(  # pylint: disable=consider-using-with
             [
                 *app_launcher,
@@ -466,8 +466,11 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
             args=(process.stdout, logs),
             daemon=True,
         )
+        resources.callback(_shutdown_app, process, log_thread)
         log_thread.start()
-        client = httpx.Client(timeout=http_timeout, trust_env=False)
+        client = resources.enter_context(
+            httpx.Client(timeout=http_timeout, trust_env=False),
+        )
 
         start_at = time.time()
         last_error: str | None = None
@@ -503,14 +506,13 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
         if ready:
             break
 
-        client.close()
         exit_note = (
             f"exit_code={process.returncode}"
             if process.poll() is not None
             else f"last_error={last_error}"
         )
         logs_tail = "".join(logs)[-4000:]
-        _shutdown_app(process, log_thread)
+        resources.close()
         max_attempts -= 1
         if max_attempts <= 0:
             raise AssertionError(
@@ -521,19 +523,15 @@ def app_server(  # pylint: disable=too-many-statements,too-many-branches
         # Stolen port or slow start: retry on a freshly allocated port.
         port = _find_free_port(host)
 
-    try:
-        yield AppServer(
-            host=host,
-            port=port,
-            process=process,
-            client=client,
-            logs=logs,
-            log_thread=log_thread,
-            working_dir=working_dir,
-        )
-    finally:
-        client.close()
-        _shutdown_app(process, log_thread)
+    return AppServer(
+        host=host,
+        port=port,
+        process=process,
+        client=client,
+        logs=logs,
+        log_thread=log_thread,
+        working_dir=working_dir,
+    )
 
 
 @pytest.fixture(scope="module")

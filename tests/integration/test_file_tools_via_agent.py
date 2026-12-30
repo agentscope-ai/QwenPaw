@@ -92,6 +92,28 @@ def _run_tool(app_server, *, user_id: str, prompt: str) -> dict:
     )
 
 
+def _load_task_result(app_server, final: dict) -> dict:
+    """Return the full task result, downloading it when spilled."""
+    result = final["result"]
+    if "output" in result:
+        return result
+
+    artifact_names = {
+        item.get("name")
+        for item in final.get("artifacts") or []
+        if isinstance(item, dict)
+    }
+    assert "result.json" in artifact_names, final
+
+    download = app_server.api_request(
+        "GET",
+        f"/api/console/chat/task/{final['task_id']}/artifacts/result.json",
+        timeout=default_http_timeout(15.0),
+    )
+    assert download.status_code == 200, app_server.logs_tail()[-2000:]
+    return download.json()
+
+
 @pytest.mark.integration
 @pytest.mark.p0
 def test_write_then_read_file_tools(
@@ -174,7 +196,7 @@ def test_agent_read_file_truncates_large_tool_output(app_server, mock_llm):
             user_id="integ-tools-read-large",
             prompt="Read the large workspace file",
         )
-        result = final["result"]
+        result = _load_task_result(app_server, final)
         assert result["status"] == "completed", result.get("error")
         output = next(
             block["data"]["output"]

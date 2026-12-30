@@ -89,10 +89,17 @@ class DiscordDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        route = self._target(params["to_handle"], params.get("meta") or {})
-        if not route:
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
-        handle = "discord:reply:" + uuid.uuid4().hex
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+            if not route:
+                raise DiscordDeliveryError(
+                    f"OUTBOUND_TARGET_UNKNOWN",
+                    side_effect_possible=False,
+                )
+        handle = f"discord:reply:{uuid.uuid4().hex}"
         native_channel = (params.get("meta") or {}).get("channel_id")
         if native_channel:
             route.update(
@@ -132,7 +139,7 @@ class DiscordDriver(SharedResponseDriver):
                 "type": "group" if meta["is_group"] else "dm",
                 "thread_id": meta.get("thread_id"),
             },
-            sender_id=value["sender_id"],
+            sender_id=value["acl_sender_id"],
             acl_sender_id=value["acl_sender_id"],
             sender_name=value["sender_id"],
             content_parts=tuple(value["content_parts"]),
@@ -269,7 +276,7 @@ class DiscordDriver(SharedResponseDriver):
         platform = self._require_connected()
         await platform.update_stream(
             resource,
-            resource.get("text") or "...",
+            "",
             final=True,
         )
 

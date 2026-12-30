@@ -7,6 +7,7 @@ ReMe's application/job framework.
 """
 
 import asyncio
+from collections.abc import AsyncIterator
 from copy import deepcopy
 import hashlib
 import json
@@ -38,9 +39,10 @@ from .base_memory_manager import (
 )
 from .embedding_model import EmbeddingTestResult
 from .prompts import build_memory_guidance_prompt
-from .reme_config import get_reme_app_config
+from .reme_config import AUTO_MEMORY_STEP, get_reme_app_config
 from .reme_embedding import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
     ReMeEmbedding,
 )
 from .reme_inbox import (
@@ -113,6 +115,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "EmbeddingReindexUnavailableError",
+    "MemoryReindexConflictError",
     "ReMeLightMemoryManager",
 ]
 
@@ -260,6 +263,16 @@ def _load_validated_reme_app() -> type:
     return ReMeApp
 
 
+def _create_reme_app(config):
+    """Register host steps on this app before ReMe resolves jobs at start."""
+    app_type = _load_validated_reme_app()
+    from .reme_history import QwenPawAutoMemoryStep
+
+    app = app_type(**config)
+    app.context.registry.register(QwenPawAutoMemoryStep, AUTO_MEMORY_STEP)
+    return app
+
+
 def _to_reme_session_id(session_id: str) -> str:
     """Return a fixed-length, cross-platform ReMe storage identifier.
 
@@ -310,7 +323,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         working_dir = self.working_dir
         agent_id = self.agent_id
         self._reme: "ReMe | None" = None
-        self._reindex_lock = asyncio.Lock()
+        self._reindex_active = False
         self._llm_job_lock = asyncio.Lock()
         self._lifecycle_writer_lock = asyncio.Lock()
         self._lifecycle_condition = asyncio.Condition()
@@ -332,16 +345,14 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         """Build the embedded ReMe application from persisted config."""
 
         try:
-            ReMeApp = _load_validated_reme_app()
-
             agent_config: AgentProfileConfig = load_agent_config(self.agent_id)
             memory_config = agent_config.running.reme_light_memory_config
             self._active_embedding_config = (
                 memory_config.embedding_model_config.model_copy(deep=True)
             )
             global_config = load_config()
-            self._reme = ReMeApp(
-                **get_reme_app_config(
+            self._reme = _create_reme_app(
+                get_reme_app_config(
                     working_dir=self.working_dir,
                     agent_config=agent_config,
                     user_timezone=getattr(
@@ -1204,6 +1215,16 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         **kwargs: Any,
     ) -> MemoryActionResult | None:
         """Validate and execute one available memory action."""
+        if action not in {"reindex", "undo_reindex"}:
+            return await self._run_action_impl(action, **kwargs)
+        async with self._reindex_maintenance_guard():
+            return await self._run_action_impl(action, **kwargs)
+
+    async def _run_action_impl(
+        self,
+        action: str,
+        **kwargs: Any,
+    ) -> MemoryActionResult | None:
         async with self._reme_job_lease():
             reme = self._reme
             if reme is None or not getattr(reme, "is_started", False):
@@ -1262,24 +1283,41 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                 return result
 
         # Host-managed actions acquire the exclusive lifecycle lock and must
-        # therefore run after releasing the ordinary ReMe job lease.
+        # therefore run after releasing the ordinary ReMe job lease. The
+        # caller already holds the maintenance guard.
+        embedding = self._embedding_service()
         if action == "reindex":
-            return await self._rebuild_index(
+            return await embedding.rebuild_index(
                 str(kwargs.get("scope", "all")),
             )
-        restored = await self._undo_reindex()
+        restored = await embedding.undo_reindex()
         return MemoryActionResponse(success=True, answer=restored)
+
+    @asynccontextmanager
+    async def _reindex_maintenance_guard(self) -> AsyncIterator[None]:
+        """Serialize host maintenance before any await."""
+        if getattr(self, "_reindex_active", False):
+            raise MemoryReindexConflictError(
+                "Memory index maintenance is already running",
+            )
+        self._reindex_active = True
+        try:
+            yield
+        finally:
+            self._reindex_active = False
 
     async def _rebuild_index(
         self,
         scope: str = "all",
     ) -> MemoryActionResult | None:
         """Execute the host-managed reindex implementation."""
-        return await self._embedding_service().rebuild_index(scope)
+        async with self._reindex_maintenance_guard():
+            return await self._embedding_service().rebuild_index(scope)
 
     async def _undo_reindex(self) -> EmbeddingModelConfig:
         """Execute the host-managed embedding rollback implementation."""
-        return await self._embedding_service().undo_reindex()
+        async with self._reindex_maintenance_guard():
+            return await self._embedding_service().undo_reindex()
 
     async def _run_scheduled_action(self, action: str) -> None:
         """Run one configured action on behalf of the cron service."""
@@ -1316,5 +1354,5 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
 
     @property
     def is_reindexing(self) -> bool:
-        """Whether an explicit index rebuild is active."""
-        return self._reindex_lock.locked()
+        """Whether an explicit index rebuild or rollback is active."""
+        return bool(getattr(self, "_reindex_active", False))

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { usePlatformAccess } from "./store";
-import { isPlatformWebApp } from "../platform-web/client";
+import { accessMode } from "./mode";
 
 export function usePlatformIdentity({
   hubMode,
@@ -11,7 +11,7 @@ export function usePlatformIdentity({
 }) {
   const refresh = usePlatformAccess((state) => state.refresh);
   useEffect(() => {
-    if (isPlatformWebApp) return;
+    if (accessMode === "platform-web") return;
     usePlatformAccess.setState({ localAccount: hubMode ? localAccount : null });
     void refresh().catch(() => {});
     const reload = () => {

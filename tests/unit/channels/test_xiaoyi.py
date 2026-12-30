@@ -694,7 +694,7 @@ async def test_worker_uses_configured_reply_mode(
         payload = await asyncio.wait_for(queued.get(), 3)
 
         async def consume():
-            async for _ in proxy._stream_with_tracker(payload):
+            async for _ in proxy.stream_one(payload):
                 pass
 
         running = asyncio.create_task(consume())

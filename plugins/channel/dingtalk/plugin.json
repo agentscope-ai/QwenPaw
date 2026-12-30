@@ -1,7 +1,7 @@
 {
   "id": "dingtalk",
   "name": "DingTalk",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "channel",
   "description": "DingTalk messaging channel; standalone integration preview.",
   "author": "QwenPaw Team",

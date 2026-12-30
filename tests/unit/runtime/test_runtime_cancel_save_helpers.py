@@ -301,6 +301,22 @@ class TestCloseDanglingToolCalls:
         assert "cancelled due to timeout" in appended.output
         assert "by the user" not in appended.output
 
+    def test_dangling_call_records_task_timeout_reason(self):
+        call = ToolCallBlock(id="c1", name="tool", input="{}")
+        context = [_assistant_msg("TestAgent", [call])]
+        agent = _agent(context=context)
+
+        closed = Runtime._close_dangling_tool_calls(
+            agent,
+            _envelope(),
+            cancel_reason="task_timeout",
+        )
+
+        assert closed == 1
+        appended = context[0].content[-1]
+        assert "task timed out" in appended.output
+        assert "by the user" not in appended.output
+
     def test_dangling_call_records_user_reason(self):
         call = ToolCallBlock(id="c1", name="tool", input="{}")
         context = [_assistant_msg("TestAgent", [call])]

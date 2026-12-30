@@ -4,6 +4,8 @@
 from dataclasses import dataclass
 from weakref import WeakValueDictionary
 
+from .manager import _usage_agent_id
+
 
 @dataclass
 class TokenCounter:
@@ -12,18 +14,21 @@ class TokenCounter:
     tokens: int = 0
 
 
-_counters: WeakValueDictionary[str, TokenCounter] = WeakValueDictionary()
+_counters: WeakValueDictionary[
+    tuple[str, str],
+    TokenCounter,
+] = WeakValueDictionary()
 
 
 def track_session_tokens(session_id: str) -> TokenCounter:
     """Start a fresh counter without retaining completed goal objects."""
     counter = TokenCounter()
-    _counters[session_id] = counter
+    _counters[_usage_agent_id(), session_id] = counter
     return counter
 
 
 def record_session_tokens(session_id: str, tokens: int) -> None:
     """Record one model response before any transport consumes its usage."""
-    counter = _counters.get(session_id)
+    counter = _counters.get((_usage_agent_id(), session_id))
     if counter is not None:
         counter.tokens += tokens

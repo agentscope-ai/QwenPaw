@@ -359,6 +359,21 @@ class ProviderInfo(BaseModel):
         )
         return prefix + "*" * 6
 
+    def model_available(self, model: ModelInfo) -> bool:
+        """Separate endpoint access from billing and model quality."""
+        return (
+            not model.remote_missing
+            and not model.requires_paid_confirmation
+            and model.availability_status
+            not in {
+                f"permission_denied",
+                f"model_not_found",
+                f"incompatible_api",
+            }
+            and self.enabled
+            and (not self.require_api_key or bool(self.api_key))
+        )
+
 
 class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     """Represents a provider instance with its configuration."""
@@ -376,6 +391,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     _billing_blocks: set[str] = PrivateAttr(default_factory=set)
     _request_session: str = PrivateAttr(default_factory=lambda: uuid4().hex)
     _cooldown_epoch: tuple[int, int] | None = PrivateAttr(default=None)
+    ephemeral: bool = Field(
+        default=False,
+        exclude=True,
+        description=f"Whether this provider exists only in memory.",
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Bind this provider snapshot to its current cooldown epoch."""
@@ -388,6 +408,7 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         # Copy another instance of the same provider's runtime identity.
         # pylint: disable-next=protected-access
         snapshot._request_session = self._request_session
+        snapshot.ephemeral = self.ephemeral
         return snapshot
 
     async def close(self) -> None:
@@ -918,6 +939,19 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     def supports_agent_thinking(self, model_id: str) -> bool:
         """Whether this model card declares a usable control surface."""
         return self.thinking_control(model_id).kind in {f"effort", f"budget"}
+
+    def get_disable_thinking_kwargs(self, model_id: str) -> dict:
+        """Return wire params to disable or minimize thinking for a model.
+
+        Models with ``supports_off=False`` (e.g. GLM-5.3) return empty kwargs
+        for ``"off"``; fall back to ``"minimal"`` so auxiliary calls such as
+        Scroll summaries still downgrade reasoning effort.
+        """
+        kwargs = self.get_agent_thinking_kwargs(model_id, f"off")
+        if not kwargs:
+            kwargs = self.get_agent_thinking_kwargs(model_id, f"minimal")
+        kwargs.pop(f"disable_thinking", None)
+        return kwargs
 
     # Keep the supported protocol cases together for review.
     # pylint: disable-next=too-many-branches
@@ -1451,21 +1485,6 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     ) -> Literal["free", "paid", "unknown"]:
         """Return billing evidence, never infer price from model capability."""
         return effective_billing(model)
-
-    def model_available(self, model: ModelInfo) -> bool:
-        """Separate endpoint access from billing and model quality."""
-        return (
-            not model.remote_missing
-            and not model.requires_paid_confirmation
-            and model.availability_status
-            not in {
-                f"permission_denied",
-                f"model_not_found",
-                f"incompatible_api",
-            }
-            and self.enabled
-            and (not self.require_api_key or bool(self.api_key))
-        )
 
     def model_recommendation(self, model: ModelInfo) -> Recommendation:
         """Apply reviewed ranking policy to this service offering."""

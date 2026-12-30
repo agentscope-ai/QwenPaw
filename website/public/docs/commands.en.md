@@ -699,8 +699,8 @@ Commands for managing and switching AI models. These commands execute directly w
 | `/model`                         | Show current active model                        | ✅   |
 | `/model -h` or `/model help`     | Show help information                            | ✅   |
 | `/model list`                    | List all available models                        | ✅   |
-| `/model <provider>:<model>`      | Change the agent default model                   | ✅   |
-| `/model reset`                   | Reset to global default model                    | ✅   |
+| `/model <provider>:<model>`      | Switch the current conversation's model          | ✅   |
+| `/model reset`                   | Restore the default model and thinking           | ✅   |
 | `/model info <provider>:<model>` | Show detailed information about a specific model | ✅   |
 
 ---
@@ -745,14 +745,14 @@ Display help information for all `/model` commands.
 ```
 **Model Management Commands**
 
-Manage and switch AI models for the current agent.
+Manage the model for this conversation.
 
 **Available Commands:**
 
 `/model` - Show current active model
 `/model list` - List all available models
-`/model <provider>:<model>` - Switch to specified model
-`/model reset` - Reset to global default model
+`/model <provider>:<model>` - Switch this conversation's model
+`/model reset` - Restore the default model and thinking
 `/model info <provider>:<model>` - Show model information
 `/model help` or `/model -h` - Show this help message
 
@@ -760,8 +760,8 @@ Manage and switch AI models for the current agent.
 
 `/model` - Show current model
 `/model list` - List all models
-`/model openai:gpt-4o` - Switch to GPT-4o
-`/model reset` - Reset to global default
+`/model openai:gpt-4o` - Use GPT-4o in this conversation
+`/model reset` - Inherit the default model again
 `/model info openai:gpt-4o` - Show GPT-4o information
 
 **Capability Indicators:**
@@ -776,7 +776,7 @@ Manage and switch AI models for the current agent.
 
 Display all configured providers and their available models. The currently active model is marked with **[ACTIVE]**.
 
-`/model` and the **[ACTIVE]** marker include the current conversation's model override. Switching or resetting a model with `/model` updates the agent default; an existing conversation override remains in effect. Clear that override in the conversation's model selector to inherit the agent default.
+`/model` and the **[ACTIVE]** marker reflect the model active in the current conversation. Using `/model <provider>:<model>` or `/model reset` updates only the current conversation without changing the agent or global default.
 
 **Usage:**
 
@@ -817,9 +817,9 @@ Example: `/model openai:gpt-4o`
 
 ---
 
-### /model <provider>:<model> - Switch Model
+### /model <provider>:<model> - Switch Conversation Model
 
-Change the current agent's default model. Conversations with their own model override keep that selection; the command reports this when the current conversation has an override.
+Switch and persist the model for the current conversation without affecting other conversations or the agent default.
 
 **Usage:**
 
@@ -843,16 +843,16 @@ Change the current agent's default model. Conversations with their own model ove
 Provider: `anthropic`
 Model: `claude-3-5-sonnet-20241022`
 
-The new agent default will be used for subsequent messages that inherit it.
+Saved as the model for this conversation.
 ```
 
-> 💡 **Tip**: Model changes only affect the current agent. Other agents continue using their configured models.
+> 💡 **Tip**: Model changes only affect the current conversation. To edit the agent default model, go to **Runtime Configuration → Primary Model** in the web console.
 
 ---
 
-### /model reset - Reset to Global Default
+### /model reset - Restore Default Model
 
-Reset the current agent's default model to the global default configured in the web UI. Existing conversation overrides remain in effect.
+Clear the current conversation's model and thinking overrides so it inherits the agent default (or the global default if no agent default is set).
 
 **Usage:**
 
@@ -865,12 +865,12 @@ Reset the current agent's default model to the global default configured in the 
 ```
 **Model Reset**
 
-Agent now uses global default model:
-Provider: `openai`
-Model: `gpt-4o`
+This conversation now inherits the default model and thinking.
+
+Current model (global default): `openai:gpt-4o`
 ```
 
-> 💡 **Tip**: Use this command to revert agent-specific model overrides.
+> 💡 **Tip**: Use this command to revert conversation-specific model and thinking overrides, matching Console's restore action.
 
 ---
 
@@ -936,7 +936,30 @@ Send `/daemon <subcommand>` or short names (e.g., `/status`) in chat, or run `qw
 
 ### /stop - Stop Task
 
-Immediately terminate the task currently executing in the session. Highest priority command that processes concurrently even when tasks are running.
+In native messaging channels, messages sent while the agent is busy wait in order. Each newly queued message gets a number and a short list of commands. Only confirmed private chats include a short preview. Use `/queue` to see your full queue. Each conversation can hold up to 20 waiting messages. Large messages may fill the queue sooner. The bot tells you if it cannot accept a message. Pending work is held in memory and does not survive a restart.
+
+Each chat has its own numbering sequence. In a new workspace, numbers start at `#1`. After `#999`, they run from `#A1` to `#A99`, then continue at `#B1`. After `#Z99` comes `#AA1`. Letters are case-insensitive. Existing items keep their numbers. Clearing the queue or restarting the service does not reset the sequence.
+
+For example, `#999` and `#A1` can both be waiting. Use `/cancel #999` to remove the first message and `/sendnow #A1` to start the second one now. Use the full number from the confirmation or `/queue`.
+
+In Console, pressing Enter or clicking Send while a task is running tries to update that task. If it cannot accept the message, the message waits in the queue. Press Ctrl + Enter (⌘ + Enter on Mac) to queue a separate task.
+
+You can also type the commands below in Console. Console and IM share a numbering sequence per chat. When you run `/queue` in Console, it assigns numbers to any unnumbered web messages, including those stored only in this browser. Each side lists and manages its own queue.
+
+Example confirmation in a private chat
+
+```text
+Message #12 “Dinner ideas?” is in your queue.
+
+/queue View queue | /sendnow #12 Send now | /cancel #12 Cancel message | /stop Stop current task | /stop all Stop current task and clear your queue
+```
+
+- Use `/queue` to list the waiting messages you control in this conversation. Use `/queue write a summary` for a separate task.
+- Use `/steer focus on tech stocks` to update the current task. The bot confirms receipt and reads the update at the next opportunity. If the task ends before it can use the update, the bot lets you know.
+- Use `/sendnow #12` to bring waiting message #12 forward or `/sendnow what's for dinner?` to switch to a new question. Successful requests proceed without a separate confirmation. When two selections target the same run, both inputs are kept and may share one answer. `/sendnow 2026` sends the text “2026”.
+- Use `/cancel #12` to remove one waiting message or `/cancel all` to clear your waiting messages. Current work continues.
+- Use `/stop` to stop the current task. In Console this works like the Stop button. Web messages pause until you resume them, and IM messages continue. Sending `/stop` from IM lets both queues continue.
+- Use `/stop all` to also clear the queue on the side that sends the command. For example, stopping an active IM task this way from Console clears the web queue and lets the next IM message run. Only IM supports targeting another session with `/stop session=...`.
 
 **Usage:**
 

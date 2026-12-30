@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
+import { useMessageQueueStore } from "../../../stores/messageQueueStore";
 import { useSessions } from "./useSessions";
 
 const mockMessage = { success: vi.fn(), error: vi.fn() };
@@ -292,9 +293,12 @@ describe("useSessions", () => {
     });
 
     let returnValue: boolean | undefined;
+    const queues = useMessageQueueStore.getState();
+    queues.enqueue("s1", { text: "unsent" });
     await act(async () => {
       returnValue = await result.current.deleteSession("s1");
     });
+    expect(queues.getQueue("s1")).toEqual([]);
 
     expect(returnValue).toBe(true);
     expect(result.current.sessions).toHaveLength(1);
@@ -336,9 +340,12 @@ describe("useSessions", () => {
     });
 
     let returnValue: boolean | undefined;
+    const queues = useMessageQueueStore.getState();
+    queues.enqueue("s1", { text: "unsent" });
     await act(async () => {
       returnValue = await result.current.batchDeleteSessions(["s1"]);
     });
+    expect(queues.getQueue("s1")).toEqual([]);
 
     expect(returnValue).toBe(true);
     expect(result.current.sessions).toHaveLength(1);
