@@ -50,6 +50,8 @@ qwenpaw app --log-level debug           # Verbose logging
 | `--log-level` | `info`      | `critical` / `error` / `warning` / `info` / `debug` / `trace` |
 | `--workers`   | —           | **[DEPRECATED]** Ignored. QwenPaw always uses 1 worker        |
 
+When running standalone without `--reload`, use `--port 0` to let the OS choose a free port. The startup log and `last_api.port` in `config.json` show the assigned port. Relay and channel ingress use that same port.
+
 > **Note:** The `--workers` option is deprecated for stability reasons. QwenPaw is designed to run with a single worker process. Multi-worker mode can cause issues with in-memory state management and WebSocket connections. This option will be removed in a future version.
 
 ### qwenpaw tui
