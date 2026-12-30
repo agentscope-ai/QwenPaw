@@ -6,17 +6,18 @@
 
 QwenPaw 支持多种 LLM 提供商：
 
-- **本地提供商**（llama.cpp / Ollama / LM Studio）
+- **本地提供商**（llama.cpp / MLX / Ollama / LM Studio）
 - **云提供商**（一般需要 API Key）
 - **自定义提供商**（如果预设的本地和云提供商无法满足您的需求）
 
 QwenPaw 当前支持的本地供应商包括：
 
 - [QwenPaw Local (llama.cpp)](https://github.com/ggml-org/llama.cpp)
+- QwenPaw Local MLX（Apple Silicon）
 - [Ollama](https://ollama.com/)
 - [LM Studio](https://lmstudio.ai/)
 
-QwenPaw Local 由可选插件提供。Ollama 和 LM Studio 需要单独安装。
+QwenPaw Local 的 llama.cpp 和 MLX 由两个可选插件分别提供。Ollama 和 LM Studio 需要单独安装。
 
 QwenPaw 官方还提供了适合本地部署的 QwenPaw-Flash 系列模型，包含 2B、4B 和 9B 三个版本；除原始模型外，还提供 4 bit 和 8 bit 量化版本，适合不同的显存环境和性能需求。这些模型已经在 [ModelScope](https://www.modelscope.cn/organization/AgentScope?tab=model) 和 [Hugging Face](https://huggingface.co/agentscope-ai/models) 上开源，下面分别介绍如何在三种本地供应商中使用 QwenPaw-Flash。
 
@@ -37,7 +38,7 @@ QwenPaw Local 在 Apple Silicon 上使用 Metal；当所安装的运行库包含
 
 重启 QwenPaw 时，如果启用的智能体仍选用已启动过的本地模型，QwenPaw 会尝试恢复该模型。只使用云模型时，llama.cpp 不会随 App 启动。
 
-运行库自动更新默认关闭。可在 **本地模型进阶配置** 中开启 **自动更新引擎运行库**。开启后，QwenPaw 会在插件激活和你打开该设置时检查，并在没有本地服务运行时安装固定版本的 llama.cpp 运行库；正在运行的服务不会被中断，停用本地服务后会再次尝试更新。
+运行库自动更新默认关闭。可在 **本地模型进阶配置** 中开启 **自动更新 llama.cpp 运行库**。开启后，QwenPaw 会在插件激活和你打开该设置时检查，并在没有本地服务运行时安装固定版本的 llama.cpp 运行库；正在运行的服务不会被中断，停用本地服务后会再次尝试更新。
 
 ### 使用本地 Piccolo 决策模型
 
@@ -47,6 +48,19 @@ QwenPaw Local 在 Apple Silicon 上使用 Metal；当所安装的运行库包含
 
 - **工具审查**：在智能体的安全设置中选择 **决策模型模式**，并在对话中开启工具审查。
 - **上下文压缩**：在智能体的上下文设置中开启自动上下文压缩，再打开 **启用决策模型压缩**。
+
+## QwenPaw Local MLX 配置
+
+MLX 是面向 Apple Silicon Mac（macOS 14 及以上）的独立插件（`local-mlx`）。它独立管理 `mlx-lm` 运行库、模型下载、配置和服务，安装或更新它不会改动 llama.cpp 插件。
+
+1. 打开 **设置 → 扩展 → 插件 → 官方插件**，安装 **QwenPaw Local MLX**（`local-mlx`）。
+2. 在设置侧边栏打开 **设置 → QwenPaw Local MLX**，点击 **安装运行库**，为插件创建隔离的 `mlx-lm` 环境。
+3. 下载推荐的 4 bit 模型，或填写包含 `config.json` 和 safetensors 权重的 Hugging Face 仓库。点击已下载模型旁的 **启动**，模型会作为默认对话模型运行。
+4. **停止** 只关闭 MLX 服务，不删除模型权重。
+
+MLX 始终使用 Apple GPU。页面会显示检测到的加速器，例如 `Metal · Apple M5 Max`。MLX 仅支持对话模型；Piccolo 等决策模型仍使用 llama.cpp。
+
+运行库自动更新默认关闭。开启 **自动更新 MLX 运行库** 后，QwenPaw 会在插件激活、启用该设置以及停止 MLX 服务后检查；仅在服务空闲时从 PyPI 安装较新的 `mlx-lm` 版本。未安装运行库时不会自动下载，需要手动点击 **安装运行库**。
 
 ## Ollama 配置
 
@@ -223,17 +237,20 @@ QwenPaw 中所有提供商的配置都会保存在 `$QWENPAW_SECRET_DIR/provider
 
 ### 本地模型
 
-手动导入 GGUF 时，先找到插件的数据目录。下表中的相对路径以 `$QWENPAW_WORKING_DIR`（默认 `~/.qwenpaw`）为起点。
+手动导入模型文件时，先找到插件的数据目录。下表中的相对路径以 `$QWENPAW_WORKING_DIR`（默认 `~/.qwenpaw`）为起点。
 
 | 使用情况                 | 数据目录                              |
 | ------------------------ | ------------------------------------- |
 | 首次使用本地插件         | `plugin-data/local-llamacpp/runtime/` |
 | 从旧版升级，已有本地模型 | 沿用原目录，默认为 `local_models/`    |
 | 已配置插件的 `data_dir`  | 使用该配置指定的目录                  |
+| QwenPaw Local MLX        | `plugin-data/local-mlx/runtime/`      |
 
 在数据目录中创建 `models/组织名/模型名/`，将 GGUF 放进去。例如 `models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B.gguf`。刷新 QwenPaw Local 模型列表后，即可启动该模型。
 
-同一数据目录下，`bin/` 存放 llama.cpp 运行库，`logs/llama-server.log` 记录服务日志。
+MLX 模型放在 `plugin-data/local-mlx/runtime/` 下的 `models/组织名/模型名/` 目录中，目录内包含 `config.json` 与 safetensors 权重。MLX 运行库位于 `mlx/venv/`，日志位于 `mlx/logs/`。
+
+llama.cpp 的数据目录下，`bin/` 存放 llama.cpp 运行库，`logs/llama-server.log` 记录服务日志。
 
 ### 生成参数
 
