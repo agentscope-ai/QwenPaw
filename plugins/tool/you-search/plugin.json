@@ -12,16 +12,25 @@
   "entry": {
     "backend": "main.py"
   },
-  "dependencies": ["httpx>=0.24.0"],
+  "dependencies": [
+    "httpx>=0.24.0"
+  ],
   "sdk": {
     "version": "1.2.0",
-    "capabilities": ["tools", "skills"],
-    "secrets": ["api_key"]
+    "capabilities": [
+      "tools",
+      "skills"
+    ],
+    "secrets": [
+      "api_key"
+    ]
   },
   "qwenpaw_version": {
     "min": "2.3.1"
   },
-  "pack_exclude": ["tests"],
+  "pack_exclude": [
+    "tests"
+  ],
   "meta": {
     "api_key_url": "https://you.com/platform/api-keys",
     "api_key_hint": "Optional. Without a key the tools use the free keyless endpoint (about 100 queries/day).",
@@ -38,7 +47,7 @@
             "type": "password",
             "required": false,
             "placeholder": "YDC_API_KEY",
-            "help": "Optional. Falls back to the YDC_API_KEY environment variable; without a key the tools use the free keyless endpoint (about 100 queries/day, tightly rate limited)."
+            "help": "Optional. Falls back to the YDC_API_KEY environment variable; without a key the tools use the free keyless endpoint. Keyless requests have a daily limit. Get a free API key at https://you.com/platform/ for higher limits."
           },
           {
             "name": "base_url",
@@ -66,7 +75,7 @@
             "type": "password",
             "required": false,
             "placeholder": "YDC_API_KEY",
-            "help": "Optional. Falls back to the YDC_API_KEY environment variable; without a key the tools use the free keyless endpoint (about 100 queries/day, tightly rate limited)."
+            "help": "Optional. Falls back to the YDC_API_KEY environment variable; without a key the tools use the free keyless endpoint. Keyless requests have a daily limit. Get a free API key at https://you.com/platform/ for higher limits."
           },
           {
             "name": "base_url",

@@ -221,8 +221,9 @@ _CONFIG_FIELDS = (
         required=False,
         help=(
             "Optional. Falls back to the YDC_API_KEY environment variable; "
-            "without a key the tools use the free keyless endpoint (about "
-            "100 queries/day, tightly rate limited)."
+            "without a key the tools use the free keyless endpoint. Keyless "
+            "requests have a daily limit. Get a free API key at "
+            "https://you.com/platform/ for higher limits."
         ),
     ),
     ConfigField(
