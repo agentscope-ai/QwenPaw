@@ -1,3 +1,4 @@
+import { taskKey } from "../transport/backgroundTaskHints";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -157,7 +158,7 @@ export function ConversationBackgroundTasks({
     : state.tasks.filter(
         (task) =>
           task.info.status !== "completed" ||
-          task.info.tool_call_id === state.output?.id,
+          taskKey(task.info) === state.output?.id,
       );
   // A fulfilled request can still have an ambiguous receipt. Only retain
   // the affected IDs here; the owner decides when each outcome is resolved.
@@ -165,13 +166,13 @@ export function ConversationBackgroundTasks({
     !batchBusy &&
     running.some(
       ({ info, cancel }) =>
-        batchIds?.has(info.tool_call_id) &&
+        batchIds?.has(taskKey(info)) &&
         cancel !== "pending" &&
         cancel !== "accepted",
     );
   const cancelFailed = running.some(
     ({ info, cancel }) =>
-      info.tool_call_id === failedCancel &&
+      taskKey(info) === failedCancel &&
       cancel !== "pending" &&
       cancel !== "accepted" &&
       cancel !== "unknown",
@@ -192,15 +193,15 @@ export function ConversationBackgroundTasks({
   };
   const cancelAll = async () => {
     if (batchBusy) return;
-    const ids = running.filter(canCancel).map((task) => task.info.tool_call_id);
+    const ids = running.filter(canCancel).map((task) => taskKey(task.info));
     setBatchBusy(true);
     setFailedCancel(undefined);
     const unresolved = running
       .filter(
         ({ info, cancel }) =>
-          batchIds?.has(info.tool_call_id) && cancel === "unknown",
+          batchIds?.has(taskKey(info)) && cancel === "unknown",
       )
-      .map(({ info }) => info.tool_call_id);
+      .map(({ info }) => taskKey(info));
     setBatchIds(new Set([...unresolved, ...ids]));
     try {
       await Promise.allSettled(ids.map((id) => owner.cancel(id)));
@@ -319,7 +320,7 @@ export function ConversationBackgroundTasks({
                   if (
                     !event.target.checked &&
                     finished.some(
-                      (task) => task.info.tool_call_id === state.output?.id,
+                      (task) => taskKey(task.info) === state.output?.id,
                     )
                   )
                     owner.closeOutput();
@@ -372,7 +373,7 @@ export function ConversationBackgroundTasks({
           )}
           <ul className={styles.list}>
             {visible.map((task) => {
-              const id = task.info.tool_call_id;
+              const id = taskKey(task.info);
               const selected = state.output?.id === id;
               const status = backgroundTaskStatus(task);
               const title = task.title ?? task.info.tool_name;

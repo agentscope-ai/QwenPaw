@@ -80,7 +80,7 @@ def _get_entry(
 ) -> tuple[ToolCoordinator, ToolCallEntry]:
     """Resolve the scoped call or return the API's not-found response."""
     coordinator = _get_coordinator(request)
-    entry = coordinator.get(
+    matches = coordinator.matching_entries(
         tool_call_id,
         run_id=run_id,
         session_id=session_id,
@@ -88,9 +88,11 @@ def _get_entry(
         chat_id=request.query_params.get("chat_id"),
         instance_id=request.query_params.get("instance_id"),
     )
-    if entry is None:
+    if not matches:
         raise HTTPException(404, "Tool call not found")
-    return coordinator, entry
+    if len(matches) > 1:
+        raise HTTPException(409, "Specify a unique tool instance")
+    return coordinator, matches[0]
 
 
 def _entry_to_info(

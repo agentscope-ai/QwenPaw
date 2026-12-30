@@ -7,7 +7,11 @@ import type {
   ToolCallOutput,
 } from "../../../api/modules/toolCalls";
 import type { ConversationSession } from "./execution";
-import { backgroundTaskHints } from "./backgroundTaskHints";
+import {
+  backgroundTaskHints,
+  instanceKey,
+  taskKey,
+} from "./backgroundTaskHints";
 import { consumeConversationStream, discardResponseBody } from "./stream";
 
 export class BackgroundCancelNotSent extends Error {
@@ -47,26 +51,36 @@ export function createBackgroundTaskTransport(
     string,
     { name: string; start?: number; instance?: string } | null
   >();
+  // A card may only know the provider ID. Background rows additionally
+  // carry a server instance and remain addressable after ID reuse.
+  const addresses = new Map<string, string>();
+  const single = new Map<string, string | null>();
+  const rawId = (key: string) => addresses.get(key) ?? key;
   const known = (id: string) => {
     const previous = observed.get(id);
-    return !!id && previous !== null && ownsToolCall(id, previous?.name);
+    return !!id && previous !== null && ownsToolCall(rawId(id), previous?.name);
   };
+  const cardOwned = (id: string) =>
+    single.get(id) !== null &&
+    !addresses.has(id) &&
+    known(single.get(id) ?? id);
   const belongs = (info: ToolCallInfo) => {
-    const id = info.tool_call_id;
+    const id = taskKey(info);
     if (
       info.agent_id !== agentId ||
       info.session_id !== sessionId ||
       (info.chat_id !== undefined && info.chat_id !== chatId) ||
       (info.instance_id !== undefined &&
         (!info.instance_id || info.chat_id !== chatId)) ||
-      !known(id)
+      !ownsToolCall(info.tool_call_id) ||
+      observed.get(id) === null
     )
       return false;
     const previous = observed.get(id);
     const { tool_name: name, started_at: start } = info;
     if (typeof name !== "string" || !name) return false;
     if (
-      !ownsToolCall(id, name) ||
+      !ownsToolCall(info.tool_call_id, name) ||
       (previous && previous.name !== name) ||
       (previous && previous.instance !== info.instance_id) ||
       (previous?.start !== undefined && previous.start !== start)
@@ -77,6 +91,9 @@ export function createBackgroundTaskTransport(
       return false;
     }
     if (start !== undefined && !Number.isFinite(start)) return false;
+    const raw = info.tool_call_id;
+    if (info.instance_id) addresses.set(id, raw);
+    single.set(raw, !single.has(raw) || single.get(raw) === id ? id : null);
     observed.set(id, { name, start, instance: info.instance_id });
     return true;
   };
@@ -86,27 +103,38 @@ export function createBackgroundTaskTransport(
       throw new Error("无法确认后台任务属于当前会话");
   };
   const path = (id: string, action: string, instance?: string) =>
-    `${base}/${encodeURIComponent(id)}${action}${toolInstanceQuery(
+    `${base}/${encodeURIComponent(rawId(id))}${action}${toolInstanceQuery(
       chatId,
       instance,
     )}`;
 
   async function getInfo(id: string, signal: AbortSignal) {
+    if (single.get(id) === null) throw new Error("Ambiguous tool instance");
+    id = single.get(id) ?? id;
     assertKnown(id, signal);
     const info = await request<ToolCallInfo>(
       path(id, "", observed.get(id)?.instance),
       options(signal),
     );
     assertKnown(id, signal);
-    if (info.tool_call_id !== id || !belongs(info))
+    if (
+      info.tool_call_id !== rawId(id) ||
+      (observed.has(id) && taskKey(info) !== id) ||
+      !belongs(info)
+    )
       throw new Error("后台任务归属与当前会话不一致");
     return info;
   }
 
   return {
     forgetFinished: hints.forget,
-    clearEvidence: () => observed.clear(),
-    ownsToolCall: known,
+    clearEvidence: () => {
+      observed.clear();
+      addresses.clear();
+      single.clear();
+    },
+    ownsToolCall: cardOwned,
+    hasEvidence: known,
     async list(signal: AbortSignal, tracked: readonly string[] = []) {
       signal.throwIfAborted();
       if (!agentId || !chatId || !sessionId)
@@ -118,11 +146,11 @@ export function createBackgroundTaskTransport(
       signal.throwIfAborted();
       const items = result.items
         .filter(belongs)
-        .filter((item) => known(item.tool_call_id));
+        .filter((item) => known(taskKey(item)));
       const unassignedCount = result.items.length - items.length;
       // Finalization removes the entry from the active list immediately.
       // Detail can still confirm it from the coordinator's short-lived cache.
-      const present = new Set(items.map((entry) => entry.tool_call_id));
+      const present = new Set(items.map(taskKey));
       const missing = tracked.filter(
         (id) =>
           !present.has(id) &&
@@ -138,7 +166,7 @@ export function createBackgroundTaskTransport(
           if (
             detail.status === "fulfilled" &&
             detail.value.status === "completed" &&
-            known(detail.value.tool_call_id)
+            known(taskKey(detail.value))
           )
             items.push(detail.value);
         }
@@ -149,8 +177,10 @@ export function createBackgroundTaskTransport(
       const candidates = hints
         .read()
         .filter(
-          ({ id, name }) =>
-            !present.has(id) && !observed.has(id) && ownsToolCall(id, name),
+          ({ id, name, instance }) =>
+            !present.has(instanceKey(id, instance)) &&
+            !observed.has(instanceKey(id, instance)) &&
+            ownsToolCall(id, name),
         );
       if (!candidates.length) return { items, unassignedCount };
       const recovered = await Promise.allSettled(
@@ -166,12 +196,12 @@ export function createBackgroundTaskTransport(
             result.reason instanceof ApiError &&
             [404, 409].includes(result.reason.status)
           )
-            hints.forget(id);
+            hints.forget(instanceKey(id, instance));
           return;
         }
         const info = result.value;
         if (
-          !observed.has(id) &&
+          !observed.has(instanceKey(id, instance)) &&
           Date.now() < candidates[index].expires &&
           info.agent_id === agentId &&
           info.session_id === sessionId &&
@@ -184,7 +214,7 @@ export function createBackgroundTaskTransport(
           belongs(info)
         )
           items.push(info);
-        else hints.forget(id);
+        else hints.forget(instanceKey(id, instance));
       });
       return { items, unassignedCount };
     },
@@ -235,7 +265,8 @@ export function createBackgroundTaskTransport(
         options(signal),
       );
       assertKnown(id, signal);
-      if (output.tool_call_id !== id) throw new Error("后台任务输出身份不一致");
+      if (output.tool_call_id !== rawId(id))
+        throw new Error("后台任务输出身份不一致");
       return output;
     },
     async cancel(id: string, signal: AbortSignal) {

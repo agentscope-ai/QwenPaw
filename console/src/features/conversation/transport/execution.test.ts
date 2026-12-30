@@ -63,13 +63,14 @@ it("keeps runtime tuple routing separate from chat identity and freezes route fi
     .spyOn(chatApi, "getChatStatus")
     .mockResolvedValue({ status: "idle" });
   const other = { ...session, chatId: "another-uuid" };
-  await executionTransport.stop(session);
-  await executionTransport.stop(other);
+  expect(await executionTransport.stop(session)).toEqual({ stopped: false });
+  await executionTransport.stop(session, "run");
+  await executionTransport.stop(other, undefined, "client");
   await executionTransport.status(session, signal);
   await executionTransport.status(other, signal);
   expect(stop.mock.calls).toEqual([
-    ["uuid", "agent"],
-    ["another-uuid", "agent"],
+    ["uuid", "agent", "run"],
+    ["another-uuid", "agent", undefined, "client"],
   ]);
   expect(status.mock.calls).toEqual([
     ["uuid", { agentId: "agent", signal }],

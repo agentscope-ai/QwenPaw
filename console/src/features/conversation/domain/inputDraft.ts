@@ -124,11 +124,16 @@ export function writeDraft(key: string, draft: InputDraft, previous?: string) {
   }
 }
 
+let identityEpoch = 0;
+export const draftEpoch = () => identityEpoch;
+
 export function clearInputDrafts() {
+  identityEpoch++;
   attempts.clear();
   try {
     for (const key of Object.keys(sessionStorage))
-      if (key.startsWith(prefix)) sessionStorage.removeItem(key);
+      if (key.startsWith(prefix) || key.startsWith("qwenpaw-next-steer:"))
+        sessionStorage.removeItem(key);
   } catch {
     // An inaccessible storage area must not prevent logout.
   }

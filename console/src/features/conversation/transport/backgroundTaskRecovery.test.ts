@@ -145,10 +145,7 @@ it("rejects duplicate hints rather than picking a matching instance", async () =
   await remember();
   const key = sessionStorage.key(0)!;
   const [hint] = JSON.parse(sessionStorage.getItem(key)!);
-  sessionStorage.setItem(
-    key,
-    JSON.stringify([hint, { ...hint, instance: "two" }]),
-  );
+  sessionStorage.setItem(key, JSON.stringify([hint, { ...hint }]));
   api.mockResolvedValueOnce({ items: [] });
   await visit().refresh();
   expect(api).toHaveBeenCalledTimes(1);
@@ -212,14 +209,17 @@ it("expires hints and excludes legacy and foreground calls", async () => {
   }
 });
 
-it("prefers a current active instance and tolerates blocked storage", async () => {
+it("keeps a current instance separate from a verified completion and tolerates blocked storage", async () => {
   await remember();
   const newer = { ...active, instance_id: "two" };
-  api.mockResolvedValueOnce({ items: [newer] });
+  api.mockResolvedValueOnce({ items: [newer] }).mockResolvedValueOnce(done);
   const owner = visit();
   await owner.refresh();
-  expect(api).toHaveBeenCalledTimes(1);
-  expect(owner.getSnapshot().tasks).toMatchObject([{ info: newer }]);
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(owner.getSnapshot().tasks).toMatchObject([
+    { info: newer },
+    { info: done },
+  ]);
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
     throw new Error("blocked");
   });

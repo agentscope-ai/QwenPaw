@@ -12,10 +12,12 @@ export function SteerReceipts({
   state,
   records,
   onRefresh,
+  onRelease,
 }: {
   state: SteerSnapshot;
   records: readonly HistoryRecord[];
   onRefresh(): void;
+  onRelease?(id: string, restore: boolean): void;
 }) {
   const { t } = useTranslation();
   const visible = visibleReceipts(records, state.receipts);
@@ -56,6 +58,43 @@ export function SteerReceipts({
         </div>
       ))}
       {state.pending && targetChanged && <p>{t("chat.steer.pendingNotice")}</p>}
+      {state.pending &&
+        onRelease &&
+        state.status?.turn_id === null &&
+        !state.loading &&
+        !state.submitting &&
+        !state.error && (
+          <div>
+            <p>
+              {t(
+                "chat.steer.duplicateRisk",
+                "Check history before resending. The original may have arrived. Reattach files if needed.",
+              )}
+            </p>
+            {state.pending.receipt.content.some(
+              (part) => part.type === "text" && part.text,
+            ) && (
+              <button
+                type="button"
+                className={recoveryStyles.textAction}
+                onClick={() =>
+                  onRelease(state.pending!.receipt.client_message_id, true)
+                }
+              >
+                {t("chat.steer.restoreText", "Append text to draft")}
+              </button>
+            )}
+            <button
+              type="button"
+              className={recoveryStyles.textAction}
+              onClick={() =>
+                onRelease(state.pending!.receipt.client_message_id, false)
+              }
+            >
+              {t("chat.steer.dismissPending", "Stop waiting")}
+            </button>
+          </div>
+        )}
       <div className={styles.statusRow}>
         {targetChanged ? (
           <p role="alert">{t("chat.steer.targetChanged")}</p>

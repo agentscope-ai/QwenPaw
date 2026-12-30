@@ -13,7 +13,7 @@ from ._context import ToolCallContext
 from ._stream import ToolStream
 
 
-ToolCallKey = tuple[str, str, str | None, str]
+ToolCallKey = str
 
 
 class ToolCallStatus(StrEnum):
@@ -39,8 +39,7 @@ class ToolCallEntry:
 
     @property
     def key(self) -> ToolCallKey:
-        ctx = self.ctx
-        return ctx.agent_id, ctx.session_id, ctx.run_id, ctx.tool_call_id
+        return self.instance_id
 
     def in_scope(
         self,

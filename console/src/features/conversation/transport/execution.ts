@@ -23,6 +23,7 @@ export interface ExecutionTransport {
   stop(
     session: ConversationSession,
     runId?: string,
+    clientId?: string,
   ): Promise<{
     stopped: boolean;
     tool_scope_incomplete?: boolean;
@@ -30,7 +31,11 @@ export interface ExecutionTransport {
   status(
     session: ConversationSession,
     signal: AbortSignal,
-  ): Promise<{ status: "idle" | "running"; run_id?: string | null }>;
+  ): Promise<{
+    status: "idle" | "running";
+    run_id?: string | null;
+    private_reply_id?: string;
+  }>;
 }
 
 /** Only local encoding failures prove that fetch was never called. */
@@ -78,10 +83,16 @@ export const executionTransport: ExecutionTransport = {
     openStream(session, payload, signal, false),
   resume: (session, signal, runId) =>
     openStream(session, {}, signal, true, runId),
-  stop: (session, runId) =>
+  stop: (session, runId, clientId) =>
     runId
       ? chatApi.stopChat(session.chatId, session.agentId, runId)
-      : chatApi.stopChat(session.chatId, session.agentId),
+      : clientId
+      ? chatApi.stopChat(session.chatId, session.agentId, undefined, clientId)
+      : Promise.resolve({ stopped: false }),
   status: (session, signal) =>
-    chatApi.getChatStatus(session.chatId, { agentId: session.agentId, signal }),
+    chatApi.getChatStatus(session.chatId, {
+      agentId: session.agentId,
+      signal,
+      ...(session.channel !== "console" && { replyChannel: session.channel }),
+    }),
 };

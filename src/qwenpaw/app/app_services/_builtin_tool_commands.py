@@ -22,14 +22,19 @@ def _owned_entries(
     coordinator: "ToolCoordinator",
     ctx: Any,
     call_id: str | None = None,
+    run_id: str | None = None,
 ) -> list["ToolCallEntry"]:
     """Keep slash commands inside the request's own tool scope."""
     if not ctx.session_id or not ctx.agent_id:
         return []
-    chat_id = getattr(ctx.request, "tool_chat_id", "") or ""
+    request = getattr(ctx, "request", None)
+    chat_id = getattr(request, "_tool_chat_id", "")
+    if not chat_id:
+        return []
     if call_id is not None:
         return coordinator.matching_entries(
             call_id,
+            run_id=run_id,
             session_id=ctx.session_id,
             agent_id=ctx.agent_id,
             chat_id=chat_id,
@@ -50,10 +55,7 @@ async def _handle_tools(
     from agentscope.message import Msg
     from agentscope.message._block import TextBlock
 
-    active = coordinator.list_entries(
-        session_id=ctx.root_session_id or ctx.session_id,
-        agent_id=ctx.root_agent_id or ctx.agent_id,
-    )
+    active = _owned_entries(coordinator, ctx)
     if not active:
         text = "No active tool calls."
     else:
@@ -106,11 +108,14 @@ async def _handle_tool_bg(
     from ...tool_calls import OffloadReason
 
     call_id, *run = ids
-    ok = await coordinator.request_offload(
+    matches = _owned_entries(
+        coordinator,
+        ctx,
         call_id,
-        session_id=ctx.root_session_id or ctx.session_id,
-        agent_id=ctx.root_agent_id or ctx.agent_id,
-        run_id=run[0] if run else None,
+        run[0] if run else None,
+    )
+    ok = len(matches) == 1 and await coordinator.request_offload(
+        matches[0],
         reason=OffloadReason.USER,
     )
     text = (
@@ -149,11 +154,14 @@ async def _handle_tool_cancel(
     from ...tool_calls import CancelReason
 
     call_id, *run = ids
-    ok = await coordinator.cancel(
+    matches = _owned_entries(
+        coordinator,
+        ctx,
         call_id,
-        session_id=ctx.root_session_id or ctx.session_id,
-        agent_id=ctx.root_agent_id or ctx.agent_id,
-        run_id=run[0] if run else None,
+        run[0] if run else None,
+    )
+    ok = len(matches) == 1 and await coordinator.cancel(
+        matches[0],
         reason=CancelReason.USER,
     )
     text = (

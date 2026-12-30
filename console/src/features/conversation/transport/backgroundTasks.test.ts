@@ -626,3 +626,34 @@ it("pins output and stream to the same verified instance", async () => {
   expect(vi.mocked(request).mock.calls[1][0]).toContain("/output" + query);
   expect(fetchMock.mock.calls[0][0]).toContain("/stream" + query);
 });
+
+it("keeps both same-ID background rows independently controllable", async () => {
+  const { transport } = setup();
+  const items = ["first", "second"].map((instance_id) => ({
+    ...tracked,
+    chat_id: session.chatId,
+    instance_id,
+  }));
+  vi.mocked(request).mockResolvedValueOnce({ items });
+  const owner = createBackgroundTasks(session, transport, createActivityGate());
+  await owner.refresh();
+  expect(owner.getSnapshot().tasks.map((t) => t.info.instance_id)).toEqual([
+    "first",
+    "second",
+  ]);
+  expect(transport.ownsToolCall(info.tool_call_id)).toBe(false);
+  const { taskKey } = await import("./backgroundTaskHints");
+  vi.mocked(request)
+    .mockResolvedValueOnce(items[1])
+    .mockResolvedValueOnce({
+      status: "accepted",
+      tool_call_id: info.tool_call_id,
+    })
+    .mockResolvedValue({ items });
+  await owner.cancel(taskKey(items[1]));
+  expect(vi.mocked(request).mock.calls[2][0]).toContain(
+    "/cancel?chat_id=chat-A&instance_id=second",
+  );
+  expect(owner.getSnapshot().tasks[0].cancel).toBeUndefined();
+  owner.dispose();
+});

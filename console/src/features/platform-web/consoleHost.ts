@@ -1,3 +1,4 @@
+import { clearInputDrafts } from "../conversation/domain/inputDraft";
 import { consoleHost, setConsoleHost } from "./context";
 import {
   connectConsoleHost,
@@ -17,6 +18,13 @@ export async function initializeConsoleHost(): Promise<void> {
     const { context } = bridge;
     if (consoleHost !== context) {
       bridge.onUpdate = () => useWebWorkspace.setState({ update });
+      if (
+        consoleHost &&
+        (consoleHost.account.id !== context.account.id ||
+          consoleHost.target.kind !== context.target.kind ||
+          consoleHost.target.id !== context.target.id)
+      )
+        clearInputDrafts();
       setConsoleHost(context, request);
       useWebWorkspace.setState({
         account: context.account,

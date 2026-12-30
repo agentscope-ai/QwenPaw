@@ -845,7 +845,8 @@ describe("unified conversation runtime", () => {
       expect(await stopping).toBe(shouldStop);
       await resuming;
       expect(execution.stop).toHaveBeenCalledTimes(shouldStop ? 1 : 0);
-      if (shouldStop) expect(execution.stop).toHaveBeenCalledWith(session);
+      if (shouldStop)
+        expect(execution.stop).toHaveBeenCalledWith(session, undefined, id);
       expect(execution.send).toHaveBeenCalledOnce();
       expect(execution.resume).toHaveBeenCalledOnce();
       expect(conversationActivity.getOperations(session)).toEqual([]);
@@ -1514,6 +1515,40 @@ it.each(["offline", "idle"])(
       expect(execution.stop).not.toHaveBeenCalled();
     } finally {
       activation.dispose();
+    }
+  },
+);
+
+it.each(["failed", "unknown"])(
+  "binds the IM route and reports %s delivery",
+  async (status) => {
+    const execution = createTransport();
+    vi.mocked(execution.status).mockResolvedValue({
+      status: "idle",
+      private_reply_id: "trusted",
+    });
+    vi.mocked(execution.send).mockResolvedValue(
+      new Response(
+        frame({ type: "private_reply", status }) +
+          frame({ object: "response", status: "completed" }),
+      ),
+    );
+    const runtime = createConversationRuntime(
+      { ...session, channel: "feishu" },
+      { execution, history: { readPage: async () => page([]) } },
+    );
+    try {
+      await runtime.submit({
+        input: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+        private_reply_id: "wrong",
+      });
+      expect(vi.mocked(execution.send).mock.calls[0][1]).toMatchObject({
+        private_reply_id: "trusted",
+        private_reply_question: "hello",
+      });
+      expect(runtime.read.getSnapshot().privateReplyIssue).toBe(status);
+    } finally {
+      runtime.dispose();
     }
   },
 );

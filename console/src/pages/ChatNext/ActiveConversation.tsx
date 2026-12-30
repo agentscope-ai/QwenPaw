@@ -1139,6 +1139,15 @@ export default function ActiveConversation({
               )}
             </div>
           )}
+          {snapshot?.privateReplyIssue && (
+            <div role="alert" className={styles.stopFailure}>
+              {t(
+                snapshot.privateReplyIssue === "failed"
+                  ? "chat.privateReplyFailed"
+                  : "chat.privateReplyUnknown",
+              )}
+            </div>
+          )}
           {run?.toolScopeIncomplete && (
             <div role="alert" className={styles.stopFailure}>
               {t("chat.composer.toolScopeIncomplete")}
@@ -1360,6 +1369,19 @@ export default function ActiveConversation({
             {snapshot && !snapshot.history.hasNewer && (
               <SteerReceipts
                 state={snapshot.steer}
+                onRelease={
+                  !busy && !unresolved
+                    ? (id, restore) =>
+                        activation.releasePending(
+                          id,
+                          restore
+                            ? (text) =>
+                                composerHandle.current?.appendQuote(text) ??
+                                false
+                            : undefined,
+                        )
+                    : undefined
+                }
                 records={snapshot.records}
                 onRefresh={() => {
                   void activation.refreshSteer();
@@ -1443,7 +1465,9 @@ export default function ActiveConversation({
               speechScope={{ agentId, chatId: state.session?.chatId ?? "" }}
               onActivity={reportEditor}
               placeholder={
-                busy && agent?.backend === "qwenpaw"
+                busy &&
+                state.session?.channel === "console" &&
+                agent?.backend === "qwenpaw"
                   ? t("chat.steer.inputPlaceholder", "追加本轮执行指令…")
                   : inputHint
               }
@@ -1458,7 +1482,10 @@ export default function ActiveConversation({
                   : undefined
               }
               stopping={run?.stopping}
-              allowBusySubmit={agent?.backend === "qwenpaw"}
+              allowBusySubmit={
+                agent?.backend === "qwenpaw" &&
+                state.session?.channel === "console"
+              }
               attachments={state.attachments}
               attachmentNotice={
                 attachmentsBlocked ||

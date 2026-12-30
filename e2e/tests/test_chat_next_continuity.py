@@ -32,6 +32,7 @@ def _open(
     locale="en",
     dark=False,
     short_history=False,
+    channel="console",
 ):
     page.set_viewport_size({"width": 390 if compact else 1366, "height": 705})
     page.add_init_script("""
@@ -42,7 +43,7 @@ def _open(
     """.replace("LOCALE", locale))
     theme = "dark" if dark else "light"
     page.add_init_script(f"localStorage.setItem('qwenpaw-theme', '{theme}');")
-    held, submissions, _ = _switch_fixture(page, running)
+    held, submissions, _ = _switch_fixture(page, running, channel=channel)
     page.route(
         "**/api/profile/avatars",
         lambda r: r.fulfill(
@@ -185,7 +186,7 @@ def _open(
                 return
             route.fallback()
 
-        page.route("**/api/console/chat**", reconnect)
+        page.route(re.compile(r"/api/console/chat(?:\?|$)"), reconnect)
         page.route(
             re.compile(r"/api/chats/[^/]+/status(?:\?|$)"),
             lambda r: r.fulfill(json={"status": "running"}),
@@ -1256,7 +1257,7 @@ def test_legacy_running_keeps_only_one_composer_action(page):
         route.fulfill(content_type="text/event-stream", body="")
 
 
-def test_next_running_uses_a_single_action_at_the_composer_end(page):
+def test_next_running_keeps_stop_beside_send_for_follow_up(page):
     _open(page, running=True, native=True)
     editor = page.locator(EDITOR).first
     stop = page.get_by_role("button", name="Stop", exact=True)
@@ -1266,7 +1267,7 @@ def test_next_running_uses_a_single_action_at_the_composer_end(page):
     right = stop.bounding_box()["x"] + stop.bounding_box()["width"]
     editor.fill("follow up")
     expect(send).to_be_enabled()
-    expect(stop).to_have_count(0)
+    expect(stop).to_be_enabled()
     box = send.bounding_box()
     assert abs(box["x"] + box["width"] - right) <= 1
     editor.fill("")
@@ -1393,3 +1394,94 @@ def test_next_recording_with_long_plugin_button(page, locale, dark):
         cancel.click(trial=True)
     cancel.click()
     expect(editor).to_have_text("draft")
+
+
+def test_stop_before_headers_is_bound_to_original_request(page):
+    _open(page, native=True)
+    held = []
+    page.route("**/api/console/chat", lambda route: held.append(route))
+    page.route(
+        "**/api/console/chat/stop?*",
+        lambda route: route.fulfill(json={"stopped": False}),
+    )
+    editor = page.locator(EDITOR).first
+    editor.fill("stop before headers")
+    with page.expect_request("**/api/console/chat") as sent:
+        editor.press("Enter")
+    body = sent.value.post_data_json
+    request_id = body["input"][0]["metadata"]["qwenpaw_client_message_id"]
+    page.get_by_role("button", name="Stop", exact=True).click()
+    with page.expect_request("**/api/console/chat/stop?*") as stopped:
+        held[0].fulfill(status=503, json={"detail": "Unavailable"})
+    query = parse_qs(urlsplit(stopped.value.url).query)
+    assert query["expected_client_message_id"] == [request_id]
+    assert query["chat_id"] == [CHAT_ID]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_missing_steer_receipt_after_reload(page, restore):
+    _open(page, native=True)
+    page.route(
+        "**/api/chats/*/status",
+        lambda r: r.fulfill(json={"status": "running", "run_id": "run"}),
+    )
+    page.route("**/api/console/chat/input", lambda r: r.abort())
+    page.route(
+        "**/api/console/chat/queue/*/receipts",
+        lambda r: r.fulfill(json=[None]),
+    )
+    editor = page.locator(EDITOR).first
+    editor.fill("uncertain")
+    with page.expect_event(
+        "requestfailed", lambda r: r.url.endswith("/input"),
+    ):
+        editor.press("Enter")
+    page.route(
+        "**/api/chats/*/status", lambda r: r.fulfill(json={"status": "idle"}),
+    )
+    page.reload()
+    editor.fill("new draft")
+    action = "Append text to draft" if restore else "Stop waiting"
+    page.get_by_role("button", name=action).click()
+    expect(editor).to_contain_text("new draft")
+    if restore:
+        expect(editor).to_contain_text("uncertain")
+    else:
+        expect(editor).to_have_text("new draft")
+    expect(page.get_by_role("button", name="Send", exact=True)).to_be_enabled()
+    editor.fill("")
+    page.get_by_role("button", name="Switch to original").click()
+    expect(page.locator(".qwenpaw-sender textarea").first).to_be_visible()
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_im_delivery_uses_current_channel(page, busy):
+    _open(page, native=True, channel="feishu")
+    rejected = []
+    page.route(
+        "**/api/console/chat/input",
+        lambda r: rejected.append(r.request.url) or r.abort(),
+    )
+    status = (
+        {"status": "running", "run_id": "other"}
+        if busy else {"status": "idle", "private_reply_id": "trusted"}
+    )
+    page.route(
+        "**/api/chats/*/status*",
+        lambda r: r.fulfill(json=status),
+    )
+    editor = page.locator(EDITOR).first
+    editor.fill("IM question")
+    if busy:
+        with page.expect_response("**/status?reply_channel=feishu"):
+            editor.press("Enter")
+        expect(page.get_by_role("alert").first).to_be_visible()
+        expect(editor).to_have_text("IM question")
+        assert not rejected
+    else:
+        with page.expect_request("**/api/console/chat") as sent:
+            editor.press("Enter")
+        body = sent.value.post_data_json
+        assert body["channel"] == "feishu"
+        assert body["private_reply_id"] == "trusted"
+        assert body["private_reply_question"] == "IM question"

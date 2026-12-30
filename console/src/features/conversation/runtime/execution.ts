@@ -1,3 +1,4 @@
+import { bindChatSubmission } from "../../../pages/Chat/chatPayload";
 import { discardResponseBody } from "../transport/stream";
 import { ExecutionIssue } from "./executionIssue";
 import {
@@ -300,6 +301,21 @@ export function createExecutionRuntime(
         publish({ observation: observation.status });
         if (controller.signal.aborted) return false;
         if (observation.status !== "idle") throw new ExecutionIssue("busy");
+        if (target.channel === "console") {
+          delete body.private_reply_id;
+          delete body.private_reply_question;
+        } else {
+          const question = Array.isArray(initial.content)
+            ? initial.content.find((part) => part.type === "text")?.text
+            : initial.content;
+          body = bindChatSubmission(
+            { ...body, session_id: target.runtimeSessionId },
+            target.runtimeSessionId,
+            target.chatId,
+            observation.private_reply_id,
+            typeof question === "string" ? question : undefined,
+          );
+        }
         trackedReceipt = requestId;
         attachedRunId = observedRunId = undefined;
         // The previous stream's terminal event cannot settle a new request.
@@ -415,6 +431,41 @@ export function createExecutionRuntime(
     }
   }
 
+  async function refreshStatus() {
+    if (disposed) return;
+    statusRequest?.abort();
+    const controller = new AbortController();
+    statusRequest = controller;
+    try {
+      const result = validateObservation(
+        await transport.status(target, controller.signal),
+      );
+      if (statusRequest === controller && !controller.signal.aborted) {
+        if (snapshot.tracking !== "unresolved")
+          observedRunId = result.run_id ?? undefined;
+        publish({
+          observation: result.status,
+          ...(snapshot.error instanceof ExecutionIssue &&
+          (snapshot.error.reason === "status" ||
+            (snapshot.error.reason === "busy" && result.status === "idle"))
+            ? { error: undefined }
+            : {}),
+        });
+      }
+    } catch (cause) {
+      if (statusRequest === controller && !controller.signal.aborted)
+        publish({
+          observation: "unknown",
+          error:
+            snapshot.error instanceof ExecutionIssue &&
+            snapshot.error.reason === "busy"
+              ? ExecutionIssue.statusFailure(cause)
+              : snapshot.error ?? ExecutionIssue.statusFailure(cause),
+        });
+    } finally {
+      if (statusRequest === controller) statusRequest = undefined;
+    }
+  }
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -458,6 +509,10 @@ export function createExecutionRuntime(
       stopRequested = true;
       cancelRetry();
       const opening = pendingOpen;
+      const clientId =
+        target.channel === "console" ? trackedReceipt : undefined;
+      const runAtClick =
+        attachedRunId ?? (!clientId ? observedRunId : undefined);
       const dispatching = snapshot.submission?.outcome === "submitting";
       try {
         // Before dispatch only this page's preparation can be canceled.
@@ -481,9 +536,15 @@ export function createExecutionRuntime(
           (opening && confirmedByHistory())
         )
           return false;
-        const result = attachedRunId
-          ? await transport.stop(target, attachedRunId)
-          : await transport.stop(target);
+        const runId = runAtClick ?? attachedRunId;
+        if (!runId && !clientId) {
+          await refreshStatus();
+          publish({ stopFailure: {} });
+          return false;
+        }
+        const result = runId
+          ? await transport.stop(target, runId)
+          : await transport.stop(target, undefined, clientId);
         // A stop acknowledgment is not evidence that a particular turn settled.
         const stopped = result?.stopped === true;
         publish({
@@ -499,41 +560,7 @@ export function createExecutionRuntime(
         publish({ stopping: false });
       }
     },
-    async refreshStatus() {
-      if (disposed) return;
-      statusRequest?.abort();
-      const controller = new AbortController();
-      statusRequest = controller;
-      try {
-        const result = validateObservation(
-          await transport.status(target, controller.signal),
-        );
-        if (statusRequest === controller && !controller.signal.aborted) {
-          if (snapshot.tracking !== "unresolved")
-            observedRunId = result.run_id ?? undefined;
-          publish({
-            observation: result.status,
-            ...(snapshot.error instanceof ExecutionIssue &&
-            (snapshot.error.reason === "status" ||
-              (snapshot.error.reason === "busy" && result.status === "idle"))
-              ? { error: undefined }
-              : {}),
-          });
-        }
-      } catch (cause) {
-        if (statusRequest === controller && !controller.signal.aborted)
-          publish({
-            observation: "unknown",
-            error:
-              snapshot.error instanceof ExecutionIssue &&
-              snapshot.error.reason === "busy"
-                ? ExecutionIssue.statusFailure(cause)
-                : snapshot.error ?? ExecutionIssue.statusFailure(cause),
-          });
-      } finally {
-        if (statusRequest === controller) statusRequest = undefined;
-      }
-    },
+    refreshStatus,
     dispose() {
       disposed = true;
       cancelRetry();

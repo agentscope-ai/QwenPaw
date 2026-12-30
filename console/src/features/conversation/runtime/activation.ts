@@ -282,6 +282,8 @@ export function createConversationActivation(
               latest.observation === "running" || latest.tracking === "active";
           }
         }
+        if (steered && session?.channel !== "console")
+          throw new ExecutionIssue("busy");
         if (steered && prepared.requireIdle)
           throw new Error("Context management requires an idle conversation");
         if (disposed) return { outcome: "rejected", steered };
@@ -399,6 +401,8 @@ export function createConversationActivation(
       }
     },
     refreshSteer: () => runtime?.refreshSteer(),
+    releasePending: (id: string, restore?: (text: string) => boolean) =>
+      runtime?.releasePending(id, restore),
     async loadCopyText(row: ConversationRow, signal?: AbortSignal) {
       signal?.throwIfAborted();
       if (

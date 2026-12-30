@@ -127,8 +127,8 @@ def test_run_selects_one_of_two_calls_with_the_same_id(client, coordinator):
     second = add_call("second")
     calls = client.get("/tool-calls/session-a").json()["items"]
     assert {call["run_id"] for call in calls} == {"first", "second"}
-    assert client.get(path).status_code == 404
-    assert client.post(f"{path}/cancel").status_code == 404
+    assert client.get(path).status_code == 409
+    assert client.post(f"{path}/cancel").status_code == 409
     query = {"run_id": "second"}
     assert (
         client.post("/tool-calls/other/tc-1/cancel", params=query).status_code
@@ -164,7 +164,7 @@ def test_run_selects_one_of_two_calls_with_the_same_id(client, coordinator):
         coordinator._entries.pop(entry.key)
         entry.status = ToolCallStatus.COMPLETED
         coordinator._store_completed(entry)
-        assert client.get(f"{path}/output").status_code == 404
+        assert client.get(f"{path}/output").status_code == 409
         assert (
             client.get(
                 f"{path}/output",
@@ -173,3 +173,67 @@ def test_run_selects_one_of_two_calls_with_the_same_id(client, coordinator):
             == entry.ctx.run_id
         )
     assert client.post(f"{path}/cancel", params=query).status_code == 409
+
+
+def test_same_run_reused_id_survives_reverse_completion(client, coordinator):
+    path = "/tool-calls/session-a/tc-1"
+    entries = [_running_entry(), _running_entry()]
+    for entry in entries:
+        entry.ctx.run_id = "same"
+        coordinator._entries[entry.key] = entry
+    assert len(client.get("/tool-calls/session-a").json()["items"]) == 2
+    assert client.post(f"{path}/cancel?run_id=same").status_code == 409
+    query = {"instance_id": entries[0].instance_id}
+    assert client.post(f"{path}/cancel", params=query).status_code == 202
+    assert entries[0].ctx.cancel_event.is_set()
+    assert not entries[1].ctx.cancel_event.is_set()
+    for entry in reversed(entries):
+        coordinator._entries.pop(entry.key)
+        entry.status = ToolCallStatus.COMPLETED
+        coordinator._store_completed(entry)
+        for item in entries:
+            query = {"instance_id": item.instance_id}
+            assert client.get(path, params=query).json()["instance_id"] == (
+                item.instance_id
+            )
+
+
+@pytest.mark.asyncio
+async def test_commands_and_task_stop_respect_chat(coordinator):
+    from qwenpaw.app.app_services import _builtin_tool_commands as commands
+    from qwenpaw.tool_calls import reset_call_context, set_call_context
+
+    ctx = SimpleNamespace(
+        agent_id="agent-1",
+        session_id="session-a",
+        request=SimpleNamespace(_tool_chat_id="a", tool_chat_id="b"),
+    )
+    entry = _running_entry()
+    entry.ctx.chat_id = "b"
+    coordinator._entries[entry.key] = entry
+    stop = coordinator.as_cancel_tool()
+    owner = _running_entry().ctx
+    owner.chat_id = "a"
+    await stop("tc-1")
+    token = set_call_context(owner)
+    try:
+        for chat in ("a", "b"):
+            ctx.request._tool_chat_id = owner.chat_id = chat
+            listing = await commands._handle_tools(coordinator, ctx, "")
+            assert ("tc-1" in listing.get_text_content()) == (chat == "b")
+            await commands._handle_tool_bg(coordinator, ctx, "tc-1")
+            assert bool(entry.ctx.offload_reason) == (chat == "b")
+            await commands._handle_tool_cancel(coordinator, ctx, "tc-1")
+            assert entry.ctx.cancel_event.is_set() == (chat == "b")
+            entry.ctx.cancel_event.clear()
+            await stop("tc-1")
+            assert entry.ctx.cancel_event.is_set() == (chat == "b")
+        entry.ctx.cancel_event.clear()
+        other = _running_entry()
+        other.ctx.chat_id = "b"
+        coordinator._entries[other.key] = other
+        await stop("tc-1")
+        assert not entry.ctx.cancel_event.is_set()
+        assert not other.ctx.cancel_event.is_set()
+    finally:
+        reset_call_context(token)

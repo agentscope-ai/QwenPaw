@@ -1916,6 +1916,7 @@ async def test_completed_run_forwards_unread_background_result_once(
     coordinator = ToolCoordinator(default_timeout_secs=30)
     results = BackgroundToolResults()
     started, completed = asyncio.Queue(), asyncio.Queue()
+    instances = {}
     releases = {name: asyncio.Event() for name in ("old", "new")}
 
     async def tool(tool_call):
@@ -1945,7 +1946,13 @@ async def test_completed_run_forwards_unread_background_result_once(
                     ),
                 )
                 assert await started.get() == name
-                assert await coordinator.request_offload("sales")
+                [entry] = [
+                    item
+                    for item in coordinator.list_entries()
+                    if item.ctx.tool_name == name
+                ]
+                instances[name] = entry.instance_id
+                assert await coordinator.request_offload(entry)
                 await response
 
             if not result_ready_first:
@@ -1955,7 +1962,10 @@ async def test_completed_run_forwards_unread_background_result_once(
             for name in order:
                 releases[name].set()
                 assert await completed.get() == name
-                assert coordinator.get("sales", "A").ctx.tool_name == "new"
+                assert coordinator.get("sales", "A") is None
+                for label, instance in instances.items():
+                    found = coordinator.get("sales", "A", instance_id=instance)
+                    assert found.ctx.tool_name == label
                 if result_ready_first:
                     assert results.pop_hints("B") == []
             if result_ready_first:
@@ -1964,8 +1974,11 @@ async def test_completed_run_forwards_unread_background_result_once(
             for release in releases.values():
                 release.set()
 
-    [hint] = results.pop_hints("B")
-    assert hint.content[-1].text == "new"
+    hints = results.pop_hints("B")
+    assert len(hints) == 2
+    assert {
+        hint.content[-1].text: hint.metadata["instance_id"] for hint in hints
+    } == instances
     assert results.pop_hints("B") == []
 
 
@@ -2078,3 +2091,22 @@ async def test_call_id_reuse_requires_a_run_when_active_calls_overlap():
         finally:
             release.set()
             await asyncio.gather(*calls, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_background_result_requires_instance_for_reused_id():
+    from agentscope.message import Msg
+
+    results = BackgroundToolResults()
+    first = results.start("run", "call", "shell", "first")
+    second = results.start("run", "call", "shell", "second")
+    for item in (second, first):
+        content = [TextBlock(text=item.key[2])]
+        hint = Msg(name="system", content=content, role="assistant")
+        results.complete(item, hint)
+    ambiguous = await results.read_background_result("run", "call")
+    assert "instance_id" in ambiguous.content[0].text
+    for instance in ("first", "second"):
+        chunk = await results.read_background_result("run", "call", instance)
+        assert chunk.content[0].text == instance
+    assert not results

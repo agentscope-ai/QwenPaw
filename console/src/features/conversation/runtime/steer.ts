@@ -1,3 +1,4 @@
+import { draftKey, draftEpoch } from "../domain/inputDraft";
 import { ApiError } from "../../../api/request";
 import { createClientMessageId } from "../../../utils/clientMessageId";
 import type {
@@ -54,10 +55,8 @@ export function createConversationSteer(
   const target = Object.freeze({ ...scope });
   const transport = dependencies.transport ?? steerTransport;
   const gate = dependencies.gate ?? conversationActivity;
-  const key = `qwenpaw-next-steer:${JSON.stringify([
-    target.agentId,
-    target.chatId,
-  ])}`;
+  const epoch = draftEpoch();
+  const key = draftKey(target.agentId, target.chatId, "") + ":steer";
   let snapshot: SteerSnapshot = {
     receipts: [],
     submitting: false,
@@ -75,6 +74,9 @@ export function createConversationSteer(
   };
   const storage = () => dependencies.storage ?? globalThis.sessionStorage;
   try {
+    storage().removeItem(
+      "qwenpaw-next-steer:" + JSON.stringify([target.agentId, target.chatId]),
+    );
     const raw = storage().getItem(key);
     if (raw) {
       const saved = JSON.parse(raw) as PendingSteer;
@@ -95,7 +97,7 @@ export function createConversationSteer(
     snapshot = { ...snapshot, storageError };
   }
   const persist = (pending?: PendingSteer) => {
-    if (disposed) return;
+    if (disposed || epoch !== draftEpoch()) return;
     try {
       if (pending) storage().setItem(key, JSON.stringify(pending));
       else storage().removeItem(key);
@@ -218,6 +220,15 @@ export function createConversationSteer(
       }
     }
   };
+  function clearPending(pending: PendingSteer) {
+    publish({
+      pending: undefined,
+      storageError: persist(),
+      receipts: snapshot.receipts.filter(
+        (r) => receiptKey(r) !== receiptKey(pending.receipt),
+      ),
+    });
+  }
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -227,6 +238,41 @@ export function createConversationSteer(
       };
     },
     refresh,
+    confirmHistory(id: string) {
+      const pending = snapshot.pending;
+      if (
+        disposed ||
+        !pending ||
+        snapshot.submitting ||
+        pending.receipt.client_message_id !== id
+      )
+        return;
+      clearPending(pending);
+    },
+    releasePending(id: string, restore?: (text: string) => boolean) {
+      const pending = snapshot.pending;
+      if (
+        disposed ||
+        epoch !== draftEpoch() ||
+        snapshot.submitting ||
+        snapshot.loading ||
+        !pending ||
+        pending.receipt.client_message_id !== id ||
+        snapshot.status?.turn_id !== null ||
+        snapshot.error
+      )
+        return false;
+      const text = pending.receipt.content
+        .flatMap((part) =>
+          part.type === "text" && typeof part.text === "string"
+            ? [part.text]
+            : [],
+        )
+        .join("\n");
+      if (restore && (!text || !restore(text))) return false;
+      clearPending(pending);
+      return true;
+    },
     hydrate(receipts: readonly SteerReceipt[]) {
       if (disposed) return;
       // A page echo of an in-flight or accepted local input does not

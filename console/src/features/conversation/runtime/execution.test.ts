@@ -184,6 +184,13 @@ it.each(["send", "resume", "stop"] as const)(
   "rejects a second %s from the admission notification",
   async (command) => {
     const { runtime, gate, transport } = setup();
+    if (command === "stop") {
+      transport.status.mockResolvedValueOnce({
+        status: "running",
+        run_id: "active",
+      });
+      await runtime.refreshStatus();
+    }
     const run = () =>
       command === "send" ? runtime.submit(payload()) : runtime[command]();
     let nested!: Promise<boolean>;
@@ -398,9 +405,11 @@ describe("conversation execution ownership", () => {
     const stopping = runtime.stop();
     runtime.confirmPersistedSubmission(oldId, true);
     expect(transport.stop).not.toHaveBeenCalled();
-    response.resolve(new Response());
+    response.resolve(
+      new Response(null, { headers: { "X-QwenPaw-Run-Id": "resumed" } }),
+    );
     expect(await stopping).toBe(true);
-    expect(transport.stop).toHaveBeenCalledExactlyOnceWith(session);
+    expect(transport.stop).toHaveBeenCalledExactlyOnceWith(session, "resumed");
     stream.resolve("terminal");
     await pending;
     expect(gate.getOperations(session)).toEqual([]);
@@ -769,6 +778,12 @@ describe("conversation execution ownership", () => {
       response.resolve(new Response(null, { status }));
       await Promise.all([sending, stopping]);
       expect(transport.stop).toHaveBeenCalledTimes(stopCalls);
+      if (stopCalls)
+        expect(transport.stop).toHaveBeenCalledWith(
+          session,
+          undefined,
+          runtime.getSnapshot().submission!.requestId,
+        );
       expect(runtime.getSnapshot().submission?.outcome).toBe(outcome);
       expect(gate.getOperations(session)).toEqual([]);
     },
@@ -821,7 +836,11 @@ describe("conversation execution ownership", () => {
     response.resolve(new Response());
     await sending;
     await stopping;
-    expect(transport.stop).toHaveBeenCalledExactlyOnceWith(session);
+    expect(transport.stop).toHaveBeenCalledExactlyOnceWith(
+      session,
+      undefined,
+      runtime.getSnapshot().submission!.requestId,
+    );
   });
 });
 

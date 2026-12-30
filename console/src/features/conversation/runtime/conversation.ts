@@ -61,6 +61,7 @@ export function createConversationRuntime(
     target,
     dependencies.history ?? conversationHistorySource,
   );
+  let privateReplyIssue: "failed" | "unknown" | undefined;
   const live = createLiveProjection(target);
   const toolEvidence = new Map<
     string,
@@ -76,7 +77,7 @@ export function createConversationRuntime(
       const evidence = toolEvidence.get(id);
       return !!evidence && (!name || !evidence.name || evidence.name === name);
     },
-    revokeTool,
+    (key) => backgroundTasks.withdraw(key),
   );
   const toolRequests = new AbortController();
   const toolControl = {
@@ -130,17 +131,23 @@ export function createConversationRuntime(
           historyCanReplaceLive,
         ).unconfirmed;
       }
+      if (kind === "submit") privateReplyIssue = undefined;
       const connection = live.begin(
         kind === "resume",
         dependencies.onControl,
         snapshot.usage ?? undefined,
       );
       try {
-        return await consumeConversationStream(
-          response,
-          signal,
-          connection.accept,
-        );
+        return await consumeConversationStream(response, signal, (event) => {
+          if (event.type !== "private_reply") return connection.accept(event);
+          if (
+            !signal.aborted &&
+            (event.status === "failed" || event.status === "unknown")
+          ) {
+            privateReplyIssue = event.status;
+            publish();
+          }
+        });
       } finally {
         connection.finish();
       }
@@ -224,7 +231,7 @@ export function createConversationRuntime(
         turn: turn ?? previous?.turn,
         title: toolDisplayTitle(name, callData?.arguments) ?? previous?.title,
       });
-      if (!tools.ownsToolCall(id)) revokeTool(id);
+      if (!tools.hasEvidence(id)) revokeTool(id);
     }
     const projected = history.getSnapshot().hasNewer
       ? records
@@ -237,6 +244,7 @@ export function createConversationRuntime(
       ).filter((record) => record.message.role === "user"),
       records: projected,
       history: history.getSnapshot(),
+      privateReplyIssue,
       steer: steer.getSnapshot(),
       execution: execution.getSnapshot(),
       replaying: live.getSnapshot().replaying,
@@ -259,7 +267,18 @@ export function createConversationRuntime(
   };
   const unsubscribe = [
     history.subscribe(() => {
-      const { steerReceipts, phase } = history.getSnapshot();
+      const { steerReceipts, phase, records } = history.getSnapshot();
+      const pendingId = steer.getSnapshot().pending?.receipt.client_message_id;
+      if (
+        phase === "ready" &&
+        pendingId &&
+        records.some(
+          ({ message }) =>
+            message.role === "user" &&
+            historyClientMessageId(message) === pendingId,
+        )
+      )
+        steer.confirmHistory(pendingId);
       if (phase === "ready" && steerReceipts) steer.hydrate(steerReceipts);
       else publish();
     }),
@@ -344,6 +363,7 @@ export function createConversationRuntime(
     backgroundTasks,
     steer: steer.submit,
     refreshSteer: steer.refresh,
+    releasePending: steer.releasePending,
     async submit(
       payload: Record<string, unknown>,
       prepare?: SubmissionPreparation,

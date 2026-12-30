@@ -244,7 +244,7 @@ SWITCH_B = "88888888-8888-4888-8888-888888888889"
 SWITCH_C = "88888888-8888-4888-8888-888888888890"
 
 
-def _switch_fixture(page: Page, running=False, failures=0):
+def _switch_fixture(page: Page, running=False, failures=0, channel="console"):
     _register_api_mocks(page)
     _register_chat_routes(page)
     held = []
@@ -254,7 +254,7 @@ def _switch_fixture(page: Page, running=False, failures=0):
             "id": chat_id,
             "session_id": chat_id,
             "user_id": "admin",
-            "channel": "console",
+            "channel": channel,
             "name": name,
             "created_at": "2026-01-01T00:00:00Z",
             "updated_at": "2026-01-01T00:00:00Z",

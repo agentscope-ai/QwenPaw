@@ -311,6 +311,7 @@ class ToolCoordinator:
                 ctx.run_id,
                 ctx.tool_call_id,
                 ctx.tool_name,
+                entry.instance_id,
             )
             deliver = partial(background_results.complete, result)
         asyncio.create_task(
@@ -353,8 +354,9 @@ class ToolCoordinator:
             )
         if deliver is not None:
             text += (
-                f" To check later, use read_background_result with "
-                f"run_id={ctx.run_id} and tool_call_id={ctx.tool_call_id}."
+                " To check later, use read_background_result with "
+                f"run_id={ctx.run_id}, tool_call_id={ctx.tool_call_id}, "
+                f"instance_id={entry.instance_id}."
             )
         return ToolResponse(
             content=[
@@ -388,35 +390,37 @@ class ToolCoordinator:
         instance_id: str | None = None,
     ) -> ToolCallEntry | None:
         """Resolve an exact call, or an unambiguous legacy address."""
-        self._purge_completed_cache()
-        if (
-            agent_id is not None
-            and session_id is not None
-            and run_id is not None
-            and chat_id is None
-            and instance_id is None
-        ):
-            key = (agent_id, session_id, run_id, tool_call_id)
-            entry = self._entries.get(key)
-            if entry is None and key in self._completed_cache:
-                entry = self._completed_cache[key][0]
-            return entry
+        matches = self.matching_entries(
+            tool_call_id,
+            run_id=run_id,
+            session_id=session_id,
+            agent_id=agent_id,
+            chat_id=chat_id,
+            instance_id=instance_id,
+        )
+        return matches[0] if len(matches) == 1 else None
 
-        match = None
-        for entry in self._known_entries():
-            if entry.ctx.tool_call_id != tool_call_id:
-                continue
-            if run_id is not None and entry.ctx.run_id != run_id:
-                continue
-            if chat_id is not None and entry.ctx.chat_id != chat_id:
-                continue
-            if instance_id is not None and entry.instance_id != instance_id:
-                continue
-            if entry.in_scope(agent_id, session_id):
-                if match is not None:
-                    return None
-                match = entry
-        return match
+    def matching_entries(
+        self,
+        tool_call_id: str,
+        *,
+        run_id: str | None = None,
+        session_id: str | None = None,
+        agent_id: str | None = None,
+        chat_id: str | None = None,
+        instance_id: str | None = None,
+    ) -> list[ToolCallEntry]:
+        """Resolve candidates before distinguishing missing and ambiguous."""
+        self._purge_completed_cache()
+        return [
+            entry
+            for entry in self._known_entries()
+            if entry.ctx.tool_call_id == tool_call_id
+            and (run_id is None or entry.ctx.run_id == run_id)
+            and (chat_id is None or entry.ctx.chat_id == chat_id)
+            and (instance_id is None or entry.instance_id == instance_id)
+            and entry.in_scope(agent_id, session_id)
+        ]
 
     def _known_entries(self):
         yield from self._entries.values()
@@ -830,6 +834,9 @@ class ToolCoordinator:
                     chat_id=owner.chat_id,
                 )
                 if owner
+                and owner.agent_id
+                and owner.session_id
+                and owner.chat_id
                 else []
             )
             ok = len(matches) == 1 and await coordinator.cancel(

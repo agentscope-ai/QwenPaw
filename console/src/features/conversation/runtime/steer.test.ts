@@ -511,3 +511,69 @@ it("continues tracking a local accepted input when a temporary page containing i
   expect(owner.getSnapshot().receipts).toEqual([]);
   owner.dispose();
 });
+
+it("allows explicit recovery only after an idle probe, without retrying", async () => {
+  const { owner, transport } = setup();
+  transport.submit.mockRejectedValueOnce(new Error("offline"));
+  await owner.submit(input);
+  const id = owner.getSnapshot().pending!.receipt.client_message_id;
+  owner.dispose();
+  const retry = setup();
+  const restore = vi.fn(() => true);
+  expect(retry.owner.releasePending(id, restore)).toBe(false);
+  retry.transport.status.mockResolvedValueOnce({
+    ...idleStatus,
+    turn_id: null,
+    can_steer: false,
+  });
+  await retry.owner.refresh();
+  expect(retry.owner.releasePending("other", restore)).toBe(false);
+  expect(retry.owner.releasePending(id, restore)).toBe(true);
+  expect(restore).toHaveBeenCalledWith("continue");
+  expect(retry.owner.getSnapshot().pending).toBeUndefined();
+  expect(retry.transport.submit).not.toHaveBeenCalled();
+  expect(sessionStorage.length).toBe(0);
+});
+it("prevents a late steer failure from restoring logged-out input", async () => {
+  const { clearInputDrafts } = await import("../domain/inputDraft");
+  const { owner, transport } = setup();
+  const pending = deferred<SteerReceipt>();
+  transport.submit.mockReturnValueOnce(pending.promise);
+  const sending = owner.submit(input);
+  await vi.waitFor(() => expect(transport.submit).toHaveBeenCalledOnce());
+  expect(sessionStorage.length).toBe(1);
+  clearInputDrafts();
+  pending.reject(new Error("offline"));
+  await sending;
+  expect(sessionStorage.length).toBe(0);
+  expect(setup().owner.getSnapshot().pending).toBeUndefined();
+});
+
+it.each(["account", "target"])(
+  "isolates the same chat after a host %s change",
+  async (field) => {
+    const context = await import("../../platform-web/context");
+    const host = { account: { id: "a" }, target: { id: "one", kind: "node" } };
+    const original = context.consoleHost;
+    const apply = (value: unknown) =>
+      context.setConsoleHost(
+        value as Parameters<typeof context.setConsoleHost>[0],
+        context.hostRequest,
+      );
+    try {
+      apply(host);
+      const { owner, transport } = setup();
+      transport.submit.mockRejectedValueOnce(new Error("lost"));
+      await owner.submit(input);
+      expect(owner.getSnapshot().pending).toBeDefined();
+      apply({
+        ...host,
+        [field]: { ...host[field as keyof typeof host], id: "different" },
+      });
+      expect(setup().owner.getSnapshot().pending).toBeUndefined();
+      owner.dispose();
+    } finally {
+      apply(original);
+    }
+  },
+);

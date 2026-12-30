@@ -111,7 +111,13 @@ describe("setAuthToken / clearAuthToken", () => {
       .mockResolvedValue(new Response());
     localStorage.setItem("qwenpaw_auth_token", "my-token");
     sessionStorage.setItem("qwenpaw_next_input:account", "private draft");
+    sessionStorage.setItem("qwenpaw-next-steer:legacy", "old");
+    sessionStorage.setItem("qwenpaw_next_input:account:steer", "pending");
     clearAuthToken();
+    expect(sessionStorage.getItem("qwenpaw-next-steer:legacy")).toBeNull();
+    expect(
+      sessionStorage.getItem("qwenpaw_next_input:account:steer"),
+    ).toBeNull();
     expect(sessionStorage.getItem("qwenpaw_next_input:account")).toBeNull();
     expect(localStorage.getItem("qwenpaw_auth_token")).toBeNull();
     await updateBrowserSession(async () => undefined);

@@ -520,10 +520,19 @@ export const chatApi = {
     );
   },
 
-  stopChat: (chatId: string, agentId?: string, runId?: string) =>
+  stopChat: (
+    chatId: string,
+    agentId?: string,
+    runId?: string,
+    clientId?: string,
+  ) =>
     request<{ stopped: boolean; tool_scope_incomplete?: boolean }>(
       `/console/chat/stop?chat_id=${encodeURIComponent(chatId)}${
-        runId ? `&expected_run_id=${encodeURIComponent(runId)}` : ""
+        runId
+          ? `&expected_run_id=${encodeURIComponent(runId)}`
+          : clientId
+          ? `&expected_client_message_id=${encodeURIComponent(clientId)}`
+          : ""
       }`,
       {
         method: "POST",

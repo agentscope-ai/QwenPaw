@@ -4891,7 +4891,11 @@ it.each(["context", "plugin"] as const)(
       expect(transport.stop).not.toHaveBeenCalled();
       fireEvent.click(stop);
       await waitFor(() =>
-        expect(transport.stop).toHaveBeenCalledExactlyOnceWith(session),
+        expect(transport.stop).toHaveBeenCalledExactlyOnceWith(
+          session,
+          undefined,
+          expect.any(String),
+        ),
       );
       await act(async () => {
         source.enqueue(

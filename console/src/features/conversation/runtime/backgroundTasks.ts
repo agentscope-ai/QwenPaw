@@ -1,3 +1,4 @@
+import { taskKey } from "../transport/backgroundTaskHints";
 import { ApiError } from "../../../api/request";
 import {
   extractOutputText,
@@ -95,7 +96,7 @@ export function createBackgroundTasks(
   const update = (id: string, patch: Partial<BackgroundTaskState>) =>
     publish({
       tasks: snapshot.tasks.map((task) =>
-        task.info.tool_call_id === id ? { ...task, ...patch } : task,
+        taskKey(task.info) === id ? { ...task, ...patch } : task,
       ),
     });
 
@@ -107,7 +108,12 @@ export function createBackgroundTasks(
   }
 
   async function openOutput(id: string) {
-    const task = snapshot.tasks.find((item) => item.info.tool_call_id === id);
+    const matches = snapshot.tasks.filter(
+      ({ info }) => taskKey(info) === id || info.tool_call_id === id,
+    );
+    if (matches.length !== 1) return;
+    const [task] = matches;
+    id = taskKey(task.info);
     if (disposed || !observing || !task?.available) return;
     const previous = snapshot.output?.id === id ? snapshot.output : undefined;
     // The backend subscription only delivers future chunks. Never join two
@@ -200,9 +206,10 @@ export function createBackgroundTasks(
           ({ info, available }) =>
             (available || verifyMissing) &&
             info.status !== "completed" &&
-            !withdrawn.has(info.tool_call_id),
+            !withdrawn.has(info.tool_call_id) &&
+            !withdrawn.has(taskKey(info)),
         )
-        .map(({ info }) => info.tool_call_id);
+        .map(({ info }) => taskKey(info));
       // A list started before a new tool was discovered cannot rule out
       // background work for that tool, even if it finishes afterwards.
       const knownAtStart = toolCount();
@@ -211,15 +218,16 @@ export function createBackgroundTasks(
       checkedTools = knownAtStart;
       // Ownership may have changed after the transport filtered this page.
       const items = result.items.filter(
-        (info) => !withdrawn.has(info.tool_call_id),
+        (info) =>
+          !withdrawn.has(info.tool_call_id) && !withdrawn.has(taskKey(info)),
       );
       foreground = items
         .filter((info) => info.status === "running" && !info.offload_reason)
         .map((info) => info.tool_call_id);
-      const incoming = new Map(items.map((info) => [info.tool_call_id, info]));
+      const incoming = new Map(items.map((info) => [taskKey(info), info]));
       const tasks = snapshot.tasks.map((task): BackgroundTaskState => {
-        const info = incoming.get(task.info.tool_call_id);
-        incoming.delete(task.info.tool_call_id);
+        const info = incoming.get(taskKey(task.info));
+        incoming.delete(taskKey(task.info));
         if (!info) {
           // Finalized entries are absent from subsequent active lists.
           // Output requests independently revalidate ownership.
@@ -240,7 +248,7 @@ export function createBackgroundTasks(
       for (const info of incoming.values()) {
         // Foreground completions are not background work.
         if (
-          !dismissed.has(info.tool_call_id) &&
+          !dismissed.has(taskKey(info)) &&
           (info.status === "offloaded" || info.offload_reason)
         ) {
           const title = resolveTitle?.(info);
@@ -248,7 +256,7 @@ export function createBackgroundTasks(
         }
       }
       const selected = tasks.find(
-        (task) => task.info.tool_call_id === snapshot.output?.id,
+        (task) => taskKey(task.info) === snapshot.output?.id,
       );
       if (snapshot.output && !selected?.available) closeOutput();
       publish({
@@ -260,7 +268,7 @@ export function createBackgroundTasks(
       // Polling can observe completion before the stream closes or after it disconnects.
       if (
         selected?.info.status === "completed" &&
-        streamId === selected.info.tool_call_id
+        streamId === taskKey(selected.info)
       )
         void openOutput(streamId);
     } catch (error) {
@@ -280,10 +288,13 @@ export function createBackgroundTasks(
       if (disposed || withdrawn.has(id)) return;
       withdrawn.add(id);
       transport.forgetFinished?.(id);
-      if (snapshot.output?.id === id) closeOutput();
-      if (snapshot.tasks.some((task) => task.info.tool_call_id === id))
-        update(id, { available: false });
-      else if (foreground.includes(id)) publish({});
+      for (const { info } of snapshot.tasks) {
+        const key = taskKey(info);
+        if (info.tool_call_id !== id && key !== id) continue;
+        if (snapshot.output?.id === key) closeOutput();
+        update(key, { available: false });
+      }
+      if (foreground.includes(id)) publish({});
     },
     getSwitchState(): "checking" | "running" | "unknown" | undefined {
       if (commands.size) return "running";
@@ -328,7 +339,7 @@ export function createBackgroundTasks(
     openOutput,
     closeOutput,
     async cancel(id: string) {
-      const task = snapshot.tasks.find((item) => item.info.tool_call_id === id);
+      const task = snapshot.tasks.find((item) => taskKey(item.info) === id);
       if (disposed || !task || !canCancelBackgroundTask(task))
         throw new Error("后台任务不可取消或取消结果仍待确认");
       const lease = gate.begin(owner, "stop");
@@ -343,7 +354,8 @@ export function createBackgroundTasks(
         const result = await transport.cancel(id, controller.signal);
         update(id, {
           cancel:
-            result.status === "accepted" && result.tool_call_id === id
+            result.status === "accepted" &&
+            result.tool_call_id === task.info.tool_call_id
               ? "accepted"
               : "unknown",
         });
@@ -372,8 +384,8 @@ export function createBackgroundTasks(
     removeFinished() {
       for (const task of snapshot.tasks) {
         if (task.info.status === "completed") {
-          dismissed.add(task.info.tool_call_id);
-          transport.forgetFinished?.(task.info.tool_call_id);
+          dismissed.add(taskKey(task.info));
+          transport.forgetFinished?.(taskKey(task.info));
         }
       }
       if (snapshot.output && dismissed.has(snapshot.output.id)) closeOutput();

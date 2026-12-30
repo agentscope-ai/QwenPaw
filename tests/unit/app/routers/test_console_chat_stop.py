@@ -313,3 +313,28 @@ async def test_stop_ambiguous_session_or_partial_scope(
             "stopped": False,
             "tool_scope_incomplete": True,
         }
+
+
+@pytest.mark.asyncio
+async def test_pre_header_stop_cannot_cancel_successor(app, stop_workspace):
+    chat = SimpleNamespace(id="chat-uuid", session_id="runtime-session")
+    stop_workspace.chat_manager.get_chat = AsyncMock(return_value=chat)
+    run = stop_workspace.sessions.active_run(chat.id)
+    run.request.channel_id = "console"
+    run.request.envelope = SimpleNamespace(correlation_id="current")
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        for expected in ("previous", "current"):
+            response = await client.post(
+                "/api/console/chat/stop",
+                params={
+                    "chat_id": chat.id,
+                    "expected_client_message_id": expected,
+                },
+            )
+            assert response.json()["stopped"] == (expected == "current")
+            if expected == "previous":
+                assert stop_workspace.sessions.active_run(chat.id) is run
+    assert run.outcome == "cancelled"
