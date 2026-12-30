@@ -251,6 +251,61 @@ async def test_write_failure_is_visible_without_false_terminal_state(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_display_row_failure_is_reported_and_costs_only_the_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cancelled: bool,
+) -> None:
+    store = TranscriptStore(tmp_path / "session.db")
+    recorder = TranscriptRecorder(store=store, request=_request())
+    await recorder.start()
+    row = Message(id="spoken", role=Role.ASSISTANT).completed()
+    await recorder.record_row(row)  # only its place
+    entered, release = threading.Event(), threading.Event()
+
+    def fail(**_kwargs: object) -> None:
+        entered.set()
+        assert release.wait(timeout=2)
+        raise OSError("disk unavailable")
+
+    row.content = [TextContent(text="hello")]
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "upsert_message", fail)
+        task = asyncio.create_task(recorder.record_row(row))
+        assert await asyncio.to_thread(entered.wait, 2)
+        if cancelled:
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()  # the write itself cannot be cancelled
+        release.set()
+        with pytest.raises(asyncio.CancelledError if cancelled else OSError):
+            await task
+    answer = Message(
+        id="answer",
+        role=Role.ASSISTANT,
+        content=[TextContent(text="hi")],
+    ).completed()
+    await recorder.observe(answer)
+    await recorder.record_row(row)
+    await recorder.observe(
+        AgentResponse(output=[answer], status=RunStatus.Completed),
+    )
+    assert recorder.finished
+    page = store.get_page(
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
+    )
+    assert [message.id for message in page.messages] == [
+        "user-message",
+        "spoken",
+        "answer",
+    ]
+    store.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("with_prefix", [False, True])
 @pytest.mark.parametrize(
     ("status", "expected_ids"),

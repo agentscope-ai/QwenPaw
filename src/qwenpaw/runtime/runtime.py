@@ -26,7 +26,10 @@ from .._session_signals import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
     TURN_COMMIT_KEY,
 )
-from ..constant import EXTERNAL_USER_QUERY_MESSAGE_TAG
+from ..constant import (
+    EXTERNAL_USER_QUERY_MESSAGE_TAG,
+    PARTIAL_TEXT_BLOCK_IDS_KEY,
+)
 from ..exceptions import ConfigurationException
 from ..utils.daily_telemetry import record_agent_activity
 from ..utils.io_utils import run_async_to_completion
@@ -581,7 +584,11 @@ class Runtime:
                         blocks.append(TextBlock(text=content))
                 if blocks:
                     # pylint: disable=protected-access
-                    agent._save_to_context(blocks)
+                    try:
+                        agent._save_to_context(blocks)
+                    finally:
+                        # Saving can fail after the context has the blocks.
+                        Runtime._mark_partial_text(agent_state, blocks)
                 injected = len(blocks)
 
             # --- 2) Close dangling tool calls ---
@@ -604,6 +611,27 @@ class Runtime:
                 "cancel-save: partial response injection failed",
                 exc_info=True,
             )
+
+    @staticmethod
+    def _mark_partial_text(state: Any, blocks: list) -> None:
+        """Record which text of the current reply was never finished.
+
+        The chat and the model keep such text. A later voice call leaves it
+        out, and cannot tell it from finished text in any other way.
+        """
+        reply_id = getattr(state, "reply_id", None)
+        reply = state.context[-1] if reply_id and state.context else None
+        if reply is None or reply.role != "assistant" or reply.id != reply_id:
+            return
+        added = {block.id for block in blocks if block.type == "text"}
+        saved = [block.id for block in reply.content if block.id in added]
+        if saved:
+            metadata = reply.metadata or {}
+            earlier = metadata.get(PARTIAL_TEXT_BLOCK_IDS_KEY) or ()
+            reply.metadata = {
+                **metadata,
+                PARTIAL_TEXT_BLOCK_IDS_KEY: [*earlier, *saved],
+            }
 
     @staticmethod
     def _close_dangling_tool_calls(

@@ -739,6 +739,23 @@ class TranscriptCatalog:
             **call,
         )
 
+    def recent_text_by_prefix(
+        self,
+        *,
+        prefix: str,
+        limit: int,
+        **identity: Any,
+    ) -> list[tuple[str, str, str]]:
+        """Read only within the requested conversation's identity lease."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return []
+            return handle.store.recent_text_by_prefix(
+                **identity,
+                prefix=prefix,
+                limit=limit,
+            )
+
     def read_legacy_turn_blocks(self, **identity: Any) -> dict:
         """Read imported turns under the conversation identity lease."""
         with self._lease(create=False, **identity) as handle:
@@ -1089,6 +1106,17 @@ class TranscriptCatalog:
                 user_id=identity["user_id"],
                 channel=identity["channel"],
             ) in {"incomplete", "missing"}
+
+    def append_context(self, *, message, generation, **identity):
+        """Append under the same lease as the matching runtime snapshot."""
+        with self._lease(create=True, **identity) as handle:
+            if handle is None:
+                raise RuntimeError("failed to create runtime session")
+            return handle.store.append_context(
+                **identity,
+                message=message,
+                generation=generation,
+            )
 
     def write_runtime_state(self, **kwargs: Any) -> tuple[int, bool]:
         """Persist one session's runtime snapshot."""

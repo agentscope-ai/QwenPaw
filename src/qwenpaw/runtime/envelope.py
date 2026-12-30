@@ -251,6 +251,9 @@ class Envelope:
 
     def prepare_steer(self, message, client_id):
         """Reserve the normal stream position for the original authored input."""
+        metadata = dict(message.metadata or {})
+        # An applied input is more than a row that was only shown.
+        metadata.pop("display_only", None)
         return self._tag_seq(
             message.model_copy(
                 deep=True,
@@ -259,7 +262,7 @@ class Envelope:
                     "name": "user",
                     "status": schemas.RunStatus.Completed,
                     "metadata": {
-                        **(message.metadata or {}),
+                        **metadata,
                         "input_kind": "steer",
                         "client_message_id": client_id,
                     },

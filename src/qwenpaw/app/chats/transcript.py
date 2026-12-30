@@ -1142,6 +1142,81 @@ class TranscriptStore:
             and f"migration:completed:{session_id}" not in keys
         )
 
+    def append_context(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        generation: int,
+        message: dict[str, Any],
+    ) -> bool:
+        """Append model history without creating a display row or running a turn."""
+        with self._transaction():
+            session = self._session_row(session_id)
+            if session is not None:
+                self._assert_identity(
+                    session, user_id=user_id, channel=channel
+                )
+            row = self._conn.execute(
+                "SELECT state_json, context_generation FROM session_runtime "
+                "WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if generation != (row["context_generation"] if row else 0):
+                return False
+            state = json.loads(row["state_json"]) if row else {}
+            agent = state.setdefault("agent", {})
+            if "state" not in agent and isinstance(agent.get("memory"), dict):
+                from .utils import parse_legacy_memory_state
+
+                msgs, summary = parse_legacy_memory_state(agent.pop("memory"))
+                agent["state"] = {
+                    "context": [msg.model_dump(mode="json") for msg in msgs],
+                    "summary": summary,
+                }
+            context = agent.setdefault("state", {}).setdefault("context", [])
+            if any(
+                isinstance(m, dict) and m.get("id") == message["id"]
+                for m in context
+            ):
+                return True
+            context.append(message)
+            # Track the writer that can commit an older snapshot. Read it
+            # in this transaction, including turns without a live inbox.
+            for (turn_id,) in self._conn.execute(
+                "SELECT turn_id FROM transcript_turns "
+                "WHERE session_id = ? AND status = 'running'",
+                (session_id,),
+            ):
+                pending = state.setdefault("_context_appends", {})
+                pending.setdefault(turn_id, []).append(message["id"])
+            self.write_runtime_state(
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+                state=state,
+            )
+            return True
+
+    @staticmethod
+    def _merge_context(state: dict, previous: dict, pending: set[str]) -> dict:
+        agent = state.get("agent", {})
+        current = agent.get("state", {})
+        context = current.get("context", [])
+        pending.difference_update(
+            m.get("id") for m in context if isinstance(m, dict)
+        )
+        if not pending:
+            return state
+        extra = [
+            m
+            for m in previous["agent"]["state"]["context"]
+            if isinstance(m, dict) and m.get("id") in pending
+        ]
+        current = {**current, "context": [*context, *extra]}
+        return {**state, "agent": {**agent, "state": current}}
+
     def write_runtime_state(
         self,
         *,
@@ -1159,9 +1234,9 @@ class TranscriptStore:
         context_generation: int | None = None,
         exact_current_usage: bool = False,
         legacy_import: bool = False,
+        applied_context: tuple[str, ...] = (),
     ) -> tuple[int, bool]:
         """Persist one runtime snapshot and optionally start a new context."""
-        state_json = _canonical_json(state)
         timestamp = _utc_now()
         with self._transaction():
             self._conn.execute(
@@ -1217,6 +1292,17 @@ class TranscriptStore:
                     )
                 return int(existing["context_generation"]), False
 
+            previous = json.loads(existing["state_json"]) if existing else {}
+            appended = previous.get("_context_appends", {}).get(turn_id)
+            if appended and not reset_context:
+                # The live agent may already have compacted an applied
+                # message. Only merge appends that missed its last step.
+                state = self._merge_context(
+                    state,
+                    previous,
+                    set(appended).difference(applied_context),
+                )
+            state_json = _canonical_json(state)
             generation = int(existing["context_generation"]) if existing else 0
             if context_generation is not None:
                 generation = context_generation
@@ -1230,8 +1316,8 @@ class TranscriptStore:
             # A copied clear already carries its generation and usage.
             if reset_context and context_generation is None:
                 generation += 1
-                previous = json.loads(usage_json) if usage_json else {}
-                previous_context = previous.get("context_usage") or {}
+                prior_usage = json.loads(usage_json) if usage_json else {}
+                previous_context = prior_usage.get("context_usage") or {}
                 usage_json = _canonical_json(
                     {
                         "usage": None,
@@ -1275,9 +1361,7 @@ class TranscriptStore:
                 session_id=session_id,
                 turn_id=turn_id,
                 state=state,
-                previous_state=(
-                    json.loads(existing["state_json"]) if existing else {}
-                ),
+                previous_state=previous,
                 generation=generation,
                 usage_json=usage_json,
                 created_at=timestamp,
@@ -2417,6 +2501,43 @@ class TranscriptStore:
             return turn_seq
         finally:
             source.close()
+
+    def recent_text_by_prefix(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        prefix: str,
+        limit: int,
+    ) -> list[tuple[str, str, str]]:
+        """Read matching public text without paging through unrelated tools."""
+        with self._read_connection() as connection:
+            connection.execute("BEGIN")
+            session = self._session_row(session_id, connection)
+            if session is None:
+                return []
+            self._assert_identity(
+                session,
+                user_id=user_id,
+                channel=channel,
+                storage_id=self._storage_id,
+            )
+            rows = connection.execute(
+                "SELECT m.message_id, m.role, "
+                "json_extract(b.payload_json, '$.text') "
+                "FROM transcript_turns t JOIN transcript_messages m "
+                "ON m.session_id=t.session_id AND m.turn_id=t.turn_id "
+                "JOIN transcript_blocks b ON b.session_id=m.session_id "
+                "AND b.message_id=m.message_id "
+                "WHERE t.session_id=? AND m.superseded_at IS NULL "
+                "AND m.role IN ('user','assistant') AND b.kind='text' "
+                "AND substr(m.message_id, 1, length(?)) = ? "
+                "ORDER BY t.turn_seq DESC, m.ordinal DESC, b.ordinal DESC "
+                "LIMIT ?",
+                (session_id, prefix, prefix, limit),
+            )
+            return [(ident, role, text) for ident, role, text in rows][::-1]
 
     def message_payloads(
         self,

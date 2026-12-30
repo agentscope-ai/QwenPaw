@@ -3,12 +3,15 @@
 
 from ..constant import STEERING_HISTORY
 from ..schemas import ImageContent, Message, TextContent
+from .message_convert import ModelInput
 
 
 def correction_record(message: Message) -> dict:
-    """Keep originals only when the SDK loses block attributes or rewrites media."""
+    """Preserve authored blocks if the model sees a different representation."""
     record = {"id": message.id, "metadata": message.metadata}
-    if not all(
+    # A prepared input can have plain text on both sides but different
+    # content. Its model-only context must never become the authored text.
+    if isinstance(message, ModelInput) or not all(
         isinstance(part, TextContent) and part == TextContent(text=part.text)
         for part in message.content
     ):
@@ -26,10 +29,20 @@ def authored_corrections(metadata):
 
 
 def split_authored_blocks(blocks, records):
-    """Yield (record, blocks) in order. Each authored hint owns one segment."""
+    """Split live SDK blocks or their serialized history at authored hints."""
     start = 0
     for index, block in enumerate(blocks):
-        if block.type != "hint" or (record := records.get(block.id)) is None:
+        serialized = isinstance(block, dict)
+        kind = (
+            block.get("type") if serialized else getattr(block, "type", None)
+        )
+        if kind != "hint":
+            continue
+        ident = block.get("id") if serialized else block.id
+        if (
+            not isinstance(ident, str)
+            or (record := records.get(ident)) is None
+        ):
             continue
         if start < index:
             yield None, blocks[start:index]

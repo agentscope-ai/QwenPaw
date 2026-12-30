@@ -245,6 +245,8 @@ def test_steer_apply_rolls_back_batch_on_invalid_message(tmp_path):
     "status, snapshot",
     [
         ("completed", "valid"),
+        ("completed", "missing_position"),
+        ("completed", "display_flag"),
         ("cancelled", "valid"),
         ("cancelled", "missing_marker"),
         ("cancelled", "open_tool"),
@@ -270,16 +272,20 @@ def test_fork_requires_applied_runtime_marker(
         content=[TextContent(text="fix")],
         metadata={"input_kind": "steer", "client_message_id": "c"},
     ).completed()
+    if snapshot == "display_flag":
+        # Older clients could supply this on an ordinary typed correction.
+        msg.metadata["display_only"] = True
     store.apply_steers(
         session_id="s",
         turn_id="t",
         messages=[(msg, 1, "c")],
     )
     record = msg.model_dump(mode="json")
-    record["metadata"]["qwenpaw_transcript_position"] = {
-        "turn_id": "t",
-        "ordinal": 1,
-    }
+    if snapshot != "missing_position":
+        record["metadata"]["qwenpaw_transcript_position"] = {
+            "turn_id": "t",
+            "ordinal": 1,
+        }
     context = [
         {
             "role": "assistant",
@@ -323,7 +329,9 @@ def test_fork_requires_applied_runtime_marker(
     )
     assert not store.can_fork_turn(session_id="s", turn_id="t")
     store.finish_turn(session_id="s", turn_id="t", status=status)
-    allowed = with_marker and in_context and snapshot == "valid"
+    allowed = (
+        with_marker and in_context and snapshot in ("valid", "display_flag")
+    )
     assert store.can_fork_turn(session_id="s", turn_id="t") is allowed
     child = TranscriptStore(tmp_path / "child.db")
     kwargs = dict(
