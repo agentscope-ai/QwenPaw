@@ -1,2 +1,3 @@
 httpx>=0.27
+packaging
 pydantic>=2

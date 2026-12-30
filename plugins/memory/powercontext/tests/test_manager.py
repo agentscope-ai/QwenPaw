@@ -30,8 +30,10 @@ def _manager(
     tmp_path,
     agent_id: str = "agent-1",
     config: PowerContextMemoryConfig | None = None,
+    *,
+    manager_cls=PowerContextMemoryManager,
 ) -> PowerContextMemoryManager:
-    return PowerContextMemoryManager(
+    return manager_cls(
         MemoryBackendContext(
             agent_id=agent_id,
             working_dir=tmp_path,
@@ -189,9 +191,55 @@ async def test_installation_identity_io_runs_off_event_loop(
     await manager.close()
 
 
+def test_auto_search_budget_delegates_to_host(tmp_path, with_host_budget):
+    shared_budget = Mock(return_value=123)
+    manager_cls = with_host_budget(PowerContextMemoryManager, shared_budget)
+    manager = _manager(tmp_path, manager_cls=manager_cls)
+
+    assert (
+        manager._auto_search_result_budget(
+            query="设备🧭",
+            max_results=2,
+            max_context_bytes=1024,
+            estimate_divisor=2.0,
+        )
+        == 123
+    )
+    shared_budget.assert_called_once_with(
+        query="设备🧭",
+        max_results=2,
+        max_context_bytes=1024,
+        estimate_divisor=2.0,
+    )
+
+
+def test_auto_search_budget_does_not_hide_host_errors(
+    tmp_path,
+    with_host_budget,
+):
+    shared_budget = Mock(side_effect=RuntimeError("host budget failed"))
+    manager_cls = with_host_budget(PowerContextMemoryManager, shared_budget)
+    manager = _manager(tmp_path, manager_cls=manager_cls)
+
+    with pytest.raises(RuntimeError, match="host budget failed"):
+        manager._auto_search_result_budget(
+            query="hi",
+            max_results=3,
+            max_context_bytes=1024,
+        )
+
+
+@pytest.fixture(name="budget_manager")
+def _budget_manager(tmp_path, budget_host):
+    return _manager(
+        tmp_path,
+        manager_cls=budget_host(PowerContextMemoryManager),
+    )
+
+
 @pytest.mark.asyncio
-async def test_auto_search_injects_powercontext_result(tmp_path):
-    manager = _manager(tmp_path, "agent-1")
+async def test_auto_search_injects_powercontext_result(budget_manager):
+    manager = budget_manager
     manager._client = object()
     manager._config = PowerContextMemoryConfig(
         auto_memory_search_config={
@@ -214,14 +262,18 @@ async def test_auto_search_injects_powercontext_result(tmp_path):
     result = await manager.auto_memory_search([user("what did we decide?")])
     assert result["query"] == "what did we decide?"
     assert "keep A" in result["text"]
+    wrapper = manager._build_auto_memory_search_msg(
+        query="what did we decide?",
+        max_results=2,
+        text="",
+    )
+    wrapper_bytes = sum(
+        len(block.hint.encode("utf-8")) for block in wrapper.content
+    )
     manager._search_memories.assert_awaited_once_with(
         "what did we decide?",
         2,
-        max_context_bytes=manager._auto_search_result_budget(
-            query="what did we decide?",
-            max_results=2,
-            max_context_bytes=12000,
-        ),
+        max_context_bytes=12000 - wrapper_bytes,
     )
 
 
@@ -539,7 +591,7 @@ async def test_runtime_builder_registers_powercontext_search_as_network(
     manager._client = object()
 
     toolkit = await AgentBuilder().build_toolkit(
-        SimpleNamespace(),
+        SimpleNamespace(coding_mode=SimpleNamespace(enabled=False)),
         memory_tools=manager.list_memory_tools(),
     )
     search_tool = next(
@@ -613,8 +665,8 @@ async def test_memory_search_keeps_powercontext_citation(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_auto_search_bounds_total_multibyte_context(tmp_path):
-    manager = _manager(tmp_path, "agent-1")
+async def test_auto_search_bounds_total_multibyte_context(budget_manager):
+    manager = budget_manager
     manager._config = PowerContextMemoryConfig(
         auto_memory_search_config={
             "enabled": True,

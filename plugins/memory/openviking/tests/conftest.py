@@ -23,12 +23,13 @@ async def manager_factory(tmp_path):
 
     def create(
         *,
+        manager_cls=OpenVikingMemoryManager,
         agent_id: str = "agent-1",
         config: OpenVikingMemoryConfig | None = None,
         expected_close_result: bool = True,
     ) -> OpenVikingMemoryManager:
         resolved_config = config or OpenVikingMemoryConfig()
-        manager = OpenVikingMemoryManager(
+        manager = manager_cls(
             MemoryBackendContext(
                 agent_id=agent_id,
                 working_dir=tmp_path / "workspace",

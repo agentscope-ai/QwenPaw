@@ -63,7 +63,7 @@ def test_manifest_matches_plugin_registration_and_frontend_entry():
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
 
     assert manifest["id"] == "memory-openviking"
-    assert manifest["version"] == "1.0.1"
+    assert manifest["version"] == "1.0.2"
     assert manifest["type"] == "memory"
     assert manifest["qwenpaw_version"]["min"] == "2.3.0b3"
     assert (

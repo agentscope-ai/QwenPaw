@@ -605,20 +605,22 @@ class OpenVikingMemoryManager(BaseMemoryManager):
         api_key = str(getattr(getattr(source, "config", None), "api_key", ""))
         return safe_openviking_exception_summary(exc, api_key=api_key)
 
-    def _auto_search_result_budget(
-        self,
-        *,
-        query: str,
-        max_results: int,
-        max_context_bytes: int,
-        estimate_divisor: float,
-    ) -> int:
-        """Reserve bytes for the host's HintBlock recall wrapper."""
-        message = self._build_auto_memory_search_msg(
-            query=query,
-            max_results=max_results,
-            text="",
-            estimate_divisor=estimate_divisor,
-        )
-        overhead = len(message.content[0].hint.encode("utf-8"))
-        return max(0, max_context_bytes - overhead)
+    if not hasattr(BaseMemoryManager, "_auto_search_result_budget"):
+
+        def _auto_search_result_budget(
+            self,
+            *,
+            query: str,
+            max_results: int,
+            max_context_bytes: int,
+            estimate_divisor: float = 4.0,
+        ) -> int:
+            """Reserve wrapper bytes on older hosts with HintBlock recall."""
+            message = self._build_auto_memory_search_msg(
+                query=query,
+                max_results=max_results,
+                text="",
+                estimate_divisor=estimate_divisor,
+            )
+            overhead = len(message.content[0].hint.encode("utf-8"))
+            return max(0, max_context_bytes - overhead)

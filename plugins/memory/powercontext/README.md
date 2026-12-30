@@ -54,7 +54,14 @@ qwenpaw plugin install plugins/memory/powercontext
 ```
 
 When QwenPaw is stopped, start it after installation. When it is running, the
-CLI uses the hot-install API. Add `--force` when reinstalling an existing copy.
+CLI uses the hot-install API.
+
+Use `--force` when reinstalling a changed copy. Starting with plugin `1.0.1`,
+QwenPaw `2.3.0b3` or newer is required. Registration checks the original host
+version and rejects older hosts with an upgrade message.
+
+Automatic recall uses the host's shared budget helper when available and
+retains the existing calculation on hosts without it.
 
 ### 4. Configure an Agent
 
@@ -116,7 +123,7 @@ server URL, token, and server availability in the QwenPaw logs.
 ## Requirements
 
 - A reachable PowerContext server.
-- QwenPaw with memory-backend plugin support.
+- QwenPaw `2.3.0b3` or newer.
 - The Python packages in `requirements.txt`; the plugin installer installs
   these automatically.
 
