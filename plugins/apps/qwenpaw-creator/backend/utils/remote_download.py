@@ -20,6 +20,7 @@ from services.runtime_files.safe_remote_download import (
     safe_curl_download_to_file,
     safe_download_to_file,
 )
+from utils.exceptions import redact_urls
 
 logger = __import__("utils.logger", fromlist=["setup_logger"]).setup_logger(
     "utils.remote_download",
@@ -74,8 +75,10 @@ def download_remote_file(
     os.close(descriptor)
     temporary = Path(temporary_name)
     parsed = urlsplit(url)
+    # Drop any userinfo password too: netloc alone would keep it.
+    host = parsed.netloc.rpartition("@")[2]
     redacted_url = urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, "", ""),
+        (parsed.scheme, host, parsed.path, "", ""),
     )
     logger.info(
         "Downloading remote file | url=%s max_bytes=%d timeout=%ds",
@@ -101,10 +104,12 @@ def download_remote_file(
             # ConnectError / EBADF on short-lived DashScope result URLs).
             # Retry through the bounded, SSRF-validated curl transport;
             # HTTP status failures stay authoritative and are not retried.
+            # httpx errors embed the full (pre-signed) URL; scrub before
+            # truncating so a cut cannot leave half a signature behind.
             logger.warning(
                 "httpx download failed (%s: %s); retrying with bounded curl",
                 type(error).__name__,
-                str(error)[:200],
+                redact_urls(str(error))[:200],
             )
             try:
                 (
@@ -125,8 +130,10 @@ def download_remote_file(
                 # the message carries both for log-only consumers.
                 raise RuntimeError(
                     "Remote file download failed: "
-                    f"{type(error).__name__}: {str(error)[:200]}; "
-                    f"curl fallback: {str(curl_error)[:200]}",
+                    f"{type(error).__name__}: "
+                    f"{redact_urls(str(error))[:200]}; "
+                    f"curl fallback: "
+                    f"{redact_urls(str(curl_error))[:200]}",
                 ) from curl_error
         except SafeRemoteDownloadError as error:
             hint = ""
@@ -136,11 +143,13 @@ def download_remote_file(
                     f"可调大环境变量 CREATOR_DOWNLOAD_MAX_BYTES)"
                 )
             raise RuntimeError(
-                f"Remote file download failed: {str(error)[:300]}{hint}",
+                "Remote file download failed: "
+                f"{redact_urls(str(error))[:300]}{hint}",
             ) from error
         except httpx.HTTPError as error:
             raise RuntimeError(
-                f"Remote file download failed: {str(error)[:300]}",
+                "Remote file download failed: "
+                f"{redact_urls(str(error))[:300]}",
             ) from error
 
         if size_bytes <= 0:

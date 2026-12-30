@@ -219,3 +219,31 @@ def test_curl_download_maps_failures_and_removes_partial_file(
     with pytest.raises(SafeRemoteDownloadError, match="curl 下载失败"):
         _curl(url, destination, failing_runner)
     assert not destination.exists()
+
+
+def test_http_status_error_message_redacts_signed_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """raise_for_status embeds the pre-signed URL; the grant must not leak.
+
+    The exception type stays ``httpx.HTTPStatusError`` so existing
+    callers keep working, but its message carries the redacted URL.
+    """
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403)
+
+    _install_transport(monkeypatch, handler)
+    signed = (
+        "https://bucket.example.com/a.png"
+        "?OSSAccessKeyId=AK123&Signature=SECRET"
+    )
+
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        _download(signed, max_bytes=1024)
+
+    message = str(excinfo.value)
+    assert "SECRET" not in message
+    assert "AK123" not in message
+    assert "https://bucket.example.com/a.png" in message
+    assert excinfo.value.response.status_code == 403

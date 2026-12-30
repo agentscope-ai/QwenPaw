@@ -20,7 +20,12 @@ import httpx
 from models import config as model_config
 from models.concurrency import model_slot
 from models.output_budget import anthropic_output_limit
-from utils.exceptions import ModelError, redact_url, upstream_status_hint
+from utils.exceptions import (
+    ModelError,
+    redact_url,
+    redact_urls,
+    upstream_status_hint,
+)
 
 
 def _openai_chat_url() -> str:
@@ -298,7 +303,9 @@ async def chat_completion(
         raise ModelError(
             "Creator text model API key 未配置：协议 "
             f"'{protocol}' 必须提供 API Key（模型: '{model_name or '未配置'}'，"
-            f"Base URL: '{model_config.get_text_base_url() or '未配置'}'）。"
+            "Base URL: '"
+            f"{redact_url(model_config.get_text_base_url() or '未配置')}"
+            "'）。"
             "请在 Creator 模型配置弹窗或环境变量中填写 API Key；"
             "若使用免 Key 的免费模型（如 OpenCode Zen *-free），"
             "请选择 OpenAI 兼容协议。",
@@ -336,11 +343,13 @@ async def chat_completion(
     except ModelError:
         raise
     except Exception as exc:
+        # The Gemini request URL carries ?key=..., and an httpx error
+        # embeds that URL verbatim; scrub both echoes.
         raise ModelError(
             f"Text model request failed [protocol={protocol} "
             f"model={model_name} base_url="
-            f"{model_config.get_text_base_url()}] "
-            f"{type(exc).__name__}: {exc}",
+            f"{redact_url(model_config.get_text_base_url())}] "
+            f"{type(exc).__name__}: {redact_urls(str(exc))}",
             model_name=model_name,
         ) from exc
 
