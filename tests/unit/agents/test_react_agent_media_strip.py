@@ -47,12 +47,16 @@ from qwenpaw.agents.utils.message_request_normalizer import (
 from qwenpaw.constant import MEDIA_UNSUPPORTED_PLACEHOLDER
 from qwenpaw.loop.gates import StopAction, StopHandlerResult
 from qwenpaw.providers import model_capability_cache
-from qwenpaw.providers.fallback_chat_model import FallbackChatModel
+from qwenpaw.providers.fallback_chat_model import (
+    FallbackChatModel,
+    install_fallback_notice_sink,
+)
 from qwenpaw.providers.model_capability_cache import get_capability_cache
 from qwenpaw.providers.model_cooldown import (
     CooldownPolicy,
     clear_provider_cooldowns,
     is_on_cooldown,
+    record_model_failure,
 )
 
 _DEEPSEEK_UNSUPPORTED_IMAGE_ERROR = (
@@ -2762,8 +2766,18 @@ async def test_proactive_media_strip_clears_primary_after_cooldown_switch(
 
 
 @pytest.mark.asyncio
-async def test_media_retry_does_not_cache_backup_limits_after_cooldown_switch(
+@pytest.mark.parametrize(
+    f"policy",
+    [
+        CooldownPolicy(),
+        CooldownPolicy(enabled=False),
+        CooldownPolicy(base_seconds=0),
+    ],
+    ids=[f"active", f"disabled", f"zero"],
+)
+async def test_media_retry_does_not_cache_limits_after_fallback(
     monkeypatch,
+    policy,
 ) -> None:
     """Fallback success must not cache backup limits onto primary's retries."""
     formatter_a = _formatter(wire_media_count=1)
@@ -2793,10 +2807,7 @@ async def test_media_retry_does_not_cache_backup_limits_after_cooldown_switch(
             metadata={},
         ),
     )
-    fallback = FallbackChatModel(
-        [primary, backup],
-        cooldown=CooldownPolicy(enabled=True, base_seconds=60.0),
-    )
+    fallback = FallbackChatModel([primary, backup], cooldown=policy)
     agent = _reasoning_agent()
     agent.model = fallback
     agent._media_omission_notice = None
@@ -2819,7 +2830,7 @@ async def test_media_retry_does_not_cache_backup_limits_after_cooldown_switch(
     events = [event async for event in agent._reasoning()]
 
     assert events[-1].content[0].text == f"recovered"
-    assert fallback.formatter is formatter_b
+    assert backup.calls == 1
     assert getattr(agent, f"_media_rendition_target", None) is None
     assert getattr(agent, f"_media_rendition_pending", None) is None
 
@@ -2834,3 +2845,35 @@ async def test_media_retry_does_not_cache_backup_limits_after_cooldown_switch(
         1000,
         1024 * 1024,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"completed", [False, True])
+async def test_media_retry_only_caches_a_completed_backup_stream(completed):
+    """Only a completed stream proves the backup rendition was accepted."""
+    formatter = _formatter()
+    formatter.max_image_side = 2000
+    formatter.max_bytes = 2 * 1024 * 1024
+    formatter._qwenpaw_last_wire_max_image_side = 2000
+
+    async def stream():
+        clear_provider_cooldowns(f"p")
+        yield SimpleNamespace(content=[], metadata={})
+
+    primary = _FallbackFormatterModel(f"p", f"a", _formatter(), None)
+    backup = _FallbackFormatterModel(f"p", f"b", formatter, stream)
+    record_model_failure(f"p:a", ConnectionError(), CooldownPolicy())
+    agent = _reasoning_agent()
+    agent.model = FallbackChatModel([primary, backup])
+    install_fallback_notice_sink()
+    assert agent._tighten_media_limits() is not None
+    response = await agent.model(messages=[], tools=[])
+    if not completed:
+        agent._accept_media_rendition()
+        assert getattr(agent, f"_media_rendition_target", None) is None
+    async for _ in response:
+        pass
+    assert agent.model.formatter is primary.formatter
+    if completed:
+        agent._accept_media_rendition()
+        assert agent._media_rendition_target[0] is formatter

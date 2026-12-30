@@ -51,6 +51,11 @@ def install_fallback_notice_sink() -> dict[str, Any]:
     return sink
 
 
+def get_fallback_notice_sink() -> dict[str, Any] | None:
+    """Return the current request's fallback sink, if installed."""
+    return _FALLBACK_NOTICE_SINK.get()
+
+
 def get_model_identity(model: ChatModelBase) -> tuple[str, str]:
     """Resolve identity for retry, fallback, and token-recording wrappers."""
     key = str(getattr(model, "model_key", "") or "")
@@ -179,8 +184,6 @@ class FallbackChatModel(ChatModelBase):
         configured.  ``ChatModelBase`` defines no formatter of its own, so
         without this forwarding the attribute lookup raises.
         """
-        if not hasattr(self, f"_models"):
-            raise AttributeError(f"formatter")
         return self._active_model.formatter
 
     @formatter.setter
@@ -191,11 +194,7 @@ class FallbackChatModel(ChatModelBase):
     @property
     def model(self) -> str:
         """Return the current request's or next planned start model name."""
-        if hasattr(self, f"_models"):
-            return str(
-                getattr(self._active_model, f"model", self._default_model),
-            )
-        return self._default_model
+        return str(getattr(self._active_model, f"model", self._default_model))
 
     @model.setter
     def model(self, value: str) -> None:
@@ -209,16 +208,13 @@ class FallbackChatModel(ChatModelBase):
         leaving an oversized history once cooldown ends, because context
         overflow does not engage fallback.
         """
-        if hasattr(self, f"_models"):
-            size = int(
-                getattr(
-                    self._active_model,
-                    f"context_size",
-                    self._default_context_size,
-                ),
-            )
-        else:
-            size = self._default_context_size
+        size = int(
+            getattr(
+                self._active_model,
+                f"context_size",
+                self._default_context_size,
+            ),
+        )
         return min(size, self._default_context_size)
 
     @context_size.setter
@@ -337,11 +333,18 @@ class FallbackChatModel(ChatModelBase):
         index: int,
         attempt_seq: int | None = None,
     ) -> None:
-        """Clear the cooldown of a leaf candidate that just served."""
-        if not self._cooldown.is_active:
-            return
+        """Record the serving leaf even when cooldown tracking is disabled."""
         key = self._cooldown_keys[index]
         if key is None:
+            return
+        sink = get_fallback_notice_sink()
+        if sink is not None and f"served_formatter" in sink:
+            sink[f"served_formatter"] = getattr(
+                self._models[index],
+                f"formatter",
+                None,
+            )
+        if not self._cooldown.is_active:
             return
         record_model_success(
             key,

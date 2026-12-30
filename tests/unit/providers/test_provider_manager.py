@@ -4626,21 +4626,25 @@ async def test_custom_provider_prompt_cache_declaration_kept_on_other_updates(
 
 
 @pytest.mark.parametrize(f"update_path", [f"sync", f"async"])
+@pytest.mark.parametrize(f"ephemeral", [False, True])
 async def test_provider_connection_update_clears_only_that_providers_cooldown(
     isolated_secret_dir,
     update_path: str,
+    ephemeral: bool,
 ) -> None:
     """Editing credentials or endpoint clears cooldown for that provider."""
     manager = ProviderManager()
-    await manager.add_custom_provider(
-        OpenAIProvider(
-            id=f"MixedGateway",
-            name=f"Mixed Gateway",
-            base_url=f"https://old.example/v1",
-            api_key=f"sk-old",
-            models=[ModelInfo(id=f"m1", name=f"M1")],
-        ),
+    provider = OpenAIProvider(
+        id=f"MixedGateway",
+        name=f"Mixed Gateway",
+        base_url=f"https://old.example/v1",
+        api_key=f"sk-old",
+        models=[ModelInfo(id=f"m1", name=f"M1")],
     )
+    if ephemeral:
+        manager.register_ephemeral_provider(provider)
+    else:
+        await manager.add_custom_provider(provider)
     policy = CooldownPolicy()
     err = ConnectionError(f"gateway down")
     model_cooldown.record_model_failure(f"MixedGateway:m1", err, policy)
@@ -4675,6 +4679,42 @@ async def test_provider_connection_update_clears_only_that_providers_cooldown(
     assert model_cooldown.is_on_cooldown(f"MixedGateway:m1") is False
     assert model_cooldown.is_on_cooldown(f"openai:gpt-4o") is True
     assert model_cooldown.provider_cooldown_epoch(f"mixedgateway") == before
+    updated = manager.get_provider(provider.id)
+    assert updated._cooldown_epoch == model_cooldown.provider_cooldown_epoch(
+        provider.id,
+    )
+
+
+def test_ephemeral_unregister_invalidates_only_the_owning_session(
+    isolated_secret_dir,
+) -> None:
+    """Late failures must not cool down a new session with the same ID."""
+    manager = ProviderManager()
+    provider = OpenAIProvider(id=f"Runtime", name=f"Runtime")
+    manager.register_ephemeral_provider(provider)
+    key = f"Runtime:m1"
+    policy = CooldownPolicy()
+    model_cooldown.record_model_failure(key, ConnectionError(), policy)
+    assert not manager.unregister_ephemeral_provider(
+        provider.id,
+        request_session=f"other",
+    )
+    assert model_cooldown.is_on_cooldown(key)
+
+    assert manager.unregister_ephemeral_provider(
+        provider.id,
+        request_session=provider._request_session,
+    )
+    manager.register_ephemeral_provider(
+        OpenAIProvider(id=provider.id, name=provider.name),
+    )
+    assert not model_cooldown.is_on_cooldown(key)
+    assert not model_cooldown.record_model_failure(
+        key,
+        ConnectionError(),
+        policy,
+        snapshot={key: provider._cooldown_epoch},
+    )
 
 
 @pytest.mark.parametrize(f"removal", [f"sync", f"async", f"plugin"])

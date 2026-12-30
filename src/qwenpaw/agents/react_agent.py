@@ -82,7 +82,11 @@ from ..providers.error_utils import (
     extract_status_code,
     is_request_body_too_large,
 )
-from ..providers.fallback_chat_model import install_fallback_notice_sink
+from ..providers.fallback_chat_model import (
+    FallbackChatModel,
+    get_fallback_notice_sink,
+    install_fallback_notice_sink,
+)
 from ..providers.model_capability_cache import get_capability_cache
 from ..providers.adapters.request_context import model_session
 from ..utils.tool_call_extra import (
@@ -1218,6 +1222,9 @@ class QwenPawAgent(Agent):
         # completes, which _accept_media_rendition() records.
         self._media_rendition_pending = (observed_side, (new_side, new_bytes))
         self._media_rendition_formatter = formatter
+        sink = get_fallback_notice_sink()
+        if sink is not None:
+            sink[f"served_formatter"] = None
         return (side, max_bytes)
 
     def _accept_media_rendition(self) -> None:
@@ -1236,7 +1243,12 @@ class QwenPawAgent(Agent):
         pending = getattr(self, "_media_rendition_pending", None)
         if pending is None:
             return
-        formatter = self._get_active_formatter()
+        if isinstance(getattr(self, f"model", None), FallbackChatModel):
+            # The next planned model cannot prove which retry succeeded.
+            sink = get_fallback_notice_sink()
+            formatter = sink.pop(f"served_formatter", None) if sink else None
+        else:
+            formatter = self._get_active_formatter()
         pending_formatter = getattr(
             self,
             f"_media_rendition_formatter",
@@ -1246,8 +1258,7 @@ class QwenPawAgent(Agent):
             pending_formatter is not None
             and formatter is not pending_formatter
         ):
-            # A fallback switch served the retry on a different formatter, so
-            # its limits do not prove the tightened rendition was accepted.
+            # The retry switched models or the stream has not finished.
             self._media_rendition_pending = None
             self._media_rendition_formatter = None
             return
