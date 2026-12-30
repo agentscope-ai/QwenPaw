@@ -261,6 +261,7 @@ class CheckpointRuntime:
                         session_id=session_id,
                         user_id=user_id,
                         channel=channel,
+                        automatic=True,
                     )
             except Exception:
                 logger.exception("Checkpoint auto snapshot failed")

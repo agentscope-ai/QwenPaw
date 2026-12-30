@@ -20,6 +20,8 @@ DEFAULT_GC_KEEP_COUNT = 20
 DEFAULT_GC_KEEP_DAYS = 7
 DEFAULT_GC_PACK_THREADS = 1
 DEFAULT_GC_PACK_WINDOW_MEMORY_MB = 128
+DEFAULT_GC_AUTO_ENABLED = True
+DEFAULT_GC_AUTO_MAX_REPO_MB = 2048
 DEFAULT_PRE_RESTORE_RETENTION_DAYS = 7
 DEFAULT_AUTO_DEBOUNCE_SECONDS = 1.5
 DEFAULT_TIMELINE_LIMIT = 20
@@ -41,6 +43,8 @@ pre_restore_retention_days = {DEFAULT_PRE_RESTORE_RETENTION_DAYS}
 # GC only. The window limit is per thread in MiB. Lower Git limits win.
 pack_threads = {DEFAULT_GC_PACK_THREADS}
 pack_window_memory_mb = {DEFAULT_GC_PACK_WINDOW_MEMORY_MB}
+auto_enabled = true
+auto_max_repo_mb = {DEFAULT_GC_AUTO_MAX_REPO_MB}
 
 [auto]
 enabled = false

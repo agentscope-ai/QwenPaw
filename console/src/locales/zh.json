@@ -970,6 +970,8 @@
     "allSessions": "全部会话",
     "showingLatest": "显示最近 {{count}} 条",
     "loadFailed": "无法加载检查点",
+    "maintenanceRecommended": "建议手动维护",
+    "maintenanceHint": "检查点仓库当前约 {{size}}，已暂停自动 GC；请手动清理检查点。",
     "retry": "重试",
     "more": "更多操作",
     "noMatches": "没有符合筛选条件的检查点。",

@@ -51,6 +51,11 @@ const EMPTY_SUMMARY: CheckpointGraphResponse["summary"] = {
   heads: 0,
 };
 
+function formatRepositorySize(sizeMb: number | undefined): string {
+  const mb = Math.max(0, sizeMb ?? 0);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`;
+}
+
 export default function CheckpointsPage() {
   const { t, i18n } = useTranslation();
   const { message } = useAppMessage();
@@ -417,6 +422,17 @@ export default function CheckpointsPage() {
             <i className={styles.safetyDot} />
             {graph.summary.safety} {t("checkpoints.kind.safety")}
           </span>
+          {status?.maintenance_recommended && (
+            <Tooltip
+              title={t("checkpoints.maintenanceHint", {
+                size: formatRepositorySize(status?.repository_size_mb),
+              })}
+            >
+              <Tag color="warning" bordered={false}>
+                {t("checkpoints.maintenanceRecommended")}
+              </Tag>
+            </Tooltip>
+          )}
           {graph.truncated && (
             <Tag bordered={false}>
               {t("checkpoints.showingLatest", { count: graph.nodes.length })}

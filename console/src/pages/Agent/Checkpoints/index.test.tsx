@@ -57,7 +57,10 @@ vi.mock("@/hooks/useAppMessage", () => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, options?: { size?: string }) =>
+      key === "checkpoints.maintenanceHint" && options?.size
+        ? `${key}:${options.size}`
+        : key,
     i18n: { resolvedLanguage: "en", changeLanguage: vi.fn(), language: "en" },
   }),
 }));
@@ -215,6 +218,22 @@ describe("CheckpointsPage", () => {
     });
     await renderPage();
     expect(screen.getByText("checkpoints.showingLatest")).toBeInTheDocument();
+  });
+
+  it("shows the maintenance warning when the repository is large", async () => {
+    cpMocks.status.mockResolvedValue({
+      auto_enabled: true,
+      workspace_dir: "/ws",
+      maintenance_recommended: true,
+      repository_size_mb: 3277,
+    });
+    const { user } = await renderPage();
+    const warning = screen.getByText("checkpoints.maintenanceRecommended");
+    expect(warning).toBeInTheDocument();
+    await user.hover(warning);
+    expect(
+      await screen.findByText("checkpoints.maintenanceHint:3.2 GB"),
+    ).toBeInTheDocument();
   });
 
   it("shows the error state with retry when loading fails", async () => {

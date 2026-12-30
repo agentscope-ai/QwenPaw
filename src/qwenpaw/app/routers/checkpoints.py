@@ -123,12 +123,14 @@ async def checkpoint_status(request: Request) -> dict:
     try:
         entries = await service.graph_entries(limit=1)
         auto_enabled, _debounce_seconds = await service.auto_settings()
+        maintenance = await service.maintenance_status()
     except CheckpointError as exc:
         raise _checkpoint_error(exc) from exc
     return {
         "auto_enabled": auto_enabled,
         "has_checkpoints": bool(entries),
         "workspace_dir": str(service.workspace_dir),
+        **maintenance,
     }
 
 
