@@ -19,15 +19,13 @@ _MAX_EVENTS = 5000
 
 
 def _load_events() -> list[dict[str, Any]]:
-    if not _INBOX_PATH.exists():
-        return []
     try:
         data = read_json(_INBOX_PATH)
-    except (ValueError, OSError) as exc:
-        # Corrupted or unreadable inbox file — treat as empty rather than
-        # crashing every subsequent read. The next append_event will
-        # atomically replace the file with a valid payload. Log the
-        # error so permission/disk-full issues are not silently lost.
+    except FileNotFoundError:
+        return []
+    except ValueError as exc:
+        # Preserve the existing recovery for malformed JSON. I/O failures
+        # must propagate: replacing unread history would lose events.
         logger.warning(
             "Failed to load inbox events from %s: %s",
             _INBOX_PATH,
