@@ -904,6 +904,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     peer,
                 )
                 return False
+            if is_trusted_proxy(request):
+                logger.warning(
+                    "Auth skip blocked: client_ip=%s arrived via"
+                    " trusted proxy peer %s",
+                    norm,
+                    peer,
+                )
+                return False
         return True
 
     @staticmethod
