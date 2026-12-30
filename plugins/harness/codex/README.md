@@ -1,7 +1,8 @@
 # Codex Harness
 
-Optional `qwenpaw-harness-codex` plugin for QwenPaw SDK 1.4 / QwenPaw 2.3.1.post1
-or later. It provides backend `codex`, independently of the Qoder plugin.
+The optional `qwenpaw-harness-codex` plugin provides the `codex` backend
+independently of Qoder. It requires QwenPaw 2.3.2b1 or later with Python
+plugin SDK 1.4.0 or a newer 1.x release for session handoff.
 
 Install this plugin through QwenPaw's plugin manager. The backend checks
 the device's `binary` setting, `CODEX_BINARY`, the backend process's `PATH`,
