@@ -30,6 +30,8 @@ export const providerIcon = (provider: string) => {
     case "openai-response":
     case "openai-chatgpt":
       return "https://gw.alicdn.com/imgextra/i3/O1CN01rQSexq1D7S4AYstKh_!!6000000000169-2-tps-400-400.png";
+    case "maritaca":
+      return "https://docs.maritaca.ai/img/favicon.svg";
     case "dashscope":
       return "https://gw.alicdn.com/imgextra/i4/O1CN01aDHDeq1mgj7gbRkhi_!!6000000004984-2-tps-400-400.png";
     case "lmstudio":

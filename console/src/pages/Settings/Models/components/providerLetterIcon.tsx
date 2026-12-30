@@ -15,6 +15,7 @@ const PROVIDER_LETTER_COLORS: Record<string, string> = {
   minimax: "#1A1A2E",
   openai: "#10A37F",
   "openai-response": "#10A37F",
+  maritaca: "#70D44B",
   dashscope: "#6236FF",
   lmstudio: "#6C5CE7",
   "siliconflow-cn": "#5B5FC7",

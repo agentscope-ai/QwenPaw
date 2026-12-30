@@ -62,7 +62,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
           width: size,
           height: size,
           borderRadius,
-          objectFit: "cover",
+          objectFit: "contain",
           flexShrink: 0,
         }}
         onError={() => setImageFailed(true)}

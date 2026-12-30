@@ -1,0 +1,335 @@
+{
+  "api_urls": [
+    "https://chat.maritaca.ai/api"
+  ],
+  "remote_id": null,
+  "template_owner": false,
+  "default_model_ids": [
+    "S5",
+    "S5-br-sp",
+    "S5-nano",
+    "sabia-4-thinking",
+    "sabia-4-thinking-br-sp",
+    "sabia-4",
+    "sabia-4-br-sp",
+    "sabiazinho-4",
+    "sabiazinho-4-br-sp"
+  ],
+  "models": [
+    {
+      "id": "S5",
+      "name": "S5",
+      "max_input_length": 1000000,
+      "max_output_length": 64000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/chamada-funcao",
+          "updated_at": "2026-12-27"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/primeiros-passos-s5",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "S5-br-sp",
+      "name": "S5 BR-SP",
+      "max_input_length": 1000000,
+      "max_output_length": 64000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/chamada-funcao",
+          "updated_at": "2026-12-27"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/primeiros-passos-s5",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "S5-nano",
+      "name": "S5 Nano",
+      "max_input_length": 256000,
+      "max_output_length": 32000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/chamada-funcao",
+          "updated_at": "2026-12-27"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/primeiros-passos-s5",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "sabia-4-thinking",
+      "name": "Sabiá 4 Thinking",
+      "max_input_length": 1000000,
+      "max_output_length": 32000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/chamada-funcao",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "sabia-4-thinking-br-sp",
+      "name": "Sabiá 4 Thinking BR-SP",
+      "max_input_length": 1000000,
+      "max_output_length": 32000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/chamada-funcao",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "sabia-4",
+      "name": "Sabiá 4",
+      "max_input_length": 128000,
+      "max_output_length": 32000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/chamada-funcao",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "sabia-4-br-sp",
+      "name": "Sabiá 4 BR-SP",
+      "max_input_length": 128000,
+      "max_output_length": 32000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/chamada-funcao",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "sabiazinho-4",
+      "name": "Sabiazinho 4",
+      "max_input_length": 128000,
+      "max_output_length": 32000,
+      "max_output_length_source": "catalog",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    },
+    {
+      "id": "sabiazinho-4-br-sp",
+      "name": "Sabiazinho 4 BR-SP",
+      "max_input_length": 128000,
+      "max_output_length": 32000,
+      "max_output_length_source": "catalog",
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/modelos",
+          "updated_at": "2026-12-27"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.maritaca.ai/pt/precos",
+          "updated_at": "2026-12-27"
+        }
+      }
+    }
+  ]
+}

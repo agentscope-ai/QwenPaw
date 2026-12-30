@@ -279,10 +279,12 @@
   }
 
   @container composer-control (max-width: 32px) {
+    &[data-composer-resizing="true"] button {
+      justify-content: center !important;
+    }
+
     :global([data-composer-collapse-content]) {
-      opacity: 0;
-      visibility: hidden;
-      pointer-events: none;
+      display: none;
     }
   }
 }
