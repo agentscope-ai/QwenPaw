@@ -74,7 +74,7 @@ class OneBotDriver(SharedResponseDriver):
                 self._handle_platform_event,
                 self._endpoint_changed,
             )
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

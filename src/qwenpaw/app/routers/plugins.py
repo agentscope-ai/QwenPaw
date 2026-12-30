@@ -552,6 +552,7 @@ async def _build_install_payload(
         f"committed": record.status != f"failed",
         f"rolled_back": False,
         f"needs_restart": getattr(record, f"needs_restart", False),
+        f"activation_failed": getattr(record, f"activation_failed", False),
         f"diagnostics": diagnostics,
         f"message": (
             f"Plugin '{record.manifest.name}' installation: {record.status}."
@@ -671,6 +672,7 @@ async def _run_correlated_install(
 async def get_plugin_operation(operation_id: str, request: Request):
     """Return status and outcome of a recent in-memory install operation."""
     store = _install_operation_store(request.app)
+    operation_id = operation_id.strip()
     entry = store.get(operation_id)
     if entry is None:
         return {

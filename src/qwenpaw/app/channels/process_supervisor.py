@@ -98,6 +98,12 @@ class ChannelProcess(PluginProcess[LaunchSpec]):
     connecting_state = "connecting"
     component_states = {"connecting", "connected", "disconnected", "failed"}
     failed_reason = "PLATFORM_START_FAILED"
+    auth_required = False
+
+    async def _control(self, params, notification):
+        await super()._control(params, notification)
+        if self._platform == f"connected":
+            self.auth_required = False
 
     def _supports_prepare_spec(self, spec: Any) -> bool:
         descriptor = getattr(spec, f"descriptor", None)
@@ -400,5 +406,6 @@ class ChannelProcess(PluginProcess[LaunchSpec]):
         self.observed_hello = (
             hello.to_mapping() if hasattr(hello, "to_mapping") else dict(hello)
         )
+        self.auth_required = False
         self._endpoint_hello_binding = (self._peer, self._ready)
         return {"accepted": True}

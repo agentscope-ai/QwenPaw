@@ -991,8 +991,8 @@ async def test_rejected_save_during_restart_attempts_once(
             await save_beta()
         return await stop()
 
-    async def start_account(candidate):
-        account = candidate._launch_spec.config["app_id"]
+    async def start_account(target):
+        account = target.handle.channel._launch_spec.config[f"app_id"]
         attempts.append(account)
         if account == "beta":
             raise RuntimeError("LOGIN_REJECTED")
@@ -1000,7 +1000,7 @@ async def test_rejected_save_during_restart_attempts_once(
             raise RuntimeError("RESTORE_FAILED")
         if phase == "login" and len(attempts) == 1:
             await save_beta()
-        await start(candidate)
+        await start(target)
 
     monkeypatch.setattr(channel, "stop", stop_alpha)
     monkeypatch.setattr(manager, "_start_owned", start_account)
@@ -1163,12 +1163,12 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
     original_start_owned = ws.channel_manager._start_owned
     gated = {"done": False}
 
-    async def gated_start_owned(channel):
-        if channel.channel == KEY and not gated["done"]:
+    async def gated_start_owned(target):
+        if target.key == KEY and not gated["done"]:
             gated["done"] = True
             login_entered.set()
             await login_release.wait()
-        return await original_start_owned(channel)
+        return await original_start_owned(target)
 
     monkeypatch.setattr(ws.channel_manager, "_start_owned", gated_start_owned)
 

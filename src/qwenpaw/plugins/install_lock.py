@@ -47,11 +47,28 @@ def observation_inputs():
 
 
 def current_observation_leases() -> frozenset[str]:
-    """Return reader lease filenames owned by the current task's write lock."""
+    """Return the current writer's own leases, including cached probes."""
     task = asyncio.current_task()
     if task is None:
         return frozenset()
     return frozenset(_observation_leases.get(task, ()))
+
+
+@contextlib.asynccontextmanager
+async def owned_observation(targets):
+    """Retain evidence under an existing gate or continuous read lease."""
+    from .dependency_maintenance import observation_readers
+
+    async with async_lock(observation_readers(targets)) as names:
+        task = asyncio.current_task()
+        leases = _observation_leases.setdefault(task, set())
+        leases.update(names)
+        try:
+            yield
+        finally:
+            leases.difference_update(names)
+            if not leases:
+                del _observation_leases[task]
 
 
 @contextlib.contextmanager
@@ -183,20 +200,14 @@ async def environment_observation(targets, *, timeout=None):
                 raise RuntimeError("DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED")
 
         await run_sync_io(validate)
-        from .dependency_maintenance import observation_readers
-
-        lease_names = await stack.enter_async_context(
-            async_lock(observation_readers(keys)),
-        )
+        await stack.enter_async_context(owned_observation(keys))
         _observations[task] = keys
         _observation_inputs[task] = {}
-        _observation_leases[task] = frozenset(lease_names or ())
         try:
             yield
         finally:
             _observations.pop(task, None)
             _observation_inputs.pop(task, None)
-            _observation_leases.pop(task, None)
 
 
 @contextlib.asynccontextmanager

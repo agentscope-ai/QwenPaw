@@ -58,6 +58,12 @@ def _echo_install_result(body, fallback):
             f"Update rolled back; previous version remains active.",
             err=True,
         )
+    if body.get(f"activation_failed"):
+        click.echo(
+            f"Installation committed, but channel activation failed. "
+            f"Check channel status and retry activation.",
+            err=True,
+        )
     if body.get(f"needs_restart"):
         click.echo(
             f"Backend restart is required to finish applying this change.",
@@ -980,17 +986,20 @@ def plugin_operation_status(operation_id: str, plugin_id: Optional[str]):
     if plugin_id:
         from ..plugins.install_receipts import (
             has_install_commit,
-            read_install_pending,
+            has_uncommitted_install,
         )
-        from ..plugins.updates import STATUS_COMMITTED, update_marker_status
+        from ..plugins.updates import update_is_committed
 
         plugin_dir = config_utils.get_plugins_dir() / plugin_id
-        pending = read_install_pending(plugin_dir)
-        marker_status = update_marker_status(plugin_id)
-        committed = has_install_commit(plugin_dir, plugin_id) or (
-            marker_status == STATUS_COMMITTED
-        )
-        if committed and pending is None:
+        if has_uncommitted_install(plugin_dir):
+            click.echo(
+                f"Operation {operation_id} is not in host memory and plugin "
+                f"'{plugin_id}' still has an uncommitted pending install.",
+                err=True,
+            )
+            raise click.exceptions.Exit(1)
+        committed = has_install_commit(plugin_dir, plugin_id)
+        if committed or update_is_committed(plugin_id):
             version = f"unknown"
             manifest_path = plugin_dir / f"plugin.json"
             if manifest_path.is_file():
@@ -1009,13 +1018,6 @@ def plugin_operation_status(operation_id: str, plugin_id: Optional[str]):
                 f"v{version} from install/update evidence.",
             )
             return
-        if pending is not None:
-            click.echo(
-                f"Operation {operation_id} is not in host memory and plugin "
-                f"'{plugin_id}' still has an uncommitted pending install.",
-                err=True,
-            )
-            raise click.exceptions.Exit(1)
     click.echo(
         f"Operation {operation_id} status is unknown (host may have "
         f"restarted); inspect installed plugins with `qwenpaw plugin list`.",

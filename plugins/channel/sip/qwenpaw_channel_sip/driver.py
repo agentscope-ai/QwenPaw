@@ -56,7 +56,7 @@ class SIPDriver(SharedResponseDriver):
                 self._state_changed,
                 self._diagnostic,
             )
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

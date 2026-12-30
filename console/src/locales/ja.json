@@ -1518,6 +1518,7 @@
       "pendingConfirmation": "更新結果を確認しています。",
       "rolledBack": "更新に失敗したため、バージョン {{version}} に戻しました。",
       "versionMismatch": "バージョン {{expected}} を要求しましたが、現在のバージョンは {{actual}} です。",
+      "activationFailed": "一部のチャンネルを起動できませんでした。チャンネルの状態を確認してください。",
       "updated": "バージョン {{version}} に更新しました。",
       "restored": "更新に失敗したため、以前のバージョンに戻しました。",
       "versionMissing": "バージョン {{expected}} が有効か確認できません。",

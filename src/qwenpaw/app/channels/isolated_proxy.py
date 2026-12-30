@@ -784,7 +784,11 @@ class IsolatedChannelProxy(BaseChannel):
             ),
             **snapshot,
             "error": snapshot["last_error"],
-            "last_diagnostic": self._last_diagnostic,
+            "last_diagnostic": (
+                f"AUTH_REQUIRED"
+                if self.channel_process.auth_required
+                else self._last_diagnostic
+            ),
         }
 
     async def _diagnostic(self, params, notification):
@@ -823,7 +827,7 @@ class IsolatedChannelProxy(BaseChannel):
             or snapshot["platform_state"] != "connecting"
         ):
             return
-        self._last_diagnostic = f"AUTH_REQUIRED"
+        self.channel_process.auth_required = True
         logger.info(
             f"{self.channel} login requires QR authorization "
             f"(scan URL redacted from logs)",

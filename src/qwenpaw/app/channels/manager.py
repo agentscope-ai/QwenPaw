@@ -814,7 +814,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._config_apply_statuses: dict[str, ChannelApplyStatus] = {}
         self._failed_target_configs: dict[str, dict[str, Any]] = {}
         self._channel_targets: dict[str, _ChannelTargetState] = {}
-        self._active_switch_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._active_switch_tasks: dict[str, set[asyncio.Task[Any]]] = {}
         self._active_restart_tasks: dict[str, asyncio.Task[Any]] = {}
 
         for channel in channels:
@@ -1585,10 +1585,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         task.add_done_callback(finished)
         return task
 
-    async def _start_owned(self, channel: BaseChannel) -> None:
+    async def _start_owned(self, target: _ChannelTargetState) -> None:
         """Execute probe and local preparation (or legacy start) off-lock."""
-        key = channel.channel
-        target = self._channel_targets[key]
+        assert target.handle is not None
+        channel = target.handle.channel
+        key = target.key
         cold_start = target.cold_start
         if isinstance(channel, IsolatedChannelProxy):
             row = getattr(channel, f"_registration", None)
@@ -1664,7 +1665,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 self._verify_prepared_worker(channel)
             else:
                 async with asyncio.timeout_at(target.deadline):
-                    await self._start_owned(channel)
+                    await self._start_owned(target)
                 async with lock:
                     if not _still_current():
                         raise RuntimeError(f"CHANNEL_STOPPING")
@@ -1800,13 +1801,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         async with self._channel_lifecycle_locks[key]:
             target = self._prepared_target(key, handle)
             task = self._spawn_channel_start_task(target)
-        try:
-            await task
-        except asyncio.CancelledError:
-            # A local stop must not cancel release of other workspaces.
-            if target.status in {f"stopping", f"residual"}:
-                raise RuntimeError(f"CHANNEL_STOPPING") from None
-            raise
+        await self._start_registered(target, activation=task)
 
     def _log_drain_timeout(self, key, stage, pending=None):
         channel = self._find_channel(key)
@@ -2104,21 +2099,35 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         async def join(handle: ChannelHandle) -> ChannelHandle:
             target = self._channel_targets.get(key)
             if (
-                not cold_start
-                and isinstance(handle.channel, IsolatedChannelProxy)
-                and target is not None
-                and target.handle is handle
-                and target.task is not None
+                cold_start
+                or not isinstance(handle.channel, IsolatedChannelProxy)
+                or target is None
+                or target.handle is not handle
             ):
+                return handle
+            if target.task is not None:
                 async with asyncio.timeout_at(deadline):
                     await asyncio.shield(target.task)
-                if self._find_channel(key) is not handle.channel:
-                    failed = self._channel_targets.get(key)
-                    raise RuntimeError(
-                        (failed.error if failed else None)
-                        or f"Startup failed: {key}",
-                    )
-            return handle
+            # A retained handle can belong to a failed stop. Only its owner
+            # may release an uncommitted pending or prepared target.
+            current = self._channel_targets.get(key)
+            if (
+                current is target
+                and target.status == f"running"
+                and self._find_channel(key) is handle.channel
+            ):
+                return handle
+            error = RuntimeError(
+                (current.error if current else None)
+                or f"Channel '{key}' is not running",
+            )
+            if (
+                current
+                and current.handle is handle
+                and current.status == f"residual"
+            ):
+                error.binding = handle
+            raise error
 
         async with lock:
             row, existing = current_owner()
@@ -2232,22 +2241,32 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     self._spawn_channel_start_task(target)
         if existing is not None:
             return await join(existing)
-        if cold_start:
-            assert target.handle is not None
-            return target.handle
-        return await self._start_registered(target)
+        if not cold_start:
+            await self._start_registered(target)
+        assert target.handle is not None
+        if batch is not None:
+            batch.prepared.append((self, key, target.handle))
+        return target.handle
 
     async def _start_registered(
         self,
         target: _ChannelTargetState,
+        *,
+        activation: asyncio.Task[ChannelHandle] | None = None,
     ) -> ChannelHandle:
-        """Own foreground startup even if cancelled before its first step."""
+        """Own cleanup even when cancelled before the task's first step."""
+        task = activation or self._spawn_channel_start_task(target)
         try:
-            return await self._spawn_channel_start_task(target)
+            return await task
         except asyncio.CancelledError:
-            # A task cancelled before its first step cannot clean itself up.
             if target.status == f"starting":
                 await self._discard_start(target)
+            elif activation is not None and target.status in {
+                f"stopping",
+                f"residual",
+            }:
+                # A local stop must not cancel other workspaces' release.
+                raise RuntimeError(f"CHANNEL_STOPPING") from None
             raise
 
     async def _discard_start(self, target: _ChannelTargetState):
@@ -2259,7 +2278,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         assert handle is not None
         target.task = None
         async with self._channel_lifecycle_locks[key]:
-            if self._find_channel(key) is not handle.channel:
+            if (
+                self._channel_targets.get(key) is not target
+                or target.status in {f"stopping", f"residual"}
+                or self._find_channel(key) is not handle.channel
+            ):
                 return None
             receipt = await run_async_to_completion(
                 self._stop_one_unlocked(key, expected_channel=handle.channel),
@@ -2547,27 +2570,24 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         """Await the active switch/rollback task without polling the lock."""
         current = asyncio.current_task()
         while True:
-            task = self._active_switch_tasks.get(key)
-            if task is None or task.done() or task is current:
-                apply_task = self._config_apply_tasks.get(key)
-                pending = self._config_apply_targets.get(key)
-                if (
-                    apply_task is not None
-                    and not apply_task.done()
-                    and apply_task is not current
-                    and pending is not None
-                    and pending.phase == f"switching"
-                ):
-                    task = apply_task
-                else:
-                    return
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                pass
-            await asyncio.sleep(0)
+            tasks = {
+                task
+                for task in self._active_switch_tasks.get(key, ())
+                if task is not current and not task.done()
+            }
+            apply_task = self._config_apply_tasks.get(key)
+            pending = self._config_apply_targets.get(key)
+            if (
+                apply_task is not None
+                and not apply_task.done()
+                and apply_task is not current
+                and pending is not None
+                and pending.phase == f"switching"
+            ):
+                tasks.add(apply_task)
+            if not tasks:
+                return
+            await asyncio.wait(tasks)
 
     def switching_channels(self) -> set[str]:
         """Return channels whose config-apply coordinator is switching."""
@@ -2582,8 +2602,8 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         active = self.switching_channels()
         active.update(
             key
-            for key, task in self._active_switch_tasks.items()
-            if not task.done()
+            for key, tasks in self._active_switch_tasks.items()
+            if any(not task.done() for task in tasks)
         )
         return active
 
@@ -2966,16 +2986,14 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             return reconcile_local
 
         switch_task = asyncio.create_task(_do_replace())
-        previous_switch = self._active_switch_tasks.get(key)
-        self._active_switch_tasks[key] = switch_task
+        switches = self._active_switch_tasks.setdefault(key, set())
+        switches.add(switch_task)
         try:
             reconcile_cfg = await switch_task
         finally:
-            if self._active_switch_tasks.get(key) is switch_task:
-                if previous_switch is not None and not previous_switch.done():
-                    self._active_switch_tasks[key] = previous_switch
-                else:
-                    self._active_switch_tasks.pop(key, None)
+            switches.discard(switch_task)
+            if not switches:
+                del self._active_switch_tasks[key]
         if reconcile_cfg is not None:
             await self.apply_channel_config(
                 key,

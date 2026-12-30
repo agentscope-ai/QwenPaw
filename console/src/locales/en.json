@@ -2243,6 +2243,7 @@
       "pendingConfirmation": "Update result is pending confirmation.",
       "rolledBack": "Update failed and rolled back to {{version}}.",
       "versionMismatch": "Expected version {{expected}}, but active version is {{actual}}.",
+      "activationFailed": "One or more channels failed to start. Check channel status.",
       "updated": "Updated to {{version}}.",
       "restored": "Update failed. The previous version was restored.",
       "versionMissing": "Could not verify that version {{expected}} is active.",

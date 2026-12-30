@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from importlib.metadata import Distribution
 import math
 import os
 from pathlib import Path
@@ -398,6 +399,32 @@ class ChannelServices:
     record: Callable
 
 
+def _path_stamps(paths):
+    """Keys identify files, values invalidate cached observations."""
+    stamps = {}
+    for path in paths:
+        stat = path.stat()
+        identity = (path, stat.st_dev, stat.st_ino)
+        stamps[identity] = (stat.st_mtime_ns, stat.st_ctime_ns)
+    return stamps
+
+
+def _probe_witness(roots, snapshot):
+    """Separate root directory churn from changes to package metadata."""
+    metadata = set()
+    search = list(map(str, roots))
+    for name in snapshot.versions:
+        for dist in Distribution.discover(name=name, path=search):
+            info = Path(dist._path)
+            metadata.add(info)
+            metadata.update(
+                path
+                for path in (info / f"METADATA", info / f"PKG-INFO")
+                if path.exists()
+            )
+    return _path_stamps(roots), _path_stamps(metadata)
+
+
 class _SharedProbe:
     """In-flight shared probe deduplicated across sibling workspaces."""
 
@@ -419,14 +446,18 @@ class ChannelBackend:
         self._preparation_scopes = {}
         self._inflight_probes: dict[tuple[Any, ...], _SharedProbe] = {}
 
-    def cancel_probes(self, plugin_id: str) -> None:
+    async def cancel_probes(self, plugin_id: str) -> None:
         """Invalidate preparation and cancel the shared probes."""
         self._prepared.pop(plugin_id, None)
-        for key, shared in list(self._inflight_probes.items()):
-            if shared.plugin_id == plugin_id:
-                self._inflight_probes.pop(key, None)
-                if not shared.task.done():
-                    shared.task.cancel()
+        tasks = [
+            shared.task
+            for shared in self._inflight_probes.values()
+            if shared.plugin_id == plugin_id and not shared.task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @asynccontextmanager
     async def preparation_scope(self, plugin_id):
@@ -444,187 +475,71 @@ class ChannelBackend:
                 del self._preparation_scopes[task]
 
     async def _probe_once(self, description, inspect, *, cold_start=False):
-        import sys
         from ..utils.io_utils import run_sync_io
-        from .dependency_maintenance import observation_readers
-        from .execution.dependencies import dependency_sites
         from .install_lock import (
-            async_lock,
             environment_read_observation,
+            owned_observation,
         )
 
         scope = self._preparation_scopes.get(
             (asyncio.current_task(), description.manifest.id),
         )
         prepared = await self.prepare_dependency_targets(description)
-        settings = self.runtime_for(description)
-        roots = tuple(prepared.targets)
-        if (
-            settings is not None
-            and settings.python_executable == sys.executable
-        ):
-            roots = tuple(
-                dict.fromkeys(
-                    (
-                        *roots,
-                        *await run_sync_io(
-                            dependency_sites,
-                            tuple(sys.path),
-                        ),
-                    ),
-                ),
-            )
+        roots = prepared.targets
         key = (
             description.manifest.id,
             description.source_identity,
             description.requirements,
+            tuple(sorted(map(str, roots))),
+            bool(cold_start),
         )
-        inflight_key = (*key, tuple(sorted(map(str, roots))), bool(cold_start))
 
-        def witness(snapshot=None):
-            from importlib.metadata import Distribution
-
-            paths = set(map(Path, roots))
-            if snapshot is not None:
-                for name in snapshot.versions:
-                    for distribution in Distribution.discover(
-                        name=name,
-                        path=list(map(str, roots)),
-                    ):
-                        info = Path(distribution._path)
-                        paths.add(info)
-                        paths.update(
-                            path
-                            for path in (info / "METADATA", info / "PKG-INFO")
-                            if path.exists()
-                        )
-            return tuple(
-                (
-                    str(path),
-                    path.stat().st_dev,
-                    path.stat().st_ino,
-                    path.stat().st_mtime_ns,
-                    path.stat().st_ctime_ns,
+        # Each waiter protects the read until completion or cancellation.
+        async with environment_read_observation(roots):
+            prepared.validate()
+            cached = scope[1].get(key) if scope is not None else None
+            if cached is not None:
+                current = await run_sync_io(
+                    _probe_witness,
+                    roots,
+                    cached[1],
                 )
-                for path in sorted(paths)
-            )
-
-        async def _execute_probe():
-            async with environment_read_observation(roots):
-                prepared.validate()
-                if scope is not None:
-                    cached = scope[1].get(key)
-                    current = await run_sync_io(
-                        witness,
-                        cached[1] if cached is not None else None,
-                    )
-                    if cached is not None and cached[0] == current:
-                        fresh = await run_sync_io(
-                            self.describe,
-                            description.source_path,
-                            description.manifest,
-                        )
-                        if (
-                            fresh.dependency_declaration()
-                            == description.dependency_declaration()
-                        ):
-                            return cached[1]
-                before_roots = await run_sync_io(witness)
-                observed = await inspect()
-                snapshot = getattr(observed, "snapshot", observed)
-                prepared.validate()
-                after = await run_sync_io(witness)
-                if before_roots != after:
-                    raise RuntimeError(
-                        f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
-                    )
-                fresh = await run_sync_io(
-                    self.describe,
-                    description.source_path,
-                    description.manifest,
-                )
-                if (
-                    fresh.dependency_declaration()
-                    != description.dependency_declaration()
-                ):
-                    raise RuntimeError(
-                        f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
-                    )
-                from .dependency_gate import (
-                    GateDecision,
-                    SharedDependencyError,
-                    _canonical_dependency_roots,
-                )
-                from .execution.dependencies import (
-                    DependencyReadEvidence,
-                    read_dependency_inventory,
-                )
-                from .execution.errors import ProtocolValidationError
-
-                if not isinstance(snapshot, DependencyReadEvidence):
-                    return observed
-                metadata_before = await run_sync_io(witness, snapshot)
-                try:
-                    view, relevant = await run_sync_io(
-                        read_dependency_inventory,
+                if cached[0] == current:
+                    fresh = await run_sync_io(
+                        self.describe,
                         description.source_path,
-                        snapshot.sites,
-                        description.requirements,
-                        marker_environment=snapshot.marker_environment,
+                        description.manifest,
                     )
-                except ProtocolValidationError as exc:
-                    if any(
-                        version is None
-                        for version in snapshot.versions.values()
+                    if (
+                        fresh.dependency_declaration()
+                        == description.dependency_declaration()
                     ):
-                        # Unknown bundled/native modules may only be
-                        # inspectable by the selected interpreter.
-                        return observed
-                    raise SharedDependencyError(
-                        GateDecision(
-                            False,
-                            False,
-                            missing=(
-                                [str(exc)]
-                                if exc.reason_code == "DEPENDENCY_UNSATISFIED"
-                                else []
-                            ),
-                            reason=(
-                                f"{exc.reason_code}: "
-                                f"{description.manifest.id}: {exc}"
-                            ),
-                            reason_code=exc.reason_code,
-                        ),
-                    ) from exc
-                metadata_after = await run_sync_io(witness, snapshot)
-                versions = {
-                    name: view.distributions.get(name, {}).get("version")
-                    for name in relevant
-                }
-                if (
-                    metadata_before != metadata_after
-                    or versions != snapshot.versions
-                    or set(view.warnings) != set(snapshot.warnings)
-                ):
-                    raise RuntimeError(
-                        f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
-                    )
-                if scope is not None and _canonical_dependency_roots(
-                    snapshot.dependency_sites or (),
-                ) <= _canonical_dependency_roots(roots):
+                        return cached[1]
+            snapshot, witness = await self._shared_probe(
+                key,
+                description,
+                prepared,
+                inspect,
+            )
+            prepared.validate()
+            if scope is not None and witness is not None:
+                if key not in scope[1]:
                     await scope[0].enter_async_context(
-                        async_lock(observation_readers(roots)),
+                        owned_observation(roots),
                     )
-                    scope[1][key] = (metadata_after, snapshot)
-                return observed
+                scope[1][key] = (witness, snapshot)
+            return snapshot
 
-        shared = self._inflight_probes.get(inflight_key)
+    async def _shared_probe(self, key, description, prepared, inspect):
+        shared = self._inflight_probes.get(key)
         if shared is None or shared.task.done():
-            task = asyncio.create_task(_execute_probe())
+            task = asyncio.create_task(
+                self._execute_probe(description, prepared, inspect),
+            )
             shared = _SharedProbe(description.manifest.id, task)
-            self._inflight_probes[inflight_key] = shared
+            self._inflight_probes[key] = shared
 
-            def _cleanup_shared(_done, _key=inflight_key, _shared=shared):
+            def _cleanup_shared(_done, _key=key, _shared=shared):
                 if self._inflight_probes.get(_key) is _shared:
                     self._inflight_probes.pop(_key, None)
 
@@ -643,6 +558,108 @@ class ChannelBackend:
             raise
         finally:
             shared.waiters -= 1
+
+    async def _execute_probe(self, description, prepared, inspect):
+        """Return uniform evidence and an optional reusable witness."""
+        from ..utils.io_utils import run_sync_io
+        from .execution.dependencies import (
+            DependencyReadEvidence,
+            read_dependency_inventory,
+        )
+
+        roots = prepared.targets
+        before = await run_sync_io(_path_stamps, roots)
+        observed = await inspect()
+        snapshot = getattr(observed, "snapshot", observed)
+        prepared.validate()
+        fresh = await run_sync_io(
+            self.describe,
+            description.source_path,
+            description.manifest,
+        )
+        if (
+            fresh.dependency_declaration()
+            != description.dependency_declaration()
+        ):
+            raise RuntimeError(
+                f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
+            )
+        from .dependency_gate import (
+            GateDecision,
+            SharedDependencyError,
+            _canonical_dependency_roots,
+        )
+        from .execution.errors import ProtocolValidationError
+
+        if not isinstance(snapshot, DependencyReadEvidence):
+            if before != await run_sync_io(_path_stamps, roots):
+                raise RuntimeError(
+                    f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
+                )
+            return snapshot, None
+        current, metadata_before = await run_sync_io(
+            _probe_witness,
+            roots,
+            snapshot,
+        )
+        if before.keys() != current.keys():
+            raise RuntimeError(
+                f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
+            )
+        try:
+            view, relevant = await run_sync_io(
+                read_dependency_inventory,
+                description.source_path,
+                snapshot.sites,
+                description.requirements,
+                marker_environment=snapshot.marker_environment,
+            )
+        except ProtocolValidationError as exc:
+            if before == current and any(
+                version is None for version in snapshot.versions.values()
+            ):
+                # Unknown bundled/native modules may only be
+                # inspectable by the selected interpreter.
+                return snapshot, None
+            raise SharedDependencyError(
+                GateDecision(
+                    False,
+                    False,
+                    missing=(
+                        [str(exc)]
+                        if exc.reason_code == "DEPENDENCY_UNSATISFIED"
+                        else []
+                    ),
+                    reason=(
+                        f"{exc.reason_code}: "
+                        f"{description.manifest.id}: {exc}"
+                    ),
+                    reason_code=exc.reason_code,
+                ),
+            ) from exc
+        after, metadata_after = await run_sync_io(
+            _probe_witness,
+            roots,
+            snapshot,
+        )
+        versions = {
+            name: view.distributions.get(name, {}).get("version")
+            for name in relevant
+        }
+        if (
+            current.keys() != after.keys()
+            or metadata_before != metadata_after
+            or versions != snapshot.versions
+            or set(view.warnings) != set(snapshot.warnings)
+        ):
+            raise RuntimeError(
+                f"DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED",
+            )
+        if current == after and _canonical_dependency_roots(
+            snapshot.dependency_sites or (),
+        ) <= _canonical_dependency_roots(roots):
+            return snapshot, (after, metadata_after)
+        return snapshot, None
 
     def runtime_for(self, candidate):
         """Select by trusted routing identity, independently of plugin ID."""
@@ -815,14 +832,14 @@ class ChannelBackend:
                     cold_start=cold_start,
                 )
 
-            prepared = await self._probe_once(
+            snapshot = await self._probe_once(
                 description,
                 read,
                 cold_start=cold_start,
             )
         else:
             prepared = await inspect()
-        snapshot = getattr(prepared, "snapshot", prepared)
+            snapshot = getattr(prepared, f"snapshot", prepared)
         self._prepared[description.manifest.id] = (description, snapshot)
         record = self.services.record(description.manifest.id)
         if (

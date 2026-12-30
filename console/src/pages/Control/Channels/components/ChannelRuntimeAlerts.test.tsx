@@ -85,6 +85,21 @@ it.each([
     "error",
     /previous version was restored/i,
   ],
+  [
+    { activation_failed: true, diagnostics: ["ACTIVATE_TIMEOUT"] },
+    "warning",
+    /0\.1\.4.*failed to start.*ACTIVATE_TIMEOUT/i,
+  ],
+  [
+    { activation_failed: true, needs_restart: true },
+    "warning",
+    /0\.1\.4.*failed to start.*Restart/i,
+  ],
+  [
+    { diagnostics: ["channel_validation_passed"] },
+    "success",
+    /Updated to 0\.1\.4/,
+  ],
   [{ loaded: false }, "warning", /pending confirmation/],
   [{ enabled: false }, "warning", /0\.1\.4.*disabled/],
   [{}, "success", /Updated to 0\.1\.4/],

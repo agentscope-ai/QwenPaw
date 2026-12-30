@@ -324,7 +324,7 @@ class DingTalkDriver(SharedResponseDriver):
             await self._context.set_platform_state("connecting")
             await self._platform.start()
             self._supervisor = asyncio.create_task(self._supervise())
-        except BaseException:
+        except Exception:
             await self._context.set_platform_state("failed")
             raise
 

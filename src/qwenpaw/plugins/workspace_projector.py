@@ -379,20 +379,20 @@ class WorkspaceProjector:
         owned_start: bool = False,
         batch: ChannelStartupBatch | None = None,
     ) -> None:
+        key = _workspace_key(workspace)
+        retiring = intent.retiring.get(key)
+        if intent not in self._intents or not intent.active:
+            return
+        if intent.revoking or (
+            retiring is not None and retiring() is workspace
+        ):
+            return
         if intent.startup is not None and intent.startup is not batch:
             if batch is not None:
                 raise ProjectionError(f"Plugin {intent.plugin_id} is updating")
             intent.startup.late[id(workspace)] = workspace
             return
-        key = _workspace_key(workspace)
-        retiring = intent.retiring.get(key)
-        if intent not in self._intents or not intent.active:
-            return
-        if (
-            intent.revoking
-            or (retiring is not None and retiring() is workspace)
-            or not intent.can_apply(workspace)
-        ):
+        if not intent.can_apply(workspace):
             return
         if self._has_binding(intent, workspace):
             if intent.binding_is_current(workspace, intent.bindings[key]):
@@ -453,6 +453,7 @@ class WorkspaceProjector:
         if intent is None or (expected is not None and intent is not expected):
             return
         intent.revoking = True
+        intent.startup = None
         await self._drain(intent)
         errors: list[str] = []
         failed_stop: RuntimeStopReceipt | None = None
@@ -521,6 +522,8 @@ class WorkspaceProjector:
                 if resolve() is not None
             }
             intent.retiring[key] = _workspace_ref(workspace)
+            if intent.startup is not None:
+                intent.startup.late.pop(id(workspace), None)
         for intent in intents:
             try:
                 await self._drain(intent, key)

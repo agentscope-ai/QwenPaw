@@ -699,6 +699,7 @@ class PluginProcess(Generic[_Launch]):
             if critical:
                 fatal = channel_key and event in {
                     f"launch_failed",
+                    f"cleanup_failed",
                     f"spawn_failed",
                     f"connection_failed",
                 }
@@ -773,6 +774,21 @@ class PluginProcess(Generic[_Launch]):
             if self._restart_count and self._prepare_state is not None:
                 await self.wait_prepared()
                 await self.activate()
+        except asyncio.CancelledError:
+            result = await self._cleanup(graceful=False)
+            if result.exited:
+                self._state = f"stopped"
+                self.log_startup(f"launch_cancelled")
+            else:
+                self._failure_stage = f"stop"
+                self._last_error = result.residual[0]
+                self.log_startup(
+                    f"cleanup_failed",
+                    error=self.error_type(self._last_error),
+                    reason=self._last_error,
+                    stage=self._failure_stage,
+                )
+            raise
         except BaseException as exc:
             self._last_error = (
                 "STARTUP_TIMEOUT"
@@ -795,8 +811,6 @@ class PluginProcess(Generic[_Launch]):
             await self._cleanup(graceful=False)
             if self._state != "residual":
                 self._state = "failed"
-            if isinstance(exc, asyncio.CancelledError):
-                raise
             raise self.error_type(
                 self._last_error,
                 stage=self._failure_stage,

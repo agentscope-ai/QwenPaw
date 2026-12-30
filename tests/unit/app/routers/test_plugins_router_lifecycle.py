@@ -975,6 +975,7 @@ class TestInstallPluginRoute:
             f"committed": True,
             f"rolled_back": False,
             f"needs_restart": False,
+            f"activation_failed": False,
             "description": "desc",
             "author": "auth",
             "loaded": True,

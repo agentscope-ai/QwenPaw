@@ -205,6 +205,10 @@ class MQTTPlatform:
                 return
             self.client = None
             await self._reconnect_loop(token)
+        except Exception:
+            if not self._stopping:
+                await self.on_state(f"failed")
+            raise
         finally:
             if self._reconnect_pending == token:
                 self._reconnect_pending = None
@@ -385,6 +389,8 @@ class MQTTPlatform:
                 return
             raise
         except Exception as exc:
+            if self._stopping:
+                return
             logger.warning(
                 f"MQTT initial connect failed ({type(exc).__name__}); "
                 f"scheduling recovery",

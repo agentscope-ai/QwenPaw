@@ -42,6 +42,7 @@ from qwenpaw.channel_protocol.shared import SharedChannelDescriptor
 from qwenpaw.cli import plugin_commands as pc
 from qwenpaw.config.config import load_agent_config, save_agent_config
 from qwenpaw.config.utils import load_config, save_config
+from qwenpaw.plugins import loader as loader_mod
 from qwenpaw.plugins import provision, settings, updates
 from qwenpaw.plugins._channel_worker import WorkerAdapter
 from qwenpaw.plugins.activity import PluginBusyError
@@ -53,7 +54,18 @@ from qwenpaw.plugins.execution.dependencies import (
 from qwenpaw.plugins.discovery import discover_plugins
 from qwenpaw.plugins.execution.diagnostics import StartupDiagnostics
 from qwenpaw.plugins.execution.worker_logs import _clean
+from qwenpaw.plugins.dependency_maintenance import (
+    maintenance_barrier,
+    wait_for_readers_clear,
+)
+from qwenpaw.plugins.workspace_projector import (
+    ChannelStartupBatch,
+    WorkspaceIntent,
+    WorkspaceProjector,
+)
 from qwenpaw.plugins.install_lock import (
+    current_observation_leases,
+    environment_observation,
     environment_read_observation,
 )
 from qwenpaw.plugins.install_receipts import (
@@ -371,6 +383,7 @@ async def test_a1_real_subprocess_crosses_10s_boundary_without_kill(
 @pytest.mark.asyncio
 async def test_a2_never_ready_cancelled_without_waiting_and_no_residual_child(
     host,
+    caplog,
 ):
     """A2: Hanging worker before Ready cancels cleanly on unload/stop."""
     ws = await host.workspace(f"never-ready")
@@ -404,6 +417,7 @@ async def test_a2_never_ready_cancelled_without_waiting_and_no_residual_child(
     await eventually(lambda: not alive(hung_pid), timeout=5.0)
     assert await ws.channel_manager.get_channel(KEY) is None
     assert not host.registry.runtime_owners.leases(KEY)
+    assert f"launch_failed" not in caplog.text
 
 
 # ── A3: Immediate local failures & sibling isolation ─────────────────────
@@ -698,12 +712,6 @@ async def test_a6_read_lease_blocks_same_pid_and_cross_process_mutation(
     tmp_path,
 ):
     """A6: Reader lease blocks same-PID & cross-process writer; stale fails."""
-    from qwenpaw.plugins.dependency_maintenance import (
-        maintenance_barrier,
-        wait_for_readers_clear,
-    )
-    from qwenpaw.plugins.install_lock import current_observation_leases
-
     site = tmp_path / f"shared-site"
     site.mkdir()
 
@@ -1157,8 +1165,6 @@ async def test_t6_unstopped_old_blocks_swap_and_double_failure_no_recursion(
 @pytest.mark.asyncio
 async def test_t7_crash_consistency_recovery_is_idempotent(host, monkeypatch):
     """T7: Crashes before vs after durable commit recover idempotently."""
-    from qwenpaw.plugins import loader as loader_mod, updates
-
     v1 = host.artifact(f"1.0.0")
     await host.loader.install_plugin_files(v1, force=True)
     v2 = host.artifact(f"2.0.0")
@@ -1655,7 +1661,11 @@ async def test_u2_api_operation_id_dedup_and_cli_timeout_pending(
         json.dumps({f"id": f"demo", f"name": f"Demo", f"version": f"2.0.0"}),
         encoding=f"utf-8",
     )
+    write_install_pending(demo_dir, f"demo")
+    pending = demo_dir / INSTALL_PENDING
+    saved = pending.read_bytes()
     write_install_commit(demo_dir, f"demo")
+    pending.write_bytes(saved)
     monkeypatch.setattr(
         pc.config_utils,
         f"get_plugins_dir",
@@ -1825,6 +1835,11 @@ async def test_lost_activate_responses_do_not_leave_consumer(
     monkeypatch.setattr(ChannelProcess, f"activate", lose_replies)
     record = await host.loader.load_plugin_from_path(host.artifact())
     assert record.status == f"active"
+    result = await plugins_router._build_install_payload(
+        record,
+        operation_id=f"lost",
+    )
+    assert result[f"committed"] and result[f"activation_failed"]
     assert len(rows(host.ledger, f"connected")) == 1
     assert not alive(rows(host.ledger, f"connected")[0][f"pid"])
     assert await ws.channel_manager.get_channel(KEY) is None
@@ -1933,6 +1948,105 @@ async def test_first_install_rejects_changed_candidate(host, change):
     assert host.installed.is_dir()
     assert not has_install_commit(host.installed, KEY)
     assert (host.installed / INSTALL_PENDING).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    f"fault",
+    [f"denied", f"missing", f"corrupt", f"invalid", f"cleanup"],
+)
+@pytest.mark.parametrize(f"loaded", [True, False])
+async def test_update_requires_durable_commit(
+    host,
+    monkeypatch,
+    fault,
+    loaded,
+):
+    await host.workspace(f"updating")
+    await host.loader.load_plugin_from_path(host.artifact())
+    if not loaded:
+        await host.loader.unload_plugin(KEY)
+    commit = host.loader._commit_plugin_transaction
+    marker = marker_path(KEY)
+    read = Path.read_text
+
+    def deny_once(path, *args, **kwargs):
+        if path == marker:
+            monkeypatch.setattr(Path, f"read_text", read)
+            raise PermissionError(f"marker locked")
+        return read(path, *args, **kwargs)
+
+    async def inject(*args, **kwargs):
+        monkeypatch.setattr(host.loader, f"_commit_plugin_transaction", commit)
+        assert update_marker_status(KEY) == updates.STATUS_PREPARED
+        if fault == f"denied":
+            monkeypatch.setattr(Path, f"read_text", deny_once)
+        elif fault == f"missing":
+            marker.unlink()
+        elif fault == f"corrupt":
+            marker.write_text(f"broken", encoding=f"utf-8")
+        elif fault == f"invalid":
+            marker.write_text(f"{{}}", encoding=f"utf-8")
+        return await commit(*args, **kwargs)
+
+    monkeypatch.setattr(host.loader, f"_commit_plugin_transaction", inject)
+    if fault in {f"denied", f"cleanup"}:
+        monkeypatch.setattr(
+            loader_mod,
+            f"_remove_dir",
+            Mock(side_effect=PermissionError(f"backup locked")),
+        )
+    source = host.artifact(f"2.0.0")
+    if fault == f"cleanup":
+        record = await host.loader.load_plugin_from_path(source, force=True)
+        assert record.needs_restart
+        assert updates.update_is_committed(KEY)
+        expected = f"2.0.0"
+    else:
+        with pytest.raises(
+            PluginReloadError if loaded else RuntimeError,
+        ) as error:
+            await host.loader.load_plugin_from_path(source, force=True)
+        if loaded:
+            assert error.value.report.rolled_back
+            assert error.value.effective_version == f"1.0.0"
+        else:
+            assert KEY not in host.loader._recovery_blocked
+            assert not marker.exists()
+        assert all(
+            row[f"version"] != f"2.0.0"
+            for row in rows(host.ledger, f"connected")
+        )
+        expected = f"1.0.0"
+    await host.loader.unload_plugin(KEY)
+    for _ in range(2):
+        result = updates.recover_interrupted_updates(plugin_id=KEY)
+        assert not result.failures
+        manifest = host.installed / f"plugin.json"
+        assert json.loads(manifest.read_text())[f"version"] == expected
+
+
+@pytest.mark.asyncio
+async def test_unloaded_update_commits_before_activation(host, monkeypatch):
+    await host.workspace(f"unloaded")
+    await host.loader.load_plugin_from_path(host.artifact())
+    await host.loader.unload_plugin(KEY)
+    monkeypatch.setattr(
+        updates,
+        f"mark_update_committed",
+        Mock(side_effect=PermissionError(f"marker locked")),
+    )
+    with pytest.raises(RuntimeError, match=f"marker locked"):
+        await host.loader.load_plugin_from_path(
+            host.artifact(f"2.0.0"),
+            force=True,
+        )
+    assert not marker_path(KEY).exists()
+    manifest = host.installed / f"plugin.json"
+    assert json.loads(manifest.read_text())[f"version"] == f"1.0.0"
+    assert all(
+        row[f"version"] != f"2.0.0" for row in rows(host.ledger, f"connected")
+    )
 
 
 @pytest.mark.asyncio
@@ -2055,8 +2169,10 @@ def test_reading_candidate_receipts_never_initializes_database(tmp_path):
 def test_auth_status_keeps_worker_ready_and_url_private(platform, reason):
     snapshot = {f"state": f"ready", f"platform_state": platform}
     channel = SimpleNamespace(
-        channel_process=SimpleNamespace(health_snapshot=lambda: snapshot),
-        _last_diagnostic=f"AUTH_REQUIRED",
+        channel_process=SimpleNamespace(
+            health_snapshot=lambda: snapshot,
+            auth_required=True,
+        ),
     )
     row = {}
     config_router._attach_channel_runtime(row, channel, {})
@@ -2089,11 +2205,21 @@ def test_pending_cleanup_preserves_hidden_user_files(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_cancel_before_start_task_runs(host, monkeypatch):
+@pytest.mark.parametrize(f"resume", [False, True])
+async def test_cancel_before_start_task_runs(host, monkeypatch, resume):
     ws = await host.workspace(f"cancel-before-launch")
     manager = ws.channel_manager
     await host.loader.load_plugin_from_path(host.artifact())
     assert (await manager.stop_one(KEY)).stopped
+    if resume:
+        handle = await manager.start_one(
+            KEY,
+            ws._config,
+            batch=ChannelStartupBatch(),
+        )
+        operation = manager.activate_prepared_channel(KEY, handle)
+    else:
+        operation = manager.start_one(KEY, ws._config)
     spawn = manager._spawn_channel_start_task
 
     def cancel_on_publish(target):
@@ -2107,7 +2233,7 @@ async def test_cancel_before_start_task_runs(host, monkeypatch):
         cancel_on_publish,
     )
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.create_task(manager.start_one(KEY, ws._config))
+        await asyncio.create_task(operation)
     assert await manager.get_channel(KEY) is None
     assert manager.get_channel_target_status(KEY) is None
 
@@ -2303,3 +2429,253 @@ async def test_ready_worker_does_not_report_uptime_as_startup():
     snapshot = process.health_snapshot()
     assert snapshot[f"stage"] == f"process_ready"
     assert snapshot[f"startup_elapsed_ms"] is None
+
+
+@pytest.mark.asyncio
+async def test_disabled_swap_retains_committed_record(host):
+    await host.loader.load_plugin_from_path(host.artifact())
+    await host.loader.unload_plugin(KEY)
+    config = load_config()
+    config.plugins = {KEY: {f"enabled": False}}
+    save_config(config)
+    record = await host.loader.load_plugin_from_path(
+        host.artifact(f"2.0.0"),
+        force=True,
+        after_load=Mock(side_effect=RuntimeError(f"hook failed")),
+    )
+    assert record.status == f"inactive"
+    assert record.manifest.version == f"2.0.0"
+    assert (
+        json.loads((host.installed / f"plugin.json").read_text())[f"version"]
+        == f"2.0.0"
+    )
+    assert any(f"hook failed" in d for d in record.diagnostics)
+    assert has_install_commit(host.installed, KEY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"cancel_first", [False, True])
+async def test_probe_evidence_and_lease_ownership(
+    host,
+    monkeypatch,
+    cancel_first,
+):
+    source = host.artifact()
+    manifest = host.loader.read_source_manifest(source)[1]
+    binding = host.loader.backend_resolver.resolve(source, manifest)
+    backend = binding.backend
+    started, release = asyncio.Event(), asyncio.Event()
+    probe = ChannelProcess.probe
+
+    async def gated(*args):
+        started.set()
+        await release.wait()
+        return await probe(*args)
+
+    async def prepare():
+        async with backend.preparation_scope(KEY):
+            return await backend.prepare(
+                binding.description,
+                allow_install=False,
+                probe=True,
+            )
+
+    monkeypatch.setattr(ChannelProcess, f"probe", gated)
+    first = asyncio.create_task(prepare())
+    await asyncio.wait_for(started.wait(), 10)
+    second = asyncio.create_task(
+        backend.admit_existing(
+            binding.description,
+            usage=host.registry.dependency_usage,
+            token=None,
+        ),
+    )
+    try:
+        await eventually(
+            lambda: next(iter(backend._inflight_probes.values())).waiters == 2,
+        )
+        if cancel_first:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+    finally:
+        release.set()
+    evidence = await second
+    assert isinstance(evidence, DependencyReadEvidence)
+    if not cancel_first:
+        assert await first is evidence
+    sites = (host.site,)
+    wait_for_readers_clear(sites, kind=f"observation")
+    async with backend.preparation_scope(KEY):
+        await prepare()
+        async with environment_observation(sites):
+            wait_for_readers_clear(
+                sites,
+                kind=f"observation",
+                ignore_leases=current_observation_leases(),
+            )
+
+
+@pytest.mark.asyncio
+async def test_foreground_join_rejects_residual(host, monkeypatch):
+    ws = await host.workspace(f"join")
+    manager = ws.channel_manager
+    await host.loader.load_plugin_from_path(host.artifact())
+    assert (await manager.stop_one(KEY)).stopped
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fail(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        raise RuntimeError(f"prepare failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(IsolatedChannelProxy, f"start_prepare", fail)
+        patch.setattr(
+            manager,
+            f"_drain_channel",
+            AsyncMock(return_value=False),
+        )
+        handle = await manager.start_one(KEY, ws._config, cold_start=True)
+        await asyncio.wait_for(entered.wait(), 10)
+        join = asyncio.create_task(manager.start_one(KEY, ws._config))
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(RuntimeError, match=f"prepare failed") as failure:
+            await join
+        assert failure.value.binding is handle
+    assert (await manager.stop_one(KEY)).stopped
+
+
+@pytest.mark.asyncio
+async def test_switch_tracking_keeps_first_owner(host):
+    manager = (await host.workspace(f"switch")).channel_manager
+    lock = manager._channel_switch_locks.setdefault(KEY, asyncio.Lock())
+    async with lock:
+        tasks = []
+        for _ in range(3):
+            tasks.append(asyncio.create_task(manager.replace_channel(KEY)))
+            await asyncio.sleep(0)
+        try:
+            for task in tasks[1:]:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            assert manager.active_switch_channels() == {KEY}
+            waiter = asyncio.create_task(manager.wait_for_channel_switch(KEY))
+            await asyncio.sleep(0)
+            assert not waiter.done()
+        finally:
+            tasks[0].cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await waiter
+
+
+@pytest.mark.asyncio
+async def test_projection_revoke_detaches_failed_batch():
+    projector = WorkspaceProjector(lambda: [])
+    intent = WorkspaceIntent(
+        f"channel",
+        KEY,
+        KEY,
+        AsyncMock(return_value=object()),
+        AsyncMock(side_effect=RuntimeError(f"stop failed")),
+    )
+    projector._intents.append(intent)
+    await projector.project_workspace(SimpleNamespace(agent_id=f"existing"))
+    batch = ChannelStartupBatch()
+    projector.begin_activation(KEY, batch)
+    late = SimpleNamespace(agent_id=f"late")
+    await projector.project_workspace(late)
+    await projector.revoke_workspace(late)
+    assert not batch.late
+    with pytest.raises(RuntimeError, match=f"stop failed"):
+        await projector.revoke_plugin(KEY)
+    assert intent.startup is None
+    await projector.project_workspace(late)
+    assert not batch.late
+
+
+@pytest.mark.asyncio
+async def test_connected_clears_pending_qr_login():
+    process = ChannelProcess()
+    process._mode = f"run"
+    process._spec = SimpleNamespace(
+        channel_key=f"wechat",
+        instance_id=f"qr",
+        generation=1,
+    )
+    process.auth_required = True
+    identity = process._identity(process._spec).to_mapping()
+    notification = SimpleNamespace(method=f"shared.state")
+    for state in (f"connected", f"connecting", f"failed"):
+        await process._control(
+            {**identity, f"platform_state": state},
+            notification,
+        )
+        assert not process.auth_required
+
+
+def test_cli_warns_on_committed_activation_failure(capsys):
+    pc._echo_install_result(
+        {f"status": f"active", f"activation_failed": True},
+        KEY,
+    )
+    assert f"activation failed" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_unload_waits_for_shared_probe_cleanup(host, monkeypatch):
+    await host.workspace(f"unloading")
+    await host.loader.install_plugin_files(host.artifact())
+    entered, stopping, release = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+
+    async def probe(*args):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopping.set()
+            await release.wait()
+
+    monkeypatch.setattr(ChannelProcess, f"probe", probe)
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    await asyncio.wait_for(entered.wait(), 10)
+    unload = asyncio.create_task(
+        host.loader.unload_plugin(KEY, delete_files=True),
+    )
+    try:
+        await asyncio.wait_for(stopping.wait(), 10)
+        assert not unload.done()
+        assert host.installed.is_dir()
+    finally:
+        release.set()
+    report = await asyncio.wait_for(unload, 15)
+    assert report.clean
+    assert not host.installed.exists()
+    assert not host.loader._channel_backend._inflight_probes
+    assert not host.registry.runtime_owners.leases(KEY)
+
+
+@pytest.mark.asyncio
+async def test_batch_only_releases_its_own_targets(host):
+    ws = await host.workspace(f"joining")
+    manager = ws.channel_manager
+    await host.loader.load_plugin_from_path(host.artifact())
+    batch = ChannelStartupBatch()
+    existing = await manager.start_one(KEY, ws._config, batch=batch)
+    assert existing.channel is await manager.get_channel(KEY)
+    assert not batch.prepared
+    assert (await manager.stop_one(KEY)).stopped
+
+    background = ChannelStartupBatch(background=True)
+    pending = await manager.start_one(KEY, ws._config, batch=background)
+    with pytest.raises(RuntimeError, match=f"not running"):
+        await manager.start_one(KEY, ws._config)
+    assert background.prepared == [(manager, KEY, pending)]
+    assert manager._channel_targets[KEY].task is None
+    assert (await manager.stop_one(KEY)).stopped

@@ -279,6 +279,7 @@ class _InstallAttempt:
     directory: Path | None = None
     transaction: str | None = None
     digest: str | None = None
+    committed_swap: Path | None = None
 
     def publish(self, staged: Path, directory: Path) -> None:
         pending = write_install_pending(staged, self.plugin_id)
@@ -789,6 +790,8 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
 
         async def release():
             errors = await batch.release()
+            if record is not None:
+                record.activation_failed = bool(errors)
             for message in errors:
                 if instance is not None:
                     instance.add_diagnostic(message)
@@ -2556,6 +2559,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         backend_binding=None,
         prepared=False,
         dependency_admission=None,
+        commit_update: bool = False,
         startup_mode: str = f"transactional",
     ) -> PluginRecord:
         """Load through a binding; retain public registration and ledger."""
@@ -2737,6 +2741,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     )
                 await self.activate_plugin_unlocked(
                     plugin_id,
+                    commit_update=commit_update,
                     startup_mode=startup_mode,
                 )
             except BaseException as exc:
@@ -3415,6 +3420,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 allow_install=allow_install,
                 activate=True,
                 generation=old_generation + 1,
+                commit_update=swapped is not None,
                 backend_binding=published_binding,
                 prepared=True,
                 dependency_admission=candidate_admission,
@@ -3504,7 +3510,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     old_config,
                     old_restore_state,
                     swapped,
-                    incoming_manifest=record.manifest,
+                    old_manifest=record.manifest,
                     old_binding=old_binding,
                     owns_dependency_env=owns_dependency_env,
                     in_place=in_place,
@@ -3807,6 +3813,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         staging: Path,
         *,
         clear_marker_if_restored: bool,
+        restored_version: str | None = None,
     ) -> None:
         """Put the previous directory back after a failed short-swap."""
         from ..utils.io_utils import run_sync_io
@@ -3829,7 +3836,17 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         purpose="remove partial swap target",
                     )
                 shutil.move(str(backup), str(old_path))
-            if (
+            if restored_version is not None:
+                # Rollback must also work when the swap marker is unreadable.
+                plugin_updates.write_updating_marker(
+                    plugin_id,
+                    backup_path=backup,
+                    target_path=old_path,
+                    staging_path=staging,
+                    phase=f"restored",
+                    old_version=restored_version,
+                )
+            elif (
                 not clear_marker_if_restored
                 or preserved_update_backup(plugin_id) is not None
             ):
@@ -3868,7 +3885,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         snapshot: object | None,
         backup: Path | None,
         *,
-        incoming_manifest: PluginManifest,
+        old_manifest: PluginManifest,
         in_place: bool = False,
         saved_plugin_def: Any = None,
         generation: int = 0,
@@ -3955,6 +3972,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     backup,
                     update_staging_path(old_path, plugin_id),
                     clear_marker_if_restored=False,
+                    restored_version=old_manifest.version,
                 )
             except Exception as exc:  # noqa: BLE001
                 failed.errors.append(f"directory recovery failed: {exc}")
@@ -3978,7 +3996,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 old_binding = await run_sync_io(
                     self.backend_resolver.resolve,
                     old_path,
-                    incoming_manifest,
+                    old_manifest,
                 )
             if in_place and old_binding.description.source_identity is None:
                 # Mutable sources have no backup; the running old definition
@@ -4222,6 +4240,17 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         install_origin=install_origin,
                         installation_source=installation_source,
                     )
+                    if attempt.committed_swap is not None:
+                        errors = await self._finish_committed_reload(
+                            manifest.id,
+                            attempt.committed_swap,
+                        )
+                        if errors:
+                            raise RuntimeError(f"{'; '.join(errors)}")
+                        await self._write_installation_origin(
+                            record,
+                            installation_source,
+                        )
                     if user_requested or attempt.directory is not None:
                         await self._commit_explicit_install(
                             record,
@@ -4314,6 +4343,54 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             manifest.id,
             origin,
         )
+
+    async def _finalize_committed_install(
+        self,
+        record: PluginRecord,
+        errors: list[str],
+        *,
+        after_load,
+        pawport_owner,
+        installation_source: str,
+    ) -> PluginRecord:
+        """Report cleanup failures without retracting a published version."""
+        plugin_id = record.manifest.id
+        post_errors = list(errors)
+
+        async def finalize(action, *args, **kwargs):
+            try:
+                result = action(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:
+                detail = str(exc) or type(exc).__name__
+                post_errors.append(f"post-commit finalize: {detail}")
+                logger.warning(
+                    f"Post-commit finalize error for '{plugin_id}': {detail}",
+                )
+
+        if after_load is not None:
+            await finalize(after_load, record)
+        if pawport_owner is not None:
+            await finalize(
+                asyncio.to_thread,
+                (record.source_path / _PAWPORT_MARKER).unlink,
+                missing_ok=True,
+            )
+        await finalize(self._commit_explicit_install, record)
+        await finalize(
+            self._write_installation_origin,
+            record,
+            installation_source,
+        )
+        if post_errors:
+            inst = self.lifecycle.get_instance(plugin_id)
+            for item in post_errors:
+                if inst is not None:
+                    inst.add_diagnostic(item)
+                if item not in record.diagnostics:
+                    record.diagnostics.append(item)
+        return record
 
     async def load_plugin_from_path(
         self,
@@ -4421,44 +4498,13 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         raise error
                     record = self._loaded_plugins[plugin_id]
                     record.needs_restart = report.needs_restart
-                    post_errors = list(report.errors)
-                    for step in (
-                        lambda: after_load(record)
-                        if after_load is not None
-                        else None,
-                        lambda: asyncio.to_thread(
-                            (record.source_path / _PAWPORT_MARKER).unlink,
-                            missing_ok=True,
-                        )
-                        if pawport_owner is not None
-                        else None,
-                        lambda: self._commit_explicit_install(record),
-                        lambda: self._write_installation_origin(
-                            record,
-                            installation_source,
-                        ),
-                    ):
-                        try:
-                            maybe = step()
-                            if inspect.isawaitable(maybe):
-                                await maybe
-                        except Exception as post_exc:  # noqa: BLE001
-                            detail = str(post_exc) or type(post_exc).__name__
-                            post_errors.append(
-                                f"post-commit finalize: {detail}",
-                            )
-                            logger.warning(
-                                f"Post-commit finalize error for "
-                                f"'{plugin_id}': {detail}",
-                            )
-                    if post_errors:
-                        inst = self.lifecycle.get_instance(plugin_id)
-                        for item in post_errors:
-                            if inst is not None:
-                                inst.add_diagnostic(item)
-                            if item not in record.diagnostics:
-                                record.diagnostics.append(item)
-                    return record
+                    return await self._finalize_committed_install(
+                        record,
+                        report.errors,
+                        after_load=after_load,
+                        pawport_owner=pawport_owner,
+                        installation_source=installation_source,
+                    )
                 record = None
                 pending_batch = None
                 attempt = _InstallAttempt(plugin_id)
@@ -4487,6 +4533,19 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         enabled=enabled,
                         wheels=wheels,
                     )
+                    if attempt.committed_swap is not None:
+                        errors = await self._finish_committed_reload(
+                            plugin_id,
+                            attempt.committed_swap,
+                        )
+                        record.needs_restart |= bool(errors)
+                        return await self._finalize_committed_install(
+                            record,
+                            errors,
+                            after_load=after_load,
+                            pawport_owner=pawport_owner,
+                            installation_source=installation_source,
+                        )
                     if record.status in {"active", "registered"}:
                         pending_batch = await self.activate_plugin_unlocked(
                             plugin_id,
@@ -4516,6 +4575,8 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         )
                     return record
                 except BaseException:
+                    if attempt.committed_swap is not None:
+                        raise
                     already_committed = (
                         await run_sync_io(
                             has_install_commit,
@@ -4616,6 +4677,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         )
         if not self.lifecycle.delegate.owns_commit(plugin_id):
             raise RuntimeError("PLUGIN_OPERATION_SUPERSEDED")
+        target_manifest = None
         if await asyncio.to_thread((old_source / "plugin.json").is_file):
             target_manifest_path = await asyncio.to_thread(
                 resolved_plugin_manifest_path,
@@ -4781,7 +4843,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             )
 
         staging_hint = update_staging_path(target_dir, plugin_id)
-        files_committed = False
         retained = None
         try:
             if swapped is not None:
@@ -4818,12 +4879,13 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     prepared=True,
                 )
             elif enabled:
-                record = await self.load_plugin(
+                record = await self._load_plugin_unlocked(
                     installed_manifest,
                     target_dir,
                     config,
                     allow_install=True,
                     activate=swapped is not None,
+                    commit_update=swapped is not None,
                     backend_binding=published_binding,
                     prepared=True,
                 )
@@ -4849,21 +4911,19 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         plugin_updates.mark_update_committed,
                         plugin_id,
                     )
-                files_committed = True
-                cleanup_errors = await self._finish_committed_reload(
-                    plugin_id,
-                    swapped,
+                # Only explicit installs can replace an existing directory.
+                assert attempt is not None
+                attempt.committed_swap = swapped
+            else:
+                await self._write_installation_origin(
+                    record,
+                    installation_source,
                 )
-                if cleanup_errors:
-                    raise RuntimeError("; ".join(cleanup_errors))
-            await self._write_installation_origin(record, installation_source)
             return record
         except BaseException:
             instance = self.lifecycle.get_instance(plugin_id)
             current = self._loaded_plugins.get(plugin_id)
-            committed = files_committed or self._install_already_committed(
-                plugin_id,
-            )
+            committed = self._install_already_committed(plugin_id)
             live = instance is not None and instance.has_runtime_ledger()
             if (
                 swapped is not None
@@ -4881,6 +4941,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         swapped,
                         staging_hint,
                         clear_marker_if_restored=True,
+                        restored_version=(
+                            target_manifest.version
+                            if target_manifest
+                            else None
+                        ),
                     )
                     if (
                         retained is not None
@@ -5277,7 +5342,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         errors=[f"CloudPaw agent shutdown: {exc}"],
                     )
 
-        self._channel_backend.cancel_probes(plugin_id)
+        await self._channel_backend.cancel_probes(plugin_id)
         report = UnloadReport(plugin_id=plugin_id, mode=mode)
         # Author hooks must run while they are still in the registry.
         # Ledger teardowns only drop the rows; they do not invoke them.
@@ -6083,9 +6148,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         channel_key = row.channel_key
         for workspace in self.registry.projector.workspaces():
             manager = getattr(workspace, f"channel_manager", None)
-            if manager is None or not channel_passes_gates(
-                workspace,
-                channel_key,
+            if (
+                manager is None
+                or getattr(workspace, f"_defer_channel_start", False)
+                or manager._stopping
+                or not channel_passes_gates(workspace, channel_key)
             ):
                 continue
             existing = await manager.get_channel(channel_key)
@@ -6108,6 +6175,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         preserve_instance_on_failure: bool = False,
         startup_mode: str = f"transactional",
         defer_channel_activate: bool = False,
+        commit_update: bool = False,
     ) -> Any:
         """Project, start, then commit; config updates own failure recovery."""
         from .workspace_projector import ChannelStartupBatch
@@ -6172,6 +6240,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             cleanup_errors = await self._commit_plugin_transaction(
                 plugin_id,
                 tools_before,
+                commit_update=commit_update,
                 committed=committed,
             )
         except BaseException as exc:
@@ -6289,6 +6358,8 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         plugin_id: str,
         tools_before: dict | None = None,
         committed: list | None = None,
+        *,
+        commit_update: bool,
     ) -> list[str]:
         self._require_recovered(plugin_id)
         from ..utils.io_utils import run_sync_io
@@ -6305,26 +6376,17 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         box = committed if committed is not None else [None]
 
         def _commit() -> list[str]:
-            from .updates import (
-                STATUS_PREPARED,
-                STATUS_UPDATING,
-                mark_update_committed,
-                update_marker_status,
-            )
-
             written = tool_names_written_this_txn(plugin_id, before)
             errors: list[str] = []
-            marked = False
+            # A swap must commit before releasing any prepared workers.
+            if commit_update:
+                plugin_updates.mark_update_committed(plugin_id)
             try:
-                status = update_marker_status(plugin_id)
-                if status in {STATUS_PREPARED, STATUS_UPDATING}:
-                    mark_update_committed(plugin_id)
-                    marked = True
                 commit_migrations(plugin_id)
             except PostCommitCleanupError as exc:
                 errors.extend(exc.errors)
             except Exception as exc:
-                if not marked:
+                if not commit_update:
                     raise
                 errors.append(str(exc) or type(exc).__name__)
             box[0] = errors

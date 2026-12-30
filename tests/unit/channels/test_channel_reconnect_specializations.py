@@ -701,3 +701,38 @@ async def test_sip_failed_stop_does_not_replace_phone():
     assert backend._phone is old
     await backend.stop()
     assert backend._phone is None
+
+
+@pytest.mark.asyncio
+async def test_mqtt_terminal_reconnect_failure(monkeypatch):
+    mod = _import_plugin_module(f"mqtt", f"qwenpaw_channel_mqtt.platform")
+    state = AsyncMock()
+    platform = mod.MQTTPlatform({}, AsyncMock(), state)
+    token = (None, platform._epoch)
+    platform._reconnect_pending = token
+    platform._connect_once = AsyncMock(side_effect=OSError(f"offline"))
+    platform._teardown_failed_client = AsyncMock(
+        side_effect=RuntimeError(f"MQTT_LOOP_STOP_FAILED"),
+    )
+    monkeypatch.setattr(asyncio, f"sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match=f"MQTT_LOOP_STOP_FAILED"):
+        await platform._reconnect(*token)
+    state.assert_awaited_with(f"failed")
+    assert platform._reconnect_pending is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_driver_start_does_not_report_failure():
+    mod = _import_plugin_module(
+        f"telegram",
+        f"qwenpaw_channel_telegram.driver",
+    )
+    driver = mod.TelegramDriver()
+    driver._prepared = True
+    driver._context = AsyncMock()
+    driver._flush_restored_responses = AsyncMock()
+    driver._platform = AsyncMock()
+    driver._platform.start.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await driver.start({})
+    driver._context.set_platform_state.assert_awaited_once_with(f"connecting")

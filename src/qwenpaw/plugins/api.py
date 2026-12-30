@@ -2348,8 +2348,6 @@ class PluginApi:  # pylint: disable=too-many-public-methods
                 )
             except Exception as exc:
                 self._projection_failed("channel", exc)
-            if batch is not None:
-                batch.prepared.append((manager, channel_key, handle))
             return handle
 
         async def revoke(workspace, token=None):

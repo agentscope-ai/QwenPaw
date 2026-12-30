@@ -3514,6 +3514,7 @@
       "pendingConfirmation": "Đang chờ xác nhận kết quả cập nhật.",
       "rolledBack": "Cập nhật thất bại. Đã khôi phục phiên bản {{version}}.",
       "versionMismatch": "Phiên bản dự kiến là {{expected}} nhưng phiên bản đang dùng là {{actual}}.",
+      "activationFailed": "Một số kênh không khởi động được. Hãy kiểm tra trạng thái kênh.",
       "updated": "Đã cập nhật lên phiên bản {{version}}.",
       "restored": "Cập nhật thất bại. Đã khôi phục phiên bản trước.",
       "versionMissing": "Không thể xác nhận phiên bản {{expected}} đang hoạt động.",

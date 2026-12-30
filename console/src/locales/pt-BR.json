@@ -1783,6 +1783,7 @@
       "pendingConfirmation": "Aguardando a confirmação do resultado da atualização.",
       "rolledBack": "A atualização falhou. A versão {{version}} foi restaurada.",
       "versionMismatch": "A versão esperada era {{expected}}, mas a versão ativa é {{actual}}.",
+      "activationFailed": "Alguns canais não foram iniciados. Verifique o status dos canais.",
       "updated": "Atualizado para a versão {{version}}.",
       "restored": "A atualização falhou. A versão anterior foi restaurada.",
       "versionMissing": "Não foi possível confirmar se a versão {{expected}} está ativa.",

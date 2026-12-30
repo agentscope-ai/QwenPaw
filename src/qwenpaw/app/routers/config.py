@@ -354,7 +354,7 @@ def _attach_channel_runtime(row, channel, target):
     elif (
         health.get(f"state") == f"ready"
         and platform in {f"connecting", f"failed"}
-        and getattr(channel, f"_last_diagnostic", None) == f"AUTH_REQUIRED"
+        and getattr(process, f"auth_required", False)
     ):
         expired = platform == f"failed"
         row.update(

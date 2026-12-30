@@ -57,6 +57,7 @@ export interface InstallPluginResult {
   status?: string;
   committed?: boolean;
   rolled_back?: boolean;
+  activation_failed?: boolean;
   needs_restart?: boolean;
   diagnostics: string[];
   message: string;

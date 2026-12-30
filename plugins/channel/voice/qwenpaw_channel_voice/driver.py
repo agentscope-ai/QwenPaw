@@ -76,11 +76,12 @@ class VoiceDriver(SharedResponseDriver):
             platform.confirm_startup()
             await self._state_changed("connected")
             platform.complete_startup()
-        except BaseException:
+        except BaseException as exc:
             self._connected = False
             platform.mark_startup_failed("VOICE_STARTUP_FAILED")
             await platform.abort_startup("VOICE_STARTUP_FAILED")
-            await self._state_changed("failed")
+            if isinstance(exc, Exception):
+                await self._state_changed(f"failed")
             raise
 
     async def _state_changed(self, state):

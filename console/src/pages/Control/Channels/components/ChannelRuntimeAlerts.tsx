@@ -24,9 +24,14 @@ function updateOutcome(
 ): { severity: "success" | "warning" | "error"; text: string } {
   const failed = result.status === "failed" || result.committed === false;
   const detail = result.diagnostics?.filter(Boolean).join(" · ");
-  const explain = (text: string) => (detail ? `${text} (${detail})` : text);
+  const explain = (text: string) => {
+    const parts = [text];
+    if (result.needs_restart) parts.push(t("channels.update.needsRestart"));
+    if (detail) parts.push(`(${detail})`);
+    return parts.join(" ");
+  };
 
-  if (failed || result.rolled_back || result.needs_restart) {
+  if (failed || result.rolled_back) {
     const version = result.effective_version;
     const parts = [];
     if (result.rolled_back) {
@@ -36,13 +41,12 @@ function updateOutcome(
           : t("channels.update.restored"),
       );
     } else {
-      if (failed) parts.push(t("pluginManager.installFailed"));
+      parts.push(t("pluginManager.installFailed"));
       if (version) parts.push(t("channels.update.currentVersion", { version }));
     }
-    if (result.needs_restart) parts.push(t("channels.update.needsRestart"));
     if (failed && !detail && result.message) parts.push(result.message);
     return {
-      severity: failed || result.rolled_back ? "error" : "warning",
+      severity: "error",
       text: explain(parts.join(" ")),
     };
   }
@@ -55,6 +59,22 @@ function updateOutcome(
           ? t("channels.update.versionMismatch", { expected, actual: version })
           : t("channels.update.versionMissing", { expected }),
       ),
+    };
+  }
+  if (result.activation_failed) {
+    return {
+      severity: "warning",
+      text: explain(
+        `${t("channels.update.updated", { version })} ${t(
+          "channels.update.activationFailed",
+        )}`,
+      ),
+    };
+  }
+  if (result.needs_restart) {
+    return {
+      severity: "warning",
+      text: explain(t("channels.update.currentVersion", { version })),
     };
   }
   if (result.enabled === false || result.status === "disabled") {

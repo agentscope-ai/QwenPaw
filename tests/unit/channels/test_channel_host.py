@@ -1367,9 +1367,42 @@ async def test_preparation_cancellation_retains_custody_and_rejects_changed_sour
 
 
 @pytest.mark.asyncio
+async def test_probe_cache_expires_on_dependency_root_change(host):
+    source = host.artifact()
+    manifest = host.loader.read_source_manifest(source)[1]
+    binding = host.loader.backend_resolver.resolve(source, manifest)
+
+    async def prepare():
+        return await binding.backend.prepare(
+            binding.description,
+            allow_install=False,
+            probe=True,
+        )
+
+    async with binding.backend.preparation_scope(KEY):
+        original = await prepare()
+        assert await prepare() is original
+        stamp = host.site.stat()
+        os.utime(
+            host.site,
+            ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000),
+        )
+        refreshed = await prepare()
+        assert refreshed is not original
+        assert refreshed.versions == original.versions
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change",
-    ["missing-child", "warning-order", "warning-content", "version"],
+    [
+        f"missing-child",
+        f"warning-order",
+        f"warning-content",
+        f"version",
+        f"unrelated-file",
+        f"replaced-root",
+    ],
 )
 async def test_channel_preflight_rechecks_metadata_read_during_probe(
     host,
@@ -1406,7 +1439,14 @@ async def test_channel_preflight_rechecks_metadata_read_during_probe(
 
     async def changed_after_read(process, spec):
         result = await probe(process, spec)
-        if change == "missing-child":
+        if change == f"unrelated-file":
+            temporary = host.site / f"probe.log"
+            temporary.touch()
+            temporary.unlink()
+        elif change == f"replaced-root":
+            original = host.site.rename(host.root / f"old-site")
+            shutil.copytree(original, host.site)
+        elif change == "missing-child":
             with metadata.open("a") as stream:
                 stream.write("Requires-Dist: new-missing-child>=1\n")
         elif change == "warning-content":
@@ -1423,7 +1463,7 @@ async def test_channel_preflight_rechecks_metadata_read_during_probe(
         return result
 
     monkeypatch.setattr(ChannelProcess, "probe", changed_after_read)
-    if change == "warning-order":
+    if change in {f"warning-order", f"unrelated-file"}:
         expectation = nullcontext()
     elif change == "missing-child":
         expectation = pytest.raises(SharedDependencyError)

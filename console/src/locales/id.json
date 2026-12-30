@@ -1951,6 +1951,7 @@
       "pendingConfirmation": "Menunggu konfirmasi hasil pembaruan.",
       "rolledBack": "Pembaruan gagal. Versi {{version}} dipulihkan.",
       "versionMismatch": "Versi yang diharapkan {{expected}}, tetapi versi aktif {{actual}}.",
+      "activationFailed": "Beberapa kanal gagal dimulai. Periksa status kanal.",
       "updated": "Diperbarui ke versi {{version}}.",
       "restored": "Pembaruan gagal. Versi sebelumnya dipulihkan.",
       "versionMissing": "Tidak dapat memastikan bahwa versi {{expected}} aktif.",

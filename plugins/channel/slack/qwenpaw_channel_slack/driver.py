@@ -47,7 +47,7 @@ class SlackDriver(SharedResponseDriver):
         await self._state_changed("connecting")
         try:
             await self._platform.start()
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

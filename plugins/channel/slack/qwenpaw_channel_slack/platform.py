@@ -168,32 +168,6 @@ class SlackPlatform:
             f"Slack bot identity available={bool(self._bot_user_id)}",
         )
 
-    async def _fetch_bot_user_id(self):
-        client = await self.get_client()
-        last = None
-        for attempt in range(3):
-            try:
-                self._bot_user_id = (await client.auth_test()).get(
-                    "user_id",
-                    "",
-                )
-                logger.debug(
-                    f"Slack bot identity available={bool(self._bot_user_id)}",
-                )
-                return
-            except Exception as exc:
-                if _is_non_recoverable_slack_error(exc):
-                    raise
-                last = exc
-                logger.warning(
-                    f"Slack auth.test failed: "
-                    f"attempt={attempt + 1} error={type(exc).__name__}",
-                )
-                await asyncio.sleep(2**attempt)
-        raise RuntimeError(
-            "[slack] Failed to fetch bot user_id after 3 attempts",
-        ) from last
-
     async def _on_init(self):
         self._media_dir.mkdir(parents=True, exist_ok=True)
         await self._build_app()
