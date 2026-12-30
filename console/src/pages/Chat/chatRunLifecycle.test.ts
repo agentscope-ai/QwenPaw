@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setImmediate } from "node:timers/promises";
 import { ChatRunLifecycle } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Execution/runLifecycle";
-import { request } from "../../api/request";
+import { ApiError, request } from "../../api/request";
 import {
   startAllBackgroundQueues,
   startBackgroundQueue,
@@ -759,6 +759,11 @@ it.each([
       receipt && { input_id: item.clientMessageId, ...receipt },
     ]);
     await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
+    if (!receipt) {
+      expect(store.getQueue(key)).toEqual([item]);
+      vi.mocked(request).mockResolvedValue([{ status: "failed" }]);
+      await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
+    }
     expect(store.getRunState(key)).toBe("error");
     await resumeChatQueue(key, key, "agent-a", "failed");
     const retry = store.claimLocalInput(key, item.id)!;
@@ -766,6 +771,108 @@ it.each([
     expect(retry.clientMessageId).toBeTruthy();
     if (newId) expect(retry.clientMessageId).not.toBe(item.clientMessageId);
     else expect(retry.clientMessageId).toBe(item.clientMessageId);
+  },
+);
+
+it.each(["offline", "withdrawn", "aborted", "failed", "other-id"])(
+  "guards host input recovery when history is %s",
+  async (scenario) => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "200",
+      hostInput: "submitting",
+      agentId: "agent-a",
+    })!;
+    const controller = new AbortController();
+    const metadata = { qwenpaw_client_message_id: item.clientMessageId };
+    store.reconcileHistory(key, "agent-a", [{ role: "user", metadata }]);
+    expect(store.getQueue(key)).toEqual([item]);
+    vi.mocked(request).mockImplementation(async (path) => {
+      if (path.endsWith("/receipts")) return [null];
+      if (scenario === "offline") throw new ApiError(503, "offline");
+      if (scenario === "withdrawn") store.setItemStatus(key, item.id, "draft");
+      if (scenario === "aborted") controller.abort();
+      return {
+        messages: [
+          {
+            role: "user",
+            content: "200",
+            metadata: {
+              qwenpaw_client_message_id:
+                scenario === "other-id" ? "other" : item.clientMessageId,
+              qwenpaw_turn_state: {
+                status: scenario === "failed" ? "failed" : "completed",
+              },
+            },
+          },
+        ],
+      };
+    });
+    const receipts = await refreshHostInputs(
+      key,
+      controller.signal,
+      "agent-a",
+      key,
+      [item],
+      "failed",
+    );
+    if (scenario === "failed") {
+      expect(receipts.get(item.id)?.status).toBe("failed");
+      expect(store.getRunState(key)).toBe("error");
+      expect(store.getQueue(key)[0].status).toBe("failed");
+    } else {
+      expect(receipts.size).toBe(0);
+      if (scenario === "withdrawn")
+        expect(store.getQueue(key)[0].status).toBe("draft");
+      else expect(store.getQueue(key)).toEqual([item]);
+    }
+  },
+);
+
+it.each(["null", "404"])(
+  "checks history for %s receipts by identity",
+  async (missing) => {
+    const store = useMessageQueueStore.getState();
+    const items = (["pending", "claimed"] as const).map((phase) => {
+      const item = store.enqueue(key, {
+        text: "200",
+        hostInput: "submitting",
+        agentId: "agent-a",
+      })!;
+      return store.setItemStatus(key, item.id, "sending", undefined, phase)!;
+    });
+    const history = (index: number, status: string) => ({
+      role: "user",
+      content: "200",
+      metadata: {
+        qwenpaw_client_message_id: items[index].clientMessageId,
+        qwenpaw_turn_state: { status },
+      },
+    });
+    let state = "running";
+    const read = vi.mocked(request).mockImplementation(async (path) => {
+      if (path.endsWith("/receipts")) {
+        if (missing === "404") throw new ApiError(404, "missing");
+        return [null, null];
+      }
+      return { messages: [history(0, "completed"), history(1, state)] };
+    });
+    read.mockClear();
+    const poll = () =>
+      refreshHostInputs(
+        key,
+        undefined,
+        "agent-a",
+        key,
+        store.getQueue(key),
+        "failed",
+      );
+    expect((await poll()).get(items[0].id)?.status).toBe("completed");
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(store.getQueue(key)).toEqual([items[1]]);
+    state = "completed";
+    await poll();
+    expect(store.getQueue(key)).toEqual([]);
   },
 );
 
@@ -794,6 +901,9 @@ it.each(["paused", "pending"] as const)(
       return { status: "idle", messages: [] };
     });
     await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
+    expect(store.getQueue(key)).toEqual([item]);
+    // Older clients persisted a failed row before restoring the host queue.
+    store.setItemStatus(key, item.id, "failed", "failed");
     expect(store.getRunState(key)).toBe("error");
     await restoreHostQueue(key, "agent-a", key);
     expect(store.getQueue(key)).toMatchObject([

@@ -6,6 +6,10 @@ import {
   withSendLock,
   type QueueItem,
 } from "../../stores/messageQueueStore";
+import {
+  historyClientMessageId,
+  historyTurnState,
+} from "../../features/conversation/domain/history";
 import { toDisplayUrl } from "./utils";
 import type { ChatHistory } from "../../api/types/chat";
 import type { IAgentScopeRuntimeWebUIRunHandle } from "@agentscope-ai/chat";
@@ -152,8 +156,29 @@ export async function restoreHostQueue(
 
 export const submittingHostInputs = new Set<string>();
 
-/** Read a chat's receipts together. A recovering submission still needs its
- * send lock before a missing receipt can be treated as a failed admission. */
+/** The receipt registry is transient. Only explicit turn outcomes in the
+ * recent history window can settle an input when its receipt is missing. */
+async function readTurnOutcomes(
+  chatId: string,
+  agentId: string,
+  signal?: AbortSignal,
+) {
+  const outcomes = new Map<string, InputReceipt>();
+  const chat = await chatApi.getChat(chatId, { agentId, signal });
+  for (const message of chat.messages) {
+    if (message.role !== "user") continue;
+    const id = historyClientMessageId(message);
+    const status = historyTurnState(message)?.status;
+    if (
+      id &&
+      (status === "completed" || status === "failed" || status === "cancelled")
+    )
+      outcomes.set(id, { status, disposition: "started" });
+  }
+  return outcomes;
+}
+
+/** Share one bounded history read per agent across all send locks in a poll. */
 export async function refreshHostInputs(
   chatId: string,
   signal: AbortSignal | undefined,
@@ -167,6 +192,7 @@ export async function refreshHostInputs(
   const reads: Promise<unknown>[] = [];
   const store = useMessageQueueStore.getState();
 
+  const histories = new Map<string, ReturnType<typeof readTurnOutcomes>>();
   async function read(agent: string, group: QueueItem[]) {
     const ids = group.map((item) => item.clientMessageId ?? item.id);
     let receipts: (InputReceipt | null)[];
@@ -177,19 +203,38 @@ export async function refreshHostInputs(
       receipts = group.map(() => null);
     }
     if (signal?.aborted) return;
-    for (const [index, item] of group.entries()) {
-      // A row action may have advanced or removed this input during the read.
+    function settle(item: QueueItem, receipt: InputReceipt) {
       const current = store
         .getQueue(queueKey)
         .find((row) => row.id === item.id);
-      if (current?.hostInput !== item.hostInput) continue;
+      if (
+        signal?.aborted ||
+        !current ||
+        current.hostInput !== item.hostInput ||
+        current.clientMessageId !== item.clientMessageId ||
+        current.agentId !== item.agentId
+      )
+        return;
+      applyHostInputReceipt(queueKey, item.id, receipt, errorMessage);
+      confirmed.set(item.id, receipt);
+    }
+    const missing: QueueItem[] = [];
+    for (const [index, item] of group.entries()) {
       const receipt = receipts[index];
-      if (receipt) {
-        applyHostInputReceipt(queueKey, item.id, receipt, errorMessage);
-        confirmed.set(item.id, receipt);
-      } else if (receipt === null) {
-        store.setItemStatus(queueKey, item.id, "failed", errorMessage);
-      }
+      if (receipt) settle(item, receipt);
+      else if (receipt === null && item.clientMessageId) missing.push(item);
+    }
+    if (!missing.length) return;
+    let history = histories.get(agent);
+    if (!history) {
+      history = readTurnOutcomes(chatId, agent, signal);
+      histories.set(agent, history);
+    }
+    // A read failure is not a delivery failure. Keep polling the same ID.
+    const outcomes = await history.catch(() => undefined);
+    for (const item of missing) {
+      const receipt = outcomes?.get(item.clientMessageId!);
+      if (receipt) settle(item, receipt);
     }
   }
 
