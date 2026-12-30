@@ -14,10 +14,12 @@ import pytest
 from qwenpaw.agents.tools.websearch import (
     AnySearchProvider,
     FirecrawlProvider,
+    KeenableProvider,
     SearchProvider,
     TavilyProvider,
     format_search_results,
     get_search_provider,
+    keenable,
 )
 
 
@@ -65,7 +67,9 @@ def test_get_search_provider_selects_anysearch(
     assert isinstance(get_search_provider(), AnySearchProvider)
 
 
-def test_get_search_provider_selects_firecrawl(
+@pytest.mark.parametrize("provider", [FirecrawlProvider, KeenableProvider])
+def test_get_search_provider_selects_configured_backend(
+    provider: type[SearchProvider],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -74,9 +78,9 @@ def test_get_search_provider_selects_firecrawl(
     )
     monkeypatch.setattr(
         "qwenpaw.agents.tools.websearch.factory.load_agent_config",
-        lambda agent_id: _agent_config_with_provider("firecrawl"),
+        lambda agent_id: _agent_config_with_provider(provider.name),
     )
-    assert isinstance(get_search_provider(), FirecrawlProvider)
+    assert isinstance(get_search_provider(), provider)
 
 
 def test_get_search_provider_selects_tavily_explicit(
@@ -618,3 +622,97 @@ async def test_read_optional_api_key_reads_via_sync_store(
         "tvly-from-store"
     )
     assert await read_optional_api_key("tool/web_search/missing") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [None, "  ", "secret"])
+async def test_keenable_selects_endpoint_and_formats_results(
+    monkeypatch: pytest.MonkeyPatch,
+    key: str | None,
+) -> None:
+    read_key = AsyncMock(return_value=key)
+    post = AsyncMock(
+        return_value={
+            "results": [
+                None,
+                {"url": "javascript:invalid"},
+                {
+                    "title": "Example",
+                    "url": "https://example.org",
+                    "snippet": "Text",
+                },
+                {"url": "https://example.net"},
+            ],
+        },
+    )
+    monkeypatch.setattr(keenable, "read_optional_api_key", read_key)
+    monkeypatch.setattr(keenable, "_post", post)
+
+    results = await KeenableProvider().search("test", max_results=1)
+
+    read_key.assert_awaited_once_with("tool/web_search/keenable")
+    url = "https://api.keenable.ai/v1/search"
+    headers = {"X-Keenable-Title": "QwenPaw"}
+    if key == "secret":
+        headers["X-API-Key"] = key
+    else:
+        url += "/public"
+    post.assert_awaited_once_with(
+        url,
+        headers=headers,
+        payload={"query": "test", "max_results": 1},
+    )
+    assert results == [
+        {
+            "title": "Example",
+            "url": "https://example.org",
+            "snippet": "Text",
+            "content": "Text",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_keenable_distinguishes_empty_and_invalid_responses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    post = AsyncMock(side_effect=[{"results": []}, {"results": {}}, None])
+    monkeypatch.setattr(
+        keenable,
+        "read_optional_api_key",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(keenable, "_post", post)
+    provider = KeenableProvider()
+    assert await provider.search("test", max_results=100) == []
+    assert post.await_args.kwargs["payload"]["max_results"] == 50
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Invalid Keenable"):
+            await provider.search("test")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 429, 500])
+async def test_keenable_does_not_retry_or_echo_error_body(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+) -> None:
+    request = httpx.Request("POST", "https://api.keenable.ai/v1/search")
+    response = httpx.Response(status, request=request, text="secret")
+    post = AsyncMock(
+        side_effect=httpx.HTTPStatusError(
+            "error",
+            request=request,
+            response=response,
+        ),
+    )
+    monkeypatch.setattr(
+        keenable,
+        "read_optional_api_key",
+        AsyncMock(return_value="secret"),
+    )
+    monkeypatch.setattr(keenable, "_post", post)
+    with pytest.raises(ValueError, match=f"HTTP {status}") as error:
+        await KeenableProvider().search("test")
+    assert "secret" not in str(error.value)
+    post.assert_awaited_once()

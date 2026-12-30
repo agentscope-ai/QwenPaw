@@ -185,23 +185,26 @@ describe("WebSearchConfigModal", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("lists firecrawl and loads its credential slot when selected", async () => {
-    hoisted.getToolConfig.mockResolvedValueOnce({ provider: "tavily" });
-    renderModal();
+  it.each(["firecrawl", "keenable"])(
+    "lists %s and loads its credential slot when selected",
+    async (provider) => {
+      hoisted.getToolConfig.mockResolvedValueOnce({ provider: "tavily" });
+      renderModal();
 
-    await waitFor(() => {
-      expect(selectedProvider()).toBe("tavily");
-    });
-
-    await switchProvider("firecrawl");
-
-    expect(passwordInput()).not.toBeNull();
-    await waitFor(() => {
-      expect(hoisted.getToolConfig).toHaveBeenLastCalledWith("web_search", {
-        provider: "firecrawl",
+      await waitFor(() => {
+        expect(selectedProvider()).toBe("tavily");
       });
-    });
-  });
+
+      await switchProvider(provider);
+
+      expect(passwordInput()).not.toBeNull();
+      await waitFor(() => {
+        expect(hoisted.getToolConfig).toHaveBeenLastCalledWith("web_search", {
+          provider,
+        });
+      });
+    },
+  );
 
   it("re-fetches with the selected provider when switching inside the modal", async () => {
     hoisted.getToolConfig.mockResolvedValueOnce({ provider: "tavily" });
