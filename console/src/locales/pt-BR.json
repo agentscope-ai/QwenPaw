@@ -3432,7 +3432,7 @@
     "webSearchQuotaHintAfter": " para 1.000/dia.",
     "webSearchTavilyKeyHintBefore": "Opcional. Se não configurado ou se a autenticação falhar, a busca gratuita será usada. Obtenha uma chave em ",
     "webSearchTavilyKeyHintAfter": ".",
-    "webSearchYouHintBefore": "Grátis: 100 chamadas/dia. Cadastre-se em ",
+    "webSearchYouHintBefore": "Solicitações sem chave têm um limite diário. Obtenha uma chave de API gratuita em ",
     "webSearchYouHintAfter": " para limites maiores.",
     "active": "ativo(s)",
     "available": "Disponível",

@@ -4292,7 +4292,7 @@
     "webSearchQuotaHintAfter": " for 1,000/day.",
     "webSearchTavilyKeyHintBefore": "Optional. If unconfigured or authentication fails, free search will be used. Get a key at ",
     "webSearchTavilyKeyHintAfter": ".",
-    "webSearchYouHintBefore": "Free: 100 calls/day. Register at ",
+    "webSearchYouHintBefore": "Keyless requests have a daily limit. Get a free API key at ",
     "webSearchYouHintAfter": " for higher limits.",
     "active": "active",
     "available": "Available",
