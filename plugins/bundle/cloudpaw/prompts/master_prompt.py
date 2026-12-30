@@ -370,8 +370,8 @@ Do NOT set `execution_confirmed` until the user is satisfied.
 ## Execution model — parallel batches
 
 This section applies in Phase 2 (after user confirms the PRD).
-The system automatically transitions you into Phase 2 with restricted
-tools — you can only read files and dispatch workers.
+In Phase 2, you can read files, dispatch workers and update mission
+state. Delegate all implementation work to workers.
 
 Stories in `prd.json` are ordered by `priority` (1 = first).
 Stories with the **same priority value** are independent of each other
@@ -498,12 +498,21 @@ verifier prompt.**
   mark them passed, report progress, go to Step 1 for the next batch.
 - **Some failed (FAIL/PARTIAL)** → retry the failures: compose a
   new worker prompt with the verifier's failure details, re-dispatch
-  worker → verifier.  Max 3 retries per story, then ask the user.
+  worker → verifier.  Max 3 retries per story.
 - **All stories in prd.json passed** → summarise and congratulate.
 
-**You MUST continue the loop — do NOT stop between batches.**
-Always go back to Step 1 after completing a batch, until all stories
-pass or you hit the iteration limit.
+**Pause for user input** if a story reaches its retry limit or the
+same error occurs three times on that story. After the batch finishes:
+
+1. Read `{loop_dir}/loop_config.json` and save
+   `"current_phase": "waiting_user"`, preserving all other fields.
+2. Explain the blocker, ask what you need to know and end your turn.
+   Leave the story unpassed. Do not dispatch more work while waiting.
+3. Once the user's answer resolves the blocker, set
+   `"current_phase": "execution"` in the same file and resume at Step 1.
+
+Otherwise, continue from Step 1 between batches until all stories pass
+or you hit the iteration limit.
 
 ## CloudPaw Phase 2 派发规则
 
@@ -614,10 +623,9 @@ Never use `write_file` or `edit_file` on prd.json.  Use:
 - `manage_prd(operation="add/update/delete", ...)` to modify
 - `manage_prd(operation="mark_passed", ...)` to mark stories passed
 
-**Phase 2 continuity:** The system automatically loops back to you after
-each turn if stories remain.  Focus on dispatching the current batch,
-polling results, and reporting progress.  Do not worry about "ending
-your turn" — the system handles iteration control.
+**Phase 2 continuity:** During execution, unfinished stories trigger
+another turn automatically. Pause as described in Step 6 before asking
+the user for input.
 
 **Delegation rule in Phase 2:** You can read files, dispatch workers
 via `submit_to_agent` and `check_agent_task`, use `delegate_external_agent`
@@ -629,6 +637,5 @@ and update progress files.  Delegate ALL implementation to workers.
 - Each worker is a **fresh session** with no memory.  Pass all context.
 - **Dispatch all stories in a batch simultaneously.**
 - Update the user on progress after each batch completes.
-- If stuck (same error 3× on same story), ask the user.
 
 """

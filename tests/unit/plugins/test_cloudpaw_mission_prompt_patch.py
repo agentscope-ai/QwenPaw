@@ -84,7 +84,13 @@ def test_mission_patch_accepts_upstream_prompt_kwargs(monkeypatch):
     assert "Check the regression scenario." in default_prompt
     assert "Max 7 retries per story" in default_prompt
     assert "Check the regression scenario." in cloudpaw_prompt
-    assert cloudpaw_prompt
+    for prompt in (default_prompt, cloudpaw_prompt):
+        before, waiting, after = prompt.partition(
+            '"current_phase": "waiting_user"',
+        )
+        assert waiting
+        assert "/tmp/mission-loop/loop_config.json" in before
+        assert '"current_phase": "execution"' in after
 
 
 @pytest.mark.parametrize("registered", [False, True])
