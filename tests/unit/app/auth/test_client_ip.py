@@ -266,3 +266,39 @@ class TestShouldSkipAuthDefenseInDepth:
         req.method = "GET"
         # pylint: disable=protected-access
         assert AuthMiddleware._should_skip_auth(req) is False
+
+    @pytest.mark.parametrize(
+        ("xff", "real_ip"),
+        [
+            ("", ""),
+            ("127.0.0.1", ""),
+            ("junk", ""),
+            ("", "127.0.0.1"),
+        ],
+    )
+    @patch("qwenpaw.app.auth._get_config_cached")
+    @patch("qwenpaw.app.auth.is_auth_enabled", return_value=True)
+    @patch("qwenpaw.app.auth.has_registered_users", return_value=True)
+    def test_loopback_peer_configured_as_trusted_proxy_blocked(
+        self,
+        _a,
+        _b,
+        mock_cfg,
+        xff,
+        real_ip,
+    ):
+        """A same-host reverse proxy listed in trusted_proxies must not get
+        the loopback no-auth exemption when proxy headers fall back."""
+        from qwenpaw.app.auth import AuthMiddleware  # noqa: F811
+
+        mock_cfg.return_value = _make_config_return(
+            trusted_proxies=["127.0.0.1"],
+            allow_no_auth_hosts=["127.0.0.1", "::1"],
+        )
+        req = _make_request("127.0.0.1", xff=xff, real_ip=real_ip)
+        req.url = MagicMock()
+        req.url.path = "/api/hubtected"
+        req.scope = {"path": req.url.path, "root_path": ""}
+        req.method = "GET"
+        # pylint: disable=protected-access
+        assert AuthMiddleware._should_skip_auth(req) is False
