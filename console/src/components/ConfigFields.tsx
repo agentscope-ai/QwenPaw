@@ -5,7 +5,26 @@ import {
   Select,
   Switch,
 } from "@agentscope-ai/design";
+import type { ReactNode } from "react";
 import type { ToolConfigField } from "../api/modules/tools";
+
+const URL_PATTERN = /(https?:\/\/[^\s]+)/g;
+
+/** Render URLs inside a help string as clickable links. */
+function formatHelp(help: string | undefined): ReactNode {
+  if (!help) return undefined;
+  const parts = help.split(URL_PATTERN);
+  if (parts.length === 1) return help;
+  return parts.map((part, index) =>
+    /^https?:\/\//.test(part) ? (
+      <a key={index} href={part} target="_blank" rel="noreferrer">
+        {part.replace(/^https?:\/\//, "").replace(/\/$/, "")}
+      </a>
+    ) : (
+      part
+    ),
+  );
+}
 
 /** The shared config_fields renderer used by core and plugin settings. */
 export function ConfigFields({ fields }: { fields: ToolConfigField[] }) {
@@ -60,7 +79,7 @@ export function ConfigFields({ fields }: { fields: ToolConfigField[] }) {
         rules={[
           { required: field.required, message: `${field.label} is required` },
         ]}
-        help={field.help}
+        help={formatHelp(field.help)}
         valuePropName={field.type === "boolean" ? "checked" : "value"}
       >
         {renderInput()}

@@ -1,0 +1,96 @@
+{
+  "id": "you-search",
+  "name": "You.com Search",
+  "version": "0.2.1",
+  "type": "tool",
+  "description": "You.com MCP tools for QwenPaw agents: you_search (query + intent) and you_extract (1-6 URLs with document_intent), with an automatic free keyless fallback and a you-web skill.",
+  "description_i18n": {
+    "zh-CN": "QwenPaw 的 You.com MCP 工具：you_search（query + intent）和 you_extract（1-6 个 URL，各自带 document_intent），没有 API key 时自动使用免费 keyless 端点，附带 you-web skill。",
+    "en-US": "You.com MCP tools for QwenPaw agents: you_search (query + intent) and you_extract (1-6 URLs with document_intent), with an automatic free keyless fallback and a you-web skill."
+  },
+  "author": "You.com",
+  "entry": {
+    "backend": "main.py"
+  },
+  "dependencies": [
+    "httpx>=0.24.0"
+  ],
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": [
+      "tools",
+      "skills"
+    ],
+    "secrets": [
+      "api_key"
+    ]
+  },
+  "qwenpaw_version": {
+    "min": "2.3.1"
+  },
+  "pack_exclude": [
+    "tests"
+  ],
+  "meta": {
+    "api_key_url": "https://you.com/platform/api-keys",
+    "api_key_hint": "Optional. Without a key the tools use the free keyless endpoint (about 100 queries/day).",
+    "tools": [
+      {
+        "name": "you_search",
+        "description": "Search the public web with You.com and return ranked evidence: titles, URLs and highlight passages.",
+        "icon": "🔎",
+        "requires_config": true,
+        "config_fields": [
+          {
+            "name": "api_key",
+            "label": "You.com API key",
+            "type": "password",
+            "required": false,
+            "placeholder": "YDC_API_KEY",
+            "help": "Optional. Falls back to the YDC_API_KEY environment variable; without a key the tools use the free keyless endpoint. Keyless requests have a daily limit. Get a free API key at https://you.com/platform/ for higher limits."
+          },
+          {
+            "name": "base_url",
+            "label": "MCP endpoint",
+            "type": "select",
+            "required": false,
+            "default": "https://api.ydc-infra.ai/mcp",
+            "options": [
+              "https://api.ydc-infra.ai/mcp",
+              "https://api.you.com/mcp"
+            ],
+            "help": "api.ydc-infra.ai is the China-compatible mirror."
+          }
+        ]
+      },
+      {
+        "name": "you_extract",
+        "description": "Read one to six public webpages or PDFs with You.com and return the Markdown passages that match each document_intent.",
+        "icon": "📄",
+        "requires_config": true,
+        "config_fields": [
+          {
+            "name": "api_key",
+            "label": "You.com API key",
+            "type": "password",
+            "required": false,
+            "placeholder": "YDC_API_KEY",
+            "help": "Optional. Falls back to the YDC_API_KEY environment variable; without a key the tools use the free keyless endpoint. Keyless requests have a daily limit. Get a free API key at https://you.com/platform/ for higher limits."
+          },
+          {
+            "name": "base_url",
+            "label": "MCP endpoint",
+            "type": "select",
+            "required": false,
+            "default": "https://api.ydc-infra.ai/mcp",
+            "options": [
+              "https://api.ydc-infra.ai/mcp",
+              "https://api.you.com/mcp"
+            ],
+            "help": "api.ydc-infra.ai is the China-compatible mirror."
+          }
+        ]
+      }
+    ]
+  }
+}
