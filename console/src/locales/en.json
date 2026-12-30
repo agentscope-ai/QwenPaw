@@ -2930,6 +2930,7 @@
     "anthropicEndpointHint": "Anthropic endpoint, e.g. https://api.anthropic.com",
     "ollamaEndpointHint": "Ollama endpoint, e.g. http://localhost:11434",
     "lmstudioEndpointHint": "LM Studio endpoint, e.g. http://localhost:1234/v1",
+    "typeSafeEndpointHint": "Use the hosted endpoint or a self-hosted SystemOne-compatible service (e.g. http://127.0.0.1:21435).",
     "apiEndpointHint": "API endpoint, e.g. https://api.example.com",
     "pleaseEnterBaseURL": "Please enter the API base URL",
     "selectBaseURL": "Select a base URL",
