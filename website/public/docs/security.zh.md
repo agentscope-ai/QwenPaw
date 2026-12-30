@@ -493,7 +493,7 @@ user_rules:
 - **网络隔离**：仅「全开」和「全阻断」两种姿态可被强制，且只在具备内核级机制的后端生效——Seatbelt（macOS）、Landlock ABI v4+（Linux，内核 6.7+）、AppContainer capability SID 以及提权 Windows 后端的 WFP 规则。域名级过滤在任何后端都未实现，而且**退化方向因后端而异**，请以日志为准而非凭经验假设：Seatbelt / AppContainer 会**完全放行**网络，而 WFP 会**全部阻断**。Bubblewrap 完全不隔离网络（`--unshare-net` 已计划）。
 - **无管理员权限的 Windows**：非提权后端既无 WFP 规则也无 capability SID。全阻断请求只会写入 HTTP(S) 代理环境变量（raw socket 直接绕过），域名列表则什么都不做——因此该后端 **从不强制 `network_allow`**，任何姿态都会上报为未生效。需真正阻断请以管理员运行。
 - **`network_ports`**：仅 Landlock ABI v4+ 支持，且必须配合 `network_allow=[]`。端口规则挂在与整体阻断相同的 handled-access mask 上，因此网络处于开放状态时（包括默认的 `["*"]`）**不会安装任何端口规则**。
-- **资源限制**：`max_processes` 和 `max_memory_mb` 会被接受但任何后端都不强制执行；要真正生效需依赖 Linux cgroups / Windows Job 对象。
+- **资源限制**：当 Linux 宿主机具备 cgroup v2，且 systemd 管理器（普通用户为用户管理器，root 为系统管理器）委派了 `pids` 和 `memory` 控制器时，bubblewrap 和 Landlock 后端会强制执行 `max_processes` 和 `max_memory_mb`。每条命令都在独立的临时 systemd scope 中运行。`max_processes` 同时计入线程；`max_memory_mb` 覆盖整个进程树，并禁用 swap。这些上限用于约束失控的命令，而非恶意命令：能够访问 systemd 管理器的命令可以请求修改上限。在其他宿主机（包括大多数容器）以及 macOS、Windows 和 `mode=none` 下，这些上限会被上报为未生效。
 - **`env_mode="allowlist"`**：未实现。所有后端的行为都等同于 `"inject"`——继承当前环境后再应用 `env_vars`。由于 allowlist 的目的正是防止未声明的宿主变量（API key、云凭据、token）进入沙箱子进程，请求该模式会以 `WARNING` 上报。
 - **`shell_executable`**：Windows 后端和 `mode=none` 会遵循该设置；bubblewrap / Seatbelt / Landlock 后端固定使用自己的 shell。`mode=none` 下若配置的 shell 无法解析，会上报并回退到**平台默认 shell**（Windows 为 `COMSPEC` / cmd.exe，其余为 `SHELL` / `/bin/bash`）；命令参数随 shell 而定，cmd.exe 用 `/c`、PowerShell 用 `-Command`、POSIX shell 用 `-c`。
 - **`platform_hints`**：仅 `seatbelt_extra_rules`（macOS）被消费。其余任何键（包括该键的拼写错误）都会被丢弃；由于这些 hint 可能携带 admin 手写的 deny 规则，此时整个字段会以 `WARNING` 上报。

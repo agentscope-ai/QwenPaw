@@ -38,8 +38,18 @@ from ..utils.shell_resources import communicate_shell_process
 
 from .config import ExecutionResult
 from .local_sandbox import LocalSandbox
+from .resource_limits import (
+    RESOURCE_LIMIT_HINTS,
+    apply_resource_limits,
+    enforced_limit_fields,
+    explain_memory_kill,
+)
 
 logger = logging.getLogger(__name__)
+
+# With --unshare-pid, bwrap keeps a monitor outside the PID namespace and a
+# reaper (PID 1) inside it for as long as the command runs.
+BWRAP_HELPER_PROCESSES = 2
 
 # Regex to detect sandbox violations in stderr output.
 _BWRAP_VIOLATION_RE = re.compile(
@@ -65,9 +75,16 @@ class BubblewrapSandbox(LocalSandbox):
 
     Network is NOT isolated (no --unshare-net), so ``network_allow`` and
     ``network_ports`` are reported as ignored rather than applied.
+
+    ``max_processes`` and ``max_memory_mb`` are applied where the host can
+    enforce them (see ``resource_limits``).
     """
 
     _ENFORCED_FIELDS = frozenset({"mounts", "deny_paths"})
+    _ENFORCEMENT_HINTS = RESOURCE_LIMIT_HINTS
+
+    def _enforced_fields(self) -> frozenset:
+        return self._ENFORCED_FIELDS | enforced_limit_fields(self._config)
 
     def _find_bwrap(self) -> str:
         """Locate the bwrap binary.
@@ -212,6 +229,12 @@ class BubblewrapSandbox(LocalSandbox):
         env = dict(os.environ)
         if self._config.env_vars:
             env.update(self._config.env_vars)
+        full_cmd, env = apply_resource_limits(
+            self._config,
+            full_cmd,
+            env,
+            helper_processes=BWRAP_HELPER_PROCESSES,
+        )
 
         try:
             self._process = await asyncio.create_subprocess_exec(
@@ -236,6 +259,11 @@ class BubblewrapSandbox(LocalSandbox):
                 stderr,
             ):
                 violation = stderr.strip()
+            stderr = explain_memory_kill(
+                self._config,
+                self._process.returncode,
+                stderr,
+            )
 
             return ExecutionResult(
                 exit_code=self._process.returncode or 0,

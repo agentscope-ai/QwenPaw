@@ -170,12 +170,16 @@ class SandboxConfig:
             best-effort.
         network_ports: TCP port-level control. Native on Linux
             Landlock v4; other platforms degrade to all-open/all-blocked.
-        max_processes: Max subprocess count. NOT ENFORCED by any backend
-            today; the value is accepted and ignored.
-            TODO: needs Linux cgroups / Windows Job objects.
-        max_memory_mb: Max memory in MB. NOT ENFORCED by any backend
-            today; the value is accepted and ignored.
-            TODO: needs Linux cgroups / Windows Job objects.
+        max_processes: Max number of processes and threads the command
+            may have at once, its shell included. Must be at least 1.
+        max_memory_mb: Max memory in MiB for the whole process tree,
+            with swap disabled. Must be at least 1.
+
+            Both caps are enforced by the bubblewrap and Landlock
+            backends on hosts with cgroup v2 and systemd (see
+            ``resource_limits``). Everywhere else they are accepted and
+            reported as ignored.
+            TODO: Windows needs Job objects.
         timeout_seconds: Command execution timeout.
         env_vars: Additional environment variables.
         env_mode: ``"inject"`` appends to the current environment.
@@ -213,7 +217,10 @@ class SandboxConfig:
     platform_hints: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Warns about volume roots, which sandbox ACLs must never cover.
+        """Checks volume roots and resource caps.
+
+        Warns about volume roots, which sandbox ACLs must never cover, and
+        rejects resource caps below 1.
 
         Sandbox ACLs are inheritable and are written on the workspace, on
         every mount and on every deny path. A volume root has no parent,
@@ -234,6 +241,10 @@ class SandboxConfig:
                 "the sandbox enabled.",
                 path,
             )
+        for name in ("max_processes", "max_memory_mb"):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ValueError(f"{name} must be at least 1, got {value}")
 
 
 @dataclass
