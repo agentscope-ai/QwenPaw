@@ -11,6 +11,7 @@ learns about custom styles; they live as individual JSON files under
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 
@@ -20,6 +21,12 @@ from services.storage_root import require_creator_data_root
 
 _USER_STYLE_DIR_NAME = "user-subtitle-styles"
 _USER_STYLE_PREFIX = "user:"
+# Style ids are turned into file names; anything outside this shape (or a
+# tail containing "..") could walk out of the style directory — on Windows
+# ``user:..\..\evil`` resolves above the data root, so the delete/update
+# routes could unlink or overwrite arbitrary ``.json`` files.  Mirrors the
+# template guard in ``user_templates._is_safe_template_id``.
+_STYLE_ID_RE = re.compile(r"^user:[A-Za-z0-9_.-]{1,64}$")
 
 
 class UserSubtitleStyle(BaseModel):
@@ -46,7 +53,16 @@ def _style_dir() -> Path:
     return directory
 
 
+def _is_safe_style_id(style_id: str) -> bool:
+    if not _STYLE_ID_RE.fullmatch(style_id or ""):
+        return False
+    tail = style_id.split(":", 1)[1]
+    return ".." not in tail and not tail.startswith(".")
+
+
 def _style_path(style_id: str) -> Path:
+    if not _is_safe_style_id(style_id):
+        raise ValueError(f"非法风格 id: {style_id!r}")
     safe_name = style_id.replace(":", "_")
     return _style_dir() / f"{safe_name}.json"
 
@@ -58,12 +74,16 @@ def _generate_id() -> str:
 def save_user_subtitle_style(
     style: UserSubtitleStyle,
 ) -> UserSubtitleStyle:
+    if not _is_safe_style_id(style.style_id):
+        raise ValueError(f"非法风格 id: {style.style_id!r}")
     path = _style_path(style.style_id)
     path.write_text(style.model_dump_json(indent=2), encoding="utf-8")
     return style
 
 
 def load_user_subtitle_style(style_id: str) -> UserSubtitleStyle | None:
+    if not _is_safe_style_id(style_id):
+        return None
     path = _style_path(style_id)
     if not path.is_file():
         return None
@@ -84,6 +104,8 @@ def list_user_subtitle_styles() -> list[UserSubtitleStyle]:
 
 
 def delete_user_subtitle_style(style_id: str) -> bool:
+    if not _is_safe_style_id(style_id):
+        return False
     path = _style_path(style_id)
     if not path.is_file():
         return False

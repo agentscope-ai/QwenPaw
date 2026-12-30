@@ -477,3 +477,68 @@ def test_legacy_files_without_a_face_still_load(
     )
     items = subtitle_client.get("/subtitle-packs/custom").json()["items"]
     assert items[0]["style"] == {"color": "#ff0000"}
+
+
+TRAVERSAL_IDS = [
+    r"user:..\..\evil",
+    r"user:..\..\..\evil",
+    "user:../../evil",
+    "user:/../../evil",
+    "user:..",
+    "user:.hidden",
+    "../secret",
+    "..\\secret",
+    "user:",
+    "builtin:evil",
+]
+
+
+def test_traversal_style_ids_cannot_escape_the_style_dir(
+    subtitle_client,
+    tmp_path,
+) -> None:
+    """A crafted style_id must not read, overwrite or delete JSON outside
+    ``user-subtitle-styles/`` (on Windows ``user:\\..\\..\\evil`` resolves
+    above the data root)."""
+    from services.media_files.user_subtitle_styles import (
+        UserSubtitleStyle,
+        delete_user_subtitle_style,
+        load_user_subtitle_style,
+        save_user_subtitle_style,
+    )
+
+    victim = tmp_path / "secret.json"
+    victim.write_text(
+        json.dumps({"style_id": "user:x", "name": "VICTIM"}),
+        encoding="utf-8",
+    )
+    for style_id in TRAVERSAL_IDS:
+        assert load_user_subtitle_style(style_id) is None, style_id
+        assert delete_user_subtitle_style(style_id) is False, style_id
+        with pytest.raises(ValueError):
+            save_user_subtitle_style(
+                UserSubtitleStyle(style_id=style_id, name="PWNED"),
+            )
+    assert json.loads(victim.read_text(encoding="utf-8"))["name"] == "VICTIM"
+    # Nothing was written outside (or inside) the style directory.
+    assert [p.name for p in tmp_path.rglob("*.json")] == ["secret.json"]
+
+
+def test_traversal_delete_and_update_routes_are_refused(
+    subtitle_client,
+    tmp_path,
+) -> None:
+    victim = tmp_path / "evil.json"
+    victim.write_text(
+        json.dumps({"style_id": "user:x", "name": "VICTIM"}),
+        encoding="utf-8",
+    )
+    for style_id in [r"user:..\..\evil", "user:..%5C..%5Cevil"]:
+        gone = subtitle_client.delete(f"/subtitle-packs/custom/{style_id}")
+        assert gone.status_code == 404, style_id
+        updated = subtitle_client.put(
+            f"/subtitle-packs/custom/{style_id}",
+            json=BUNDLE,
+        )
+        assert updated.status_code == 404, style_id
+    assert json.loads(victim.read_text(encoding="utf-8"))["name"] == "VICTIM"
