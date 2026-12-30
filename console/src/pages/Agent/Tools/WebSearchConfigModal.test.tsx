@@ -159,6 +159,22 @@ describe("WebSearchConfigModal", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows the optional api_key field and You.com hint while provider is you", async () => {
+    hoisted.getToolConfig.mockResolvedValueOnce({ provider: "you" });
+    renderModal();
+
+    await waitFor(() => {
+      expect(selectedProvider()).toBe("you");
+    });
+    expect(passwordInput()).not.toBeNull();
+    const link = screen.getByRole("link", { name: "you.com/platform" });
+    expect(link).toHaveAttribute("href", "https://you.com/platform/");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(
+      screen.queryByRole("link", { name: "tavily.com" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("defaults to anysearch with the api_key field, quota hint and register link", async () => {
     hoisted.getToolConfig.mockResolvedValueOnce({});
     renderModal();

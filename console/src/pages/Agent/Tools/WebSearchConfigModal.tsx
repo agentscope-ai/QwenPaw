@@ -152,6 +152,7 @@ export function WebSearchConfigModal({
 
   const isAnysearch = providerValue === "anysearch" || !providerValue;
   const isTavily = providerValue === "tavily";
+  const isYou = providerValue === "you";
   const isLoading = loadState.status === "loading";
   const isError = loadState.status === "error";
 
@@ -257,6 +258,22 @@ export function WebSearchConfigModal({
                 tavily.com
               </Typography.Link>
               {t("tools.webSearchTavilyKeyHintAfter")}
+            </Typography.Text>
+          )}
+          {isYou && !isError && (
+            <Typography.Text
+              type="secondary"
+              style={{ fontSize: 12, lineHeight: "20px", display: "block" }}
+            >
+              {t("tools.webSearchYouHintBefore")}
+              <Typography.Link
+                href="https://you.com/platform/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                you.com/platform
+              </Typography.Link>
+              {t("tools.webSearchYouHintAfter")}
             </Typography.Text>
           )}
         </Form>

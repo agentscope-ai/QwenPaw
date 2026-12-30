@@ -3432,6 +3432,8 @@
     "webSearchQuotaHintAfter": " para 1.000/dia.",
     "webSearchTavilyKeyHintBefore": "Opcional. Se não configurado ou se a autenticação falhar, a busca gratuita será usada. Obtenha uma chave em ",
     "webSearchTavilyKeyHintAfter": ".",
+    "webSearchYouHintBefore": "Grátis: 100 chamadas/dia. Cadastre-se em ",
+    "webSearchYouHintAfter": " para limites maiores.",
     "active": "ativo(s)",
     "available": "Disponível",
     "noEnabled": "Nenhuma ferramenta ativada",
