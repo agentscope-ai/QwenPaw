@@ -10,6 +10,8 @@ export interface ConsoleHostContext {
   target: WebTarget;
   targets: WebTarget[];
   updateAvailable: boolean;
+  canAddToPhone?: boolean;
+  canDisconnectNodes?: boolean;
 }
 
 export let consoleHost: ConsoleHostContext | null = null;

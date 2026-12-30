@@ -24,6 +24,7 @@ re-read path works everywhere.
 import base64
 import binascii
 import hashlib
+import inspect
 import json
 import logging
 import sqlite3
@@ -336,6 +337,26 @@ Args:
     cursor (str): Opaque continuation cursor returned by a previous page.
 """
 
+# Added to the description where the chat's own record can be read.
+_CHAT_RECORD_DOC = """\
+Without op, read the record of this chat by ref or by query. Quoted chat
+history shows each record as "— seq=#12.1.0 role=…"; one that is folded or
+not shown there is still stored:
+
+  • ref="#12.1.0" — that record in full. Continue a long one with
+    offset=next_offset; add query="…" to find literal text inside it.
+  • query="release token" alone — every record of this chat that contains
+    the literal text, each with the ref to read. Continue with
+    cursor=next_cursor.
+
+"""
+_CHAT_RECORD_ARGS = """\
+    include_harness (bool): Without op, verify who replied or used a tool.
+        If the record has no attribution, the source is unknown.
+    ref (str): chat record only — a handle such as "#12.1.0".
+    offset (int): chat record only — character offset to continue from.
+"""
+
 # Keys rendered per row, in display order, when present and non-empty.
 _ROW_META_KEYS = (
     "kind",
@@ -399,8 +420,8 @@ def _recall_tool_media(
     return media
 
 
-def _bounded_structured_value(value: Any) -> str:
-    """Render a structured scalar under a per-field safety bound."""
+def _structured_value(value: Any, *, bounded: bool = True) -> str:
+    """Only explicit tool input recall can page through an entire field."""
     if isinstance(value, str):
         rendered = value
     else:
@@ -414,7 +435,10 @@ def _bounded_structured_value(value: Any) -> str:
             )
         except (TypeError, ValueError):
             rendered = str(value)
-    if len(rendered.encode("utf-8")) <= _STRUCTURED_FIELD_MAX_BYTES:
+    if (
+        not bounded
+        or len(rendered.encode("utf-8")) <= _STRUCTURED_FIELD_MAX_BYTES
+    ):
         return rendered
     prefix, _ = _utf8_prefix(rendered, _STRUCTURED_FIELD_MAX_BYTES - 3)
     return prefix + "..."
@@ -430,7 +454,7 @@ def _safe_media_ref(block: dict[str, Any]) -> str | None:
     kind = media_type.split("/", 1)[0] if "/" in media_type else "file"
     if kind not in ("image", "audio", "video"):
         kind = "file"
-    name = _bounded_structured_value(block.get("name") or "")
+    name = _structured_value(block.get("name") or "")
     raw_url = source.get("url") if source.get("type") == "url" else None
     if raw_url and not str(raw_url).lower().startswith("data:"):
         ref = str(raw_url)
@@ -445,7 +469,7 @@ def _safe_media_ref(block: dict[str, Any]) -> str | None:
 def _render_tool_result_output(output: Any) -> str:
     """Flatten safe result text/media without serializing opaque payloads."""
     if isinstance(output, str):
-        return _bounded_structured_value(output)
+        return _structured_value(output)
     if not isinstance(output, list):
         return ""
     parts: list[str] = []
@@ -453,7 +477,7 @@ def _render_tool_result_output(output: Any) -> str:
         if not isinstance(item, dict):
             continue
         if item.get("type") == "text" and item.get("text"):
-            parts.append(_bounded_structured_value(item["text"]))
+            parts.append(_structured_value(item["text"]))
             continue
         media_ref = _safe_media_ref(item)
         if media_ref:
@@ -461,7 +485,12 @@ def _render_tool_result_output(output: Any) -> str:
     return "\n".join(parts)
 
 
-def _render_row_blocks(row: dict[str, Any], body: str) -> list[str]:
+def _render_row_blocks(
+    row: dict[str, Any],
+    body: str,
+    *,
+    full_input: bool,
+) -> list[str]:
     """Render useful structured context omitted from flattened content."""
     rendered: list[str] = []
     for block in _parse_row_blocks(row.get("blocks")):
@@ -479,8 +508,9 @@ def _render_row_blocks(row: dict[str, Any], body: str) -> list[str]:
             )
             call = "[tool_call" + (f" {fields}" if fields else "") + "]"
             if block.get("input") is not None:
-                call += "\ninput=" + _bounded_structured_value(
+                call += "\ninput=" + _structured_value(
                     block["input"],
+                    bounded=not full_input,
                 )
             rendered.append(call)
             continue
@@ -503,7 +533,7 @@ def _render_row_blocks(row: dict[str, Any], body: str) -> list[str]:
     return rendered
 
 
-def _render_rows(rows: list[dict]) -> str:
+def _render_rows(rows: list[dict], *, full_input: bool = False) -> str:
     """Rows → readable text; the caller applies the global output bound."""
     parts: list[str] = []
     for row in rows:
@@ -567,7 +597,7 @@ def _render_rows(rows: list[dict]) -> str:
         row_parts = [head]
         if body:
             row_parts.append(body)
-        row_parts.extend(_render_row_blocks(row, body))
+        row_parts.extend(_render_row_blocks(row, body, full_input=full_input))
         parts.append("\n".join(row_parts))
     return "\n\n".join(parts)
 
@@ -685,6 +715,7 @@ def _render_page(
     cursor: str | None,
     max_bytes: int,
     request_fingerprint: str,
+    full_input: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Render an explicit page without creating a recall artifact."""
     result_fingerprint = _result_fingerprint(rows)
@@ -708,14 +739,14 @@ def _render_page(
     next_cursor: str | None = None
 
     while row_index < len(rows):
-        rendered = _render_rows([rows[row_index]])
+        rendered = _render_rows([rows[row_index]], full_input=full_input)
         if char_offset:
             if char_offset >= len(rendered):
                 raise ValueError("cursor is outside the available recall row")
             rendered = rendered[char_offset:]
         separator = "\n\n"
         available = content_limit - used - len(separator.encode("utf-8"))
-        if available <= 0:
+        if available <= 0 and len(parts) == 1:
             raise ValueError(
                 "recall page byte limit is too small to make progress",
             )
@@ -844,6 +875,7 @@ def make_recall_history(  # pylint: disable=too-many-statements
     loop_guard: RecallLoopGuard | None = None,
     page_max_bytes: int = DEFAULT_MAX_BYTES,
     on_database_error: Optional[Callable[[BaseException], None]] = None,
+    read_chat_record: Optional[Callable[..., Any]] = None,
 ):
     """Build a ``recall_history`` tool bound to one session's history.
 
@@ -851,7 +883,41 @@ def make_recall_history(  # pylint: disable=too-many-statements
     read-only query, so the model never supplies code. A fresh
     :class:`MemorySpace` per call keeps the read-only ATTACH + authorizer
     setup identical to the REPL's and leaks no connection across calls.
+
+    ``read_chat_record`` reads the chat's own record, which also holds the
+    turns other Harnesses ran. A call without ``op`` goes to it, so the
+    agent has one recall tool and reads a quoted record by its ``ref`` the
+    way an external Harness does.
     """
+
+    async def _chat_record(
+        query: Optional[str],
+        include_harness: bool,
+        **position: Any,
+    ) -> ToolChunk:
+        state = ToolResultState.ERROR
+        text = f"RECALL FAILED — pass op (one of: {', '.join(_OPS)})"
+        if read_chat_record is None:
+            text += "."
+        elif position["ref"] is None and not query and not include_harness:
+            text += (
+                ', or ref="#turn.message.block" to read a record of this chat.'
+            )
+        else:
+            try:
+                page = await read_chat_record(
+                    query=query or "",
+                    **position,
+                    **({"include_harness": True} if include_harness else {}),
+                )
+                text = json.dumps(page, ensure_ascii=False)
+                state = ToolResultState.SUCCESS
+            except ValueError as exc:
+                text = str(exc)
+        return ToolChunk(
+            content=[TextBlock(type="text", text=text)],
+            state=state,
+        )
 
     def _open_ms() -> Any:
         # Imported lazily (not at module top) for symmetry with the sandboxed
@@ -930,6 +996,11 @@ def make_recall_history(  # pylint: disable=too-many-statements
                         [],
                     )
                 rows = ms.recall_tool(tool_call_id)
+                # Later calls can add signatures to the same assistant turn.
+                # They must not invalidate this call's pagination snapshot.
+                for row in rows:
+                    if row.get("kind") == "model_turn":
+                        row.pop("metadata", None)
                 label = f"recall_tool {tool_call_id!r}"
             else:  # days_between
                 return (
@@ -966,6 +1037,7 @@ def make_recall_history(  # pylint: disable=too-many-statements
             cursor=cursor,
             max_bytes=page_max_bytes,
             request_fingerprint=request_fingerprint,
+            full_input=op == "recall_tool",
         )
         # Media is atomic and belongs to the requested tool result, not to
         # its text byte pages. Attach it once, after cursor validation.
@@ -973,13 +1045,15 @@ def make_recall_history(  # pylint: disable=too-many-statements
             text,
             True,
             page,
-            _recall_tool_media(rows, tool_call_id)
-            if op == "recall_tool" and tool_call_id and not cursor
-            else [],
+            (
+                _recall_tool_media(rows, tool_call_id)
+                if op == "recall_tool" and tool_call_id and not cursor
+                else []
+            ),
         )
 
     async def recall_history(
-        op: str,
+        op: Optional[str] = None,
         lo: Optional[int | str] = None,
         hi: Optional[int | str] = None,
         query: Optional[str] = None,
@@ -996,7 +1070,18 @@ def make_recall_history(  # pylint: disable=too-many-statements
         end: Optional[str] = None,
         inclusive: bool = False,
         cursor: Optional[str] = None,
+        ref: Optional[str] = None,
+        offset: int = 0,
+        include_harness: bool = False,
     ) -> ToolChunk:
+        if op is None:
+            return await _chat_record(
+                query,
+                include_harness,
+                ref=ref,
+                offset=offset,
+                cursor=cursor,
+            )
         normalized = _normalize_expand_args(op, lo, hi, page_max_bytes)
         if isinstance(normalized, ToolChunk):
             return normalized
@@ -1105,7 +1190,27 @@ def make_recall_history(  # pylint: disable=too-many-statements
                     block=block_target,
                 )
 
-    recall_history.__doc__ = _DOC
+    doc = _DOC
+    if read_chat_record is None:
+        # Where the chat's record cannot be read, the model is offered the
+        # tool as it always was: ``op`` is required, and nothing reads a ref.
+        signature = inspect.signature(recall_history)
+        offered = signature.replace(
+            parameters=[
+                p.replace(annotation=str, default=inspect.Parameter.empty)
+                if p.name == "op"
+                else p
+                for p in signature.parameters.values()
+                if p.name not in {"ref", "offset", "include_harness"}
+            ],
+        )
+        recall_history.__signature__ = offered  # type: ignore[attr-defined]
+        # The schema takes the type from the annotations.
+        recall_history.__annotations__["op"] = str
+    else:
+        doc = doc.replace("Args:\n", _CHAT_RECORD_DOC + "Args:\n", 1)
+        doc += _CHAT_RECORD_ARGS
+    recall_history.__doc__ = doc
     # Attach the descriptor directly (not via @tool_descriptor) so the tool is
     # NOT auto-collected into the global builtin set — it exists only when the
     # scroll strategy wires it in. No ``requires_sandbox``: parameterized

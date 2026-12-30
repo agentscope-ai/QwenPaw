@@ -85,3 +85,46 @@ def test_local_models_download_missing_id(app_server) -> None:
     )
     # Should return 400 or 422
     assert response.status_code in [400, 422]
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+def test_local_server_status_reports_accelerator_fields(app_server) -> None:
+    """The local status payload exposes accelerator metadata."""
+    response = app_server.api_request("GET", "/api/local-models/server")
+    assert response.status_code == 200
+    data = response.json()
+    for field in ("accelerator", "device_name", "version"):
+        assert field in data
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+def test_local_model_config_auto_update_round_trip(app_server) -> None:
+    """The auto-update preference is exposed and persisted."""
+    initial = app_server.api_request("GET", "/api/local-models/config")
+    assert initial.status_code == 200
+    assert initial.json()["auto_update"] is False
+
+    response = app_server.api_request(
+        "PUT",
+        "/api/local-models/config",
+        json={"auto_update": True},
+    )
+    assert response.status_code == 200
+
+    config = app_server.api_request("GET", "/api/local-models/config")
+    assert config.status_code == 200
+    data = config.json()
+    assert data["auto_update"] is True
+    assert data["gpu_acceleration"] is True
+
+    restore = app_server.api_request(
+        "PUT",
+        "/api/local-models/config",
+        json={"auto_update": False},
+    )
+    assert restore.status_code == 200
+    restored = app_server.api_request("GET", "/api/local-models/config")
+    assert restored.status_code == 200
+    assert restored.json()["auto_update"] is False

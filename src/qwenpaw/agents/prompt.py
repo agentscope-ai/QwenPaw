@@ -430,6 +430,11 @@ def _get_active_model_info(agent_config=None):
 
         for m in provider.all_models():
             if m.id == active.model:
+                if hasattr(provider, f"resolve_model_info"):
+                    return (
+                        provider.resolve_model_info(active.model),
+                        active.model,
+                    )
                 return m, active.model
         return None, None
     except Exception:
@@ -499,6 +504,8 @@ def get_model_supports_image(current_model: Any = None) -> bool:
                     None,
                 )
                 if model_info is not None:
+                    if hasattr(provider, f"resolve_model_info"):
+                        model_info = provider.resolve_model_info(model_name)
                     return model_info.supports_image is True
     except Exception:
         pass

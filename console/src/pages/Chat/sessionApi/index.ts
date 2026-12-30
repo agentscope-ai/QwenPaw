@@ -1,7 +1,19 @@
-import { useSteerStore } from "../../../stores/steerStore";
-import type { HistorySteer } from "../../../api/types/chat";
-import type { SteerReceipt } from "../steerTimeline";
-import { MESSAGE_QUEUE_ENABLED } from "../chatFeatures";
+import { HistoryRanges, type PageResult } from "./historyRanges";
+import {
+  mergeContentFragments,
+  getHistoryContentFragment,
+  needsEarlierContent,
+  type FragmentedMessage,
+} from "./historyFragments";
+import {
+  getPendingHistoryWriter,
+  historyPagingId,
+  responseTurnId,
+  reconcileHistorySnapshot,
+  hasPendingLiveTurn,
+  type PendingHistoryWriter,
+} from "../chatHistoryRefresh";
+import { assembleHistory, stored } from "./historyAssembly";
 import type {
   IAgentScopeRuntimeWebUICreateSessionResult,
   IAgentScopeRuntimeWebUISession,
@@ -28,11 +40,7 @@ import {
 import { takeChatHistoryPrefetch } from "../chatRoutePrefetch";
 import { useTurnUsageStore } from "../turnUsageStore";
 import { useMessageQueueStore } from "../../../stores/messageQueueStore";
-import {
-  boundHistoryRows,
-  splitHistoryMessagesIntoTurnRows,
-  type HistoryUserMessage,
-} from "../historyMessageWindowStore";
+import { type HistoryUserMessage } from "../historyMessageWindowStore";
 import {
   findSessionByReference,
   syncSessionsGlobal,
@@ -65,26 +73,17 @@ function readHistoryPage(page: ChatMessagePage, signal?: AbortSignal) {
     messages: convertMessages(
       page.messages || [],
       true,
-      page.steer_scope,
       page.turn_fork_capabilities,
-      page.steer,
     ),
   };
 }
 
-function mergeCachedHistoryPages(
-  older: IAgentScopeRuntimeWebUIMessage[],
-  newer: IAgentScopeRuntimeWebUIMessage[],
-) {
-  const messages = boundHistoryRows(
-    splitHistoryMessagesIntoTurnRows(mergeHistoryMessages(older, newer)),
-    "oldest",
-  ).flat();
-  // A single turn can exceed the viewport's soft limit. Do not let that
-  // exception grow a cached page indefinitely; its cursor remains resumable.
-  return JSON.stringify(messages).length * 2 > 8 * 1024 * 1024
-    ? older
-    : messages;
+function validateCursor(page: ChatMessagePage, before?: string | null) {
+  if (
+    (page.has_more && (!page.next_before || page.next_before === before)) ||
+    (!page.has_more && needsEarlierContent(page.messages[0]))
+  )
+    throw new Error("Missing or repeated history cursor");
 }
 
 function hydrateTurnUsageFromMessages(
@@ -134,176 +133,6 @@ const getTranscriptPosition = (
   return candidate as TranscriptPosition;
 };
 
-interface HistoryContentFragment {
-  content_start: number;
-  content_end: number;
-  content_total: number;
-  text_content_index?: number;
-  text_start?: number;
-  text_end?: number;
-  text_total?: number;
-  serialized_start?: number;
-  serialized_end?: number;
-  serialized_total?: number;
-  serialized_fragment?: string;
-  serialized_fragments?: string[];
-}
-
-type FragmentedMessage = {
-  content?: unknown;
-  metadata?: unknown;
-};
-
-const getHistoryContentFragment = (
-  message: FragmentedMessage,
-): HistoryContentFragment | undefined => {
-  const metadata = message.metadata as Record<string, unknown> | undefined;
-  const value = metadata?.qwenpaw_history_fragment;
-  if (!value || typeof value !== "object") return undefined;
-  const fragment = value as Partial<HistoryContentFragment>;
-  if (
-    typeof fragment.content_start !== "number" ||
-    typeof fragment.content_end !== "number" ||
-    typeof fragment.content_total !== "number"
-  ) {
-    return undefined;
-  }
-  return fragment as HistoryContentFragment;
-};
-
-const mergeContentFragments = <T extends FragmentedMessage>(
-  older: T,
-  newer: T,
-): T | null => {
-  const olderFragment = getHistoryContentFragment(older);
-  const newerFragment = getHistoryContentFragment(newer);
-  if (
-    !olderFragment ||
-    !newerFragment ||
-    olderFragment.content_total !== newerFragment.content_total
-  ) {
-    return null;
-  }
-
-  const serializedParts = (fragment: HistoryContentFragment) => {
-    if (
-      Array.isArray(fragment.serialized_fragments) &&
-      fragment.serialized_fragments.every((part) => typeof part === "string")
-    ) {
-      return fragment.serialized_fragments;
-    }
-    return typeof fragment.serialized_fragment === "string"
-      ? [fragment.serialized_fragment]
-      : null;
-  };
-  const olderSerialized = serializedParts(olderFragment);
-  const newerSerialized = serializedParts(newerFragment);
-  const serializedFragment =
-    olderSerialized !== null &&
-    newerSerialized !== null &&
-    olderFragment.serialized_total === newerFragment.serialized_total &&
-    olderFragment.serialized_end === newerFragment.serialized_start &&
-    olderFragment.content_start === newerFragment.content_start &&
-    olderFragment.content_end === newerFragment.content_end;
-  if (serializedFragment) {
-    const fragments = [...olderSerialized, ...newerSerialized];
-    const position: HistoryContentFragment = {
-      ...newerFragment,
-      serialized_start: olderFragment.serialized_start,
-      serialized_fragments: fragments,
-    };
-    delete position.serialized_fragment;
-    let content: unknown[] = [];
-    if (
-      position.serialized_start === 0 &&
-      position.serialized_end === position.serialized_total
-    ) {
-      try {
-        content = [JSON.parse(fragments.join(""))];
-      } catch {
-        return null;
-      }
-      delete position.serialized_start;
-      delete position.serialized_end;
-      delete position.serialized_total;
-      delete position.serialized_fragment;
-      delete position.serialized_fragments;
-    }
-    return {
-      ...newer,
-      content,
-      metadata: {
-        ...((newer.metadata as Record<string, unknown> | null) ?? {}),
-        qwenpaw_history_fragment: position,
-      },
-    };
-  }
-
-  const olderContent = Array.isArray(older.content) ? older.content : null;
-  const newerContent = Array.isArray(newer.content) ? newer.content : null;
-  if (!olderContent || !newerContent) return null;
-
-  const textFragment =
-    olderFragment.text_content_index === newerFragment.text_content_index &&
-    olderFragment.text_total === newerFragment.text_total &&
-    olderFragment.text_end === newerFragment.text_start &&
-    olderFragment.content_start === newerFragment.content_start &&
-    olderFragment.content_end === newerFragment.content_end &&
-    olderContent.length === 1 &&
-    newerContent.length === 1;
-  if (textFragment) {
-    const olderBlock = olderContent[0] as Record<string, unknown>;
-    const newerBlock = newerContent[0] as Record<string, unknown>;
-    if (
-      typeof olderBlock?.text !== "string" ||
-      typeof newerBlock?.text !== "string"
-    ) {
-      return null;
-    }
-    const position = {
-      ...newerFragment,
-      text_start: olderFragment.text_start,
-    };
-    if (
-      position.text_start === 0 &&
-      position.text_end === position.text_total
-    ) {
-      delete position.text_content_index;
-      delete position.text_start;
-      delete position.text_end;
-      delete position.text_total;
-    }
-    return {
-      ...newer,
-      content: [
-        {
-          ...newerBlock,
-          text: olderBlock.text + newerBlock.text,
-        },
-      ],
-      metadata: {
-        ...((newer.metadata as Record<string, unknown> | null) ?? {}),
-        qwenpaw_history_fragment: position,
-      },
-    };
-  }
-
-  if (olderFragment.content_end !== newerFragment.content_start) return null;
-  const metadata = {
-    ...((newer.metadata as Record<string, unknown> | null) ?? {}),
-    qwenpaw_history_fragment: {
-      content_start: olderFragment.content_start,
-      content_end: newerFragment.content_end,
-      content_total: newerFragment.content_total,
-    },
-  };
-  return {
-    ...newer,
-    content: [...olderContent, ...newerContent],
-    metadata,
-  };
-};
-
 /**
  * Extended session carrying extra fields that the library type does not define
  * but our backend / window globals require.
@@ -329,6 +158,7 @@ interface ExtendedSession extends IAgentScopeRuntimeWebUISession {
   lastFinishedAt?: string | null;
   /** Whether the backend is still generating a response for this session. */
   generating?: boolean;
+  runId?: string | null;
   /** Whether the chat is pinned to the top. */
   pinned?: boolean;
   /** Whether the chat is archived. */
@@ -354,6 +184,7 @@ export interface SessionIdentity {
   sessionId: string;
   userId: string;
   channel: string;
+  source?: ChatSpec["source"];
 }
 
 // ---------------------------------------------------------------------------
@@ -449,11 +280,17 @@ function historyMessageId(msg: Message): string | undefined {
 }
 
 /** Build a user card (AgentScopeRuntimeRequestCard) from a user message. */
-function buildUserCard(
+export function buildUserCard(
   msg: Message,
   id = historyMessageId(msg) ?? generateId(),
 ): IAgentScopeRuntimeWebUIMessage {
-  const contentParts = contentToRequestParts(msg.content);
+  // An opaque block has no SDK input until its final slice is decoded.
+  const contentParts =
+    getHistoryContentFragment(msg)?.serialized_start !== undefined &&
+    Array.isArray(msg.content) &&
+    msg.content.length === 0
+      ? []
+      : contentToRequestParts(msg.content);
   return {
     id,
     role: "user",
@@ -477,19 +314,32 @@ function buildUserCard(
   };
 }
 
+/** Use one identity while a user submission waits for persisted history. */
+export function buildPendingUserCard(
+  content: unknown,
+  clientMessageId: string,
+) {
+  return buildUserCard(
+    {
+      role: ROLE_USER,
+      content,
+      metadata: { qwenpaw_client_message_id: clientMessageId },
+    },
+    `pending-${clientMessageId}`,
+  );
+}
+
 /**
  * Build an assistant response card (AgentScopeRuntimeResponseCard)
  * wrapping a group of consecutive non-user output messages.
  */
 const buildResponseCard = (
   outputMessages: OutputMessage[],
-  terminal?: { status?: string; error?: unknown; finished_at?: string },
-  turnId?: string,
+  terminal?: TurnState,
+  position?: TranscriptPosition,
   userTimestamp = 0,
   history = false,
-  steerScope?: string | null,
   canFork = false,
-  steerReceipts?: SteerReceipt[],
   stableId = generateId(),
 ): IAgentScopeRuntimeWebUIMessage => {
   const fallbackNow = Math.floor(Date.now() / 1000);
@@ -516,6 +366,7 @@ const buildResponseCard = (
   }));
 
   const turnUsage = extractTurnUsageFromOutputMessages(outputMessages);
+  const turnId = position?.turn_id;
   const messageId = turnId ? `history-turn:${turnId}` : stableId;
 
   return {
@@ -529,11 +380,10 @@ const buildResponseCard = (
           output: normalizedMessages,
           metadata: {
             turn_id: turnId,
-            steer_scope: steerScope,
+            harness: position?.harness,
             qwenpaw_history: history,
+            cancel_reason: terminal?.cancel_reason,
             can_fork: canFork,
-            steer_receipts: steerReceipts,
-            steer_receipts_loaded: steerReceipts !== undefined,
             fork_capability_status:
               terminal?.status === "running"
                 ? "in_progress"
@@ -567,6 +417,13 @@ const buildResponseCard = (
   };
 };
 
+interface TurnState {
+  status?: string;
+  cancel_reason?: string;
+  error?: unknown;
+  finished_at?: string;
+}
+
 function getTurnState(message: Message) {
   const meta = message.metadata as Record<string, unknown> | undefined;
   const nested = meta?.metadata;
@@ -574,9 +431,7 @@ function getTurnState(message: Message) {
     nested && typeof nested === "object"
       ? (nested as Record<string, unknown>)
       : meta;
-  return stateMetadata?.qwenpaw_turn_state as
-    | { status?: string; error?: unknown; finished_at?: string }
-    | undefined;
+  return stateMetadata?.qwenpaw_turn_state as TurnState | undefined;
 }
 
 /**
@@ -590,9 +445,7 @@ function getTurnState(message: Message) {
 const convertMessages = (
   messages: Message[],
   history = false,
-  steerScope?: string | null,
   forkCapabilities: Record<string, boolean> = {},
-  steer?: HistorySteer | null,
 ): IAgentScopeRuntimeWebUIMessage[] => {
   const sourceMessages = history
     ? messages.map((message) => {
@@ -617,11 +470,9 @@ const convertMessages = (
   let i = 0;
 
   while (i < len) {
-    let terminal:
-      | { status?: string; error?: unknown; finished_at?: string }
-      | undefined;
+    let terminal: TurnState | undefined;
     let userTimestamp = 0;
-    let turnId: string | undefined;
+    let position: TranscriptPosition | undefined;
     let userId: string | undefined;
     if (
       sourceMessages[i].role === ROLE_USER &&
@@ -637,11 +488,12 @@ const convertMessages = (
       }
       userTimestamp = parseTimestamp(user);
       terminal = getTurnState(user);
-      turnId = getTranscriptPosition(user)?.turn_id;
+      position = getTranscriptPosition(user);
       result.push(buildUserCard(user, userId));
     }
     const startIdx = i;
-    turnId ??= getTranscriptPosition(sourceMessages[i])?.turn_id;
+    position ??= getTranscriptPosition(sourceMessages[i]);
+    const turnId = position?.turn_id;
     while (
       i < len &&
       (sourceMessages[i].role !== ROLE_USER ||
@@ -672,12 +524,10 @@ const convertMessages = (
         buildResponseCard(
           outputMsgs,
           terminal,
-          turnId,
+          position,
           userTimestamp,
           history,
-          steerScope,
           turnId ? forkCapabilities[turnId] === true : false,
-          turnId ? steer?.receipts_by_turn[turnId] : undefined,
           replyId,
         ),
       );
@@ -727,10 +577,13 @@ const mergeRequestMessages = (
   const olderInput = olderData?.input?.[0];
   const newerInput = newerData?.input?.[0];
   if (!olderData || !newerData || !olderInput || !newerInput) return newer;
-  const mergedInput =
-    mergeContentFragments(olderInput, newerInput) ||
-    mergeContentFragments(newerInput, olderInput);
-  if (!mergedInput) return newer;
+  const mergedInput = mergeContentFragments(
+    olderInput,
+    newerInput,
+    (value) => contentToRequestParts([value])[0],
+  );
+  if (!mergedInput)
+    return historyPagingId(older) && !historyPagingId(newer) ? older : newer;
   const cards = (
     newer.cards as Array<{ code: string; data?: RequestCardData }>
   ).map((card) =>
@@ -781,10 +634,7 @@ const mergeResponseMessages = (
     const previous = output.get(identity);
     output.set(
       identity,
-      (previous &&
-        (mergeContentFragments(previous, message) ||
-          mergeContentFragments(message, previous))) ||
-        message,
+      (previous && mergeContentFragments(previous, message)) || message,
     );
   }
   const sortedOutput = [...output.values()].sort((left, right) => {
@@ -798,15 +648,6 @@ const mergeResponseMessages = (
   });
   const olderMetadata = (olderData.metadata ?? {}) as Record<string, unknown>;
   const newerMetadata = (newerData.metadata ?? {}) as Record<string, unknown>;
-  const receipts = new Map<string, SteerReceipt>();
-  for (const receipt of [
-    ...((olderMetadata.steer_receipts ?? []) as SteerReceipt[]),
-    ...((newerMetadata.steer_receipts ?? []) as SteerReceipt[]),
-  ]) {
-    const previous = receipts.get(receipt.client_message_id);
-    if (!previous || receipt.revision >= previous.revision)
-      receipts.set(receipt.client_message_id, receipt);
-  }
   const olderStatus = String(olderData.status ?? "");
   const preserveOlderTerminal = ["failed", "canceled"].includes(olderStatus);
   const status = preserveOlderTerminal ? olderData.status : newerData.status;
@@ -828,11 +669,6 @@ const mergeResponseMessages = (
             metadata: {
               ...olderMetadata,
               ...newerMetadata,
-              steer_receipts: [...receipts.values()],
-              steer_receipts_loaded: Boolean(
-                olderMetadata.steer_receipts_loaded &&
-                  newerMetadata.steer_receipts_loaded,
-              ),
             },
             output: sortedOutput,
             created_at: Math.min(
@@ -865,34 +701,17 @@ const mergeResponseMessages = (
 export const mergeHistoryMessages = (
   older: IAgentScopeRuntimeWebUIMessage[],
   newer: IAgentScopeRuntimeWebUIMessage[],
-): IAgentScopeRuntimeWebUIMessage[] => {
-  const merged = [...older];
-  const positions = new Map(
-    merged.map((message, index) => [message.id, index]),
+  source?: "prepend" | "retain",
+) =>
+  assembleHistory(older, newer, source === "prepend", (first, last) =>
+    first.role === ROLE_USER
+      ? mergeRequestMessages(first, last)
+      : source === "prepend" && stored(first) && !stored(last)
+      ? last.msgStatus === "generating"
+        ? last
+        : first
+      : mergeResponseMessages(first, last),
   );
-  for (const message of newer) {
-    const index = positions.get(message.id);
-    if (index === undefined) {
-      positions.set(message.id, merged.length);
-      merged.push(message);
-    } else if (message.role === ROLE_ASSISTANT) {
-      merged[index] = mergeResponseMessages(merged[index], message);
-    } else if (message.role === ROLE_USER) {
-      merged[index] = mergeRequestMessages(merged[index], message);
-    }
-  }
-  const position = (message: IAgentScopeRuntimeWebUIMessage) => {
-    const raw =
-      responseCardData(message)?.output?.[0] ??
-      requestCardData(message)?.input?.[0];
-    return raw ? getTranscriptPosition(raw as Message) : undefined;
-  };
-  return merged.sort((left, right) => {
-    const a = position(left);
-    const b = position(right);
-    return a && b ? a.turn_seq - b.turn_seq || a.ordinal - b.ordinal : 0;
-  });
-};
 
 const chatSpecToSession = (chat: ChatSpec): ExtendedSession =>
   ({
@@ -1118,94 +937,80 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     this.forkTurnRequests.set(backendId, request);
   }
 
-  private historyPages = new Map<string, ChatHistoryMetadata>();
-
-  /** Coalesce repeated top-scroll events while one page is in flight. */
+  private historyWindows = new Map<string, HistoryRanges>();
   private historyPageRequests = new Map<
     string,
-    Promise<{ messages: IAgentScopeRuntimeWebUIMessage[]; noMore: boolean }>
-  >();
-
-  /** Loaded transcript pages, newest first. Only adjacent pages are exposed
-   *  to the SDK so durable history can grow without growing the message DOM. */
-  private historyWindows = new Map<
-    string,
     {
-      pages: IAgentScopeRuntimeWebUIMessage[][];
-      activeIndex: number;
-      forwardFragment?: { boundary: string; before: string };
-      latestBeforeAnchor?: {
-        messages: IAgentScopeRuntimeWebUIMessage[];
-        page: ChatHistoryMetadata | undefined;
-      };
+      boundary?: string | null;
+      signal?: AbortSignal;
+      request: Promise<PageResult>;
     }
   >();
-
-  private setHistoryPage(backendId: string, page: ChatHistoryMetadata): void {
-    this.historyPages.set(backendId, page);
-  }
 
   private getHistoryBackendId(sessionId: string): string {
     return this.findSession(sessionId)?.realId ?? sessionId;
   }
 
-  private renderHistoryWindow(
-    backendId: string,
-  ): IAgentScopeRuntimeWebUIMessage[] {
-    const state = this.historyWindows.get(backendId);
-    if (!state) return [];
-    const current = state.pages[state.activeIndex] ?? [];
-    const newer = state.pages[state.activeIndex - 1] ?? [];
-    // Keep only the adjoining boundary message for scroll anchoring and a
-    // turn fragment that crosses the cursor. Mounting the whole newer page
-    // would double the DOM budget for every history step.
-    return mergeHistoryMessages(current, newer.slice(0, 1));
-  }
-
-  private resetHistoryWindow(
-    backendId: string,
-    messages: IAgentScopeRuntimeWebUIMessage[],
-  ): void {
-    this.historyWindows.set(backendId, {
-      pages: [messages],
-      activeIndex: 0,
-    });
-  }
-
-  /** Capture live additions before leaving the newest history page. */
   syncVisibleHistory(
     sessionId: string,
     messages: IAgentScopeRuntimeWebUIMessage[],
-  ): void {
-    const backendId = this.getHistoryBackendId(sessionId);
-    const state = this.historyWindows.get(backendId);
-    if (!state || state.activeIndex !== 0) return;
-    state.pages[0] = messages;
+  ) {
+    this.historyWindows
+      .get(this.getHistoryBackendId(sessionId))
+      ?.align(messages);
   }
 
-  /** Restore the newest loaded page before starting or reconnecting a run. */
-  showLatestHistory(
-    sessionId: string,
-  ): IAgentScopeRuntimeWebUIMessage[] | null {
-    const backendId = this.getHistoryBackendId(sessionId);
-    const state = this.historyWindows.get(backendId);
-    if (!state) return null;
-    if (state.latestBeforeAnchor) {
-      const { messages, page } = state.latestBeforeAnchor;
-      this.resetHistoryWindow(backendId, messages);
-      if (page) this.setHistoryPage(backendId, page);
-      else this.historyPages.delete(backendId);
-      return messages;
-    }
-    state.activeIndex = 0;
-    return this.renderHistoryWindow(backendId);
-  }
-
-  isBrowsingHistory(sessionId: string): boolean {
-    const state = this.historyWindows.get(this.getHistoryBackendId(sessionId));
-    return Boolean(
-      state && (state.activeIndex > 0 || state.latestBeforeAnchor),
+  showLatestHistory(sessionId: string) {
+    this.historyPageRequests.delete(this.getHistoryBackendId(sessionId));
+    return (
+      this.historyWindows.get(this.getHistoryBackendId(sessionId))?.restore()
+        .messages ?? null
     );
+  }
+
+  isBrowsingHistory(sessionId: string) {
+    return (
+      this.historyWindows.get(this.getHistoryBackendId(sessionId))?.browsing ??
+      false
+    );
+  }
+
+  confirmDisconnectedHistory(
+    sessionId: string,
+    live: IAgentScopeRuntimeWebUIMessage[],
+    assembled: IAgentScopeRuntimeWebUIMessage[],
+    writer: PendingHistoryWriter,
+  ) {
+    const state = this.historyWindows.get(this.getHistoryBackendId(sessionId));
+    const current = getPendingHistoryWriter(live, writer.owner.visit);
+    if (
+      !state ||
+      !writer.receipt ||
+      current?.owner !== writer.owner ||
+      current.receipt !== writer.receipt
+    )
+      return false;
+    if (assembled.some((item) => item.msgStatus === "generating")) return false;
+    const slot = live.findIndex((item) => item.id === writer.owner.responseId);
+    if (slot < 1 || live[slot].cards?.length) return false;
+    const confirmed = reconcileHistorySnapshot(
+      live.slice(slot - 1, slot + 1),
+      assembled,
+      true,
+      writer,
+    );
+    const replies = confirmed.filter(
+      (item) => item.id === writer.owner.responseId,
+    );
+    if (
+      replies.length !== 1 ||
+      hasPendingLiveTurn(replies) ||
+      !responseTurnId(replies[0]) ||
+      replies[0].msgStatus === "generating"
+    )
+      return false;
+    state.confirm(confirmed);
+    return true;
   }
 
   private getCachedConvertedSession(
@@ -1216,7 +1021,6 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     if (!entry) return null;
     if (Date.now() - entry.timestamp > SessionApi.CONVERTED_CACHE_TTL) {
       this.convertedSessionCache.delete(backendId);
-      this.historyPages.delete(backendId);
       this.historyWindows.delete(backendId);
       return null;
     }
@@ -1232,7 +1036,6 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       (!entry.updatedAt || currentUpdatedAt > entry.updatedAt)
     ) {
       this.convertedSessionCache.delete(backendId);
-      this.historyPages.delete(backendId);
       this.historyWindows.delete(backendId);
       return null;
     }
@@ -1253,7 +1056,6 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       if (oldestKey) {
         this.convertedSessionCache.delete(oldestKey);
         this.forkTurnRequests.delete(oldestKey);
-        this.historyPages.delete(oldestKey);
         this.historyWindows.delete(oldestKey);
       }
     }
@@ -1271,115 +1073,69 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   ): void {
     this.convertedSessionCache.delete(backendId);
     if (preserveHistoryWindow) return;
-    this.historyPages.delete(backendId);
     this.historyPageRequests.delete(backendId);
     this.historyWindows.delete(backendId);
   }
 
-  /** Load and convert one older durable transcript page. */
   async loadOlderHistory(
     sessionId: string,
     signal?: AbortSignal,
     accumulate = false,
     beforeMessageId?: string,
-  ): Promise<{
-    messages: IAgentScopeRuntimeWebUIMessage[];
-    noMore: boolean;
-  }> {
+    continuation?: string,
+  ): Promise<PageResult> {
     const entry = this.findSession(sessionId) as ExtendedSession | undefined;
     const backendId = entry?.realId ?? sessionId;
     const window = this.historyWindows.get(backendId);
-    if (
-      !beforeMessageId &&
-      window &&
-      window.activeIndex + 1 < window.pages.length
-    ) {
-      const olderIndex = window.activeIndex + 1;
-      if (accumulate) {
-        window.pages[window.activeIndex] = mergeCachedHistoryPages(
-          window.pages[olderIndex],
-          window.pages[window.activeIndex],
-        );
-        window.pages.splice(olderIndex, 1);
-      } else {
-        window.activeIndex = olderIndex;
-      }
-      return {
-        messages: this.renderHistoryWindow(backendId),
-        noMore:
-          window.activeIndex === window.pages.length - 1 &&
-          !(this.historyPages.get(backendId) ?? entry?.historyPage)?.has_more,
-      };
-    }
-    const page = this.historyPages.get(backendId) ?? entry?.historyPage;
-    if (!beforeMessageId && (!page?.has_more || !page.next_before)) {
+    const page = window?.current.page ?? entry?.historyPage;
+    const before = continuation ?? page?.next_before;
+    if (!beforeMessageId && !continuation && (!page?.has_more || !before))
       return { messages: [], noMore: true };
-    }
+    const boundary = beforeMessageId ?? before;
     const existing = this.historyPageRequests.get(backendId);
-    if (existing) return existing;
-
+    if (existing && !existing.signal?.aborted && existing.boundary === boundary)
+      return existing.request;
     const owner = this.getActiveOwner();
     const request = api
       .getChatMessages(backendId, {
         ...(beforeMessageId
           ? { before_message_id: beforeMessageId }
-          : { before: page?.next_before ?? undefined }),
+          : { before: before ?? undefined }),
         limit: HISTORY_PAGE_TURN_LIMIT,
         signal,
         include_app_owned: false,
       })
-      .then((result) => readHistoryPage(result, signal))
-      .then(({ page: result, messages }) => {
-        if (!this.isActiveOwner(owner)) {
-          throw new DOMException("Agent changed", "AbortError");
-        }
-        if (result.steer && result.steer_scope)
-          useSteerStore
-            .getState()
-            .hydrateHistory(
-              `${owner.agentId}:${backendId}`,
-              result.steer_scope,
-              result.steer,
-            );
-        const nextPage: ChatHistoryMetadata = {
+      .then((result) => {
+        signal?.throwIfAborted();
+        if (
+          !this.isActiveOwner(owner) ||
+          this.historyPageRequests.get(backendId)?.request !== request ||
+          this.historyWindows.get(backendId) !== window
+        )
+          throw new DOMException("History target changed", "AbortError");
+        validateCursor(result, beforeMessageId ? undefined : before);
+        const { messages } = readHistoryPage(result, signal);
+        const next = {
           has_more: result.has_more,
           next_before: result.next_before,
           snapshot: result.snapshot,
         };
-        this.setHistoryPage(backendId, nextPage);
-        if (entry) entry.historyPage = nextPage;
-
-        const historyWindow = this.historyWindows.get(backendId) ?? {
-          pages: [entry?.messages ?? []],
-          activeIndex: 0,
+        const ranges =
+          window ?? new HistoryRanges([], page, mergeHistoryMessages);
+        const visible = ranges.prepend(messages, next, accumulate);
+        this.historyWindows.set(backendId, ranges);
+        return {
+          messages: beforeMessageId ? messages : visible,
+          pageMessages: messages,
+          nextBefore: result.next_before,
+          noMore: !result.has_more,
         };
-        if (accumulate) {
-          const current = historyWindow.pages[historyWindow.activeIndex] ?? [];
-          historyWindow.pages[historyWindow.activeIndex] =
-            mergeCachedHistoryPages(messages, current);
-        } else {
-          historyWindow.pages.push(messages);
-          if (historyWindow.pages.length > 4)
-            historyWindow.pages.splice(1, historyWindow.pages.length - 4);
-          historyWindow.activeIndex = historyWindow.pages.length - 1;
-        }
-        this.historyWindows.set(backendId, historyWindow);
-        const visibleMessages = beforeMessageId
-          ? messages
-          : this.renderHistoryWindow(backendId);
-        const cached = this.convertedSessionCache.get(backendId);
-        if (cached) {
-          cached.session.messages = visibleMessages;
-          cached.session.historyPage = nextPage;
-        }
-        return { messages: visibleMessages, noMore: !result.has_more };
       })
       .finally(() => {
-        if (this.historyPageRequests.get(backendId) === request) {
+        if (this.historyPageRequests.get(backendId)?.request === request)
           this.historyPageRequests.delete(backendId);
-        }
       });
-    this.historyPageRequests.set(backendId, request);
+    this.historyPageRequests.set(backendId, { boundary, signal, request });
     return request;
   }
 
@@ -1422,6 +1178,55 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     };
   }
 
+  // Both a poll and a directory miss can return only the tail of an
+  // already loaded item. Validate the fresh chain before publishing it.
+  private async completeHistoryHead(
+    backendId: string,
+    displayId: string,
+    owner: SessionOwnerToken,
+    previous: HistoryRanges,
+    first: Message,
+    messages: IAgentScopeRuntimeWebUIMessage[],
+    historyPage: ChatHistoryMetadata,
+    signal?: AbortSignal,
+  ) {
+    const visited = new Set<string>();
+    while (needsEarlierContent(first)) {
+      const before = historyPage.next_before;
+      if (!before || visited.has(before))
+        throw new Error("Missing or repeated history cursor");
+      visited.add(before);
+      const result = await api.getChatMessages(backendId, {
+        before,
+        limit: 1,
+        include_app_owned: false,
+        signal,
+      });
+      signal?.throwIfAborted();
+      if (
+        !this.isActiveOwner(owner) ||
+        previous !== this.historyWindows.get(backendId) ||
+        this.getEffectiveSessionId(displayId) !== backendId
+      )
+        throw new DOMException("History target changed", "AbortError");
+      validateCursor(result, before);
+      const edge = result.messages[result.messages.length - 1];
+      if (!edge || edge.id !== first.id)
+        throw new Error("Missing history prefix");
+      messages = mergeHistoryMessages(
+        readHistoryPage(result, signal).messages,
+        messages,
+      );
+      historyPage = {
+        has_more: result.has_more,
+        next_before: result.next_before,
+        snapshot: result.snapshot,
+      };
+      first = result.messages[0];
+    }
+    return { messages, historyPage };
+  }
+
   async loadHistoryAtAnchor(
     sessionId: string,
     anchor: string,
@@ -1429,19 +1234,25 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     signal?: AbortSignal,
     mode: "replace" | "append-newer" = "replace",
     isLatest = false,
-  ): Promise<{
-    messages: IAgentScopeRuntimeWebUIMessage[];
-    noMore: boolean;
-  }> {
+  ): Promise<PageResult> {
     const backendId = this.getHistoryBackendId(sessionId);
     const owner = this.getActiveOwner();
-    const window = this.historyWindows.get(backendId) ?? {
-      pages: [[]],
-      activeIndex: 0,
-      forwardFragment: undefined as
-        | { boundary: string; before: string }
-        | undefined,
-    };
+    const previous = this.historyWindows.get(backendId);
+    const window =
+      previous ?? new HistoryRanges([], undefined, mergeHistoryMessages);
+    // A directory anchor is a position, not a request for fresher data.
+    // Replaying the last page here would lose an already assembled prefix.
+    if (
+      mode === "replace" &&
+      isLatest &&
+      targetMessageId &&
+      window.containsLatest(targetMessageId)
+    ) {
+      signal?.throwIfAborted();
+      this.historyPageRequests.delete(backendId);
+      const range = window.restore();
+      return { messages: range.messages, noMore: !range.page?.has_more };
+    }
     const continuation =
       mode === "append-newer" &&
       window.forwardFragment &&
@@ -1461,53 +1272,63 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     signal?.throwIfAborted();
     if (!this.isActiveOwner(owner))
       throw new DOMException("Agent changed", "AbortError");
-    const { messages } = readHistoryPage(result, signal);
-    if (mode === "append-newer") {
-      this.historyWindows.set(backendId, window);
-      const firstFragment = result.messages[0]
-        ? getHistoryContentFragment(result.messages[0])
-        : undefined;
-      const userFragmentHasEarlierContent = Boolean(
-        firstFragment &&
-          (firstFragment.content_start > 0 ||
-            (firstFragment.text_start ?? 0) > 0 ||
-            (firstFragment.serialized_start ?? 0) > 0),
-      );
-      // The API returns the suffix of a split turn. Read its preceding
-      // fragments before advancing to another turn; never skip the gap.
-      window.forwardFragment =
-        messages.length > 0 &&
-        (messages[0].role !== ROLE_USER || userFragmentHasEarlierContent) &&
-        result.has_more &&
-        result.next_before &&
-        targetMessageId
-          ? { boundary: targetMessageId, before: result.next_before }
-          : undefined;
-    }
-    const page: ChatHistoryMetadata = {
+    if (this.historyWindows.get(backendId) !== previous)
+      throw new DOMException("History target changed", "AbortError");
+    validateCursor(result, continuation);
+    let { messages } = readHistoryPage(result, signal);
+    let historyPage: ChatHistoryMetadata = {
       has_more: result.has_more,
       next_before: result.next_before,
       snapshot: result.snapshot,
     };
-    // Forward fills must not move the oldest loaded boundary.
-    if (mode === "replace" && !signal?.aborted) {
-      const previous = this.historyWindows.get(backendId);
-      const latestBeforeAnchor =
-        (isLatest ? { messages, page } : previous?.latestBeforeAnchor) ??
-        (previous
-          ? {
-              messages: previous.pages[0],
-              page: this.historyPages.get(backendId),
-            }
-          : undefined);
-      this.historyWindows.set(backendId, {
-        pages: [messages],
-        activeIndex: 0,
-        latestBeforeAnchor,
-      });
-      this.setHistoryPage(backendId, page);
+    if (mode === "replace") {
+      if (
+        isLatest &&
+        previous &&
+        needsEarlierContent(result.messages[0]) &&
+        previous.hasCompleteHead(messages[0])
+      ) {
+        ({ messages, historyPage } = await this.completeHistoryHead(
+          backendId,
+          sessionId,
+          owner,
+          previous,
+          result.messages[0],
+          messages,
+          historyPage,
+          signal,
+        ));
+      }
+      this.historyPageRequests.delete(backendId);
+      const range = window.jump(messages, historyPage, isLatest);
+      this.historyWindows.set(backendId, window);
+      return { messages: range.messages, noMore: !range.page?.has_more };
     }
-    return { messages, noMore: !result.has_more };
+    const first = messages[0];
+    const incomplete =
+      first &&
+      (first.role !== ROLE_USER || needsEarlierContent(result.messages[0]));
+    window.append(
+      messages,
+      historyPage,
+      continuation,
+      incomplete && result.has_more && result.next_before && targetMessageId
+        ? {
+            boundary: historyPagingId(first) ?? targetMessageId,
+            before: result.next_before,
+          }
+        : undefined,
+    );
+    this.historyWindows.set(backendId, window);
+    return {
+      messages,
+      noMore: !result.has_more,
+      pendingForwardFill: Boolean(
+        window.forwardFragment &&
+          (needsEarlierContent(result.messages[0]) ||
+            getHistoryContentFragment(result.messages[0])),
+      ),
+    };
   }
 
   /**
@@ -1734,7 +1555,6 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     this.sessionResultCache.clear();
     this.convertedSessionCache.clear();
     this.forkTurnRequests.clear();
-    this.historyPages.clear();
     this.historyPageRequests.clear();
     this.historyWindows.clear();
     // Reset the session list and its comparison state as well: the next
@@ -1855,7 +1675,6 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     this.sessionResultCache.clear();
     this.convertedSessionCache.clear();
     this.forkTurnRequests.clear();
-    this.historyPages.clear();
     this.historyPageRequests.clear();
     this.historyWindows.clear();
     this.sessionList = [];
@@ -2030,6 +1849,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         (isLocalTimestamp(sdkSessionId) ? sdkSessionId : ""),
       userId: session?.userId || DEFAULT_USER_ID,
       channel: session?.channel || DEFAULT_CHANNEL,
+      ...(session?.source ? { source: session.source } : {}),
     };
   }
 
@@ -2366,25 +2186,16 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         listEntry?.updatedAt,
       );
       if (cached) {
-        if (cached.historyPage && this.isActiveOwner(owner)) {
-          this.setHistoryPage(backendId, cached.historyPage);
-        }
         // Update mutable fields that may differ
         cached.id = displayId;
         if (listEntry?.name) cached.name = listEntry.name;
         cached.realId =
           listEntry?.realId ??
           (backendId !== displayId ? backendId : cached.realId);
-        const historyWindow = this.historyWindows.get(backendId);
-        if (historyWindow) {
-          const latest = historyWindow.latestBeforeAnchor;
-          if (latest) {
-            historyWindow.pages = [latest.messages];
-            historyWindow.latestBeforeAnchor = undefined;
-            if (latest.page) this.setHistoryPage(backendId, latest.page);
-          }
-          historyWindow.activeIndex = 0;
-          cached.messages = this.renderHistoryWindow(backendId);
+        const latest = this.historyWindows.get(backendId)?.restore();
+        if (latest) {
+          cached.messages = latest.messages;
+          cached.historyPage = latest.page;
         }
         this.applySessionView(cached, owner);
         return cached;
@@ -2399,7 +2210,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         signal,
         include_app_owned: false,
       }));
-    const historyPage = chatHistory.history ?? {
+    let historyPage = chatHistory.history ?? {
       has_more: false,
       next_before: null,
       snapshot: null,
@@ -2416,43 +2227,50 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         this.prepareForkTurns(backendId, chatHistory.messages || [], owner);
       }
       for (const id of new Set([displayId, backendId])) {
-        if (MESSAGE_QUEUE_ENABLED)
-          useMessageQueueStore
-            .getState()
-            .reconcileHistory(id, owner.agentId, chatHistory.messages || []);
+        useMessageQueueStore
+          .getState()
+          .reconcileHistory(id, owner.agentId, chatHistory.messages || []);
       }
     }
     const generating = isGenerating(chatHistory);
-    const messages = convertMessages(
+    let messages = convertMessages(
       chatHistory.messages || [],
       true,
-      chatHistory.steer_scope,
       chatHistory.turn_fork_capabilities,
-      chatHistory.steer,
     );
+    const previous =
+      preserveHistoryWindow && this.historyWindows.get(backendId);
+    if (
+      previous &&
+      needsEarlierContent(chatHistory.messages?.[0]) &&
+      previous.hasCompleteHead(messages[0])
+    ) {
+      ({ messages, historyPage } = await this.completeHistoryHead(
+        backendId,
+        displayId,
+        owner,
+        previous,
+        chatHistory.messages[0],
+        messages,
+        historyPage,
+        signal,
+      ));
+    }
     if (this.isActiveOwner(owner)) {
-      if (chatHistory.steer && chatHistory.steer_scope)
-        useSteerStore
-          .getState()
-          .hydrateHistory(
-            `${owner.agentId}:${backendId}`,
-            chatHistory.steer_scope,
-            chatHistory.steer,
-          );
-      const historyWindow = this.historyWindows.get(backendId);
-      if (
-        preserveHistoryWindow &&
-        historyWindow &&
-        (historyWindow.activeIndex > 0 || historyWindow.latestBeforeAnchor)
-      ) {
-        historyWindow.latestBeforeAnchor = {
+      const ranges = this.historyWindows.get(backendId);
+      if (preserveHistoryWindow && ranges) {
+        const latest = ranges.refresh(
           messages,
-          page: historyPage,
-        };
-      } else {
-        this.setHistoryPage(backendId, historyPage);
-        this.resetHistoryWindow(backendId, messages);
-      }
+          historyPage,
+          this.historyPageRequests.has(backendId),
+        );
+        messages = latest.messages;
+        historyPage = latest.page ?? historyPage;
+      } else
+        this.historyWindows.set(
+          backendId,
+          new HistoryRanges(messages, historyPage, mergeHistoryMessages),
+        );
     }
 
     const session: ExtendedSession = {
@@ -2463,9 +2281,11 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       channel: listEntry?.channel || DEFAULT_CHANNEL,
       messages,
       meta: listEntry?.meta || {},
+      source: listEntry?.source,
       realId:
         listEntry?.realId ?? (backendId !== displayId ? backendId : undefined),
       generating,
+      runId: chatHistory.run_id,
       historyPage,
       contextState: chatHistory.context_state,
       parentChatId: listEntry?.parentChatId,

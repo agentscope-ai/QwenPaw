@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { screen, waitFor, fireEvent, within } from "@testing-library/react";
+import {
+  act,
+  screen,
+  waitFor,
+  fireEvent,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "@/test/common_setup";
 import ModelSelector from "./index";
@@ -214,6 +220,26 @@ describe("ModelSelector", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("keeps focus on the harness selector when its model list mounts", async () => {
+    vi.useFakeTimers();
+    try {
+      renderWithProviders(
+        <div role="dialog">
+          <select aria-label="Harness">
+            <option>QwenPaw</option>
+          </select>
+          <ModelSelector embedded />
+        </div>,
+      );
+      const selector = screen.getByRole("combobox", { name: "Harness" });
+      selector.focus();
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      expect(selector).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens inline model management from the provider footer", async () => {
@@ -1132,6 +1158,26 @@ describe("ModelSelector", () => {
       "openai",
       expect.objectContaining({ id: "gpt-new" }),
     );
+  });
+
+  it("keeps the memory picker loaded when its parent rerenders", async () => {
+    const { rerender } = renderWithProviders(<MemoryModelChoice />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "agentConfig.memoryModelLabel" }),
+    );
+    const option = await screen.findByText("GPT-3.5 Turbo");
+
+    const onChange = vi.fn();
+    rerender(<MemoryModelChoice onChange={onChange} />);
+    expect(providerApi.getActiveModels).toHaveBeenCalledOnce();
+    expect(providerApi.listProviders).toHaveBeenCalledOnce();
+    await user.click(option);
+    expect(onChange).toHaveBeenCalledWith({
+      provider_id: "openai",
+      model: "gpt-3.5-turbo",
+    });
+    expect(providerApi.setActiveLlm).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(

@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """Locate standalone Codex CLI executables."""
 
-from __future__ import annotations
-
 import importlib
 import os
 import shutil
@@ -120,6 +118,14 @@ def resolve_codex_binary_info(
                 else None
             )
 
+    standalone = find_standalone_codex(
+        install_candidates=install_candidates,
+        platform_name=platform_name,
+        environ=environment,
+    )
+    if standalone is not None:
+        return standalone
+
     bundled = sdk_candidate
     if bundled is None:
         bundled = bundled_cli_candidate()
@@ -129,7 +135,18 @@ def resolve_codex_binary_info(
     ):
         return CodexBinaryResolution(bundled.resolve(), "python-sdk")
 
-    on_path = shutil.which("codex")
+    return None
+
+
+def find_standalone_codex(
+    *,
+    install_candidates: Iterable[tuple[Path, str]] | None = None,
+    platform_name: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> CodexBinaryResolution | None:
+    """Find a local CLI without importing the SDK or launching a process."""
+    environment = environ if environ is not None else os.environ
+    on_path = shutil.which("codex", path=environment.get("PATH"))
     if on_path:
         resolved = Path(on_path).resolve()
         if not _is_embedded_runtime(resolved):
@@ -196,6 +213,7 @@ __all__ = [
     "CodexBinaryResolution",
     "bundled_cli_candidate",
     "default_install_candidates",
+    "find_standalone_codex",
     "resolve_codex_binary",
     "resolve_codex_binary_info",
 ]

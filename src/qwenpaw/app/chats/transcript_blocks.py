@@ -11,6 +11,37 @@ from uuid import NAMESPACE_URL, uuid5
 from ...schemas import Message
 
 
+def replacement_ordinal(connection: sqlite3.Connection, turn_id: str) -> int:
+    """Old replacements supersede a whole turn, starting at ordinal zero."""
+    row = connection.execute(
+        "SELECT json_extract(payload_json, '$.replaces_from_ordinal') "
+        "FROM event_log WHERE idempotency_key = ?",
+        (f"turn:{turn_id}:started",),
+    ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def supersede_messages(
+    connection: sqlite3.Connection,
+    session_id: str,
+    replaced: str,
+    replacement: str,
+    finished_at: str,
+) -> None:
+    """Retire the same suffix on live commit and projection rebuild."""
+    connection.execute(
+        "UPDATE transcript_messages SET superseded_at = ? "
+        "WHERE session_id = ? AND turn_id = ? AND ordinal >= ? "
+        "AND superseded_at IS NULL",
+        (
+            finished_at,
+            session_id,
+            replaced,
+            replacement_ordinal(connection, replacement),
+        ),
+    )
+
+
 def message_envelope(message: Message) -> str:
     """Serialize message metadata without duplicating block bodies."""
     return json.dumps(

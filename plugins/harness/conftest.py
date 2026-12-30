@@ -60,6 +60,13 @@ def legacy_backend_continuation(tmp_path):
             for migrated in (False, True):
                 name = "migrated" if migrated else "json"
                 workspace = await host._workspace(name)
+                if channel == "console":
+                    # A user opened this chat in the Console.
+                    await workspace.chat_manager.get_or_create_chat(
+                        "chat",
+                        "alice",
+                        channel,
+                    )
                 root = workspace.workspace_dir
                 config = load_agent_config(name)
                 config.backend = provider
@@ -125,10 +132,16 @@ def legacy_backend_continuation(tmp_path):
                                 channel=channel,
                             )
                         )
-                        assert provider_state["binding"] == {
+                        expected_binding = {
                             "provider": provider,
                             "external_session_id": native,
                         }
+                        if provider == "codex" and channel == "console":
+                            # The project is verified on resume. No original
+                            # account can be inferred from a legacy mapping.
+                            expected_binding["cwd"] = str(root)
+                            expected_binding["namespace"] = None
+                        assert provider_state["binding"] == expected_binding
                     await workspace.backend_runtime.close()
                     workspace._backend_runtime = None
                     if migrated:

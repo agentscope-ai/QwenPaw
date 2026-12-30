@@ -2056,6 +2056,13 @@ def test_cancel_stderr_message_distinguishes_timeout_and_user():
         assert "TimeoutError" in msg
         assert "42.0" in msg
 
+        ctx.cancel_reason = CancelReason.TASK_TIMEOUT
+        task_timeout_msg = _cancel_stderr_message(42.0)
+        assert "task timed out" in task_timeout_msg
+        assert "TimeoutError" not in task_timeout_msg
+        assert "consider increasing" not in task_timeout_msg
+        assert "Do not retry" in task_timeout_msg
+
         ctx.cancel_reason = CancelReason.USER
         user_msg = _cancel_stderr_message(42.0)
         assert "cancelled by the user" in user_msg

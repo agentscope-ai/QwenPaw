@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -35,7 +36,9 @@ class Backend:
 
     async def status(self, context):
         self.calls.append(context)
-        return HarnessStatus(installed=True, authenticated=True)
+        return HarnessStatus(
+            installed=True, authenticated=True, runtime_path=self.settings.get("binary")
+        )
 
     async def run_turn(self, context, request):
         self.calls.append(context)
@@ -100,6 +103,7 @@ class Plugin:
             "codex", "Codex", create,
             HarnessCapabilities(external_history=True),
             instance_settings_keys=("binary",),
+            config_fields=({"name": "binary", "type": "text", "label": "Binary"},),
         ))
 
 plugin = Plugin()
@@ -221,12 +225,15 @@ def no_vendor_process(event, args):
 builtins.__import__, shutil.which = guarded_import, guarded_which
 sys.addaudithook(no_vendor_process)
 from agentscope.formatter import OpenAIChatFormatter
+from agentscope.message import TextBlock
 from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
+from fastapi import BackgroundTasks
 from qwenpaw.app import _app as actual_app
 from qwenpaw.plugins.testing import PluginTestHost
-from qwenpaw.runtime.steer import current_steer
-from qwenpaw.app.chats.api import ChatSteerRequest, post_chat_steer
+from qwenpaw.app.chats.api import get_chat
+from qwenpaw.runtime.session_input import SessionInput
+from qwenpaw.schemas import AgentRequest, Message
 steering = sys.argv[2] == "steer"
 steer_workspace = steer_chat = None
 
@@ -242,19 +249,19 @@ class Model(ChatModelBase):
     async def __call__(self, *args, **kwargs):
         self.calls += 1
         if steering and self.calls == 1:
-            control = current_steer.get()
-            assert control is not None and not control.unavailable
-            receipt = await post_chat_steer(
-                steer_chat.id,
-                ChatSteerRequest(turn_id=control.turn_id,
-                                 client_message_id="native-steer",
-                                 content=[{"type": "text",
-                                           "text": "native-correction"}]),
-                steer_workspace.chat_manager, steer_workspace,
+            request = AgentRequest(
+                session_id=steer_chat.session_id, user_id=steer_chat.user_id,
+                channel="console", input=[Message(
+                    role="user", content=[{"type":"text","text":"native-correction"}],
+                )],
             )
-            assert receipt["status"] == "accepted"
+            envelope = SessionInput.from_request(steer_chat.id, request)
+            envelope.intent = "steer"
+            envelope.expected_run_id = steer_workspace.sessions.active_run(steer_chat.id).run_id
+            receipt = await steer_workspace.deliver(envelope, native_request=request)
+            assert receipt.disposition == "steer_accepted", receipt
         return ChatResponse(
-            content=[{"type": "text", "text": "native-answer"}], is_last=True
+            content=[TextBlock(text="native-answer")], is_last=True
         )
 
 async def main():
@@ -266,6 +273,17 @@ async def main():
             assert host.list_harnesses() == ()
             if steering:
                 steer_workspace = await host._workspace("test")
+                from types import SimpleNamespace
+                from unittest.mock import AsyncMock
+                from qwenpaw.app.channels.console.channel import ConsoleChannel
+                channel = ConsoleChannel(
+                    process=steer_workspace.stream_query, enabled=True,
+                    bot_prefix="", workspace_dir=steer_workspace.workspace_dir,
+                )
+                steer_workspace._service_manager.services["channel_manager"] = SimpleNamespace(
+                    get_channel=AsyncMock(return_value=channel),
+                    stop_all=AsyncMock(),
+                )
                 manager = steer_workspace.chat_manager
                 steer_chat = await manager.get_or_create_chat(
                     "test", "test", "console",
@@ -280,11 +298,16 @@ async def main():
                        for message in saved["agent"]["state"]["context"]
                        for block in message["content"])
             if steering:
-                assert any(message["role"] == "user"
-                           and any(b.get("text") == "native-correction"
-                                   for b in message["content"])
-                           for message in saved["agent"]["state"]["context"])
-                assert not workspace.steer_runs
+                history = await get_chat(
+                    steer_chat.id, background_tasks=BackgroundTasks(),
+                    mgr=workspace.chat_manager, session=workspace.session,
+                    workspace=workspace,
+                )
+                user_texts = [block.text for message in history.messages
+                              if message.role == "user"
+                              for block in message.content if block.type == "text"]
+                assert user_texts.count("native-correction") == 1
+                assert not (await workspace.sessions.has_active_tasks())
     assert not (imports or probes or processes)
     assert not any(name == root or name.startswith(root + ".")
                    for name in sys.modules for root in forbidden)
@@ -466,13 +489,13 @@ async def test_stream_attachments_history_restore_and_clear(host, tmp_path):
     )
 
 
-async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
-    from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
-    from qwenpaw.config.config import load_agent_config, save_agent_config
-
-    root = package(tmp_path)
+def forking_package(tmp_path, backend="codex"):
+    """A Harness that forks its own sessions and has no handoff."""
+    root = package(tmp_path, backend)
     source = (
-        SOURCE.replace(
+        (root / "main.py")
+        .read_text(encoding="utf-8")
+        .replace(
             "HarnessCapabilities(external_history=True)",
             "HarnessCapabilities(external_history=True, fork_mode='turn')",
         )
@@ -490,6 +513,43 @@ async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
         )
     )
     (root / "main.py").write_text(source, encoding="utf-8")
+    return root
+
+
+async def test_harness_without_handoff_stays_in_the_workspace(tmp_path):
+    """Its native sessions are found by the directory they started in."""
+    from qwenpaw.app.chats.harness_settings import check_harness_admission
+    from qwenpaw.config.config import load_agent_config, save_agent_config
+
+    async with PluginTestHost(tmp_path / "host") as test_host:
+        assert (await test_host.install(forking_package(tmp_path, "fork"))).ok
+        workspace = await test_host._workspace("one")
+        config = load_agent_config("one")
+        config.backend = "fork"
+        save_agent_config("one", config)
+        manager = workspace.chat_manager
+        chat = await manager.get_or_create_chat("same", "alice", "console")
+        project = tmp_path / "selected-project"
+        project.mkdir()
+        selected = [{"path": str(project)}]
+        await manager.set_session_project_dirs(chat.id, selected)
+        # The chat's project is not where this Harness runs, so losing it
+        # stops neither the check before a send nor the send.
+        project.rmdir()
+        chat = await manager.get_chat(chat.id)
+        assert not (await check_harness_admission(workspace, chat))["issue"]
+        events = [event async for event in workspace.stream_query(request())]
+        assert events[-1].status == "completed"
+        loaded = test_host._loader.get_loaded_plugin("qwenpaw-harness-fork")
+        [call] = loaded.instance.created[0].calls
+        assert call.cwd == workspace.workspace_dir
+
+
+async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
+    from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
+    from qwenpaw.config.config import load_agent_config, save_agent_config
+
+    root = forking_package(tmp_path)
     async with PluginTestHost(tmp_path / "host") as test_host:
         assert (await test_host.install(root)).ok
         workspace = await test_host._workspace("one")
@@ -506,6 +566,25 @@ async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
             channel="console",
         )
         assert len(plugin(test_host).created[0].calls) == 1
+
+
+async def test_switching_capability_requires_preparation_before_first_send(
+    tmp_path,
+):
+    from qwenpaw.plugins.errors import SDKError
+
+    root = package(tmp_path)
+    switching = "session_handoff=True, verified_resume=True"
+    (root / "main.py").write_text(
+        SOURCE.replace("external_history=True", switching),
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        assert (await host.install(root)).ok
+        workspace = await host._workspace("test")
+        with pytest.raises(SDKError, match=r"requires prepare_turn\(\)"):
+            await workspace.backend_runtime.call("codex", "status")
+        [instance] = plugin(host).created
+        assert instance.closed and not instance.calls
 
 
 @pytest.mark.parametrize("close_fails", [False, True])
@@ -779,10 +858,19 @@ async def test_console_exposes_unavailable_and_busy_failures(
     monkeypatch,
     mode,
     state,
+    tmp_path,
 ):
     from qwenpaw.app.channels.console.channel import ConsoleChannel
     from qwenpaw.app.routers import console
+    from qwenpaw.app import task_runtime, task_store
     from qwenpaw.runtime.runtime import Runtime
+
+    monkeypatch.setattr(
+        task_store,
+        "_TASKS_PATH",
+        tmp_path / "background_tasks.json",
+    )
+    task_runtime.clear()
 
     workspace = await host._workspace("test")
     runtime = workspace.backend_runtime
@@ -840,7 +928,9 @@ async def test_console_exposes_unavailable_and_busy_failures(
         assert response.status == 200, response.text
         if mode == "task":
             task_id = response.json()["task_id"]
-            await asyncio.wait_for(console._bg_tasks[task_id].asyncio_task, 5)
+            running = task_runtime.get(task_id)
+            assert running is not None and running.asyncio_task is not None
+            await asyncio.wait_for(running.asyncio_task, 5)
             response = await host.request(
                 "GET",
                 f"/api/console/chat/task/{task_id}",
@@ -859,14 +949,56 @@ async def test_console_exposes_unavailable_and_busy_failures(
             "plugin_busy" if state == "busy" else "backend_unavailable"
         )
         native.assert_not_called()
-        assert await workspace.task_tracker.get_status(chat.id) == "idle"
+        assert await workspace.sessions.get_status(chat.id) == "idle"
         if active:
             assert len(plugin(host).created) == 1 and not active.done()
     finally:
         if active:
             plugin(host).created[0].release.set()
             await active
-        console._bg_tasks.clear()
+        task_runtime.clear()
+
+
+@pytest.mark.parametrize("reason", ["user", "timeout", "shutdown", None])
+async def test_only_explicit_user_stop_records_interrupt(
+    host,
+    monkeypatch,
+    reason,
+):
+    from qwenpaw._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
+
+    runtime = (await host._workspace("one")).backend_runtime
+    record = Mock()
+    store = SimpleNamespace(record_delivery=record)
+    monkeypatch.setattr(runtime, "_store", store)
+    ready = asyncio.Event()
+
+    async def producer(*args, on_interrupt):
+        try:
+            ready.set()
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+        finally:
+            on_interrupt("stopped-input")
+
+    monkeypatch.setattr(runtime, "_produce", producer)
+    incoming = request()
+    incoming.request_context = {TRANSCRIPT_TURN_ID_CONTEXT_KEY: "current"}
+    task = asyncio.create_task(anext(runtime.stream("codex", incoming)))
+    await asyncio.wait_for(ready.wait(), 2)
+    task.cancel(reason)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert record.call_count == (reason == "user")
+    if reason == "user":
+        assert record.call_args.kwargs == {
+            "session_id": "same",
+            "user_id": "alice",
+            "channel": "console",
+            "turn_id": "current",
+            "phase": "interrupted",
+            "data": {"harness": "codex", "receipt": "stopped-input"},
+        }
 
 
 async def test_cancel_releases_busy_owner_and_next_turn_runs(host):
@@ -1031,3 +1163,85 @@ async def test_pawport_requires_plugin_before_scan_then_reads_history(
         "old question",
         "old answer",
     ]
+
+
+async def test_device_settings_across_agents_and_busy_turn(host):
+    from qwenpaw.config.utils import load_config
+
+    async def send(method, body=None, route="device-settings", agent=None):
+        return await host.request(
+            method,
+            "/api/harnesses/codex/" + route,
+            headers={"X-Agent-Id": agent} if agent else {},
+            json=None if body is None else {"settings": body},
+        )
+
+    plugin_id = "qwenpaw-harness-codex"
+    other = {"other": {"custom": 2}}
+    vendor = {"nested": 1}
+    await host.update_config(
+        plugin_id,
+        {"vendor_option": vendor, "harness_defaults": other},
+    )
+    device = {"binary": "/device/example"}
+    assert (await send("PATCH", device)).status == 200
+    for agent, override in (("one", {}), ("two", {"binary": "/agent/cli"})):
+        runtime = (await host._workspace(agent)).backend_runtime
+        response = await send("GET", agent=agent)
+        assert response.json()["settings"] == device
+        status = await send("POST", {}, "status", agent)
+        assert status.json()["runtime_path"] == "/device/example"
+        events = await collect(runtime, settings=override)
+        assert events[-1].status == "completed"
+        assert runtime._instances["codex"].settings == (override or device)
+    assert (await send("PATCH", {"model": "x"})).status == 422
+    task = asyncio.create_task(collect(runtime, "hold", settings=override))
+    backend = runtime._instances["codex"].backend
+    backend.entered.clear()
+    try:
+        await asyncio.wait_for(backend.entered.wait(), 5)
+        assert (await send("PATCH", {"binary": None})).status == 409
+        assert not task.done()
+    finally:
+        backend.release.set()
+        await task
+    assert (await send("PATCH", {"binary": None})).status == 200
+    assert (await send("GET")).json()["settings"] == {}
+
+    saved = load_config().plugins[plugin_id]
+    assert saved["vendor_option"] == vendor and saved["enabled"]
+    assert saved["harness_defaults"]["other"] == other["other"]
+
+
+async def test_a_device_draft_clears_a_field_without_saving_it(host):
+    async def send(method, route, **body):
+        return await host.request(
+            method,
+            "/api/harnesses/codex/" + route,
+            json=body or None,
+        )
+
+    async def path(**body):
+        response = await send("POST", "status", **body)
+        return response.json()["runtime_path"]
+
+    saved = {"binary": "/device/example", "profile": "kept"}
+    await host.update_config(
+        "qwenpaw-harness-codex",
+        {"harness_defaults": {"codex": saved}},
+    )
+    entry = host._loader.registry.backend_registry.require("codex")
+    entry.spec = replace(
+        entry.spec,
+        instance_settings_keys=tuple(saved),
+        config_fields=tuple({"name": n, "type": "text"} for n in saved),
+    )
+    cleared = {"binary": None}
+    assert await path(settings=cleared, device_preview=True) != saved["binary"]
+    runtime = (await host._workspace("default")).backend_runtime
+    assert runtime._instances["codex"].settings == {"profile": "kept"}
+    # Nothing was saved, and an Agent's empty field inherits as before.
+    current = await send("GET", "device-settings")
+    assert current.json()["settings"] == saved
+    for empty in (None, ""):
+        assert await path(settings={"binary": empty}) == saved["binary"]

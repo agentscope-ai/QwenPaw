@@ -127,6 +127,7 @@ class ProviderSpec:
         | None
     ) = None
     is_local: bool = False
+    after_restore: Callable[[], None | Awaitable[None]] | None = None
 
 
 class ProviderHandle(Registration):

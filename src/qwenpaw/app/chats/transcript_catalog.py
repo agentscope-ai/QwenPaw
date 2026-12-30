@@ -9,15 +9,21 @@ import sqlite3
 import threading
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partialmethod
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 from uuid import uuid4
 
 from ...utils.sqlite_uri import sqlite_uri
-from .repo.json_repo import JsonChatRepository
+from .repo.json_repo import (
+    DELETING_PREFIX,
+    JsonChatRepository,
+    staged_storage_ids,
+)
 from .models import ChatSpec, session_storage_identity
 from .legacy_status import migration_status, validate_source_binding
+from .harness_session import HarnessResumeState
 from .transcript import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -26,9 +32,13 @@ from .transcript import (
     TranscriptUserMessagePage,
 )
 
+if TYPE_CHECKING:
+    from .harness_history import HandoffForm
+
 logger = logging.getLogger(__name__)
 
 _BUSY_TIMEOUT_MS = 5_000
+_CATALOG_SCHEMA_VERSION = 1
 _DELETING_PREFIX = ".deleting-"
 
 
@@ -120,6 +130,11 @@ class TranscriptCatalog:
         self._handles: dict[str, _SessionHandle] = {}
         self._staged_deletions: set[str] = set()
         self._migration_resets: set[tuple[str, str, str]] = set()
+        # On exFAT SQLite's first write to an empty file can change its
+        # inode. Reopen after the probe byte so DELETE mode sees a stable
+        # inode instead of raising SQLITE_READONLY_DBMOVED during setup.
+        if not self._path.exists() or self._path.stat().st_size == 0:
+            sqlite3.connect(str(self._path)).close()
         self._conn = sqlite3.connect(
             str(self._path),
             check_same_thread=False,
@@ -128,8 +143,8 @@ class TranscriptCatalog:
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-            self._conn.execute("PRAGMA journal_mode=DELETE")
             self._create_schema()
+            self._conn.execute("PRAGMA journal_mode=DELETE")
             if recover_on_open:
                 self.recover_startup_state()
         except BaseException:
@@ -146,7 +161,13 @@ class TranscriptCatalog:
 
     def _create_schema(self) -> None:
         with self._conn:
-            self._conn.executescript(
+            self._conn.execute("BEGIN IMMEDIATE")
+            version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, _CATALOG_SCHEMA_VERSION):
+                raise ValueError(
+                    f"unsupported transcript catalog schema version {version}",
+                )
+            self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS transcript_files (
                     storage_id       TEXT PRIMARY KEY,
@@ -154,7 +175,11 @@ class TranscriptCatalog:
                     user_id          TEXT NOT NULL,
                     channel          TEXT NOT NULL,
                     UNIQUE(channel, user_id, session_id)
-                );
+                )
+                """,
+            )
+            self._conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS deletion_operations (
                     operation_id   TEXT PRIMARY KEY,
                     chat_ids_json  TEXT NOT NULL,
@@ -162,54 +187,58 @@ class TranscriptCatalog:
                     phase          TEXT NOT NULL,
                     last_error     TEXT,
                     attempt_count  INTEGER NOT NULL DEFAULT 0
-                );
+                )
+                """,
+            )
+            self._conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS pending_forks (
                     child_chat_id  TEXT PRIMARY KEY,
                     chat_json      TEXT NOT NULL,
                     provider       TEXT NOT NULL,
                     phase          TEXT NOT NULL,
                     external_id    TEXT
-                );
-                PRAGMA user_version=1;
+                )
                 """,
             )
-        columns = {
-            str(row[1])
-            for row in self._conn.execute(
-                "PRAGMA table_info(transcript_files)",
-            ).fetchall()
-        }
-        expected = {"storage_id", "session_id", "user_id", "channel"}
-        if columns != expected:
-            raise ValueError("unsupported transcript catalog schema")
+            columns = {
+                row[1]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(transcript_files)",
+                )
+            }
+            if columns != {"storage_id", "session_id", "user_id", "channel"}:
+                raise ValueError("unsupported transcript catalog schema")
+            if version == 0:
+                self._conn.execute(
+                    f"PRAGMA user_version={_CATALOG_SCHEMA_VERSION}",
+                )
 
     def _store_path(self, storage_id: str) -> Path:
         return self._transcript_dir / f"{storage_id}.db"
 
     @staticmethod
     def _staged_path(path: Path) -> Path:
-        return path.with_name(f"{_DELETING_PREFIX}{path.name}")
+        return path.with_name(f"{DELETING_PREFIX}{path.name}")
 
     def _recover_staged_deletions(self) -> None:
         """Restore or finish transcript deletions interrupted by shutdown."""
-        staged_databases = tuple(
-            self._transcript_dir.glob(f"{_DELETING_PREFIX}*.db"),
-        )
+        staged_databases = staged_storage_ids(self._transcript_dir)
         if not staged_databases:
             return
         path = self._workspace_dir / "chats.json"
         retained = None
         if path.exists():
+            # Binding conflicts must stop recovery before any files move.
             try:
                 chats = JsonChatRepository(path)._load_sync().chats
                 retained = {chat.storage_id for chat in chats}
-            except (OSError, ValueError, json.JSONDecodeError):
+            except (FileNotFoundError, json.JSONDecodeError):
                 logger.error(
                     "Cannot verify interrupted transcript deletions",
                     exc_info=True,
                 )
-        for staged in staged_databases:
-            storage_id = staged.name.removeprefix(_DELETING_PREFIX)[:-3]
+        for storage_id in staged_databases:
             files = tuple(
                 (candidate, self._staged_path(candidate))
                 for candidate in (
@@ -630,6 +659,47 @@ class TranscriptCatalog:
             with self._condition:
                 handle.running_turns.add(str(kwargs["turn_id"]))
 
+    def _on_store(
+        self,
+        method: str,
+        missing: str | None = None,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        **arguments: Any,
+    ) -> Any:
+        """Call one store method for a conversation that already exists."""
+        with self._lease(
+            create=False,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        ) as handle:
+            if handle is not None:
+                return getattr(handle.store, method)(
+                    session_id=session_id,
+                    **arguments,
+                )
+        if missing:
+            raise ValueError(missing)
+        return None
+
+    delivery_status = partialmethod(_on_store, "delivery_status")
+    latest_delivery_notice = partialmethod(_on_store, "latest_delivery_notice")
+    legacy_harness = partialmethod(_on_store, "legacy_harness")
+    harness_thread_account = partialmethod(_on_store, "harness_thread_account")
+    record_delivery = partialmethod(
+        _on_store,
+        "record_delivery",
+        "submission transcript missing",
+    )
+    authorize_harness_replacement = partialmethod(
+        _on_store,
+        "authorize_harness_replacement",
+        "Conversation history is unavailable.",
+    )
+
     def read_provider_state(self, **identity: Any) -> dict[str, Any]:
         """Read native session and Turn bindings for one conversation."""
         with self._lease(create=False, **identity) as handle:
@@ -638,10 +708,36 @@ class TranscriptCatalog:
                     "binding": None,
                     "boundaries": {},
                     "has_history": False,
+                    "has_failed_delivery": False,
                 }
             return handle.store.read_provider_state(
                 session_id=identity["session_id"],
             )
+
+    def harness_resume_state(self, **call: Any) -> HarnessResumeState:
+        """Look up a Harness thread only inside the caller's conversation."""
+        state = self._on_store("harness_resume_state", **call)
+        return state or HarnessResumeState()
+
+    def public_handoff(self, *, form: HandoffForm, **call: Any) -> Any:
+        quoted = self._on_store(
+            "public_handoff",
+            None
+            if form == "built_in"
+            else "Conversation history is unavailable.",
+            form=form,
+            **call,
+        )
+        return quoted or ("" if form == "inline" else [])
+
+    def read_public_history(self, **call: Any) -> dict[str, Any]:
+        from .harness_history import HISTORY_REFERENCE_UNAVAILABLE
+
+        return self._on_store(
+            "read_public_history",
+            HISTORY_REFERENCE_UNAVAILABLE,
+            **call,
+        )
 
     def read_legacy_turn_blocks(self, **identity: Any) -> dict:
         """Read imported turns under the conversation identity lease."""
@@ -1030,6 +1126,23 @@ class TranscriptCatalog:
                 return False
             return handle.store.turn_context_exists(**kwargs)
 
+    def replaced_append(self, *, turn_id, **identity):
+        """Read what the turn replaced by ``turn_id`` added to the context."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.replaced_append(turn_id=turn_id, **identity)
+
+    def replaces_unsaved_harness_turn(self, *, turn_id, **identity):
+        """Whether ``turn_id`` replaces a Harness turn that saved nothing."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return False
+            return handle.store.replaces_unsaved_harness_turn(
+                turn_id=turn_id,
+                **identity,
+            )
+
     def update_runtime_state(
         self,
         *,
@@ -1170,23 +1283,17 @@ class TranscriptCatalog:
                     )
                 raise
 
-    def history_steers(self, **kwargs: Any) -> dict:
-        return self._write_existing("history_steers", **kwargs)
-
     def can_fork_turn(self, **kwargs: Any) -> bool:
         return self._write_existing("can_fork_turn", **kwargs)
 
-    def accept_steer(self, **kwargs: Any) -> dict:
-        return self._write_existing("accept_steer", **kwargs)
+    def has_applied_input(self, input_id: str, **identity: Any) -> bool:
+        with self._lease(create=False, **identity) as handle:
+            return handle is not None and handle.store.has_applied_input(
+                input_id,
+            )
 
     def apply_steers(self, **kwargs: Any) -> None:
         self._write_existing("apply_steers", **kwargs)
-
-    def fail_steers(self, **kwargs: Any) -> None:
-        self._write_existing("fail_steers", **kwargs)
-
-    def list_steers(self, **kwargs: Any) -> list[dict]:
-        return self._write_existing("list_steers", **kwargs)
 
     def upsert_message(self, **kwargs: Any) -> None:
         self._write_existing("upsert_message", **kwargs)
@@ -1399,6 +1506,7 @@ class TranscriptCatalog:
         target_channel: str,
         target_storage_id: str,
         native_context: bool = False,
+        keeps_runtime: bool = False,
     ) -> int:
         """Create one independently rebuildable conversation at a turn."""
         with self._lock:
@@ -1437,6 +1545,7 @@ class TranscriptCatalog:
                         target_user_id=target_user_id,
                         target_channel=target_channel,
                         native_context=native_context,
+                        keeps_runtime=keeps_runtime,
                     )
         except BaseException:
             if not target_existed:
@@ -1510,7 +1619,20 @@ class TranscriptCatalog:
                 result.append((session_id, channel, snapshot.state))
         return result
 
-    def find_turn_for_message(self, **kwargs: Any) -> str | None:
+    def regeneration_input(self, *, turn_id, questions_only=False, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.regeneration_input(
+                turn_id=turn_id,
+                questions_only=questions_only,
+                **identity,
+            )
+
+    def find_message_position(
+        self,
+        **kwargs: Any,
+    ) -> tuple[str, int] | None:
         session_id = str(kwargs["session_id"])
         route_user = kwargs.pop("user_id", None)
         route_channel = kwargs.pop("channel", None)
@@ -1529,7 +1651,7 @@ class TranscriptCatalog:
         ) as handle:
             if handle is None:
                 return None
-            return handle.store.find_turn_for_message(**kwargs)
+            return handle.store.find_message_position(**kwargs)
 
     def delete_session(
         self,
@@ -1836,13 +1958,19 @@ class TranscriptCatalog:
         self,
         child_chat_id: str,
         external_id: str,
+        binding: dict[str, Any] | None = None,
     ) -> None:
-        """Persist the external identity before chat registration."""
+        """Persist the external identity before chat registration.
+
+        A fork whose account and project were confirmed keeps its whole
+        ``binding``, as JSON in place of the identity alone.
+        """
+        saved = json.dumps(binding) if binding else external_id
         with self._condition, self._conn:
             self._conn.execute(
                 "UPDATE pending_forks SET phase = 'provider_bound', "
                 "external_id = ? WHERE child_chat_id = ?",
-                (external_id, child_chat_id),
+                (saved, child_chat_id),
             )
 
     def finish_pending_fork(self, child_chat_id: str) -> None:
@@ -1860,16 +1988,30 @@ class TranscriptCatalog:
                 "SELECT child_chat_id, chat_json, provider, phase, "
                 "external_id FROM pending_forks ORDER BY rowid",
             ).fetchall()
-        return [
-            {
-                "child_chat_id": str(row["child_chat_id"]),
-                "chat": json.loads(row["chat_json"]),
-                "provider": str(row["provider"]),
-                "phase": str(row["phase"]),
-                "external_id": row["external_id"],
-            }
-            for row in rows
-        ]
+        forks = []
+        for row in rows:
+            # A whole binding is a JSON object that names its thread. Any
+            # other value is the thread identity, as stored.
+            external_id, binding = row["external_id"], None
+            if external_id and external_id.startswith("{"):
+                try:
+                    saved = json.loads(external_id)
+                except ValueError:
+                    saved = {}
+                thread = saved.get("external_session_id")
+                if thread and isinstance(thread, str):
+                    external_id, binding = thread, saved
+            forks.append(
+                {
+                    "child_chat_id": str(row["child_chat_id"]),
+                    "chat": json.loads(row["chat_json"]),
+                    "provider": str(row["provider"]),
+                    "phase": str(row["phase"]),
+                    "external_id": external_id,
+                    "binding": binding,
+                },
+            )
+        return forks
 
     def pending_fork_for(
         self,

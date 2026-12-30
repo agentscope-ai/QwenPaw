@@ -20,25 +20,36 @@ import re
 import secrets
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from inspect import isasyncgen
 from pathlib import Path
-from typing import Any, Literal, Optional, TYPE_CHECKING
+from typing import Any, Literal, Optional, Protocol, TYPE_CHECKING
 
 from agentscope.agent import Agent, InjectionConfig, ReActConfig
 from agentscope.event import (
+    HintBlockEvent,
     ModelCallEndEvent,
     ReplyEndEvent,
     TextBlockDeltaEvent,
     TextBlockEndEvent,
     TextBlockStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import (
+    HintBlock,
+    Msg,
+    TextBlock,
+    ThinkingBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    ToolResultState,
+)
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
 
 from .context.base import ContextManager
 from .context.overflow_recovery import call_with_overflow_recovery
+from .context.scroll.serialize import is_headline_only, strip_headline
 from .context.types import DecisionCompactionResult
 from .injected_events import merge_injected_events
 from .skill_system import get_workspace_skills_dir
@@ -60,6 +71,7 @@ from ..token_usage.model_wrapper import set_conversation_context_tokens
 from ..providers.completion_reason import COMPLETION_METADATA_KEY
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..constant import (
+    GOAL_COMPLETED_METADATA_KEY,
     LOOP_CONTINUATION_MESSAGE_TAG,
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
@@ -73,6 +85,8 @@ from ..providers.error_utils import (
 from ..providers.fallback_chat_model import install_fallback_notice_sink
 from ..providers.model_capability_cache import get_capability_cache
 from ..providers.adapters.request_context import model_session
+from ..runtime.console_turn_state import REGENERATE_FROM
+from .._session_signals import TURN_COMMIT_KEY
 from ..utils.tool_call_extra import (
     collect_transient_tool_call_extras,
     persist_tool_call_extras,
@@ -83,6 +97,9 @@ if TYPE_CHECKING:
     from ..config.config import AgentProfileConfig
 
 logger = logging.getLogger(__name__)
+
+# Marks messages that a Harness hand-off wrote into this history.
+HARNESS_HANDOFF_KEY = "harness_handoff"
 
 
 _VIDEO_COUNT_LIMIT_RE = re.compile(
@@ -318,6 +335,22 @@ def _effective_artifact_retention_days(light_context_config: Any) -> int:
     )
 
 
+class ReasoningInbox(Protocol):
+    """Run-owned input available to an executing agent."""
+
+    def has_follow_up(self) -> bool:
+        """Whether to yield to a pending user turn at a text exit."""
+
+    async def apply_context(self) -> bool:
+        """Append authorized passive data at a natural step."""
+
+    async def consume_steer(
+        self,
+        at_text_exit: bool = False,
+    ) -> list[HintBlockEvent]:
+        """Apply authored corrections and return their ordered events."""
+
+
 class QwenPawAgent(Agent):
     """QwenPaw Agent with integrated tools, skills, and memory management.
 
@@ -334,6 +367,10 @@ class QwenPawAgent(Agent):
     # middleware says it emits them. ``_reasoning`` then merges them live
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
+    _inbox: ReasoningInbox | None = None
+    # Reply ID, sole completion call ID and text from that model call.
+    _goal_answer: tuple[str, str, str] | None = None
+    _harness_handoff: list[tuple[str, str]] | None = None
 
     def __init__(
         self,
@@ -352,6 +389,8 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
+        harness_handoff: list[tuple[str, str]] | None = None,
+        inbox: ReasoningInbox | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -360,7 +399,9 @@ class QwenPawAgent(Agent):
         not build any of these internally.
         """
         self._agent_config = agent_config
+        self._inbox = inbox
         self._request_context = dict(request_context or {})
+        self._harness_handoff = harness_handoff
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
         if any(
@@ -534,6 +575,24 @@ class QwenPawAgent(Agent):
         tool_call_extras = collect_transient_tool_call_extras(block_list)
 
         super()._save_to_context(block_list, usage)
+        # Capture only the model call that requested completion. The
+        # accumulated assistant message can include much earlier progress.
+        calls = [b for b in block_list if isinstance(b, ToolCallBlock)]
+        if calls:
+            self._goal_answer = None
+            if len(calls) == 1 and calls[0].name == f"update_goal":
+                text = f"\n".join(
+                    b.text for b in block_list if isinstance(b, TextBlock)
+                )
+                answer = strip_headline(text) or f""
+                # Strip only for the blank check. A second removable
+                # headline makes the candidate ambiguous.
+                if answer.strip() and strip_headline(answer) == answer:
+                    self._goal_answer = (
+                        self.state.reply_id,
+                        calls[0].id,
+                        answer,
+                    )
         if tool_call_extras:
             last_msg = self._get_last_msg()
             if last_msg is not None and last_msg.role == "assistant":
@@ -640,6 +699,14 @@ class QwenPawAgent(Agent):
         answer ``400 MissingParameter: input.content.text``.  Sessions
         poisoned before the save-time guard existed heal here.
         """
+        if getattr(self, "_harness_handoff", None) is not None:
+            # Copies the old session bridge wrote for other Harnesses. Their
+            # turns now arrive once through the hand-off below instead.
+            self.state.context = [
+                msg
+                for msg in self.state.context
+                if not (msg.metadata or {}).get("third_party_backend")
+            ]
         try:
             from .utils.tool_message_utils import _sanitize_tool_messages
 
@@ -1452,6 +1519,57 @@ class QwenPawAgent(Agent):
             return False
         return bool(_MODALITY_ONLY_LIMIT_RE.search(text))
 
+    async def _handle_incoming_messages(
+        self,
+        msgs: Msg | list[Msg] | None,
+    ) -> None:
+        if self._harness_handoff:
+            self._write_harness_handoff(self._harness_handoff)
+        await super()._handle_incoming_messages(msgs)
+
+    def _write_harness_handoff(self, parts: list[tuple[str, str]]) -> None:
+        """Write the turns other Harnesses completed into this history once.
+
+        They go ahead of this turn's input under their original roles, as
+        plain text, and are saved with the turn like any other message. The
+        same hand-off is not written twice: a turn that is retried after its
+        state was saved finds it already in place.
+        """
+        digest = hashlib.sha256(
+            json.dumps(parts, ensure_ascii=False).encode("utf-8"),
+        ).hexdigest()
+        if any(
+            (msg.metadata or {}).get(HARNESS_HANDOFF_KEY) == digest
+            for msg in self.state.context
+        ):
+            return
+        # A regenerated turn took its hand-off with it and left the prompt a
+        # plugin put in front of its input. This one goes ahead of that too.
+        context = self.state.context
+        end = len(context)
+        request_context = getattr(self, "_request_context", None) or {}
+        while (
+            request_context.get(REGENERATE_FROM)
+            and end
+            and context[end - 1].name == "system"
+            and context[end - 1].role == "user"
+        ):
+            end -= 1
+        context[end:end] = (
+            Msg(
+                name="history",
+                role=role,
+                content=[TextBlock(type="text", text=text)],
+                metadata={HARNESS_HANDOFF_KEY: digest},
+            )
+            for role, text in parts
+        )
+        # A turn that does not complete does not keep them: its recorder
+        # takes them out of what is saved, and the next turn is handed them.
+        staged = request_context.get(TURN_COMMIT_KEY)
+        if staged is not None:
+            staged["handoff"] = digest
+
     async def _prepare_model_input(self) -> dict[str, Any]:
         """Freeze local images before they enter a provider request."""
         await freeze_local_images_async(self.state.context)
@@ -1518,6 +1636,10 @@ class QwenPawAgent(Agent):
             # tokens (M) exceeds the context (C); requests are never
             # truncated".
             ("max tokens", "exceeds the context"),
+            # Strata's prompt-only phrasing: "request exceeds the context
+            # window: prompt (N tokens) leaves no room to answer in the
+            # context (M); requests are never truncated".
+            ("exceeds the context window", "leaves no room to answer"),
         )
         return any(
             all(marker in error_str for marker in marker_group)
@@ -1859,6 +1981,49 @@ class QwenPawAgent(Agent):
         self._coerce_tool_call_input(tool_call)
         async for evt in super()._execute_tool_call(tool_call, kept_rules):
             yield evt
+
+    def _recover_goal_answer(
+        self,
+        final: Msg,
+        stored: Msg | None,
+    ) -> Msg | None:
+        """Reuse delivered text only after a confirmed goal and index line."""
+        # OpenAI Chat Completions and DashScope adapters report explicit
+        # finish reasons. Never infer a normal stop from missing metadata.
+        if (
+            not self._goal_answer
+            or stored is None
+            or stored.id != self.state.reply_id
+            or (self._model_completion or {}).get(f"finish_reason") != f"stop"
+        ):
+            return None
+        reply_id, call_id, answer = self._goal_answer
+        if reply_id != stored.id or final.id != reply_id:
+            return None
+        if not all(
+            isinstance(b, (ThinkingBlock, TextBlock)) for b in final.content
+        ):
+            return None
+        if not is_headline_only(final.get_text_content(separator=f"") or f""):
+            return None
+        result = next(
+            (
+                b
+                for b in reversed(stored.content)
+                if not isinstance(b, (ThinkingBlock, TextBlock))
+            ),
+            None,
+        )
+        if (
+            not isinstance(result, ToolResultBlock)
+            or result.id != call_id
+            or result.name != f"update_goal"
+            or result.state != ToolResultState.SUCCESS
+            or result.metadata.get(GOAL_COMPLETED_METADATA_KEY) is not True
+        ):
+            return None
+        # reply() needs the text. Streaming clients already received it.
+        return final.model_copy(update={f"content": [TextBlock(text=answer)]})
 
     # pylint: disable=too-many-branches,too-many-statements
     async def _reasoning(
@@ -2243,8 +2408,11 @@ class QwenPawAgent(Agent):
             )
             return
 
-        # Model produced text (wants to stop).
-        if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE:
+        # At a text exit the agent can yield without splitting a tool exchange.
+        if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE and not (
+            self._inbox and self._inbox.has_follow_up()
+        ):
+            self._goal_answer = None
             logger.info(
                 "Stop handler BLOCKED exit: %s",
                 stop_result.reason,
@@ -2279,10 +2447,17 @@ class QwenPawAgent(Agent):
         if stored_msg is not None and stored_msg.id == self.state.reply_id:
             self._attach_model_completion(stored_msg)
         if not has_answer_content(outgoing_msg.content):
-            raise RuntimeError(
-                f"The model returned an empty answer. "
-                f"Please retry or switch models.",
+            recovered = (
+                self._recover_goal_answer(outgoing_msg, stored_msg)
+                if stop_result.final_message is None
+                else None
             )
+            if recovered is None:
+                raise RuntimeError(
+                    f"The model returned an empty answer. "
+                    f"Please retry or switch models.",
+                )
+            outgoing_msg = recovered
         self._attach_fallback_notices(outgoing_msg, fallback_sink)
         self._attach_media_omission_notice(outgoing_msg)
         yield outgoing_msg
@@ -2548,14 +2723,39 @@ class QwenPawAgent(Agent):
     # Middleware-injected exchanges, surfaced to the UI as tool calls
     # ------------------------------------------------------------------
 
-    def _reasoning_events(self, tool_choice: Any) -> Any:
-        """The base reasoning stream, with injected exchanges merged in
-        when a middleware emits them."""
+    async def _reasoning_events(self, tool_choice: Any):
+        """Apply run inputs around one SDK reasoning stream, after loop gates."""
+        inbox = self._inbox
+        if inbox is not None:
+            added = await inbox.apply_context()
+            corrections = await inbox.consume_steer()
+            for event in corrections:
+                yield event
+            if added or corrections:
+                await self.compress_context()
+
         inner = super()._reasoning(tool_choice=tool_choice)
-        queue = self._injected_events
-        if queue is None:
-            return inner
-        return merge_injected_events(inner, queue)
+        if self._injected_events is not None:
+            inner = merge_injected_events(inner, self._injected_events)
+
+        final = None
+        async with aclosing(inner):
+            async for event in inner:
+                if isinstance(event, Msg):
+                    final = event
+                else:
+                    yield event
+
+        if final is not None:
+            # Only an applied correction may suppress the terminal candidate.
+            # Passive notices wait for another independently scheduled step.
+            if inbox is not None:
+                corrections = await inbox.consume_steer(at_text_exit=True)
+                if corrections:
+                    for event in corrections:
+                        yield event
+                    return
+            yield final
 
     def emit_injected_event(self, event: Any) -> bool:
         """Show ``event`` in the chat stream as soon as possible.
@@ -2581,12 +2781,23 @@ class QwenPawAgent(Agent):
     async def _inject_pending_hints(self) -> None:
         """Pop background-tool hints and append them to agent context."""
         mgr = self._get_tool_coordinator()
-        if mgr is None:
+        if mgr is None or self.state.has_awaiting_tool_calls(self.name):
             return
-        session_id = (self._request_context or {}).get("session_id", "")
+        request_context = self._request_context or {}
+        session_id = request_context.get("session_id")
         if not session_id:
             return
-        hints = await mgr.pop_pending_hints(session_id)
+        run_id = request_context.get("run_id")
+        results = request_context.get("background_tool_results")
+        hints = (
+            results.pop_hints(run_id)
+            if results is not None
+            else await mgr.pop_pending_hints(
+                session_id,
+                run_id=run_id,
+                agent_id=request_context.get("agent_id"),
+            )
+        )
         for hint in hints:
             self.state.context.append(hint)
 
@@ -2599,6 +2810,7 @@ class QwenPawAgent(Agent):
 
     async def _reply(self, **kwargs: Any) -> Any:
         """Drain history writes off the event loop at stream boundaries."""
+        self._goal_answer = None
         # One user turn: the omission count accumulates across every
         # reasoning iteration this turn runs, including the ones a tool call
         # starts.
@@ -2642,6 +2854,7 @@ class QwenPawAgent(Agent):
                         await self._flush_context_save()
             finally:
                 self._defer_context_save = False
+                self._goal_answer = None
 
     def _register_tool_call_hooks(self) -> None:
         """Register per-tool default timeouts on the ToolCoordinator."""
