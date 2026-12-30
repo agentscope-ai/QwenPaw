@@ -1698,6 +1698,31 @@ async def test_primary_auth_failure_does_not_cool_or_bypass_next_request() -> No
     assert model_cooldown.is_on_cooldown(f"p:a") is False
 
 
+async def test_secondary_auth_failure_does_not_bypass_other_chain_primary() -> None:
+    """A 401 on a secondary candidate must not cool another chain's primary."""
+    chain_a = FallbackChatModel(
+        [
+            FakeModel(f"m1", HttpError(429), provider_id=f"p"),
+            FakeModel(f"m2", HttpError(401), provider_id=f"p"),
+            _ok_stream_model(f"m3", f"m3-ok", provider_id=f"p"),
+        ],
+    )
+    chunks = await _drain_stream(chain_a)
+    assert chunks[-1].content[0][f"text"] == f"m3-ok"
+    assert model_cooldown.is_on_cooldown(f"p:m1") is True
+    assert model_cooldown.is_on_cooldown(f"p:m2") is False
+
+    # Agent B has M2 as its configured primary: M2's 401 must still raise
+    # rather than silently skipping to M3 via shared cooldown.
+    primary_m2 = FakeModel(f"m2", HttpError(401), provider_id=f"p")
+    backup_m3 = _ok_stream_model(f"m3", f"m3-ok", provider_id=f"p")
+    chain_b = FallbackChatModel([primary_m2, backup_m3])
+    with pytest.raises(HttpError) as exc_info:
+        await chain_b(messages=[], tools=[])
+    assert exc_info.value.status_code == 401
+    assert (primary_m2.calls, backup_m3.calls) == (1, 0)
+
+
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
     primary = FakeModel(
         "primary",

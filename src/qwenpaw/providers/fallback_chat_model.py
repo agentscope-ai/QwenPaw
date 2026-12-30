@@ -23,7 +23,6 @@ from .model_cooldown import (
 from .model_error_policy import (
     ModelErrorDecision,
     classify_model_error,
-    is_fallback_eligible,
 )
 from .model_info import ModelInfo
 from .stream_progress import has_meaningful_stream_content
@@ -381,19 +380,21 @@ class FallbackChatModel(ChatModelBase):
                     response = await model(*args, **kwargs)
                 except Exception as exc:
                     errors[index] = exc
-                    if not self._can_try_next(position, plan, exc):
+                    decision = classify_model_error(exc)
+                    if not self._can_try_next(position, plan, decision):
                         selected = self._finish_failed_attempt(
                             model,
                             index,
                             errors,
                             exc,
+                            decision,
                         )
                         if selected is exc:
                             raise
                         raise selected
                     following = self._models[plan[position + 1]]
                     fallback_events.append(
-                        self._record_fallback(model, following, exc),
+                        self._record_fallback(model, following, exc, decision),
                     )
                     continue
                 if isinstance(response, AsyncGenerator):
@@ -443,6 +444,7 @@ class FallbackChatModel(ChatModelBase):
             emitted = False
             while True:
                 fallback_error: Exception | None = None
+                fallback_decision: ModelErrorDecision | None = None
                 try:
                     async for chunk in current:
                         emitted = emitted or has_meaningful_stream_content(
@@ -460,24 +462,28 @@ class FallbackChatModel(ChatModelBase):
                     if emitted:
                         raise
                     errors[current_index] = exc
+                    decision = classify_model_error(exc)
                     if not self._can_try_next(
                         current_position,
                         plan,
-                        exc,
+                        decision,
                     ):
                         selected = self._finish_failed_attempt(
                             current_model,
                             current_index,
                             errors,
                             exc,
+                            decision,
                         )
                         if selected is exc:
                             raise
                         raise selected
                     fallback_error = exc
+                    fallback_decision = decision
                 finally:
                     await current.aclose()
                 assert fallback_error is not None
+                assert fallback_decision is not None
                 (
                     response,
                     current_position,
@@ -486,6 +492,7 @@ class FallbackChatModel(ChatModelBase):
                     current_position,
                     plan,
                     fallback_error,
+                    fallback_decision,
                     args,
                     kwargs,
                     fallback_events,
@@ -510,6 +517,7 @@ class FallbackChatModel(ChatModelBase):
         current_position: int,
         plan: tuple[int, ...],
         error: Exception,
+        decision: ModelErrorDecision,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
         fallback_events: list[dict[str, str]],
@@ -517,6 +525,7 @@ class FallbackChatModel(ChatModelBase):
     ) -> tuple[ChatResponse | AsyncGenerator[ChatResponse, None], int, int]:
         """Start the next usable fallback, skipping pre-stream failures."""
         last_error = error
+        last_decision = decision
         for next_position in range(current_position + 1, len(plan)):
             current_model = self._models[plan[next_position - 1]]
             next_index = plan[next_position]
@@ -526,6 +535,7 @@ class FallbackChatModel(ChatModelBase):
                     current_model,
                     next_model,
                     last_error,
+                    last_decision,
                 ),
             )
             self._activate_model(next_model)
@@ -538,13 +548,15 @@ class FallbackChatModel(ChatModelBase):
                 )
             except Exception as exc:
                 last_error = exc
+                last_decision = classify_model_error(exc)
                 errors[next_index] = exc
-                if not self._can_try_next(next_position, plan, exc):
+                if not self._can_try_next(next_position, plan, last_decision):
                     selected = self._finish_failed_attempt(
                         next_model,
                         next_index,
                         errors,
                         exc,
+                        last_decision,
                     )
                     if selected is exc:
                         raise
@@ -557,35 +569,40 @@ class FallbackChatModel(ChatModelBase):
         index: int,
         errors: dict[int, Exception],
         exc: Exception,
+        decision: ModelErrorDecision,
     ) -> Exception:
         """Record terminal candidate health and select the error to raise."""
-        if not self._allows_fallback(index, exc):
+        if not self._allows_fallback(index, decision):
             return exc
-        self._record_failure(model, exc)
+        self._record_failure(model, decision)
         # Every earlier hop was fallback-eligible, so configured order ends
         # on the highest-indexed attempted candidate.
         return errors[max(errors)]
 
-    def _allows_fallback(self, index: int, exc: Exception) -> bool:
-        """Return whether *exc* on candidate *index* permits skipping it."""
+    def _allows_fallback(
+        self,
+        index: int,
+        decision: ModelErrorDecision,
+    ) -> bool:
+        """Return whether *decision* on candidate *index* permits skipping."""
         # Only the configured primary's error class gates fallback; secondary
         # candidates never block healthy models behind them, regardless of
         # where cooldown placed them in the plan.
         return (
             self._fallback_on_any_error
             or index > 0
-            or is_fallback_eligible(exc)
+            or decision.fallback_eligible
         )
 
     def _can_try_next(
         self,
         position: int,
         plan: tuple[int, ...],
-        exc: Exception,
+        decision: ModelErrorDecision,
     ) -> bool:
         return position + 1 < len(plan) and self._allows_fallback(
             plan[position],
-            exc,
+            decision,
         )
 
     def _record_fallback(
@@ -593,10 +610,10 @@ class FallbackChatModel(ChatModelBase):
         current: ChatModelBase,
         following: ChatModelBase,
         exc: Exception,
+        decision: ModelErrorDecision,
     ) -> dict[str, str]:
         """Log one hop, cool the skipped model, and publish the hop."""
         self._log_fallback(current, following, exc)
-        decision = classify_model_error(exc)
         self._record_failure(current, decision)
         event = self._event(current, following, decision.kind)
         self._publish_fallback(event, following)
@@ -728,19 +745,21 @@ class FallbackChatModel(ChatModelBase):
                     )
                 except Exception as exc:
                     errors[index] = exc
-                    if not self._can_try_next(position, plan, exc):
+                    decision = classify_model_error(exc)
+                    if not self._can_try_next(position, plan, decision):
                         selected = self._finish_failed_attempt(
                             model,
                             index,
                             errors,
                             exc,
+                            decision,
                         )
                         if selected is exc:
                             raise
                         raise selected
                     following = self._models[plan[position + 1]]
                     fallback_events.append(
-                        self._record_fallback(model, following, exc),
+                        self._record_fallback(model, following, exc, decision),
                     )
                     continue
                 self._record_success(model, attempt_seq)

@@ -47,9 +47,10 @@ _ELIGIBLE_ERRORS = (
     _HttpError(503),
     _HttpError(404),
     _HttpError(402, f"quota exceeded"),
-    _HttpError(401),
 )
 _INELIGIBLE_ERRORS = (
+    _HttpError(401),
+    _HttpError(403),
     _HttpError(400),
     _HttpError(413, f"request entity too large"),
     ValueError(f"context length exceeded"),

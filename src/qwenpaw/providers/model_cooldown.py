@@ -89,17 +89,18 @@ def cooldown_failure_seq() -> int:
 
 
 def is_cooldown_eligible(error: Exception | ModelErrorDecision) -> bool:
-    """Return whether *error* marks the candidate unusable.
+    """Return whether *error* marks the candidate unusable for fallback.
 
-    Covers all fallback-eligible availability errors plus ``authentication``;
-    request-level and unclassified errors leave the candidate usable.
+    Matches ``ModelErrorDecision.fallback_eligible`` so a secondary or
+    forced-fallback ``authentication`` failure never poisons the shared
+    cooldown registry and bypasses another chain's primary-401 gate.
     """
     decision = (
         error
         if isinstance(error, ModelErrorDecision)
         else classify_model_error(error)
     )
-    return decision.fallback_eligible or decision.kind == f"authentication"
+    return decision.fallback_eligible
 
 
 def is_on_cooldown(key: str, policy: CooldownPolicy | None = None) -> bool:
