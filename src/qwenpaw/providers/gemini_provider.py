@@ -104,14 +104,32 @@ def _flatten_json_schema(schema: dict) -> dict:
     return _resolve_ref(schema)
 
 
+# JSON Schema keywords that ``google-genai``'s strict ``types.Schema``
+# pydantic model (``extra="forbid"``) does not declare. Stripping them here
+# keeps MCP, built-in, and plugin tool schemas compatible with both native
+# Gemini endpoints and custom OpenAI-compatible Gemini proxies.
+_GEMINI_UNSUPPORTED_SCHEMA_KEYS = (
+    "$schema",
+    "additionalProperties",
+    "patternProperties",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "uniqueItems",
+    "examples",
+    "deprecated",
+)
+
+
 # pylint: disable=too-many-branches
 def _sanitize_schema_for_gemini(schema: Any) -> Any:
     """Sanitize a JSON schema to be compatible with the Gemini API.
 
     Removes or rewrites constructs that Gemini does not support:
 
-    - ``$schema``: removed entirely.
-    - ``additionalProperties``: removed entirely.
+    - ``$schema``, ``additionalProperties``, ``patternProperties``,
+      ``exclusiveMinimum``, ``exclusiveMaximum``, ``multipleOf``,
+      ``uniqueItems``, ``examples``, and ``deprecated``: removed entirely.
     - ``anyOf`` containing ``{"type": "null"}``: simplified to the single
       non-null type (i.e. ``Optional[X]`` becomes just ``X``).
     - ``{"type": "null"}`` appearing as a standalone schema: replaced with
@@ -128,7 +146,8 @@ def _sanitize_schema_for_gemini(schema: Any) -> Any:
         return schema
 
     schema = dict(schema)
-    schema.pop("$schema", None)
+    for key in _GEMINI_UNSUPPORTED_SCHEMA_KEYS:
+        schema.pop(key, None)
 
     # Replace standalone "type": "null" with "type": "object".
     # Some MCP servers emit ``{"type": "null"}`` for parameters that
@@ -136,8 +155,6 @@ def _sanitize_schema_for_gemini(schema: Any) -> Any:
     # reject ``null`` as a valid functionDeclaration schema type.
     if schema.get("type") == "null":
         schema["type"] = "object"
-
-    schema.pop("additionalProperties", None)
 
     # JSON Schema ``const`` is not a recognized field on the Gemini SDK's
     # ``Schema`` pydantic model and triggers an ``extra_forbidden``
@@ -156,11 +173,15 @@ def _sanitize_schema_for_gemini(schema: Any) -> Any:
         ]
         if len(non_null) < len(any_of):
             if len(non_null) == 1:
-                merged = dict(_sanitize_schema_for_gemini(non_null[0]))
-                for k, v in schema.items():
-                    if k != "anyOf":
-                        merged.setdefault(k, v)
-                return merged
+                sanitized_branch = _sanitize_schema_for_gemini(non_null[0])
+                if isinstance(sanitized_branch, dict):
+                    merged = dict(sanitized_branch)
+                    for k, v in schema.items():
+                        if k != "anyOf":
+                            merged.setdefault(k, v)
+                    schema = merged
+                else:
+                    return sanitized_branch
             elif non_null:
                 schema["anyOf"] = [
                     _sanitize_schema_for_gemini(v) for v in non_null
@@ -168,7 +189,7 @@ def _sanitize_schema_for_gemini(schema: Any) -> Any:
             else:
                 del schema["anyOf"]
 
-    for key in ["properties", "patternProperties", "$defs"]:
+    for key in ["properties", "$defs"]:
         if key in schema and isinstance(schema[key], dict):
             schema[key] = {
                 k: _sanitize_schema_for_gemini(v)
