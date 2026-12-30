@@ -780,8 +780,12 @@ class ToolResultPruningMiddleware(MiddlewareBase):
         self._recent_n = recent_n
         self._old_max_bytes = old_max_bytes
         self._recent_max_bytes = recent_max_bytes
-        self._exempt_extensions = exempt_file_extensions or set()
-        self._exempt_tools = exempt_tool_names or set()
+        self._exempt_extensions = {
+            ext.lower() for ext in (exempt_file_extensions or set())
+        }
+        self._exempt_tools = {
+            name.lower() for name in (exempt_tool_names or set())
+        }
         self._pruner = ToolResultPruner(tool_results_dir)
         self._agent_id = agent_id
 
@@ -951,12 +955,17 @@ class ToolResultPruningMiddleware(MiddlewareBase):
                     )
                     or ""
                 ).lower()
-                raw_input = (
-                    block.get("raw_input")
-                    if isinstance(block, dict)
-                    else getattr(block, "raw_input", None)
-                ) or ""
-                if isinstance(raw_input, dict):
+                if isinstance(block, dict):
+                    raw_input = (
+                        block.get("input") or block.get("raw_input") or ""
+                    )
+                else:
+                    raw_input = (
+                        getattr(block, "input", None)
+                        or getattr(block, "raw_input", None)
+                        or ""
+                    )
+                if not isinstance(raw_input, str):
                     raw_input = str(raw_input)
                 raw_input = raw_input.lower()
 
