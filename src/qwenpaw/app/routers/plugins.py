@@ -1012,7 +1012,7 @@ async def get_plugin(plugin_id: str, request: Request):
 
 
 class UpdatePluginConfigRequest(BaseModel):
-    """Replace the plugin-facing config without reimporting the module."""
+    """Plugin-facing settings to replace (PUT) or update by key (PATCH)."""
 
     config: dict
     confirm_legacy: bool = False
@@ -1026,6 +1026,10 @@ class SetPluginEnabledRequest(BaseModel):
     interrupt_tasks: bool = False
 
 
+@router.patch(
+    "/{plugin_id}/config",
+    summary="Update selected top-level plugin configuration keys",
+)
 @router.put(
     "/{plugin_id}/config",
     summary="Update plugin configuration",
@@ -1051,6 +1055,7 @@ async def update_plugin_config(
         report = await loader.lifecycle.update_config(
             plugin_id,
             body.config,
+            merge=getattr(request, "method", None) == "PATCH",
             confirm_legacy=body.confirm_legacy,
             **_interrupt_options(body.interrupt_tasks),
         )

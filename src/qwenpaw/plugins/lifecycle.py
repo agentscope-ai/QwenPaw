@@ -740,6 +740,7 @@ class PluginLifecycle:
         new_config: dict[str, Any]
         | Callable[[dict[str, Any]], dict[str, Any]],
         *,
+        merge: bool = False,
         confirm_legacy: bool = False,
         interrupt_tasks: bool = False,
     ) -> ConfigUpdateReport:
@@ -756,6 +757,10 @@ class PluginLifecycle:
                 interrupt_tasks=interrupt_tasks,
             ):
                 try:
+                    # Read under the same lifecycle lock as validation and
+                    # persistence so concurrent partial updates compose.
+                    if merge and (instance := self._instances.get(plugin_id)):
+                        new_config = {**(instance.config or {}), **new_config}
                     return await self._update_config_unlocked(
                         plugin_id,
                         new_config,
