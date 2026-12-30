@@ -1706,7 +1706,7 @@ class SourceMemoryService:
         """
         for project_id in self._list_project_ids():
             try:
-                tasks = self.executions.list_tasks(project_id)
+                tasks = self.executions.list_active_tasks(project_id)
             except Exception:  # pylint: disable=broad-except
                 continue
             for task in tasks:

@@ -386,7 +386,9 @@ def get_media_review_mode() -> str:
 DEFAULT_MAINLINE_MAX_MODEL_TURNS = 24
 DEFAULT_SPECIALIST_MAX_MODEL_TURNS = 16
 DEFAULT_MEDIA_PARALLELISM = 5
-DEFAULT_MEDIA_CALL_BUDGET = 200
+# A four-episode project legitimately issues a few hundred billable calls
+# (storyboard variants plus reruns), so the fuse sits well above that.
+DEFAULT_MEDIA_CALL_BUDGET = 1000
 
 
 def get_media_call_budget() -> int:

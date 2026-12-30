@@ -1,0 +1,6 @@
+{
+  "case": "narrative-four-act-52s",
+  "unit_count": 4,
+  "durations_seconds": [12, 16, 12, 12],
+  "note": "叙事四幕：段数由四个硬切点决定，最长 16 秒段留给滚铁环的动作闭环；strategy 未写最少段数，属部分合规样本（只记软提示）。"
+}

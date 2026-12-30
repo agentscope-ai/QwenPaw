@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -12,12 +13,15 @@ from enum import StrEnum
 import logging
 from pathlib import Path
 import secrets
+import time
 from typing import Any, Literal, Mapping
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from services.runtime_files.atomic_store import AtomicJsonRecordStore
+
+from .recovery import recovery_concurrency
 from services.runtime_files.jsonl_store import DurableJsonlStore
 from services.runtime_files.locking import CrossProcessFileLock
 from services.runtime_files.models import (
@@ -864,30 +868,6 @@ class ProjectReviewService:
             )
         return journal
 
-    def finalized_rejection_feedback_journals(
-        self,
-        project_id: str,
-    ) -> list[ReviewDecisionJournal]:
-        """Return valid finalized decisions that carry Runtime feedback."""
-
-        self.store.read(project_id)
-        journals, _integrity_outcomes = self._discover_decision_journals(
-            project_id,
-        )
-        return sorted(
-            (
-                journal
-                for _store, journal in journals
-                if journal.state is ReviewDecisionJournalState.FINALIZED
-                and journal.rejection_feedback is not None
-            ),
-            key=lambda item: (
-                item.created_at,
-                item.review_id,
-                item.decision_id,
-            ),
-        )
-
     def finalized_followup_journals(
         self,
         project_id: str,
@@ -1034,28 +1014,68 @@ class ProjectReviewService:
         Recover all discoverable Projects without one failure halting boot.
         """
 
+        started = time.monotonic()
+        project_ids = list(self.store.discover_project_ids())
+        total = len(project_ids)
+        progress_every = 1
+        logger.info("startup review recovery: scanning %d project(s)", total)
         reports: list[ProjectReviewRecoveryReport] = []
-        for project_id in self.store.discover_project_ids():
-            try:
-                reports.append(self.recover_project(project_id))
-            except Exception as exc:
-                reports.append(
-                    ProjectReviewRecoveryReport(
-                        project_id=project_id,
-                        outcomes=(
-                            ReviewDecisionRecoveryOutcome(
-                                project_id=project_id,
-                                review_id="<project>",
-                                decision_id="<project>",
-                                action=ReviewDecisionRecoveryAction.INTEGRITY_ERROR,
-                                state_before=None,
-                                state_after=None,
-                                detail=f"{type(exc).__name__}: {exc}",
-                            ),
-                        ),
-                    ),
-                )
+        # Per-Project review recovery is independent (each holds only its own
+        # lifecycle lock), so overlap them on a small pool: NAS round trips
+        # dominate and serial recovery waited on one Project at a time.
+        with ThreadPoolExecutor(
+            max_workers=recovery_concurrency(total),
+            thread_name_prefix="creator-review-recovery",
+        ) as pool:
+            for done, report in enumerate(
+                pool.map(self._recover_one, project_ids),
+                start=1,
+            ):
+                reports.append(report)
+                if done % progress_every == 0 or done == total:
+                    logger.info(
+                        "startup review recovery progress: %d/%d project(s), "
+                        "%.1fs elapsed",
+                        done,
+                        total,
+                        time.monotonic() - started,
+                    )
+        logger.info(
+            "review recovery complete: %d projects scanned, %.1fs elapsed",
+            total,
+            time.monotonic() - started,
+        )
         return CreatorReviewRecoveryReport(projects=tuple(reports))
+
+    def recover_one(self, project_id: str) -> ProjectReviewRecoveryReport:
+        """Public per-Project entry for progressive (on-open) recovery."""
+
+        return self._recover_one(project_id)
+
+    def _recover_one(self, project_id: str) -> ProjectReviewRecoveryReport:
+        """Recover one Project's reviews, folding errors into an integrity report.
+
+        Never raises so it is safe inside the thread pool: one bad Project must
+        not halt boot, preserving the sequential contract.
+        """
+
+        try:
+            return self.recover_project(project_id)
+        except Exception as exc:
+            return ProjectReviewRecoveryReport(
+                project_id=project_id,
+                outcomes=(
+                    ReviewDecisionRecoveryOutcome(
+                        project_id=project_id,
+                        review_id="<project>",
+                        decision_id="<project>",
+                        action=ReviewDecisionRecoveryAction.INTEGRITY_ERROR,
+                        state_before=None,
+                        state_after=None,
+                        detail=f"{type(exc).__name__}: {exc}",
+                    ),
+                ),
+            )
 
     def _discover_decision_journals(
         self,
@@ -1091,6 +1111,11 @@ class ProjectReviewService:
             )
             return journals, outcomes
 
+        # Collect every decision directory first (cheap serial stats), then read
+        # the journals concurrently: each read is a network round trip on NAS
+        # storage and the reads are independent, so overlapping them cuts
+        # wall-clock without changing which journals are discovered.
+        pending_reads: list[tuple[str, Path]] = []
         for review_root in sorted(
             reviews_root.iterdir(),
             key=lambda item: item.name,
@@ -1131,49 +1156,77 @@ class ProjectReviewService:
             ):
                 if decision_root.name.startswith("."):
                     continue
-                if is_link_path(decision_root) or not decision_root.is_dir():
-                    outcomes.append(
-                        self._review_recovery_integrity_error(
-                            project_id=project_id,
-                            review_id=review_root.name,
-                            decision_id=decision_root.name,
-                            detail="decision transaction must be a real directory",
-                        ),
-                    )
-                    continue
-                journal_store = AtomicJsonRecordStore(
-                    decision_root / "journal.json",
-                    ReviewDecisionJournal,
-                )
-                try:
-                    journal = journal_store.read()
-                    if journal.project_id != project_id:
-                        raise ReviewDecisionConflict(
-                            "decision journal Project identity is inconsistent",
-                        )
-                    if journal.review_id != review_root.name:
-                        raise ReviewDecisionConflict(
-                            "decision journal Review identity is inconsistent",
-                        )
-                    expected_key = hashed_runtime_segment(
-                        "decision",
-                        journal.decision_id,
-                    )
-                    if decision_root.name != expected_key:
-                        raise ReviewDecisionConflict(
-                            "decision journal path does not match its identity",
-                        )
-                    journals.append((journal_store, journal))
-                except Exception as exc:
-                    outcomes.append(
-                        self._review_recovery_integrity_error(
-                            project_id=project_id,
-                            review_id=review_root.name,
-                            decision_id=decision_root.name,
-                            detail=f"{type(exc).__name__}: {exc}",
-                        ),
-                    )
+                pending_reads.append((review_root.name, decision_root))
+        # Serial on purpose: this runs inside the outer per-Project recovery
+        # pool, and a nested pool would multiply the storage fan-out (4x4) on
+        # network disks.  The outer pool already overlaps Projects.
+        for review_id, decision_root in pending_reads:
+            pair, outcome = self._read_one_decision(
+                project_id,
+                review_id,
+                decision_root,
+            )
+            if pair is not None:
+                journals.append(pair)
+            if outcome is not None:
+                outcomes.append(outcome)
         return journals, outcomes
+
+    def _read_one_decision(
+        self,
+        project_id: str,
+        review_id: str,
+        decision_root: Path,
+    ) -> tuple[
+        tuple[
+            AtomicJsonRecordStore[ReviewDecisionJournal],
+            ReviewDecisionJournal,
+        ]
+        | None,
+        ReviewDecisionRecoveryOutcome | None,
+    ]:
+        """Read and validate one decision journal; errors fold into an outcome.
+
+        Never raises so it is safe inside the recovery thread pool.
+        """
+
+        if is_link_path(decision_root) or not decision_root.is_dir():
+            return None, self._review_recovery_integrity_error(
+                project_id=project_id,
+                review_id=review_id,
+                decision_id=decision_root.name,
+                detail="decision transaction must be a real directory",
+            )
+        journal_store = AtomicJsonRecordStore(
+            decision_root / "journal.json",
+            ReviewDecisionJournal,
+        )
+        try:
+            journal = journal_store.read()
+            if journal.project_id != project_id:
+                raise ReviewDecisionConflict(
+                    "decision journal Project identity is inconsistent",
+                )
+            if journal.review_id != review_id:
+                raise ReviewDecisionConflict(
+                    "decision journal Review identity is inconsistent",
+                )
+            expected_key = hashed_runtime_segment(
+                "decision",
+                journal.decision_id,
+            )
+            if decision_root.name != expected_key:
+                raise ReviewDecisionConflict(
+                    "decision journal path does not match its identity",
+                )
+            return (journal_store, journal), None
+        except Exception as exc:
+            return None, self._review_recovery_integrity_error(
+                project_id=project_id,
+                review_id=review_id,
+                decision_id=decision_root.name,
+                detail=f"{type(exc).__name__}: {exc}",
+            )
 
     @staticmethod
     def _review_recovery_integrity_error(

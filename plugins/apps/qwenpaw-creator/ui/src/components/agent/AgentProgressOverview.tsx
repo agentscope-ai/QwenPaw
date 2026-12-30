@@ -508,6 +508,24 @@ function AgentProgressOverview({ projectId }: { projectId: string }) {
       {expanded && (
         <div id={detailsId} className="agent-progress-body">
           {stats()}
+          {/* The budget is a hard fuse: once it trips, every further dispatch
+              fails with a non-retryable 422.  Show the water level up front
+              instead of only inside the rejection message. */}
+          {graph && graph.mediaCallBudget > 0 && (
+            <p
+              data-agent-media-budget
+              data-warn={String(
+                graph.mediaCalls >= graph.mediaCallBudget * 0.9,
+              )}
+              className="agent-progress-budget"
+              title={t("workGraph.mediaCallBudgetTitle")}
+            >
+              {t("workGraph.mediaCalls", {
+                used: graph.mediaCalls,
+                budget: graph.mediaCallBudget,
+              })}
+            </p>
+          )}
           <div className="agent-progress-details" tabIndex={0}>
             {pendingAuthorizations > 0 && (
               <p className="agent-overview-review">

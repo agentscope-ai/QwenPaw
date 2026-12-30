@@ -107,9 +107,31 @@ def _crash_with_project_replaced(
 def test_startup_recovery_reports_corrupt_project_without_blocking_healthy_one(
     tmp_path,
 ):
+    # Progressive recovery only scans Projects that carry a commit journal (a
+    # journal-less Project is deferred to its first open), so give both
+    # Projects a finalized transaction and seed its journal index first.  The
+    # invariant under test is unchanged: recover_all folds a corrupt Project
+    # into an INTEGRITY_ERROR report and still returns the healthy one, so a
+    # single bad Project never halts the boot-wide scan.
     store = ProjectStore(tmp_path.resolve())
-    store.create(Project.new(project_id="project-good", name="Good"))
-    store.create(Project.new(project_id="project-bad", name="Bad"))
+    for project_id, name in (
+        ("project-good", "Good"),
+        ("project-bad", "Bad"),
+    ):
+        base = store.create(Project.new(project_id=project_id, name=name))
+        candidate = base.project.model_dump(mode="json")
+        candidate["name"] = f"{name} committed"
+        ProjectCommitBoundary(store).commit(
+            base=base,
+            candidate=candidate,
+            origin="frontend_edit",
+            transaction_id=f"tx-{project_id}",
+            round_id=f"round-{project_id}",
+        )
+    seeding = ProjectCommitRecoveryCoordinator(store)
+    for project_id in ("project-good", "project-bad"):
+        seeding.recover_project(project_id)  # seeds the journal index
+
     store.project_path("project-bad").write_text("{broken", encoding="utf-8")
 
     report = ProjectCommitRecoveryCoordinator(store).recover_all()
@@ -348,6 +370,7 @@ def test_legacy_double_narration_project_replaced_recovery_stays_consistent(
     first = recover(store)
     assert first.ok
     assert first.outcomes[0].action is RecoveryAction.FINALIZED_RUNTIME
+    _reset_journal_index(store)
     second = recover(store)
     assert second.ok
     assert second.outcomes[0].action is RecoveryAction.ALREADY_FINALIZED
@@ -504,6 +527,7 @@ def test_pre_narration_gate_finalized_transaction_recovers(
     assert report.outcomes[0].action is RecoveryAction.ALREADY_FINALIZED
     assert store.read(PROJECT_ID).project.name == "Finalized before upgrade"
     # Idempotent: a second startup pass stays ALREADY_FINALIZED.
+    _reset_journal_index(store)
     again = recover(store)
     assert again.ok
     assert again.outcomes[0].action is RecoveryAction.ALREADY_FINALIZED
@@ -586,6 +610,7 @@ def test_project_replaced_recovery_is_idempotent_and_rebuilds_runtime_state(
 
     coordinator = ProjectCommitRecoveryCoordinator(store)
     first = coordinator.recover_project("project-1")
+    _reset_journal_index(store)
     second = coordinator.recover_project("project-1")
     current = store.read("project-1")
 
@@ -645,6 +670,7 @@ def test_cached_audit_repairs_a_lost_pending_review(tmp_path, monkeypatch):
         runtime_root(store) / "reviews" / "review-round-review" / "review.json"
     )
     path.unlink()
+    _reset_journal_index(store)
     assert recover(store).ok
     assert (
         read_review(store, "round-review").candidate_etag
@@ -963,6 +989,25 @@ def _finalized_store(tmp_path):
     return store
 
 
+def _reset_journal_index(store):
+    """Force the next ``recover`` to re-scan every transaction directory.
+
+    Recovery caches at two layers.  The journal index (outer) marks terminal
+    transactions non-pending so a later boot skips them outright; the audit
+    ledger (inner) replays a cached verdict for transactions that *are*
+    scanned.  The ledger tests below must reach the inner layer, so between
+    boots they drop the outer index -- mirroring production, where a new commit
+    bumping ``directory_count`` (or a lost index) triggers a full re-scan and
+    the ledger is what keeps that re-scan cheap.  Without this reset the outer
+    index short-circuits the terminal transaction and the ledger is never
+    exercised.
+    """
+
+    (runtime_root(store) / "transactions" / ".journal-index.json").unlink(
+        missing_ok=True,
+    )
+
+
 def test_a_second_boot_reuses_the_audit_ledger(tmp_path, monkeypatch):
     """The audit ran once; the bytes have not moved since, so it stands.
 
@@ -980,6 +1025,7 @@ def test_a_second_boot_reuses_the_audit_ledger(tmp_path, monkeypatch):
     assert first.outcomes[0].action is RecoveryAction.ALREADY_FINALIZED
 
     calls.clear()
+    _reset_journal_index(store)
     second = recover(store)
 
     assert not calls
@@ -1007,6 +1053,7 @@ def test_a_moved_snapshot_invalidates_the_ledger(tmp_path, monkeypatch):
     )
     assert frozen.stat().st_mtime_ns > before.st_mtime_ns
 
+    _reset_journal_index(store)
     recover(store)
 
     assert calls, "a touched snapshot must be audited again"
@@ -1021,6 +1068,7 @@ def test_the_ledger_can_be_switched_off(tmp_path, monkeypatch):
     recover(store)
     calls.clear()
 
+    _reset_journal_index(store)
     recover(store)
 
     assert calls, "with the ledger off every boot audits in full"
@@ -1048,6 +1096,7 @@ def test_a_missing_runtime_state_invalidates_the_ledger(tmp_path, monkeypatch):
     calls.clear()
 
     # Sanity check: without damage the second boot is a cache hit.
+    _reset_journal_index(store)
     recover(store)
     assert not calls
     calls.clear()
@@ -1060,6 +1109,7 @@ def test_a_missing_runtime_state_invalidates_the_ledger(tmp_path, monkeypatch):
     runtime_state = runtime_root(store) / "state.json"
     runtime_state.unlink()
 
+    _reset_journal_index(store)
     report = recover(store)
 
     assert calls, (
@@ -1092,6 +1142,7 @@ def test_a_corrupt_audit_ledger_degrades_to_a_full_audit(
     # The damaged file was replaced, so the next boot is a cache hit again.
     calls: list = []
     _spy_load_inputs(monkeypatch, calls)
+    _reset_journal_index(store)
     second = recover(store)
 
     assert not calls
@@ -1128,6 +1179,7 @@ def test_a_forged_non_terminal_verdict_in_the_ledger_is_not_trusted(
 
     calls: list = []
     _spy_load_inputs(monkeypatch, calls)
+    _reset_journal_index(store)
     report = recover(store)
 
     assert calls, "a forged verdict must fall through to the real audit"
@@ -1163,6 +1215,7 @@ def test_a_ledger_entry_with_an_invalid_state_enum_is_not_trusted(
 
     calls: list = []
     _spy_load_inputs(monkeypatch, calls)
+    _reset_journal_index(store)
     report = recover(store)
 
     assert report.ok, "an invalid enum must not fail-close the Project"
@@ -1187,6 +1240,7 @@ def test_a_changed_project_json_invalidates_the_ledger(tmp_path, monkeypatch):
 
     # Sanity check: without damage the second boot is still a cache hit, so
     # fingerprinting project.json does not cost the steady-state fast boot.
+    _reset_journal_index(store)
     recover(store)
     assert not calls
     calls.clear()
@@ -1200,6 +1254,7 @@ def test_a_changed_project_json_invalidates_the_ledger(tmp_path, monkeypatch):
     )
     assert project_json.stat().st_mtime_ns > before.st_mtime_ns
 
+    _reset_journal_index(store)
     recover(store)
 
     assert calls, "a touched project.json must invalidate the cached verdict"

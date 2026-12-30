@@ -207,11 +207,17 @@ def media_url_for(path: Path) -> str:
 
 
 def local_path_from_file_url(url: str) -> Path:
-    """Resolve a ``file://`` URL to a local path across platforms.
+    r"""Resolve a ``file://`` URL to a local path across platforms.
 
     Percent-decodes the path, maps ``file:///C:/...`` to a Windows drive
     path, accepts UNC hosts only on Windows, and rejects any other remote
     authority.
+
+    Windows extended-length ("verbatim") paths such as ``\\?\C:\...``
+    round-trip through ``Path.as_uri()`` as ``file://%3F/C%3A/...``: the
+    ``?`` marker becomes the percent-encoded authority ``%3F``.  That prefix
+    is restored here instead of being mistaken for a UNC host, which would
+    otherwise rebuild a broken ``\%3F\C:\...`` path.
     """
 
     parsed = urlsplit(str(url))
@@ -219,6 +225,18 @@ def local_path_from_file_url(url: str) -> Path:
         raise ValueError(f"Not a file URL: {url}")
     host = (parsed.netloc or "").strip()
     path = unquote(parsed.path)
+    if unquote(host) == "?":
+        # ``\\?\`` verbatim prefix survived as_uri() as a ``%3F`` authority.
+        if os.name != "nt":
+            raise ValueError(f"file URL names a remote authority: {url}")
+        unc = re.match(r"^/UNC/(?P<rest>.*)$", path, re.IGNORECASE)
+        if unc:
+            # \\?\UNC\server\share\... -> \\server\share\...
+            return Path(f"//{unc.group('rest')}")
+        if re.match(r"^/[A-Za-z]:", path):
+            # \\?\C:\... -> C:\...
+            return Path(path[1:])
+        raise ValueError(f"file URL has no drive or UNC path: {url}")
     if host and host.casefold() != "localhost":
         if os.name == "nt":
             return Path(f"//{host}{path}")

@@ -117,7 +117,7 @@ def _cancel_active_project_tasks_sync(
     """Filesystem-only terminalization used by detached hard-stop cleanup."""
 
     execution_store = ProjectExecutionStore(services.root)
-    tasks = execution_store.list_tasks(project_id)
+    tasks = execution_store.list_active_tasks(project_id)
     for task in tasks:
         if task.status not in {TaskStatus.QUEUED, TaskStatus.RUNNING}:
             continue
@@ -258,6 +258,42 @@ def _sse(event: SessionEventRecord) -> str:
     )
 
 
+# Projects whose review follow-up outbox this process already replayed.  The
+# boot path no longer replays globally (it scanned every FINALIZED journal of
+# every Project); entering a Project replays just that one, once per process.
+_FOLLOWUP_REPLAY_SCHEDULED: set[str] = set()
+# Strong references so in-flight replays are not garbage collected.
+_FOLLOWUP_REPLAY_TASKS: set[asyncio.Task] = set()
+
+
+def _schedule_review_followup_replay(
+    services: CreatorFileServices,
+    project_id: str,
+) -> None:
+    """Replay one Project's deferred review follow-ups off the request path."""
+
+    if project_id in _FOLLOWUP_REPLAY_SCHEDULED:
+        return
+    _FOLLOWUP_REPLAY_SCHEDULED.add(project_id)
+
+    async def _replay() -> None:
+        try:
+            await asyncio.to_thread(
+                services.recover_review_followup_messages,
+                project_id,
+            )
+        except Exception:  # noqa: BLE001 - retry on the next visit
+            logger.exception(
+                "deferred review follow-up replay failed for %s",
+                project_id,
+            )
+            _FOLLOWUP_REPLAY_SCHEDULED.discard(project_id)
+
+    task = asyncio.create_task(_replay())
+    _FOLLOWUP_REPLAY_TASKS.add(task)
+    task.add_done_callback(_FOLLOWUP_REPLAY_TASKS.discard)
+
+
 @router.get(
     "/session",
     response_model=CreatorSessionResponse,
@@ -267,6 +303,7 @@ async def get_session(
     project_id: str,
     services: CreatorFileServices = Depends(project_file_services),
 ) -> dict[str, Any]:
+    _schedule_review_followup_replay(services, project_id)
     session_store = _store(services)
     execution_store = ProjectExecutionStore(services.root)
     try:

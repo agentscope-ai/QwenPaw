@@ -297,6 +297,33 @@ export default function ProjectLayout() {
     return () => disconnect();
   }, [bootstrap, disconnect, id, refreshProduction]);
 
+  // Leaving the project shell (back to home or another app): stop any creator
+  // media the browser is still fetching and drop per-project stores so their
+  // polls stop hitting a project we no longer show.  <img>/<video> have no
+  // abort API, so clearing src + load() is the only way to cancel in-flight
+  // transfers.
+  useEffect(() => {
+    return () => {
+      const marker = "/api/qwenpaw-creator/media/";
+      document.querySelectorAll("video, img").forEach((el) => {
+        const media = el as HTMLMediaElement;
+        const src = media.currentSrc || media.src || "";
+        if (!src.includes(marker)) return;
+        if (el instanceof HTMLVideoElement) el.pause();
+        // <source> children keep their own URLs and would be re-resolved by
+        // load(); drop them before blanking src so the transfer truly stops.
+        el.querySelectorAll("source").forEach((s) => s.remove());
+        media.src = "";
+        if (el instanceof HTMLVideoElement) el.load();
+      });
+      useCreatorTaskViewStore.getState().reset();
+      useCreatorSessionStore.getState().reset();
+      useWorkGraphStore.getState().reset();
+      useCreatorInteractionStore.getState().reset();
+      useAgentDockUiStore.getState().reset();
+    };
+  }, []);
+
   useEffect(() => {
     if (!id) return;
     // Manual generation and another tab can create Tasks without an active

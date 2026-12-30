@@ -250,59 +250,53 @@ def test_cancelled_standalone_startup_recovers_the_same_root_on_retry(
         dev_main.clear_creator_file_service_registry()
 
 
-@pytest.mark.parametrize(
-    "recovery",
-    [
-        "recover_interrupted_source_observations",
-        "recover_interrupted_source_video_reads",
-    ],
-)
-def test_cancelled_host_startup_joins_task_recovery_before_teardown(
-    tmp_path,
+def test_shutdown_joins_inflight_deferred_recovery_before_teardown(
     monkeypatch,
     patch_attributes,
-    recovery,
 ):
-    entered, release = threading.Event(), threading.Event()
+    # Recovery moved off the startup hook into a background _recovery_task so a
+    # slow tree cannot blow the host startup budget.  The join-before-teardown
+    # guarantee moved with it: _shutdown must cancel and await that task before
+    # _shutdown_file_runtime, or a still-converging recovery would repopulate a
+    # half-stopped registry.
     order = []
 
-    def recover(_services):
-        entered.set()
-        assert release.wait(5)
-        order.append("recovery finished")
-
-    async def start(_services):
-        pass
-
-    async def stop():
+    async def fake_shutdown_runtime(_services):
         order.append("media stopped")
+
+    async def drain_noop():
+        return None
 
     patch_attributes(
         main,
-        configure_creator_runtime_environment=lambda: None,
-        require_creator_data_root=lambda: tmp_path,
-        ensure_creator_runtime_dependencies=lambda: {},
-        ensure_vendor_libs=lambda: None,
-        start_file_media_execution_services=start,
-        start_creator_agent_runtime=start,
-        shutdown_file_media_execution_services=stop,
+        _shutdown_file_runtime=fake_shutdown_runtime,
+        drain_remote_ingest_tasks=drain_noop,
+        drain_timeline_render_jobs=drain_noop,
+        _file_services=None,
+        _maintenance_task=None,
+        _recovery_task=None,
     )
-    monkeypatch.setattr(main, recovery, recover)
+    monkeypatch.setattr(main.mem_probe, "stop_probe", lambda: None)
 
-    async def cancel_startup():
-        task = asyncio.create_task(main._startup())
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            task.cancel()
-            done, _ = await asyncio.wait({task}, timeout=0.03)
-            assert not done
-        finally:
-            release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+    async def scenario():
+        entered = asyncio.Event()
 
-    asyncio.run(cancel_startup())
-    assert order == ["recovery finished", "media stopped"]
+        async def inflight_recovery():
+            entered.set()
+            try:
+                await asyncio.sleep(30)
+                order.append("recovery finished")
+            except asyncio.CancelledError:
+                order.append("recovery cancelled")
+                raise
+
+        main._recovery_task = asyncio.create_task(inflight_recovery())
+        await entered.wait()
+        await main._shutdown()
+
+    asyncio.run(scenario())
+    assert order == ["recovery cancelled", "media stopped"]
+    assert main._recovery_task is None
 
 
 @pytest.mark.unit

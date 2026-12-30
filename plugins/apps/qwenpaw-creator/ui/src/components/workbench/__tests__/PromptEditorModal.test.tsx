@@ -136,7 +136,7 @@ describe("prompt image interactions", () => {
     expect(onDone).toHaveBeenCalledWith("前[Image 1] 后", []);
   });
 
-  it("gates editing and regeneration until the agent writes the prompt", () => {
+  it("gates editing but keeps regeneration available until the agent writes the prompt", () => {
     const props = {
       label: "视频提示词",
       onChange: vi.fn(),
@@ -149,7 +149,9 @@ describe("prompt image interactions", () => {
     const { rerender } = render(<PromptRichBlock {...props} value="" />);
     expect(screen.getByText("等待 Agent 编写生成提示词")).toBeInTheDocument();
     expect(document.querySelector("[data-prompt-edit]")).toBeDisabled();
-    expect(document.querySelector("[data-prompt-regenerate]")).toBeDisabled();
+    // Issue #84: regenerate is the escape hatch that *produces* the prompt,
+    // so an unwritten node must keep it clickable; only editing is gated.
+    expect(document.querySelector("[data-prompt-regenerate]")).toBeEnabled();
 
     rerender(<PromptRichBlock {...props} value="一段写好的提示词" />);
     expect(document.querySelector("[data-prompt-edit]")).toBeEnabled();

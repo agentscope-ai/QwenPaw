@@ -143,6 +143,7 @@ def test_every_image_protocol_resolves_to_a_registered_provider() -> None:
     image_protocols = (
         "OpenAI 协议",
         "DashScope（百炼）",
+        "AgentScope（网关）",
         "Google Gemini",
         "Volcano Engine（火山引擎）",
         "Black Forest Labs（FLUX）",

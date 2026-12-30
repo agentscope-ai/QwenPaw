@@ -5696,8 +5696,21 @@ async def recover_file_local_media_project(
     services: CreatorFileServices,
     project_id: str,
 ) -> list[str]:
-    """Lifecycle hook for startup recovery of one Project's local tasks."""
+    """Lifecycle hook for startup recovery of one Project's local tasks.
 
+    The recovery input is the set of non-terminal local media Tasks, so an
+    empty active set means there is nothing to converge.  Gating on that (one
+    index read) instead of a project.json fingerprint closes the crash window
+    where a RUNNING Task exists but project.json has not been rewritten yet.
+    """
+
+    executions = ProjectExecutionStore(services.root)
+    active = await asyncio.to_thread(
+        executions.list_active_tasks,
+        project_id,
+    )
+    if not active:
+        return []
     return await FileLocalMediaExecutionService(services).recover_project(
         project_id,
     )

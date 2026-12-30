@@ -185,7 +185,9 @@ async def _single_pass(
         logger.warning("aggregation JSON parse failed, using fallback")
         agg = _fallback_aggregation(macros)
 
-    root_data = agg.get("root", {})
+    root_data = agg.get("root")
+    if not isinstance(root_data, dict):
+        root_data = {}
     root = VideoRoot(
         title=root_data.get("title", ""),
         description=root_data.get("description", ""),
@@ -411,7 +413,9 @@ async def _synthesize_root(
             "super_relations": [],
         }
 
-    root_data = result.get("root", {})
+    root_data = result.get("root")
+    if not isinstance(root_data, dict):
+        root_data = {}
     root = VideoRoot(
         title=root_data.get("title", ""),
         description=root_data.get("description", ""),

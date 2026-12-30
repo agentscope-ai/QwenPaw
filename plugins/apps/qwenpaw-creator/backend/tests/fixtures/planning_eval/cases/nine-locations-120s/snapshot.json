@@ -1,0 +1,58 @@
+{
+  "case": "nine-locations-120s",
+  "source": "project-304840c949de55b4a0d7d7e5cb4d98ae",
+  "model_cap_seconds": 45,
+  "target_duration_seconds": 120.0,
+  "strategy": {
+    "creative_brief": "2分钟杭州城市文旅宣传片《杭州，把日子过成诗》：以诗性画外旁白串联西湖晨雾、苏堤春晓、灵隐禅意、龙井茶山、西溪湿地、运河拱宸桥、河坊街烟火与钱江新城夜景，呈现'千年宋韵与现代活力并存'的城市气质，结尾情感升华发出邀约。",
+    "creative_direction": "叙事目标：让观众在120秒里'云游'杭州一天——从清晨薄雾到夜色灯光，产生'想去把日子过成诗'的冲动。情感弧线：宁静惊艳→禅意松弛→人间烟火→现代震撼→温暖邀约。节奏策略：前段舒缓留白（晨雾、禅寺、茶山），中段渐快（湿地、运河、街市），末段推向高潮后收束定格。全片9个镜头段落，每段对应一个地点硬切，最少段数3（120÷45向上取整），实际9段的拆分理由均为换地点换时空的硬切点。旁白为画外男声/女声诗性文案，画面中无人开口。",
+    "constraints": "真实摄影质感，不出现可识别真人面部特写；地标建筑特征准确（雷峰塔五层八面、拱宸桥三孔石拱、钱江新城'日月同辉'建筑群）；不烧入字幕；旁白字数按3-4字/秒核算；无用户上传音乐素材，暂不铺设独立BGM轨。"
+  },
+  "units": [
+    {
+      "start_seconds": 0.0,
+      "duration_seconds": 15.0,
+      "label": "西湖·晨雾断桥"
+    },
+    {
+      "start_seconds": 15.0,
+      "duration_seconds": 15.0,
+      "label": "苏堤春晓"
+    },
+    {
+      "start_seconds": 30.0,
+      "duration_seconds": 15.0,
+      "label": "灵隐禅钟"
+    },
+    {
+      "start_seconds": 45.0,
+      "duration_seconds": 15.0,
+      "label": "龙井茶山"
+    },
+    {
+      "start_seconds": 60.0,
+      "duration_seconds": 12.0,
+      "label": "西溪摇橹"
+    },
+    {
+      "start_seconds": 72.0,
+      "duration_seconds": 15.0,
+      "label": "运河·拱宸桥黄昏"
+    },
+    {
+      "start_seconds": 87.0,
+      "duration_seconds": 12.0,
+      "label": "河坊街烟火"
+    },
+    {
+      "start_seconds": 99.0,
+      "duration_seconds": 13.0,
+      "label": "钱江新城灯光秀"
+    },
+    {
+      "start_seconds": 112.0,
+      "duration_seconds": 8.0,
+      "label": "雷峰夕照·邀约收尾"
+    }
+  ]
+}

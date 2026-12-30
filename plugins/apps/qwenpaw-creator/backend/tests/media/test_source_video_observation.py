@@ -131,6 +131,15 @@ class _Executions:
     def list_tasks(self, project_id):
         return list(self.tasks.values())
 
+    def list_active_tasks(self, project_id):
+        # Mirror the production active index: only non-terminal heads are
+        # offered to recovery, so a SUCCEEDED task is never re-visited.
+        return [
+            task
+            for task in self.tasks.values()
+            if task.status in (TaskStatus.QUEUED, TaskStatus.RUNNING)
+        ]
+
 
 def _schedule(service, *, end_ms: int = 5000, idempotency_key: str = "call-1"):
     return service.schedule_observe_clip(

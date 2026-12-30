@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from schemas.render_review import AudioProfile, LoudnessSegment, ReviewFrame
@@ -57,41 +58,121 @@ def _require_ffmpeg() -> str:
     return path
 
 
-def _frame_timestamps(duration_seconds: float, max_frames: int) -> list[float]:
-    """Uniform timestamps across the duration; first and last always sampled.
+# Sampling reserves a pair of frames around every internal unit
+# boundary: the split audit needs one frame on each side of the cut, and
+# a uniform grid over a 60-120s render leaves gaps wider than the
+# reviewer's 1.5s tolerance, so every boundary would pass for lack of
+# evidence.
+_BOUNDARY_PROBE_SECONDS = 0.5
+_BOUNDARY_SIDE_TOLERANCE_SECONDS = 1.5
 
-    The opening window gets extra probes: title cards and hooks live in
-    the first ~3 seconds behind entrance animations, and a uniform grid
-    over a long cut leaves t=0 as the only evidence there — the reviewer
-    would judge the opening design by a frame taken before it entered.
+
+def _evenly_spaced_boundaries(
+    boundaries: Sequence[float],
+    count: int,
+) -> list[float]:
+    """``count`` boundaries spread across the timeline, ends included.
+
+    Picking front-to-back would spend the whole budget on the first cuts
+    and leave the back half of a dense cut pattern with no evidence at
+    all, so the frames must span the film even when the budget cannot
+    cover every boundary.
+    """
+    if count <= 0 or not boundaries:
+        return []
+    if count >= len(boundaries):
+        return list(boundaries)
+    if count == 1:
+        return [boundaries[len(boundaries) // 2]]
+    step = (len(boundaries) - 1) / (count - 1)
+    return sorted({boundaries[round(index * step)] for index in range(count)})
+
+
+def _fill_largest_gaps(stamps: list[float], target: int) -> None:
+    """Spend remaining frames on the widest uncovered span, repeatedly."""
+    while len(stamps) < target:
+        ordered = sorted(stamps)
+        gaps = sorted(
+            (
+                (ordered[index + 1] - ordered[index], index)
+                for index in range(len(ordered) - 1)
+            ),
+            reverse=True,
+        )
+        for _span, index in gaps:
+            midpoint = round((ordered[index] + ordered[index + 1]) / 2, 3)
+            if all(abs(midpoint - kept) > 0.25 for kept in stamps):
+                stamps.append(midpoint)
+                break
+        else:
+            return
+
+
+def _frame_timestamps(
+    duration_seconds: float,
+    max_frames: int,
+    boundary_seconds: Sequence[float] | None = None,
+) -> list[float]:
+    """Timestamps for the review frames; first and last always sampled.
+
+    Boundary pairs take the budget first (one probe per side at ±0.5s),
+    but picked evenly across the timeline — a dense cut pattern must not
+    starve the second half. The opening window keeps its extra probes
+    (title cards and hooks live behind entrance animations), and any
+    remaining budget goes to the widest uncovered gap so the VLM keeps a
+    usable ladder of frames over the whole film. Boundaries the budget
+    cannot cover are reported by ``_uncovered_boundaries``.
     """
     if duration_seconds <= 0:
         return [0.0]
-    # About one frame per second, capped by max_frames, at least two frames.
-    count = max(2, min(max_frames, int(duration_seconds) + 1))
     last = max(0.0, duration_seconds - 0.04)
-    if count == 2:
-        return [0.0, last]
-    step = last / (count - 1)
-    stamps = [round(index * step, 3) for index in range(count)]
-    if duration_seconds > 6 and step > 1.2:
-        opening = [
-            probe
-            for probe in (0.8, 1.8, 2.8)
-            if probe < last and all(abs(probe - s) > 0.4 for s in stamps)
-        ]
-        merged = sorted(set(stamps) | set(opening))
-        # Respect the budget: drop mid-cut frames (never the first, the
-        # opening probes or the last) until the count fits again.
-        while len(merged) > max_frames:
-            interior = [s for s in merged[1:-1] if s > 3.2]
-            if not interior:
+    max_frames = max(2, int(max_frames))
+    if last <= 0:
+        return [0.0]
+    # About one frame per second, capped by max_frames, at least two frames.
+    target = max(2, min(max_frames, int(last) + 1))
+    stamps: list[float] = [0.0, last]
+    boundaries = sorted(
+        {
+            round(float(value), 3)
+            for value in boundary_seconds or []
+            if 0.0 < float(value) < last
+        },
+    )
+    pair_budget = max(0, (target - len(stamps)) // 2)
+    for boundary in _evenly_spaced_boundaries(boundaries, pair_budget):
+        for probe in (
+            boundary - _BOUNDARY_PROBE_SECONDS,
+            boundary + _BOUNDARY_PROBE_SECONDS,
+        ):
+            probe = round(min(last, max(0.0, probe)), 3)
+            if all(abs(probe - kept) > 0.2 for kept in stamps):
+                stamps.append(probe)
+    if duration_seconds > 6 and len(stamps) < target:
+        for probe in (0.8, 1.8, 2.8):
+            if len(stamps) >= target or probe >= last:
                 break
-            # Remove the interior frame whose neighbours are closest,
-            # keeping coverage as even as the budget allows.
-            merged.remove(interior[len(interior) // 2])
-        stamps = merged
-    return stamps
+            if all(abs(probe - kept) > 0.4 for kept in stamps):
+                stamps.append(round(probe, 3))
+    _fill_largest_gaps(stamps, target)
+    return sorted(set(stamps))
+
+
+def _uncovered_boundaries(
+    boundary_seconds: Sequence[float] | None,
+    timestamps: Sequence[float],
+    tolerance: float = _BOUNDARY_SIDE_TOLERANCE_SECONDS,
+) -> list[float]:
+    """Boundaries without a frame on both sides inside ``tolerance``."""
+    missing: list[float] = []
+    for boundary in sorted({float(value) for value in boundary_seconds or []}):
+        before = [stamp for stamp in timestamps if stamp <= boundary - 0.02]
+        after = [stamp for stamp in timestamps if stamp >= boundary + 0.02]
+        covered_before = bool(before) and boundary - before[-1] <= tolerance
+        covered_after = bool(after) and after[0] - boundary <= tolerance
+        if not (covered_before and covered_after):
+            missing.append(boundary)
+    return missing
 
 
 def _run_frame_grab(
@@ -141,6 +222,7 @@ def extract_review_frames(
     *,
     max_frames: int = 24,
     output_dir: Path | None = None,
+    boundary_seconds: Sequence[float] | None = None,
 ) -> list[ReviewFrame]:
     """Extract evidence frames resized to the VLM video budget."""
     if not video_path.is_file():
@@ -159,8 +241,17 @@ def extract_review_frames(
         budget_to_pixels("normal", VIDEO_BUDGET_TOKENS),
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    timestamps = _frame_timestamps(duration, max_frames, boundary_seconds)
+    missing = _uncovered_boundaries(boundary_seconds, timestamps)
+    if missing:
+        logger.warning(
+            "render review frames miss %d unit boundary(ies) (budget %d): %s",
+            len(missing),
+            max_frames,
+            ", ".join(f"{value:.2f}s" for value in missing[:12]),
+        )
     frames: list[ReviewFrame] = []
-    for index, timestamp in enumerate(_frame_timestamps(duration, max_frames)):
+    for index, timestamp in enumerate(timestamps):
         timestamp_ms = int(round(timestamp * 1000))
         frame_path = output_dir / f"frame-{index:02d}-{timestamp_ms}ms.jpg"
         result = _run_frame_grab(

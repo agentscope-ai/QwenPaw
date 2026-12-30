@@ -8,7 +8,10 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import AgentDock, { simplifyErrorMessage } from "@/components/agent/AgentDock";
+import AgentDock, {
+  internalRouteFromHref,
+  simplifyErrorMessage,
+} from "@/components/agent/AgentDock";
 import { useAgentDockUiStore } from "@/store/agentDockUiStore";
 import { useCreatorSessionStore } from "@/store/creatorSessionStore";
 import { useFileProjectReviewStore } from "@/store/fileProjectReviewStore";
@@ -23,6 +26,14 @@ import {
   msg,
   seedCreatorSession,
 } from "@/test/agentFixtures";
+
+// Spy on the imperative navigator so in-app link clicks can be asserted
+// without depending on the router actually mounting the target route.
+const navigateSpy = vi.hoisted(() => vi.fn());
+vi.mock("@/routing/navigation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/routing/navigation")>();
+  return { ...actual, navigate: navigateSpy };
+});
 
 function renderDock(switchProjects = false) {
   return render(
@@ -141,6 +152,7 @@ const seedSession = (status: string, patch: Record<string, unknown> = {}) =>
 describe("AgentDock public output and interactions", () => {
   beforeEach(() => {
     seedCreatorSession();
+    navigateSpy.mockClear();
   });
 
   it("shows a durable auto-resume pause once without creating a user review", async () => {
@@ -199,6 +211,64 @@ describe("AgentDock public output and interactions", () => {
     expect(screen.getAllByText("生产确认").length).toBeGreaterThan(0);
     // Chat input shares the screen with the tray; no view switching needed.
     expect(composerBox()).toBeInTheDocument();
+  });
+
+  it("badges the document title while a production confirmation waits", async () => {
+    // An auto-opened dock is invisible from another tab, and a blocking
+    // decision can idle the pipeline for minutes.  The title is the only cue
+    // left, so it has to carry the pending count and clear once resolved.
+    document.title = "QwenPaw Creator";
+    renderDock();
+    expect(document.title).toBe("QwenPaw Creator");
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({
+        projectId: "p1",
+        items: [makePendingAuthorization({ id: "auth-title" })],
+      }),
+    );
+    await waitFor(() =>
+      expect(document.title).toBe("1 项待授权 · QwenPaw Creator"),
+    );
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({ projectId: "p1", items: [] }),
+    );
+    await waitFor(() => expect(document.title).toBe("QwenPaw Creator"));
+  });
+
+  it("keeps one title badge when a second dock mounts before the first cleans up", async () => {
+    // Entering /blueprint-demo from a project page that already has a pending
+    // authorization mounts a second AgentDock before the first one's cleanup
+    // runs.  The base title is captured once at module load, so the second
+    // instance reuses the pristine title instead of re-badging the badged one
+    // it inherits (which would nest, then stick after the pipeline resolves).
+    document.title = "QwenPaw Creator";
+    renderDock();
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({
+        projectId: "p1",
+        items: [makePendingAuthorization({ id: "auth-title-first" })],
+      }),
+    );
+    await waitFor(() =>
+      expect(document.title).toBe("1 项待授权 · QwenPaw Creator"),
+    );
+
+    // Mount a second dock while the first is still badged and still mounted.
+    renderDock();
+    // It must not re-badge the inherited title into a nested badge.
+    await waitFor(() =>
+      expect(document.title).toBe("1 项待授权 · QwenPaw Creator"),
+    );
+
+    act(() =>
+      useExecutionAuthorizationStore.setState({ projectId: "p1", items: [] }),
+    );
+    // Both docks share the pristine base, so the badge clears instead of
+    // sticking on the second instance's inherited title.
+    await waitFor(() => expect(document.title).toBe("QwenPaw Creator"));
   });
 
   it("keeps workspace and collapse interactions, resizes and closes with Escape", async () => {
@@ -299,6 +369,51 @@ describe("AgentDock public output and interactions", () => {
     expect(screen.getByText("剪辑任务仍在运行。")).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("PRIVATE_RUNTIME");
     expect(document.body).not.toHaveTextContent("run-secret");
+  });
+
+  it("classifies in-app workbench routes as internal and everything else as external", () => {
+    expect(internalRouteFromHref("#/project/p1/plan/element/e1")).toBe(
+      "/project/p1/plan/element/e1",
+    );
+    expect(internalRouteFromHref("#/project/p1?timeline=t1")).toBe(
+      "/project/p1?timeline=t1",
+    );
+    // A non-project hash (or a bare anchor) is not an in-app route.
+    expect(internalRouteFromHref("#top")).toBeNull();
+    expect(internalRouteFromHref("https://example.com/project/p1")).toBeNull();
+    expect(internalRouteFromHref("mailto:a@b.com")).toBeNull();
+    expect(internalRouteFromHref(undefined)).toBeNull();
+  });
+
+  it("renders a prompt-sync workbench link as in-app navigation, not a new tab", () => {
+    useAgentDockUiStore.getState().setOpen(true);
+    seedSession("IDLE", {
+      messages: [
+        asst({
+          messageId: "links",
+          text:
+            "制作已停在提示词待同步，请点击镜头链接：\n" +
+            "- [开场镜头](#/project/p1/t/timeline:main/plan/element/edit-opening)\n\n" +
+            "外部参考 [文档](https://example.com/guide)。",
+        }),
+      ],
+    });
+    renderDock();
+    const internal = screen.getByRole("link", { name: "开场镜头" });
+    expect(internal).toHaveAttribute(
+      "href",
+      "#/project/p1/t/timeline:main/plan/element/edit-opening",
+    );
+    expect(internal).not.toHaveAttribute("target");
+    fireEvent.click(internal);
+    expect(navigateSpy).toHaveBeenCalledWith(
+      "/project/p1/t/timeline:main/plan/element/edit-opening",
+    );
+    // External references keep opening in a new tab.
+    expect(screen.getByRole("link", { name: "文档" })).toHaveAttribute(
+      "target",
+      "_blank",
+    );
   });
 
   it("keeps the focused modification editor writable and submits at a live SSE boundary", async () => {

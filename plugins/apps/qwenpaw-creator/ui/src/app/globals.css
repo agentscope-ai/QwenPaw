@@ -1833,6 +1833,19 @@ a {
 .agent-progress-metrics [data-filter="completed"] strong {
   color: var(--color-text-secondary);
 }
+.agent-progress-budget {
+  flex-shrink: 0;
+  padding: 0 8px 5px;
+  background: var(--color-bg-card);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.agent-progress-budget[data-warn="true"] {
+  color: var(--color-warning);
+}
 .agent-progress-details {
   flex: 1 1 auto;
   min-height: 0;

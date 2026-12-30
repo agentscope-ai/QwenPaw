@@ -524,15 +524,22 @@ def test_startup_gc_sweeps_legacy_locks_but_spares_project_assets(tmp_path):
         root / ".locks" / "project-1.lock",
         root / ".locks" / "project-1.lock.gate",
         project / "runtime" / "locks" / "session-runtime.lock",
-        project / "runtime" / ".session.json.lock",
     ]
-    for path in (*assets, *legacy):
+    # A stray flock-era lock directly under a Project's runtime/ (outside the
+    # retired locks/ directories) is deliberately left alone: recursing the
+    # whole runtime tree to catch it walked tens of thousands of journal and
+    # snapshot files per Project on network storage and stalled boot recovery
+    # for minutes.  The in-process lock never reads it, so it is harmless dead
+    # weight the sweep is not supposed to reach.
+    stray_outside_locks = project / "runtime" / ".session.json.lock"
+    for path in (*assets, *legacy, stray_outside_locks):
         path.write_text("x", encoding="utf-8")
 
     _startup_disk_gc(root)
 
     assert all(path.exists() for path in assets)
     assert not any(path.exists() for path in legacy)
+    assert stray_outside_locks.exists()
 
 
 def test_detach_clears_intelligence_pointer_when_selected_version_deleted(

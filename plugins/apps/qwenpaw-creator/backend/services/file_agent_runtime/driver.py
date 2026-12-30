@@ -21,7 +21,7 @@ import shutil
 import threading
 import time
 from typing import Any, Protocol
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from domain.refs import workspace_asset_ref
@@ -1855,6 +1855,21 @@ class FileCreatorAgentRuntime:
         self._specialist_cleanup_tasks: set[asyncio.Task[Any]] = set()
         self._interrupt_cleanup_tasks: set[asyncio.Task[Any]] = set()
         self._blocked_heads: dict[str, int] = {}
+        # Last fused pause per Project: (conversation, generation, graph
+        # statuses, actionable fingerprint, message head seq).  A fuse verdict
+        # is a pure function of those five, so an unchanged tuple means the
+        # notice already persisted still stands -- the tick may skip the two
+        # full-history message reads and the duplicate Project read entirely.
+        # In-process only: a restart re-evaluates once and the persisted
+        # ``executionPauseKey`` dedupe keeps the visible notice singular.
+        self._auto_resume_pause_memo: dict[str, tuple[Any, ...]] = {}
+        # Referenced so in-flight background resume checks are not collected.
+        self._background_resume_tasks: set[asyncio.Task] = set()
+        # Per Project quiet-tick fingerprint: (monotonic time, signature).  Lets
+        # an idle Project cost a handful of stats per tick instead of a Project
+        # parse, a task scan and a work-graph derivation (§9.6 of
+        # docs/oom-triage.md: 13 Projects were 543 ms of that every 1.8 s).
+        self._reconcile_quiet: dict[str, tuple[float, Any, str]] = {}
         # Durable-interrupt stall tracking: project -> (run_id, first seen
         # monotonic time).  A RUNNING run with no local handle normally
         # belongs to another live process, but when that owner died before
@@ -2220,7 +2235,7 @@ class FileCreatorAgentRuntime:
                 # request or an explicit stop); restarting must not
                 # overrule them.
                 return
-            await self._queue_yolo_completion_resume(
+            self._spawn_background_resume(
                 project_id=project_id,
                 session_id=last.session_id,
                 conversation_id=last.conversation_id,
@@ -2230,13 +2245,42 @@ class FileCreatorAgentRuntime:
             self._wake.set()
             return
         if last.status is AgentRunStatus.SUCCEEDED:
-            await self._queue_yolo_completion_resume(
+            self._spawn_background_resume(
                 project_id=project_id,
                 session_id=last.session_id,
                 conversation_id=last.conversation_id,
                 run_id=last.run_id,
             )
             self._wake.set()
+
+    def _spawn_background_resume(
+        self,
+        *,
+        project_id: str,
+        session_id: str,
+        conversation_id: str,
+        run_id: str,
+        after_failure: bool = False,
+    ) -> None:
+        """Run a YOLO completion resume off the startup scan path.
+
+        The startup scan touches every Project; awaiting each resume check
+        (session + message + work-graph reads) serialized minutes into boot.
+        Firing it as a referenced background task keeps boot responsive while
+        the check still lands shortly after ready.
+        """
+
+        task = asyncio.create_task(
+            self._queue_yolo_completion_resume(
+                project_id=project_id,
+                session_id=session_id,
+                conversation_id=conversation_id,
+                run_id=run_id,
+                after_failure=after_failure,
+            ),
+        )
+        self._background_resume_tasks.add(task)
+        task.add_done_callback(self._background_resume_tasks.discard)
 
     async def _reclaim_crashed_run(  # pylint: disable=too-many-return-statements  # noqa: E501
         self,
@@ -9849,10 +9893,14 @@ class FileCreatorAgentRuntime:
         if not gated_nodes:
             return
         labels: list[str] = []
+        link_lines: list[str] = []
         for node in gated_nodes:
             label = str(getattr(node, "label", "") or node.node_id).strip()
             if label and label not in labels:
                 labels.append(label)
+            link = self._prompt_sync_gate_link(project_id, node)
+            if link and link not in link_lines:
+                link_lines.append(link)
         identity = "|".join(
             sorted(
                 f"{node.node_id}@{getattr(node, 'dispatch_fingerprint', '')}"
@@ -9860,12 +9908,22 @@ class FileCreatorAgentRuntime:
             ),
         )
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
-        text = (
-            "制作已停在「提示词待同步」这一步，以下镜头不会自动继续："
-            f"{'、'.join(labels[:8])}。\n"
-            "请打开对应镜头的制作工作台（在蓝图/工作图中点该镜头的「去同步」），"
-            "在分镜或视频步骤顶部点「保留现有内容并继续」，同步完成后再继续生成。"
-        )
+        text = "制作已停在「提示词待同步」这一步，以下镜头不会自动继续：" f"{'、'.join(labels[:8])}。\n"
+        if link_lines:
+            text += (
+                "镜头直达链接（转告用户时必须原样保留 Markdown 链接，"
+                "前端会渲染成可点击跳转）：\n" + "\n".join(link_lines[:8]) + "\n"
+            )
+            text += (
+                "请点击上方镜头链接直达制作工作台（或在蓝图/工作图中点该镜头的"
+                "「去同步」），在分镜或视频步骤顶部点「保留现有内容并继续」，"
+                "同步完成后再继续生成。"
+            )
+        else:
+            text += (
+                "请打开对应镜头的制作工作台（在蓝图/工作图中点该镜头的「去同步」），"
+                "在分镜或视频步骤顶部点「保留现有内容并继续」，同步完成后再继续生成。"
+            )
         try:
             await self.notifications.notify(
                 project_id,
@@ -9882,6 +9940,33 @@ class FileCreatorAgentRuntime:
                 "prompt-sync deadlock notification failed: project=%s",
                 project_id,
             )
+
+    @staticmethod
+    def _prompt_sync_gate_link(project_id: str, node: Any) -> str:
+        """Markdown link to the workbench page where the gate is confirmed.
+
+        The Agent relays this notification as chat prose; AgentDock renders
+        ``#/`` hash links as in-app navigation instead of a new tab. Mirrors
+        the frontend ``pathForLocator`` shape for plan/element routes. Nodes
+        without a usable locator (or blueprint-level script gates) simply get
+        no link and fall back to the textual instructions.
+        """
+
+        locator = getattr(node, "locator", None) or {}
+        element_id = str(locator.get("elementId") or "")
+        if locator.get("page") != "plan" or not element_id:
+            return ""
+        timeline_id = str(
+            locator.get("timelineId")
+            or getattr(node, "timeline_id", "")
+            or "",
+        )
+        base = f"/project/{quote(project_id, safe='')}"
+        if timeline_id:
+            base += f"/t/{quote(timeline_id, safe='')}"
+        path = f"{base}/plan/element/{quote(element_id, safe='')}"
+        label = str(getattr(node, "label", "") or node.node_id).strip()
+        return f"- [{label}](#{path})"
 
     async def _queue_mainline_resume(
         self,

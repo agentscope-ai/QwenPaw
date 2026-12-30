@@ -184,6 +184,39 @@ describe("overview operation clicks reach the actual generation field", () => {
     }
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
+
+  describe("media call budget meter", () => {
+    const setBudget = (mediaCalls: number, mediaCallBudget: number) => {
+      const { graph } = useWorkGraphStore.getState();
+      useWorkGraphStore.setState({
+        projectId: "p1",
+        graph: { ...graph!, mediaCalls, mediaCallBudget },
+      });
+    };
+    const meter = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>("[data-agent-media-budget]");
+
+    it("reports the water level before the fuse trips", () => {
+      // The cap rejects every further dispatch with a non-retryable 422, so the
+      // remaining headroom has to be readable without hitting that wall.
+      setBudget(3, 10);
+      const { container } = renderOverview();
+      expect(meter(container)).toHaveTextContent("媒体调用 3/10");
+      expect(meter(container)).toHaveAttribute("data-warn", "false");
+    });
+
+    it("warns once the cap is nearly reached", () => {
+      setBudget(9, 10);
+      const { container } = renderOverview();
+      expect(meter(container)).toHaveAttribute("data-warn", "true");
+    });
+
+    it("stays hidden when the backend reports no cap", () => {
+      setBudget(4, 0);
+      const { container } = renderOverview();
+      expect(meter(container)).toBeNull();
+    });
+  });
 });
 
 function rect(height: number): DOMRect {

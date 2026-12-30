@@ -318,6 +318,13 @@ class _RecordingExecutions:
     def list_tasks(self, _project_id):
         return [self.task]
 
+    def list_active_tasks(self, _project_id):
+        # Production recovery reads non-terminal heads through the active
+        # index; mirror that contract so a terminal task is not re-offered.
+        if self.task.status in (TaskStatus.QUEUED, TaskStatus.RUNNING):
+            return [self.task]
+        return []
+
     def list_attempts(self, _project_id, _task_id):
         return [SimpleNamespace(attempt_id="attempt-1")]
 

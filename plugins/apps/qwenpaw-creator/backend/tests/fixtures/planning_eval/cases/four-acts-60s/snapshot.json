@@ -1,0 +1,33 @@
+{
+  "case": "four-acts-60s",
+  "source": "project-9222c394fe765f3da406a68efb2cca32",
+  "model_cap_seconds": 45,
+  "target_duration_seconds": 60.0,
+  "strategy": {
+    "creative_brief": "1分钟三亚航拍风光短片：以一天为时间线，从三亚湾日出到日落，串联亚龙湾碧海与凤凰岛建筑群，真实无人机摄影质感，16:9。",
+    "creative_direction": "叙事目标：用一天的光线变化讲述三亚的海岛之美。情感弧线：晨曦宁静→正午明快→午后壮阔→日落悠远。节奏策略：舒缓流畅的连续运镜，四段各15秒，地点与时刻切换处硬切；每段一个主导运镜（推进爬升/侧飞俯看/环绕/拉远升高），结尾在日落大远景中收束。",
+    "constraints": "总时长60秒；单段15秒共4段（每段对应不同地点或时刻，构成硬切点，最少段数2，超出部分由地点/时刻切换的硬切点支撑）；无对白无旁白，仅环境声；真实摄影质感，不出现字幕与水印；地标形态以已核实的航拍参考为准（凤凰岛五座弧形塔楼、亚龙湾月牙形沙滩）。"
+  },
+  "units": [
+    {
+      "start_seconds": 0.0,
+      "duration_seconds": 15.0,
+      "label": "三亚湾·日出掠海爬升"
+    },
+    {
+      "start_seconds": 15.0,
+      "duration_seconds": 15.0,
+      "label": "亚龙湾·正午侧飞俯看"
+    },
+    {
+      "start_seconds": 30.0,
+      "duration_seconds": 15.0,
+      "label": "凤凰岛·午后环绕"
+    },
+    {
+      "start_seconds": 45.0,
+      "duration_seconds": 15.0,
+      "label": "三亚湾·日落拉远收束"
+    }
+  ]
+}

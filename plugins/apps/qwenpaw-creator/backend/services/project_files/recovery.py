@@ -13,6 +13,7 @@ poller's last-good Project snapshot remains untouched.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 import os
@@ -23,9 +24,17 @@ import logging
 from pathlib import Path
 import secrets
 import stat
+import time
 from typing import Any, TypeVar
 
 from domain.enums import TransactionStatus
+from .transaction_index import (
+    INDEX_VERSION,
+    TERMINAL_JOURNAL_STATES,
+    TransactionJournalIndex,
+    _index_store,
+    _read_stored_index,
+)
 from services.runtime_files.atomic_store import (
     AtomicJsonRecordStore,
     RecordSnapshot,
@@ -113,6 +122,7 @@ def light_terminal_audit_enabled() -> bool:
 def _audit_fingerprint(
     transaction_root: Path,
     runtime_root: Path | None = None,
+    entry_stats: Mapping[str, os.stat_result] | None = None,
 ) -> dict[str, Any]:
     """Size and mtime of every file the audit's conclusion depends on.
 
@@ -137,11 +147,19 @@ def _audit_fingerprint(
 
     files = {}
     for name in _FINGERPRINT_FILES:
-        try:
-            info = (transaction_root / name).lstat()
-        except OSError:
-            files[name] = None
-            continue
+        if entry_stats is not None:
+            # One readdir already cached every child's stat; a missing name
+            # here means the file truly does not exist, so skip the lstat.
+            info = entry_stats.get(name)
+            if info is None:
+                files[name] = None
+                continue
+        else:
+            try:
+                info = (transaction_root / name).lstat()
+            except OSError:
+                files[name] = None
+                continue
         files[name] = [info.st_size, info.st_mtime_ns]
     if runtime_root is not None:
         for label, path in _audit_runtime_dependencies(
@@ -159,6 +177,63 @@ def _audit_fingerprint(
         # finalized solely because its snapshots were from another schema.
         return {"files": files, "review_audit_version": 2}
     return {"files": files}
+
+
+def _normalize_fingerprint(value: Any) -> dict[str, Any] | None:
+    """Accept both the legacy flat fingerprint and the nested current shape.
+
+    Early ledgers stored the per-file map at the top level of ``fingerprint``
+    (``{"base.json": [...], ..., "review_audit_version": 2}``); the current
+    writer nests it under ``files``.  A bare ``!=`` between the two shapes can
+    never match, so every legacy entry missed the cache and re-ran the full
+    snapshot audit on every boot.  Wrapping the flat shape makes old entries
+    hit again without touching the fingerprint semantics.
+    """
+
+    if not isinstance(value, dict):
+        return None
+    if "files" in value:
+        files = value.get("files")
+    else:
+        files = {
+            key: item
+            for key, item in value.items()
+            if key != "review_audit_version"
+        }
+    if not isinstance(files, dict):
+        return None
+    return {
+        "files": files,
+        "review_audit_version": value.get("review_audit_version"),
+    }
+
+
+def _fingerprints_match(stored: Any, current: Mapping[str, Any]) -> bool:
+    left = _normalize_fingerprint(stored)
+    right = _normalize_fingerprint(dict(current))
+    return left is not None and right is not None and left == right
+
+
+def _scan_entry_stats(
+    transaction_root: Path,
+) -> dict[str, os.stat_result] | None:
+    """One readdir for every child's cached stat, instead of one lstat each.
+
+    Network storage charges a round trip per metadata call; a single scandir
+    returns the whole directory with cached stats, turning seven per-entry
+    lstat calls into one readdir.  Returns ``None`` when the directory cannot
+    be listed so callers fall back to per-file lstat rather than mistaking a
+    failed scan for an empty directory.
+    """
+
+    try:
+        with os.scandir(transaction_root) as scanner:
+            return {
+                entry.name: entry.stat(follow_symlinks=False)
+                for entry in scanner
+            }
+    except OSError:
+        return None
 
 
 def _audit_runtime_dependencies(
@@ -332,6 +407,30 @@ class _NewReviewPlan:
 T = TypeVar("T")
 
 
+def _recovery_concurrency(candidate_count: int) -> int:
+    """Resolve the recovery pool size: env override, else a small default.
+
+    Kept deliberately conservative; raise CREATOR_RECOVERY_CONCURRENCY only
+    after validating on the target (often network) storage.
+    """
+
+    raw = os.environ.get("CREATOR_RECOVERY_CONCURRENCY", "").strip()
+    workers = 4
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed >= 1:
+                workers = parsed
+        except ValueError:
+            pass
+    return max(1, min(workers, candidate_count))
+
+
+# Public alias: review recovery shares the same budget instead of importing
+# the private helper across modules.
+recovery_concurrency = _recovery_concurrency
+
+
 class ProjectCommitRecoveryCoordinator:
     """Scan and reconcile commit journals below one Project Runtime."""
 
@@ -351,6 +450,9 @@ class ProjectCommitRecoveryCoordinator:
         # re-validated the live document once per transaction entry: hundreds
         # of identical 8 MB parses per Project per boot.
         self._current_cache: dict[str, ProjectSnapshot] = {}
+        # Projects deferred by progressive recovery: never scanned by a boot,
+        # converged on first open instead.
+        self._unrecovered: set[str] = set()
 
     def recover_project(
         self,
@@ -372,6 +474,7 @@ class ProjectCommitRecoveryCoordinator:
                 return self._recover_project_lifecycle_locked(project_id)
         finally:
             self._current_cache.pop(project_id, None)
+            self._unrecovered.discard(project_id)
 
     def _recover_project_lifecycle_locked(
         self,
@@ -411,52 +514,210 @@ class ProjectCommitRecoveryCoordinator:
                 timeout_seconds=self.lock_timeout_seconds,
             ),
         ):
-            outcomes = tuple(
-                self._recover_entry(project_id, runtime_root, entry)
-                for entry in sorted(
-                    transactions_root.iterdir(),
-                    key=lambda item: item.name,
+            with os.scandir(transactions_root) as scanner:
+                entries = sorted(
+                    (
+                        (
+                            entry.name,
+                            entry.stat(follow_symlinks=False),
+                            Path(entry.path),
+                        )
+                        for entry in scanner
+                        if not entry.name.startswith(".") and entry.is_dir()
+                    ),
+                    key=lambda item: item[0],
                 )
-                if not entry.name.startswith(".")
+            # The journal index records which transactions are still
+            # non-terminal; terminal states never regress, so when the index
+            # agrees with the fresh listing we only recover the handful in
+            # ``pending`` instead of light-auditing every journal.
+            stored = _read_stored_index(transactions_root)
+            names = {name for name, _st, _p in entries}
+            index_trusted = (
+                stored is not None
+                and stored.directory_count == len(entries)
+                and set(stored.pending) <= names
             )
+            pending_set = set(stored.pending) if index_trusted else names
+            selected = [e for e in entries if e[0] in pending_set]
+            outcomes = tuple(
+                self._recover_entry(
+                    project_id,
+                    runtime_root,
+                    path,
+                    entry_stat=entry_stat,
+                )
+                for _name, entry_stat, path in selected
+            )
+            # Refresh the index with whatever is still non-terminal after this
+            # pass; anything absent from ``pending`` is trusted terminal next
+            # boot.  Writing it here also seeds legacy data roots that never
+            # had an index, so they stop paying the full scan after one pass.
+            still_pending = tuple(
+                sorted(
+                    name
+                    for (name, _st, _p), outcome in zip(selected, outcomes)
+                    if outcome.state_after is None
+                    or outcome.state_after.value not in TERMINAL_JOURNAL_STATES
+                ),
+            )
+            try:
+                _index_store(transactions_root).write(
+                    TransactionJournalIndex(
+                        version=INDEX_VERSION,
+                        directory_count=len(entries),
+                        pending=still_pending,
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - a lost cache only costs a scan
+                logger.warning(
+                    "could not refresh transaction journal index for %s",
+                    project_id,
+                    exc_info=True,
+                )
             self._flush_audit_ledger(runtime_root)
         return ProjectRecoveryReport(project_id=project_id, outcomes=outcomes)
+
+    def unrecovered_projects(self) -> frozenset[str]:
+        """Projects deferred by progressive recovery, converged on first open."""
+
+        return frozenset(self._unrecovered)
+
+    def mark_recovered(self, project_id: str) -> None:
+        self._unrecovered.discard(project_id)
+
+    def _has_journal_index(self, project_id: str) -> bool:
+        root = self.store.project_root(project_id) / "runtime" / "transactions"
+        return _index_store(root).path.exists()
 
     def recover_all(self) -> CreatorRecoveryReport:
         """Recover every discoverable Project without one bad Project halting boot."""
 
-        reports: list[ProjectRecoveryReport] = []
-        for project_id in self.store.discover_project_ids():
-            try:
-                reports.append(self.recover_project(project_id))
-            except Exception as exc:
-                logger.error(
-                    "recovery failed for project %s: %s: %s",
-                    project_id,
-                    type(exc).__name__,
-                    exc,
-                )
-                reports.append(
-                    ProjectRecoveryReport(
-                        project_id=project_id,
-                        outcomes=(
-                            TransactionRecoveryOutcome(
-                                transaction_id="<project>",
-                                action=RecoveryAction.INTEGRITY_ERROR,
-                                state_before=None,
-                                state_after=None,
-                                detail=f"{type(exc).__name__}: {exc}",
-                            ),
-                        ),
-                    ),
-                )
-        report = CreatorRecoveryReport(projects=tuple(reports))
+        started = time.monotonic()
+        project_ids = list(self.store.discover_project_ids())
+        total = len(project_ids)
+        # Lock-free pre-screen: a Project with no commit journal has nothing to
+        # converge, so skip it instead of paying a lifecycle_lock plus three
+        # CrossProcessFileLock acquisitions (very slow on network storage).
+        # Anything ambiguous still falls through to full recovery.
+        candidates: list[str] = []
+        skipped = 0
+        for project_id in project_ids:
+            if not self._has_recoverable_transactions(project_id):
+                skipped += 1
+                continue
+            if not self._has_journal_index(project_id):
+                # Progressive recovery: a Project no boot has ever scanned
+                # defers its full scan to the first open, so adding many
+                # Projects never delays readiness again.
+                self._unrecovered.add(project_id)
+                skipped += 1
+                continue
+            candidates.append(project_id)
         logger.info(
-            "recovery complete: %d projects scanned, %d integrity errors",
-            len(reports),
-            len(report.integrity_errors),
+            "startup recovery: %d project(s), %d to recover, %d skipped "
+            "(no journal)",
+            total,
+            len(candidates),
+            skipped,
         )
-        return report
+        if not candidates:
+            logger.info(
+                "recovery complete: nothing to recover, %.1fs elapsed",
+                time.monotonic() - started,
+            )
+            return CreatorRecoveryReport(projects=())
+
+        # Per-Project recovery is independent: it locks only its own Project and
+        # touches coordinator state keyed strictly by project_id / runtime_root
+        # (_current_cache, _ledger_tables, _ledger_dirty), so distinct Projects
+        # never contend.  A small pool cuts wall-clock on slow storage.
+        workers = _recovery_concurrency(len(candidates))
+        progress_every = 1
+        reports: list[ProjectRecoveryReport] = []
+        with ThreadPoolExecutor(
+            max_workers=workers,
+            thread_name_prefix="creator-recovery",
+        ) as pool:
+            # pool.map preserves input order, so the report stays deterministic.
+            for done, report in enumerate(
+                pool.map(self._recover_one, candidates),
+                start=1,
+            ):
+                reports.append(report)
+                if done % progress_every == 0 or done == len(candidates):
+                    logger.info(
+                        "startup recovery progress: %d/%d recovered, %.1fs elapsed",
+                        done,
+                        len(candidates),
+                        time.monotonic() - started,
+                    )
+        result = CreatorRecoveryReport(projects=tuple(reports))
+        logger.info(
+            "recovery complete: %d scanned, %d recovered, %d skipped (no "
+            "journal), %d integrity errors, %.1fs elapsed",
+            total,
+            len(reports),
+            skipped,
+            len(result.integrity_errors),
+            time.monotonic() - started,
+        )
+        return result
+
+    def _recover_one(self, project_id: str) -> ProjectRecoveryReport:
+        """Recover a single Project, folding errors into an integrity report.
+
+        Never raises, so it is safe inside the thread pool: one bad Project must
+        not halt boot, preserving the sequential contract.
+        """
+
+        try:
+            return self.recover_project(project_id)
+        except Exception as exc:
+            logger.error(
+                "recovery failed for project %s: %s: %s",
+                project_id,
+                type(exc).__name__,
+                exc,
+            )
+            return ProjectRecoveryReport(
+                project_id=project_id,
+                outcomes=(
+                    TransactionRecoveryOutcome(
+                        transaction_id="<project>",
+                        action=RecoveryAction.INTEGRITY_ERROR,
+                        state_before=None,
+                        state_after=None,
+                        detail=f"{type(exc).__name__}: {exc}",
+                    ),
+                ),
+            )
+
+    def _has_recoverable_transactions(self, project_id: str) -> bool:
+        """Lock-free hint: might this Project have a commit journal to recover?
+
+        ``project_root`` is pure path math and ``runtime/transactions`` only
+        exists after a Project has staged a commit, so an absent or empty
+        directory proves there is nothing to converge.  This deliberately
+        over-returns ``True`` on any doubt (unreadable directory, unexpected
+        error) so the authoritative locked recovery still runs; it can only
+        ever skip a provably-empty Project.
+        """
+
+        try:
+            transactions = (
+                self.store.project_root(project_id)
+                / "runtime"
+                / "transactions"
+            )
+            if not transactions.is_dir():
+                return False
+            return any(
+                not entry.name.startswith(".")
+                for entry in transactions.iterdir()
+            )
+        except OSError:
+            return True
 
     def _audit_ledger_store(
         self,
@@ -471,6 +732,7 @@ class ProjectCommitRecoveryCoordinator:
         self,
         runtime_root: Path,
         transaction_root: Path,
+        entry_stats: Mapping[str, os.stat_result] | None = None,
     ) -> TransactionRecoveryOutcome | None:
         """The cached outcome for these exact bytes, if a boot audited them."""
 
@@ -478,9 +740,13 @@ class ProjectCommitRecoveryCoordinator:
         entry = stored.get(transaction_root.name)
         if not isinstance(entry, dict):
             return None
-        if entry.get("fingerprint") != _audit_fingerprint(
-            transaction_root,
-            runtime_root,
+        if not _fingerprints_match(
+            entry.get("fingerprint"),
+            _audit_fingerprint(
+                transaction_root,
+                runtime_root,
+                entry_stats,
+            ),
         ):
             return None
         for action in RecoveryAction:
@@ -708,20 +974,30 @@ class ProjectCommitRecoveryCoordinator:
         project_id: str,
         runtime_root: Path,
         transaction_root: Path,
+        *,
+        entry_stat: os.stat_result | None = None,
     ) -> TransactionRecoveryOutcome:
         transaction_id = transaction_root.name
         state_before: CommitJournalState | None = None
         inputs = None
         try:
-            entry_stat = transaction_root.lstat()
+            if entry_stat is None:
+                entry_stat = transaction_root.lstat()
             if is_link_stat(entry_stat) or not stat.S_ISDIR(
                 entry_stat.st_mode,
             ):
                 raise _IntegrityProblem(
                     "transaction entry must be a real directory",
                 )
+            # One readdir caches every child stat so the fingerprint (and the
+            # ledger probe built on it) costs no per-file lstat round trips.
+            entry_stats = _scan_entry_stats(transaction_root)
             if audit_ledger_enabled():
-                cached = self._ledger_hit(runtime_root, transaction_root)
+                cached = self._ledger_hit(
+                    runtime_root,
+                    transaction_root,
+                    entry_stats,
+                )
                 if cached is not None:
                     return cached
             journal_path = transaction_root / "journal.json"
