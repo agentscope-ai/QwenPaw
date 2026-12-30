@@ -15,6 +15,7 @@ from qwenpaw.providers import model_cooldown
 from qwenpaw.providers.model_cooldown import (
     CooldownPolicy,
     clear_provider_cooldowns,
+    cooldown_failure_seq,
     cooldown_remaining,
     cooldown_snapshot,
     is_cooldown_eligible,
@@ -165,6 +166,35 @@ def test_clear_invalidates_only_inflight_writes_for_that_provider() -> None:
     assert is_on_cooldown(_KEY) is True
     record_model_success(_KEY, snapshot=after)
     assert is_on_cooldown(_KEY) is False
+
+
+def test_success_ignores_failure_recorded_after_attempt_started(
+    cooldown_clock,
+) -> None:
+    """An older attempt must not clear a fresher failure, even in one tick."""
+    _ = cooldown_clock
+    other = f"other:model"
+    before_failure = cooldown_failure_seq()
+
+    assert record_model_failure(_KEY, _HttpError(429), _POLICY) == 60.0
+    record_model_success(_KEY, max_failure_seq=before_failure)
+    assert is_on_cooldown(_KEY) is True
+    assert cooldown_remaining(_KEY) == 60.0
+
+    # Unrelated failures on another model do not block clearing _KEY's older
+    # cooldown once a post-failure attempt succeeds.
+    after_first = cooldown_failure_seq()
+    record_model_failure(other, _HttpError(503), _POLICY)
+    record_model_success(_KEY, max_failure_seq=after_first)
+    assert is_on_cooldown(_KEY) is False
+    assert is_on_cooldown(other) is True
+
+    # A second failure on _KEY is still protected against an earlier attempt.
+    record_model_failure(_KEY, _HttpError(429), _POLICY)
+    after_retry = cooldown_failure_seq()
+    assert record_model_failure(_KEY, _HttpError(429), _POLICY) == 120.0
+    record_model_success(_KEY, max_failure_seq=after_retry)
+    assert cooldown_remaining(_KEY) == 120.0
 
 
 def test_clear_provider_cooldowns_sanitizes_logged_provider_id(

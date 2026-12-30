@@ -1364,6 +1364,179 @@ async def test_cooldown_allows_overflow_recovery_retry_to_succeed(
     assert final.content[0][f"text"] == f"recovered"
 
 
+@pytest.mark.parametrize(
+    f"mode",
+    [f"stream", f"unary", f"structured"],
+)
+async def test_earlier_inflight_success_does_not_clear_newer_cooldown(
+    cooldown_clock,
+    mode: str,
+) -> None:
+    """An earlier in-flight call finishing must not clear a newer cooldown."""
+    _ = cooldown_clock
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_stream() -> AsyncGenerator[ChatResponse, None]:
+        yield ChatResponse(
+            content=[{f"type": f"text", f"text": f"part-1"}],
+            is_last=False,
+        )
+        started.set()
+        await release.wait()
+        yield _response(f"primary-ok")
+
+    async def slow_unary() -> ChatResponse | StructuredResponse:
+        started.set()
+        await release.wait()
+        if mode == f"structured":
+            return StructuredResponse(content={f"answer": f"primary-ok"})
+        return _response(f"primary-ok")
+
+    class _ConcurrentPrimary(FakeModel):
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                return (
+                    slow_stream() if mode == f"stream" else await slow_unary()
+                )
+            raise HttpError(429)
+
+    primary = _ConcurrentPrimary(f"primary", None, provider_id=f"p")
+    backup = FakeModel(
+        f"backup",
+        (
+            (lambda: StructuredResponse(content={f"answer": f"backup-ok"}))
+            if mode == f"structured"
+            else (lambda: _stream(_response(f"backup-ok")))
+            if mode == f"stream"
+            else (lambda: _response(f"backup-ok"))
+        ),
+        provider_id=f"p",
+    )
+    model = FallbackChatModel([primary, backup])
+
+    async def invoke() -> str:
+        if mode == f"structured":
+            resp = await model.generate_structured_output(
+                messages=[],
+                tools=[],
+            )
+            return resp.content[f"answer"]
+        if mode == f"stream":
+            chunks = await _drain_stream(model)
+            return chunks[-1].content[0][f"text"]
+        resp = await model(messages=[], tools=[])
+        return resp.content[0][f"text"]
+
+    # Request A begins serving on primary.
+    request_a = asyncio.create_task(invoke())
+    await started.wait()
+
+    # Request B hits 429 on primary, cools it for 60s, and falls back.
+    assert await invoke() == f"backup-ok"
+    assert model_cooldown.is_on_cooldown(f"p:primary") is True
+    assert model_cooldown.cooldown_remaining(f"p:primary") == 60.0
+
+    # Request A finishes cleanly; it must not erase Request B's fresher cooldown.
+    release.set()
+    assert await request_a == f"primary-ok"
+    assert model_cooldown.is_on_cooldown(f"p:primary") is True
+    assert model_cooldown.cooldown_remaining(f"p:primary") == 60.0
+
+    # Request C skips primary and goes straight to backup.
+    assert await invoke() == f"backup-ok"
+    assert (primary.calls, backup.calls) == (2, 2)
+
+
+async def test_post_failure_last_resort_success_clears_earlier_cooldown(
+    cooldown_clock,
+) -> None:
+    """A request started after a failure still clears that older cooldown."""
+    _ = cooldown_clock
+    primary_should_fail = True
+    backup_should_fail = False
+
+    class _SwitchableModel(FakeModel):
+        def __init__(self, name: str, should_fail: Any) -> None:
+            super().__init__(name, None, provider_id=f"p")
+            self._should_fail = should_fail
+
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self._should_fail():
+                return _stream(error=HttpError(503))
+            return _stream(_response(f"{self.model}-ok"))
+
+    primary = _SwitchableModel(f"primary", lambda: primary_should_fail)
+    backup = _SwitchableModel(f"backup", lambda: backup_should_fail)
+    model = FallbackChatModel([primary, backup])
+
+    # Request 1 cools primary.
+    chunks = await _drain_stream(model)
+    assert chunks[-1].content[0][f"text"] == f"backup-ok"
+    assert model_cooldown.is_on_cooldown(f"p:primary") is True
+
+    # Request 2 starts after the failure; backup fails and primary recovers.
+    primary_should_fail = False
+    backup_should_fail = True
+    chunks = await _drain_stream(model)
+    assert chunks[-1].content[0][f"text"] == f"primary-ok"
+    assert model_cooldown.is_on_cooldown(f"p:primary") is False
+    assert model_cooldown.is_on_cooldown(f"p:backup") is True
+
+
+async def test_fallback_stream_success_does_not_clear_newer_backup_cooldown(
+    cooldown_clock,
+) -> None:
+    """A stream started via _start_fallback also protects newer cooldowns."""
+    _ = cooldown_clock
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_backup_stream() -> AsyncGenerator[ChatResponse, None]:
+        yield ChatResponse(
+            content=[{f"type": f"text", f"text": f"part-1"}],
+            is_last=False,
+        )
+        started.set()
+        await release.wait()
+        yield _response(f"backup-ok")
+
+    class _ConcurrentBackup(FakeModel):
+        async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                return slow_backup_stream()
+            raise HttpError(429)
+
+    primary = FakeModel(
+        f"primary",
+        lambda: _stream(error=HttpError(503)),
+        provider_id=f"p",
+    )
+    backup = _ConcurrentBackup(f"backup", None, provider_id=f"p")
+    third = _ok_stream_model(f"third", f"third-ok", provider_id=f"p")
+    model = FallbackChatModel([primary, backup, third])
+
+    # Request A fails on primary (pre-stream), falls back via _start_fallback
+    # to backup, and begins streaming.
+    request_a = asyncio.create_task(_drain_stream(model))
+    await started.wait()
+
+    # Request B starts on backup (primary is cooling), gets 429, cools backup,
+    # and succeeds on third.
+    chunks_b = await _drain_stream(model)
+    assert chunks_b[-1].content[0][f"text"] == f"third-ok"
+    assert model_cooldown.is_on_cooldown(f"p:backup") is True
+
+    # Request A finishes its backup stream; backup's fresher cooldown remains.
+    release.set()
+    chunks_a = await request_a
+    assert chunks_a[-1].content[0][f"text"] == f"backup-ok"
+    assert model_cooldown.is_on_cooldown(f"p:backup") is True
+
+
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
     primary = FakeModel(
         "primary",

@@ -12,6 +12,7 @@ from agentscope.model._model_response import ChatResponse
 
 from .model_cooldown import (
     CooldownPolicy,
+    cooldown_failure_seq,
     cooldown_remaining,
     cooldown_snapshot,
     is_on_cooldown,
@@ -287,14 +288,22 @@ class FallbackChatModel(ChatModelBase):
             snapshot=self._cooldown_epochs,
         )
 
-    def _record_success(self, model: ChatModelBase) -> None:
+    def _record_success(
+        self,
+        model: ChatModelBase,
+        attempt_seq: int | None = None,
+    ) -> None:
         """Clear the cooldown of a leaf candidate that just served."""
         if not self._cooldown.enabled:
             return
         key = self._key_for(model)
         if key is None:
             return
-        record_model_success(key, snapshot=self._cooldown_epochs)
+        record_model_success(
+            key,
+            snapshot=self._cooldown_epochs,
+            max_failure_seq=attempt_seq,
+        )
 
     def _begin_request(self) -> tuple[Token, tuple[int, ...]]:
         """Plan this request and activate its first candidate."""
@@ -349,6 +358,7 @@ class FallbackChatModel(ChatModelBase):
             for position, index in enumerate(plan):
                 model = self._models[index]
                 self._activate_model(model)
+                attempt_seq = cooldown_failure_seq()
                 try:
                     response = await model(*args, **kwargs)
                 except Exception as exc:
@@ -377,8 +387,9 @@ class FallbackChatModel(ChatModelBase):
                         fallback_events,
                         stream_token,
                         errors,
+                        attempt_seq,
                     )
-                self._record_success(model)
+                self._record_success(model, attempt_seq)
                 return self._annotate_response(
                     response,
                     fallback_events,
@@ -400,12 +411,14 @@ class FallbackChatModel(ChatModelBase):
         fallback_events: list[dict[str, str]],
         reset_token: Token,
         errors: dict[int, Exception],
+        attempt_seq: int,
     ) -> AsyncGenerator[ChatResponse, None]:
         try:
             current = stream
             current_position = position
             current_index = plan[position]
             current_model = self._models[current_index]
+            current_attempt_seq = attempt_seq
             emitted = False
             while True:
                 fallback_error: Exception | None = None
@@ -420,7 +433,7 @@ class FallbackChatModel(ChatModelBase):
                             current_model,
                         )
                         fallback_events = []
-                    self._record_success(current_model)
+                    self._record_success(current_model, current_attempt_seq)
                     return
                 except Exception as exc:
                     if emitted:
@@ -439,7 +452,11 @@ class FallbackChatModel(ChatModelBase):
                 finally:
                     await current.aclose()
                 assert fallback_error is not None
-                response, current_position = await self._start_fallback(
+                (
+                    response,
+                    current_position,
+                    current_attempt_seq,
+                ) = await self._start_fallback(
                     current_position,
                     plan,
                     fallback_error,
@@ -451,7 +468,7 @@ class FallbackChatModel(ChatModelBase):
                 current_index = plan[current_position]
                 current_model = self._models[current_index]
                 if not isinstance(response, AsyncGenerator):
-                    self._record_success(current_model)
+                    self._record_success(current_model, current_attempt_seq)
                     yield self._annotate_response(
                         response,
                         fallback_events,
@@ -471,7 +488,7 @@ class FallbackChatModel(ChatModelBase):
         kwargs: dict[str, Any],
         fallback_events: list[dict[str, str]],
         errors: dict[int, Exception],
-    ) -> tuple[ChatResponse | AsyncGenerator[ChatResponse, None], int]:
+    ) -> tuple[ChatResponse | AsyncGenerator[ChatResponse, None], int, int]:
         """Start the next usable fallback, skipping pre-stream failures."""
         last_error = error
         for next_position in range(current_position + 1, len(plan)):
@@ -486,8 +503,13 @@ class FallbackChatModel(ChatModelBase):
                 ),
             )
             self._activate_model(next_model)
+            attempt_seq = cooldown_failure_seq()
             try:
-                return await next_model(*args, **kwargs), next_position
+                return (
+                    await next_model(*args, **kwargs),
+                    next_position,
+                    attempt_seq,
+                )
             except Exception as exc:
                 last_error = exc
                 errors[next_index] = exc
@@ -676,6 +698,7 @@ class FallbackChatModel(ChatModelBase):
             for position, index in enumerate(plan):
                 model = self._models[index]
                 self._activate_model(model)
+                attempt_seq = cooldown_failure_seq()
                 try:
                     response = await model.generate_structured_output(
                         *args,
@@ -694,7 +717,7 @@ class FallbackChatModel(ChatModelBase):
                         self._record_fallback(model, following, exc),
                     )
                     continue
-                self._record_success(model)
+                self._record_success(model, attempt_seq)
                 return self._annotate_response(
                     response,
                     fallback_events,

@@ -39,10 +39,12 @@ class _CooldownState:
     last_failure_at: float
     expires_at: float
     consecutive_failures: int = 0
+    failure_seq: int = 0
 
 
 _states: dict[str, _CooldownState] = {}
 _provider_epochs: dict[str, int] = {}
+_failure_seq: int = 0
 
 
 def _now() -> float:
@@ -79,6 +81,11 @@ def _provider_epoch(key: str) -> int:
 def cooldown_snapshot(keys: tuple[str | None, ...]) -> dict[str, int]:
     """Capture the provider version of each leaf in a fallback chain."""
     return {key: _provider_epoch(key) for key in keys if key is not None}
+
+
+def cooldown_failure_seq() -> int:
+    """Return the monotonic failure counter for staleness checks."""
+    return _failure_seq
 
 
 def is_cooldown_eligible(error: Exception | ModelErrorDecision) -> bool:
@@ -136,14 +143,17 @@ def record_model_failure(
     )
     if not is_cooldown_eligible(decision):
         return 0.0
+    global _failure_seq
     state = _states.get(key)
     failures = (state.consecutive_failures if state is not None else 0) + 1
     cooldown = _cooldown_seconds(failures, policy)
     now = _now()
+    _failure_seq += 1
     _states[key] = _CooldownState(
         last_failure_at=now,
         expires_at=now + cooldown,
         consecutive_failures=failures,
+        failure_seq=_failure_seq,
     )
     _prune()
     logger.warning(
@@ -161,15 +171,25 @@ def record_model_success(
     key: str,
     *,
     snapshot: dict[str, int] | None = None,
+    max_failure_seq: int | None = None,
 ) -> None:
-    """Clear the cooldown and the failure counter for *key*."""
+    """Clear the cooldown and the failure counter for *key*.
+
+    When *max_failure_seq* is supplied, failures recorded after that point
+    stay intact so an earlier in-flight call cannot wipe a fresher cooldown.
+    """
     if snapshot is not None and snapshot.get(key) != _provider_epoch(key):
         return
-    if _states.pop(key, None) is not None:
-        logger.debug(
-            f"Model %s is serving again; cooldown cleared",
-            sanitize_log_value(key),
-        )
+    state = _states.get(key)
+    if state is None:
+        return
+    if max_failure_seq is not None and state.failure_seq > max_failure_seq:
+        return
+    _states.pop(key, None)
+    logger.debug(
+        f"Model %s is serving again; cooldown cleared",
+        sanitize_log_value(key),
+    )
 
 
 def clear_provider_cooldowns(provider_id: str) -> int:
@@ -193,8 +213,10 @@ def clear_provider_cooldowns(provider_id: str) -> int:
 
 def reset_model_cooldowns() -> None:
     """Drop every tracked candidate (test and diagnostics helper)."""
+    global _failure_seq
     _states.clear()
     _provider_epochs.clear()
+    _failure_seq = 0
 
 
 def _cooldown_seconds(failures: int, policy: CooldownPolicy) -> float:
