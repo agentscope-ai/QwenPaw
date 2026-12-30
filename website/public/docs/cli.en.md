@@ -721,6 +721,42 @@ with `--agent-id`.
 
 ## Maintenance
 
+### qwenpaw storage
+
+Show how much disk your chat data uses, and shrink databases that are mostly
+empty. Retention removes old rows from a database, but the file itself keeps
+its size until it is compacted.
+
+```bash
+qwenpaw storage report                          # Every local agent
+qwenpaw storage report --agent-id abc123        # One agent
+qwenpaw storage report --json                   # Machine-readable output
+qwenpaw storage compact                         # Preview only (default)
+qwenpaw storage compact --apply                 # Rewrite the databases
+```
+
+`report` is read-only and safe while QwenPaw is running. It covers conversation
+databases, `history.db`, session files, the auto-memory source dialogs and tool
+results. Conversations and session files are also split by what started them
+(`chat`, `cron`, `subagent`). `unregistered` means that no entry in `chats.json`
+refers to the file.
+
+`compact` never deletes conversations or messages. Stop QwenPaw before using
+`--apply`: a database that is still open is reported as `busy` and left
+unchanged, and the command exits with status 1.
+
+| Option                    | Default | Description                                               |
+| ------------------------- | ------- | --------------------------------------------------------- |
+| `--agent-id`              | all     | Only this agent                                           |
+| `--workspace`             |         | Use a workspace directory instead of a configured agent   |
+| `--json`                  | off     | Print JSON                                                |
+| `--dry-run` / `--apply`   | dry run | `compact` only: preview or rewrite                        |
+| `--min-reclaimable-mb`    | `8`     | `compact` only: skip databases with less to reclaim (MiB) |
+| `--min-reclaimable-ratio` | `0.25`  | `compact` only: skip databases with a lower free share    |
+
+A database is compacted only when it meets both thresholds. The rewrite needs
+free disk space of about twice the live data.
+
 ### qwenpaw clean
 
 Remove everything under the working directory (default `~/.qwenpaw`).
@@ -799,6 +835,7 @@ See [Config & Working Directory](./config) and [Multi-Agent](./multi-agent) for 
 | `qwenpaw auth`      | `reset-password`                                                                     |        No        |
 | `qwenpaw plugin`    | `install` · `list` · `info` · `uninstall` · `validate` · `dependency-upgrade`        |        No        |
 | `qwenpaw acp`       | —                                                                                    |        No        |
+| `qwenpaw storage`   | `report` · `compact`                                                                 |        No        |
 | `qwenpaw clean`     | —                                                                                    |        No        |
 | `qwenpaw shutdown`  | —                                                                                    |        No        |
 | `qwenpaw update`    | —                                                                                    |        No        |

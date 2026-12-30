@@ -167,6 +167,11 @@ def _looks_like_project_path(value: str) -> bool:
             ".providers_cmd",
         ),
         "skills": ("qwenpaw.cli.skills_cmd", "skills_group", ".skills_cmd"),
+        "storage": (
+            "qwenpaw.cli.storage_cmd",
+            "storage_group",
+            ".storage_cmd",
+        ),
         "tui": ("qwenpaw.cli.tui.launch", "tui_cmd", ".tui.launch"),
         "uninstall": (
             "qwenpaw.cli.uninstall_cmd",
