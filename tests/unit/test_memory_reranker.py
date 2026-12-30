@@ -535,7 +535,7 @@ async def test_auto_memory_search_uses_reranker(manager):
     just like memory_search()."""
     from unittest.mock import patch
 
-    search_cfg = types.SimpleNamespace(
+    search_cfg = mgr.AutoMemorySearchConfig(
         enabled=True,
         max_results=2,
     )
@@ -555,9 +555,6 @@ async def test_auto_memory_search_uses_reranker(manager):
         return_value=[2, 1, 0, 3, 4, 5],
     )
     manager._build_query = MagicMock(return_value="test query")
-    manager._build_auto_memory_search_msg = MagicMock(
-        return_value="fake_msg",
-    )
     manager.agent_id = "test-agent"
     rs = [_result(i, text=f"t{i}") for i in range(6)]
     resp = _make_response(rs)

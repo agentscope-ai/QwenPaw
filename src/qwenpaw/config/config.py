@@ -808,6 +808,19 @@ class AutoMemorySearchConfig(BaseModel):
             " search is enabled"
         ),
     )
+    max_context_bytes: int = Field(
+        default=12000,
+        ge=1,
+        description="UTF-8 byte limit for the complete automatic recall hint",
+    )
+    expand_links: bool = Field(
+        default=False,
+        description="Include linked notes in automatic recall",
+    )
+    skip_acknowledgements: bool = Field(
+        default=False,
+        description="Skip automatic recall for simple acknowledgements",
+    )
 
 
 EmbeddingBackend = Literal[

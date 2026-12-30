@@ -488,6 +488,12 @@ The default `remelight` backend runs inside the QwenPaw process and reuses the c
 | `auto_memory_search_config.enabled`     | `false`                          | Search memory before every normal user request                                    |
 | `auto_memory_search_config.max_results` | `2`                              | Maximum results injected by automatic search                                      |
 
+For ReMe Light, set these per-agent options inside `running.reme_light_memory_config.auto_memory_search_config` in `agent.json`.
+
+- `max_context_bytes` defaults to 12000. The UTF-8 limit includes the query and the complete recall wrapper. On overflow, automatic recall drops linked descriptions first, then shortens excerpts while keeping file paths and line ranges. If the sources cannot fit, it skips the hint.
+- `expand_links` defaults to `false`. Set it to `true` to include linked notes when space permits. Explicit `memory_search` keeps its usual link expansion.
+- `skip_acknowledgements` defaults to `false`. Enable it to skip standalone acknowledgements such as `OK`, `thanks` or `可以`. Short queries such as `地铁` still trigger recall.
+
 Automatic results are injected only into the current request. They are excluded from persistent conversation history and Auto-Memory. Automation-originated requests do not trigger automatic search.
 
 ### Directory and Index Configuration
