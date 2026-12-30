@@ -50,6 +50,175 @@ _JSONRPC_MISSING_REQUIRED_CLIENT_CAPABILITY = -32021
 _JSONRPC_UNSUPPORTED_PROTOCOL_VERSION = -32022
 _MCP_SESSION_ID_HEADER = "mcp-session-id"
 
+# Identity fields an inputResponses entry echoes back so the server can
+# match it against its inputRequests (#9440). The 2026-07-28 revision
+# does not pin one name, so every known alias is forwarded.
+_MRTR_REQUEST_ID_KEYS = ("id", "requestId", "request_id")
+
+# Keys an inputRequest may carry its form schema under.
+_MRTR_SCHEMA_KEYS = ("requestedSchema", "schema", "inputSchema")
+
+
+def _mrtr_enum_field(item: dict[str, Any]) -> tuple[str, list[str]] | None:
+    """Return ``(field_name, options)`` for a single-choice enum request.
+
+    Only single-choice enum inputs are answered through the approval UI
+    (a binary allow/deny card); any other shape — free text, numbers,
+    multiple required fields — returns ``None`` and the caller fails
+    closed rather than guessing an answer (#9440).
+    """
+    schema: Any = None
+    for key in _MRTR_SCHEMA_KEYS:
+        candidate = item.get(key)
+        if isinstance(candidate, dict):
+            schema = candidate
+            break
+    if schema is None:
+        return None
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    required = schema.get("required")
+    names = [name for name in (required or []) if name in properties]
+    names += [name for name in properties if name not in names]
+    for name in names:
+        spec = properties.get(name)
+        if not isinstance(spec, dict):
+            continue
+        enum = spec.get("enum")
+        if (
+            isinstance(enum, (list, tuple))
+            and enum
+            and all(isinstance(value, str) for value in enum)
+        ):
+            return str(name), list(enum)
+    return None
+
+
+def _pick_conservative_option(options: list[str]) -> str | None:
+    """Pick the most conservative allow option, or ``None``.
+
+    Prefers a session-scoped allow (``Allow for this session``) over a
+    persistent one (``Always allow``): a binary approval UI can only say
+    "allow", so the safest allow that is really in the list is returned.
+    """
+    allowish = [
+        option
+        for option in options
+        if "allow" in option.lower() and "deny" not in option.lower()
+    ]
+    for option in allowish:
+        if "always" not in option.lower():
+            return option
+    return allowish[0] if allowish else None
+
+
+async def _answer_mrtr_input_request(
+    *,
+    server: str,
+    tool: str,
+    item: Any,
+    request: Any,
+) -> dict[str, Any]:
+    """Surface one MRTR ``inputRequests`` entry through the approval UI
+    and build its ``inputResponses`` entry (#9440).
+
+    Mirrors the legacy ``elicitation/create`` flow, restricted to what a
+    binary approval card can answer honestly: an interactive console
+    session and a single-choice enum request. Anything else — free text,
+    numbers, missing or ambiguous context — fails closed instead of
+    guessing. The response echoes the request's identity fields, the
+    chosen enum answer, and the approval outcome; reviewers with a live
+    2026-07-28 server should confirm this shape against a real
+    ``input_required`` payload.
+    """
+    from qwenpaw.app.approvals import get_approval_service
+    from qwenpaw.app.approvals.models import ApprovalRequestSummary
+    from qwenpaw.app.approvals.service import ApprovalIdentityPolicy
+    from qwenpaw.constant import TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS
+    from qwenpaw.security.tool_guard.approval import ApprovalDecision
+
+    if not isinstance(item, dict):
+        raise RuntimeError(
+            f"MCP tool '{tool}' returned a malformed MRTR inputRequest: "
+            f"{item!r}",
+        )
+    enum_field = _mrtr_enum_field(item)
+    if enum_field is None:
+        raise RuntimeError(
+            f"MCP tool '{tool}' requested input that is not a single-"
+            "choice enum; refusing to guess an answer",
+        )
+    field_name, options = enum_field
+    allow_label = _pick_conservative_option(options)
+    if allow_label is None:
+        raise RuntimeError(
+            f"MCP tool '{tool}' requested input with no conservative "
+            "allow option; refusing to guess an answer",
+        )
+    message = str(item.get("message") or "")
+    result_summary = message
+    if options:
+        result_summary += "\n\nOptions: " + " / ".join(options)
+    summary = ApprovalRequestSummary(
+        source_type="mcp_mrtr_input",
+        name=f"MCP server '{server}' asks for input for tool '{tool}'",
+        result_summary=result_summary,
+        payload={
+            "mcp_mrtr_input": {
+                "server": server,
+                "tool": tool,
+                "message": message,
+                "field": field_name,
+                "options": options,
+                "request": item,
+            },
+        },
+    )
+    service = get_approval_service()
+    channel = str(getattr(request, "channel", "") or "")
+    try:
+        pending = await service.create_pending_summary(
+            session_id=str(getattr(request, "session_id", "") or ""),
+            root_session_id=str(getattr(request, "session_id", "") or ""),
+            owner_agent_id=str(getattr(request, "workspace_id", "") or ""),
+            agent_id=str(getattr(request, "workspace_id", "") or ""),
+            user_id=str(getattr(request, "user_id", "") or ""),
+            channel=channel,
+            summary=summary,
+            timeout_seconds=TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS,
+            extra={"mcp_server": server, "mcp_tool": tool},
+            identity_policy=ApprovalIdentityPolicy.EXACT_REQUESTER,
+        )
+    except Exception as exc:  # pylint: disable=broad-except
+        raise RuntimeError(
+            f"MCP tool '{tool}' requested additional input but the "
+            f"approval could not be created: {exc}",
+        ) from exc
+    decision = await service.wait_for_approval(
+        pending,
+        TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS,
+    )
+    if decision == ApprovalDecision.DENIED:
+        raise RuntimeError(
+            f"MCP tool '{tool}' requested additional input and the "
+            "operator denied it",
+        )
+    if decision != ApprovalDecision.APPROVED:
+        raise RuntimeError(
+            f"MCP tool '{tool}' requested additional input and the "
+            "approval timed out or was cancelled",
+        )
+    response = {
+        key: item[key]
+        for key in _MRTR_REQUEST_ID_KEYS
+        if key in item and item[key] is not None
+    }
+    response[field_name] = allow_label
+    response["approved"] = True
+    return response
+
+
 _LIST_TOOLS_MAX_PAGES = 50
 _OAUTH_BODY_SNIPPET_LIMIT = 200
 _IEEE754_SAFE_INT_MIN = -(2**53 - 1)
@@ -707,16 +876,34 @@ class HttpStatelessClient(_HttpClientBase):
         self._tools_listed = True
         return accepted
 
-    async def call_tool(self, name: str, arguments: dict | None = None):
-        """Call a tool, mirroring ``x-mcp-header`` params into HTTP headers."""
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict | None = None,
+        *,
+        request: Any = None,
+    ):
+        """Call a tool, mirroring ``x-mcp-header`` params into HTTP headers.
+
+        ``request`` is the driver request context of this call, used to
+        attribute an MRTR ``input_required`` approval to the right
+        session (#9440). One input_required round is answered per call;
+        a second one fails closed.
+        """
         self._validate_connection()
         if not self._tools_listed:
             await self.list_tools()
 
-        async def _call() -> Any:
+        async def _call(extra_params: dict[str, Any] | None = None) -> Any:
+            params: dict[str, Any] = {
+                "name": name,
+                "arguments": arguments or {},
+            }
+            if extra_params:
+                params.update(extra_params)
             return await self._rpc(
                 "tools/call",
-                {"name": name, "arguments": arguments or {}},
+                params,
                 mcp_name=name,
                 extra_headers=_build_mcp_param_headers(
                     self._tool_param_headers.get(name, []),
@@ -736,16 +923,74 @@ class HttpStatelessClient(_HttpClientBase):
         if isinstance(normalized, dict):
             result_type = normalized.get("resultType")
             if result_type == "input_required":
-                raise RuntimeError(
-                    "MCP tool requires additional input (MRTR), "
-                    "which is not supported",
+                retry_params = await self._resolve_input_required(
+                    name,
+                    normalized,
+                    request,
                 )
-            if result_type is not None and result_type != "complete":
-                raise RuntimeError(
-                    f"MCP tool returned unsupported resultType="
-                    f"{result_type!r}",
-                )
+                result = await _call(retry_params)
+                normalized = _normalize_call_tool_result(result)
+            if isinstance(normalized, dict):
+                result_type = normalized.get("resultType")
+                if result_type == "input_required":
+                    raise RuntimeError(
+                        "MCP tool required additional input again after "
+                        "the MRTR round; refusing to loop",
+                    )
+                if result_type is not None and result_type != "complete":
+                    raise RuntimeError(
+                        f"MCP tool returned unsupported resultType="
+                        f"{result_type!r}",
+                    )
         return _ModernCallToolResult.model_validate(normalized)
+
+    async def _resolve_input_required(
+        self,
+        name: str,
+        normalized: dict[str, Any],
+        request: Any,
+    ) -> dict[str, Any]:
+        """Answer one MRTR ``input_required`` round (#9440).
+
+        Collects the server's ``inputRequests``, asks the operator via
+        the approval service (routed by the calling request's session,
+        console only), and returns the retry parameters:
+        ``inputResponses`` plus the server's ``requestState``. Without a
+        request context, on a non-interactive channel, or on timeout /
+        decline, the call fails closed instead of guessing an answer.
+        """
+        request_state = normalized.get("requestState")
+        input_requests = normalized.get("inputRequests")
+        if not isinstance(input_requests, list) or not input_requests:
+            raise RuntimeError(
+                "MCP tool returned resultType='input_required' without "
+                "an inputRequests list",
+            )
+        if request is None:
+            raise RuntimeError(
+                "MCP tool requires additional input (MRTR), but this "
+                "call has no interactive session to answer it",
+            )
+        channel = str(getattr(request, "channel", "") or "")
+        if channel not in ("console", ""):
+            raise RuntimeError(
+                "MCP tool requires additional input (MRTR), but channel "
+                f"{channel!r} has no interactive approval UI",
+            )
+        input_responses = []
+        for item in input_requests:
+            input_responses.append(
+                await _answer_mrtr_input_request(
+                    server=self.name,
+                    tool=name,
+                    item=item,
+                    request=request,
+                ),
+            )
+        retry: dict[str, Any] = {"inputResponses": input_responses}
+        if request_state is not None:
+            retry["requestState"] = request_state
+        return retry
 
     async def _negotiate(self) -> None:
         """Probe ``server/discover``; confirm the peer supports 2026-07-28."""
@@ -821,8 +1066,12 @@ class HttpStatelessClient(_HttpClientBase):
         body_params = dict(params or {})
         meta = dict(body_params.get("_meta") or {})
         meta[_PROTOCOL_VERSION_META_KEY] = _MODERN_PROTOCOL_VERSION
-        # Empty capabilities: do not advertise MRTR/elicitation.
-        meta.setdefault(_CLIENT_CAPABILITIES_META_KEY, {})
+        # Advertise MRTR (2026-07-28): input_required results are answered
+        # through the approval UI and retried with inputResponses.
+        meta.setdefault(
+            _CLIENT_CAPABILITIES_META_KEY,
+            {"multiRoundToolRequests": True},
+        )
         if _CLIENT_INFO_META_KEY not in meta:
             meta[_CLIENT_INFO_META_KEY] = {
                 "name": "qwenpaw",
@@ -1083,7 +1332,20 @@ class HttpAutoClient(_HttpClientBase):
             impl = self._require_impl()
         return await impl.list_tools()
 
-    async def call_tool(self, name: str, arguments: dict | None = None):
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict | None = None,
+        *,
+        request: Any = None,
+    ):
+        """Call a tool on whichever era the peer negotiated.
+
+        ``request`` only matters for the modern client's MRTR
+        ``input_required`` flow; the legacy client ignores it.
+        """
         async with self._lifecycle_lock:
             impl = self._require_impl()
-        return await impl.call_tool(name, arguments)
+        if request is None:
+            return await impl.call_tool(name, arguments)
+        return await impl.call_tool(name, arguments, request=request)
