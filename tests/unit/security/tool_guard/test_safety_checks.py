@@ -754,6 +754,37 @@ class TestIsCommandDestructive:  # pylint: disable=too-many-public-methods
         assert is_command_catastrophic("rm -rf ~/project/./*") is False
         assert is_command_catastrophic("rm -rf ~/project/../project") is False
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            'bash -c "rm -rf /tmp/../etc"',
+            'sh -c "rm -rf /./"',
+            'bash -c "rm -rf //etc"',
+            'bash -c "rm -rf /Users/alice/foo/../*"',
+            'bash -c "echo hi; rm -rf /tmp/../etc"',
+            '/bin/bash -lc "rm -rf /tmp/../etc"',
+            'rm -rf "/tmp/../etc"',
+            "rm -rf '/tmp/../etc'",
+        ],
+    )
+    def test_shell_c_and_quoted_normalized_rm_targets_are_catastrophic(
+        self,
+        cmd: str,
+    ) -> None:
+        assert is_command_catastrophic(cmd) is True
+
+    def test_newline_separated_commands_do_not_bleed_into_rm_targets(
+        self,
+    ) -> None:
+        assert (
+            is_command_catastrophic("rm -rf /tmp/build\ncat /etc/hosts")
+            is False
+        )
+        assert (
+            is_command_catastrophic("rm -rf /tmp/build\r\ncat /etc/hosts")
+            is False
+        )
+
 
 class TestIsPathOutsideBoundary:
     """Verify path boundary checking."""
