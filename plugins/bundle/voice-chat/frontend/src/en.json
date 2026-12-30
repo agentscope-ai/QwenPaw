@@ -1,0 +1,42 @@
+{
+  "title": "Voice chat",
+  "entry": "Start voice chat",
+  "entryHint": "Start a full-duplex call. Audio and relevant chat context go to {{provider}}. Charges may apply.",
+  "notConfigured": "Choose a configured full-duplex model in Settings → Voice Chat.",
+  "status": {
+    "connecting": "Connecting…",
+    "live": "Listening",
+    "speaking": "Speaking",
+    "muted": "Muted",
+    "failed": "Disconnected"
+  },
+  "mute": "Mute microphone",
+  "unmute": "Unmute microphone",
+  "stopSpeaking": "Stop speaking",
+  "hangup": "Hang up",
+  "close": "Close",
+  "retry": "Call again",
+  "failure": {
+    "microphone": "Cannot use the microphone. Check browser permission and devices.",
+    "chat": "Could not create a chat. Please try again.",
+    "session": "Could not connect. Check your selected voice model and provider.",
+    "closed": "The voice connection was closed. Work already started continues in this chat."
+  },
+  "user": "You",
+  "assistant": "Assistant",
+  "spoken": "Voice chat",
+  "interrupted": "Voice chat · interrupted",
+  "settings": {
+    "title": "Realtime voice model",
+    "summary": "Choose a full-duplex model from your enabled providers. This applies to all agents without changing text chat models.",
+    "manage": "Manage providers and models",
+    "choose": "Choose a provider and voice model",
+    "save": "Save",
+    "saved": "Saved for your next call.",
+    "busy": "Voice Chat is in use. End the call before saving.",
+    "error": "Could not save. Check the provider configuration and try again.",
+    "loadError": "Cannot load the voice model. Refresh to try again.",
+    "empty": "No full-duplex models available. Configure a provider in Models and add a Qwen Audio Live speech model or an OpenAI GPT-Live model.",
+    "unavailable": "Your previous model is unavailable. Choose another model."
+  }
+}
