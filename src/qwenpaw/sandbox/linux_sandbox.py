@@ -312,7 +312,47 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
     # critical=True means sandbox aborts if the rule can't be installed.
     path_rules: List[Tuple[str, int, bool]] = []
 
-    # System paths (always readable)
+    deny_expanded = {
+        os.path.normpath(os.path.expanduser(dp))
+        for dp in config.deny_paths or []
+    }
+
+    def grant_excluding_denied(path: str, access: int, critical: bool) -> None:
+        """Grant *path*, enumerating around any deny_path beneath it.
+
+        Landlock is whitelist-only: granting a parent makes every
+        child readable and there is no way to revoke one subtree
+        afterwards. So when a deny_path sits under *path* (e.g.
+        ``/etc/hostname`` under ``/etc``, issue #9537), grant the
+        children individually and recurse only along the branches
+        that contain a denied path; siblings keep the wholesale
+        grant. Enumeration failure is fail-closed: the branch stays
+        ungranted rather than falling back to the parent grant.
+        """
+        if path in deny_expanded:
+            return
+        prefix = path.rstrip("/") + "/"
+        if not any(dp.startswith(prefix) for dp in deny_expanded):
+            path_rules.append((path, access, critical))
+            return
+        try:
+            entries = sorted(os.listdir(path))
+        except OSError:
+            logger.error(
+                "LinuxSandbox: failed to enumerate %s to exclude "
+                "deny_paths; it will NOT be readable (fail-closed to "
+                "preserve deny_paths integrity).",
+                path,
+            )
+            return
+        for entry in entries:
+            grant_excluding_denied(
+                os.path.join(path, entry),
+                access,
+                False,
+            )
+
+    # System paths (always readable, minus any denied subtree)
     system_read_paths = [
         "/usr",
         "/lib",
@@ -327,16 +367,18 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
     ]
     for sp in system_read_paths:
         if os.path.exists(sp):
-            path_rules.append((sp, _FS_READ_ACCESS | _FS_EXEC_ACCESS, True))
+            grant_excluding_denied(
+                sp,
+                _FS_READ_ACCESS | _FS_EXEC_ACCESS,
+                True,
+            )
 
     # /tmp always writable (many tools need it)
     if os.path.exists("/tmp"):
-        path_rules.append(
-            (
-                "/tmp",
-                _FS_READ_ACCESS | _FS_WRITE_ACCESS | _FS_EXEC_ACCESS,
-                True,
-            ),
+        grant_excluding_denied(
+            "/tmp",
+            _FS_READ_ACCESS | _FS_WRITE_ACCESS | _FS_EXEC_ACCESS,
+            True,
         )
 
     # Mounts from config (workspace mount is critical)
@@ -355,7 +397,7 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
         # Workspace mount is critical — if it can't be installed,
         # the sandbox is useless.
         is_critical = mount.path == config.workspace_dir
-        path_rules.append((mount.path, access, is_critical))
+        grant_excluding_denied(mount.path, access, is_critical)
 
     # allow_read_all mode:
     # On Linux Landlock (whitelist model), granting "/" would make
@@ -364,14 +406,11 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
     # Strategy: grant system paths (done above) + enumerate HOME subdirs
     # individually, SKIPPING deny_paths entries to achieve effective
     # read-deny.
-    if config.allow_read_all:  # pylint: disable=too-many-nested-blocks
-        deny_expanded = set()
-        for dp in config.deny_paths or []:
-            deny_expanded.add(os.path.expanduser(dp))
-
+    if config.allow_read_all:
         if deny_expanded:
-            # Selective granting: grant common top-level paths individually
-            # (system paths /usr, /lib, etc. already granted above)
+            # Selective granting: grant common top-level paths and HOME
+            # individually, enumerating around deny_paths (system paths
+            # were already granted the same way above).
             extra_system_paths = [
                 "/opt",
                 "/var",
@@ -385,65 +424,19 @@ def _generate_sandbox_script(  # noqa: E501  pylint: disable=too-many-branches,t
             for sp in extra_system_paths:
                 if not os.path.exists(sp):
                     continue
-                # If this path IS home's parent (e.g. /home), handle specially
+                # If this path IS home's parent (e.g. /home), handle
+                # home separately below so its deny_paths are excluded
+                # at the same granularity.
                 if home.startswith(sp + "/") or sp == home:
-                    continue  # Will handle home separately below
-                # If any deny_path is under this path, skip it
-                # (shouldn't happen since deny_paths are all under ~,
-                # but just in case)
-                if any(dp.startswith(sp + "/") for dp in deny_expanded):
                     continue
-                path_rules.append(
-                    (sp, _FS_READ_ACCESS | _FS_EXEC_ACCESS, False),
+                grant_excluding_denied(
+                    sp,
+                    _FS_READ_ACCESS | _FS_EXEC_ACCESS,
+                    False,
                 )
 
-            # Handle HOME: enumerate direct children, skip deny_paths
             if os.path.isdir(home):
-                try:
-                    for entry in os.listdir(home):
-                        full_path = os.path.join(home, entry)
-                        # Skip if this entry IS a deny_path
-                        if full_path in deny_expanded:
-                            continue
-                        # Skip if any deny_path is nested under this entry
-                        has_nested_deny = any(
-                            dp.startswith(full_path + "/")
-                            for dp in deny_expanded
-                        )
-                        if has_nested_deny:
-                            # Enumerate one level deeper, excluding deny_paths
-                            if os.path.isdir(full_path):
-                                try:
-                                    for sub_entry in os.listdir(full_path):
-                                        sub_path = os.path.join(
-                                            full_path,
-                                            sub_entry,
-                                        )
-                                        if sub_path not in deny_expanded:
-                                            path_rules.append(
-                                                (
-                                                    sub_path,
-                                                    _FS_READ_ACCESS,
-                                                    False,
-                                                ),
-                                            )
-                                except OSError:
-                                    pass
-                        else:
-                            path_rules.append(
-                                (full_path, _FS_READ_ACCESS, False),
-                            )
-                except OSError:
-                    # Fail-closed: do NOT fall back to granting "/".
-                    # Granting root would make deny_paths ineffective
-                    # (Landlock cannot revoke child access after parent grant).
-                    # Only system paths (already added above) remain readable.
-                    logger.error(
-                        "LinuxSandbox: failed to enumerate HOME %s; "
-                        "HOME will NOT be readable (fail-closed to "
-                        "preserve deny_paths integrity).",
-                        home,
-                    )
+                grant_excluding_denied(home, _FS_READ_ACCESS, False)
         else:
             # No deny_paths: safe to grant everything
             path_rules.append(
