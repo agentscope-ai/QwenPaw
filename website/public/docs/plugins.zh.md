@@ -82,6 +82,16 @@ plugin = Plugin()
 `register()` 只声明贡献；连接和后台任务放在 `context.on_activate(callback)`，
 通过 `context.resources` 管理。调用上下文的配置、日志、模型、存储均由宿主提供。
 
+## SDK 1.3 网页搜索后端
+
+保留宿主的 `web_search(search_term)` 工具及其审批策略。插件只提供搜索回调。在 `plugin.json` 中声明 `"sdk": {"version":"1.3.0","capabilities":["web_search"]}` 和 `"meta":{"web_search":[{"id":"example"}]}`。每个 ID 必须匹配 `[a-z0-9][a-z0-9_-]*`，在已注册后端中唯一。内置名称 `anysearch`、`tavily`、`firecrawl` 已保留。一个插件可提供多个后端，必须逐一调用 `context.register_web_search(WebSearchSpec(...))`。注册集合须与清单一致，标签可以翻译。返回的 Registration 随插件释放。
+
+从 `qwenpaw.plugins.web_search` 导入 `WebSearchSpec`、`WebSearchContext`、`WebSearchRequest` 和 `WebSearchResult`。同步或异步的 `search(ctx, request)` 接收已去除首尾空白的 `request.query` 与 `request.max_results`，返回 `list[WebSearchResult]`，每项包含字符串 title、url 和可选 content。建议使用异步网络请求。默认超时 30 秒，较短的上游期限优先。阻塞的同步回调无法强制终止。
+
+通过 `config_fields` 声明 text、select、number、boolean 和 password 字段。清空可选数字字段会删除已保存的值，恢复默认值。未声明默认值时，`ctx.settings` 将省略该字段。每次调用的 `ctx.settings` 仅包含当前工作区和后端的设置。密码无默认值，禁止记录、缓存或放入搜索结果。`ctx.config` 仍属于插件。切换服务不清除其他设置，备份时须保留工作区凭证库和对应的加密材料。仅安装可信插件。
+
+安装并启用插件后，在目标 Agent 的工具页选择该后端并等待保存。停用、卸载和配置故障均会阻止查询，恢复原插件和有效设置后可继续使用。首次未指定后端时使用 AnySearch。
+
 ## SDK 1.2：Driver 协议
 
 SDK `1.2.0` 新增 `drivers` capability 和 `DriverProtocolSpec`，继续兼容 SDK 1.0

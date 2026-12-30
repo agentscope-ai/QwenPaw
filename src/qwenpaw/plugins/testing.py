@@ -41,6 +41,7 @@ from .markets import SearchPage
 from .stops import StopResult
 from .providers import ModelInfo, ModelToolChoice, ModelChunk
 from .memory import MemoryTask
+from .web_search import WebSearchRequest, WebSearchResult
 from .transcription import TranscriptionResult, TranscriptionStatus
 from .harnesses import HarnessRunRequest, HarnessStatus
 from .channels import ChannelMessage, ChannelHealth
@@ -1312,6 +1313,25 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
             ),
         )
         return TestModel(model, workspace.workspace_dir, workspace_id)
+
+    async def web_search(
+        self,
+        provider_id: str,
+        request: WebSearchRequest,
+        *,
+        settings=None,
+        workspace_id="",
+        session_id="",
+    ) -> list[WebSearchResult]:
+        backend = self._loader.registry.get_web_search_backend(provider_id)
+        if not backend:
+            raise SDKError("Unknown web search backend")
+        return await backend.search(
+            request,
+            settings or {},
+            workspace_id,
+            session_id,
+        )
 
     async def transcribe(
         self,
