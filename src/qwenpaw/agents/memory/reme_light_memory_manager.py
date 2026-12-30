@@ -38,6 +38,11 @@ from .base_memory_manager import (
     memory_registry,
 )
 from .embedding_model import EmbeddingTestResult
+from .memory_scope import (
+    SCOPE_EXEMPT_JOBS,
+    MemoryScopeError,
+    require_exclusive_memory_scope,
+)
 from .prompts import build_memory_guidance_prompt
 from .reme_config import AUTO_MEMORY_STEP, get_reme_app_config
 from .reme_embedding import (
@@ -851,6 +856,10 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         Returns:
             The job response, or ``None`` when ReMe is not started -- and,
             unless ``raise_on_error`` is set, also when the job raised.
+
+        Raises:
+            MemoryScopeError: The job reads memory whose directories overlap
+                another agent's.
         """
         if lifecycle_locked:
             return await self._run_reme_job_unlocked(
@@ -867,6 +876,15 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                 **kwargs,
             )
 
+    async def _require_memory_scope(self, name: str) -> None:
+        """Refuse a job that could expose another agent's memory."""
+        if name not in SCOPE_EXEMPT_JOBS:
+            await run_sync_io(
+                require_exclusive_memory_scope,
+                self.agent_id,
+                self.working_dir,
+            )
+
     async def _run_reme_job_unlocked(
         self,
         name: str,
@@ -880,6 +898,9 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         if self._reme is None or not getattr(self._reme, "is_started", False):
             logger.debug("ReMe job skipped; app not started: %s", name)
             return None
+        # Raised even without ``raise_on_error``: ``None`` would be reported
+        # as "ReMe is not started" and hide the misconfiguration.
+        await self._require_memory_scope(name)
         try:
             if needs_llm or name == "auto_memory":
                 # The injected LLM is shared by all ReMe jobs. Keep it stable
@@ -1016,13 +1037,16 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         )
 
         tag_filter: dict[str, Any] = {"tags": tags} if tags is not None else {}
-        response = await self._run_reme_job(
-            "search",
-            query=query,
-            limit=effective_limit,
-            min_score=max(0.0, min_score),
-            **tag_filter,
-        )
+        try:
+            response = await self._run_reme_job(
+                "search",
+                query=query,
+                limit=effective_limit,
+                min_score=max(0.0, min_score),
+                **tag_filter,
+            )
+        except MemoryScopeError as exc:
+            return _tool_chunk(f"Error: {exc}", ok=False)
         if response is None:
             return _tool_chunk("ReMe is not started.", ok=False)
 
@@ -1049,11 +1073,14 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             page (`int`): 1-based page number.
             page_size (`int`): Number of tags per page, between 1 and 1000.
         """
-        response = await self.run_action(
-            "list_tags",
-            page=page,
-            page_size=page_size,
-        )
+        try:
+            response = await self.run_action(
+                "list_tags",
+                page=page,
+                page_size=page_size,
+            )
+        except MemoryScopeError as exc:
+            return _tool_chunk(f"Error: {exc}", ok=False)
         if response is None:
             return _tool_chunk("ReMe is not started.", ok=False)
         answer = response.answer
@@ -1224,6 +1251,8 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                 kwargs,
             )
             if action == "list_tag_files":
+                # Reads the index directly instead of running a ReMe job.
+                await self._require_memory_scope(action)
                 return MemoryActionResponse(
                     success=True,
                     answer=await list_tag_files(reme, **kwargs),

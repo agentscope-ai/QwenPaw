@@ -25,6 +25,7 @@ from ...agents.memory.reme_embedding import (
     MemoryReindexConflictError,
 )
 from ...agents.memory.action_provider import MemoryActionProvider
+from ...agents.memory.memory_scope import MemoryScopeError
 from ...agents.memory.reme_tags import (
     MAX_MEMORY_TAG_QUERY_LENGTH,
     TagIndexUnavailableError,
@@ -1558,6 +1559,17 @@ def _memory_reindex_conflict(
     )
 
 
+def _memory_scope_conflict(exc: MemoryScopeError) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "memory_scope_conflict",
+            "message": str(exc),
+            "agent_ids": exc.agent_ids,
+        },
+    )
+
+
 @router.post(
     "/{agentId}/memory/reindex",
     summary="Rebuild agent memory index",
@@ -1856,6 +1868,8 @@ async def _run_memory_tag_action(
         response = await memory_manager.run_action(action, **kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MemoryScopeError as exc:
+        raise _memory_scope_conflict(exc) from exc
     except TagIndexUnavailableError as exc:
         # The tag index is a derived, optional index.  Report it as a structured
         # failure so the Console can explain why the pane is empty and offer the
@@ -1977,7 +1991,10 @@ async def get_agent_memory_graph(
             status_code=501,
             detail="Memory backend does not support actions",
         )
-    response = await memory_manager.run_action("graph_snapshot")
+    try:
+        response = await memory_manager.run_action("graph_snapshot")
+    except MemoryScopeError as exc:
+        raise _memory_scope_conflict(exc) from exc
     if response is None:
         raise HTTPException(
             status_code=503,

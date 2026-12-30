@@ -54,6 +54,7 @@ def memory_job(monkeypatch):
     )["jobs"]["auto_memory"]["parameters"]
     manager = object.__new__(memory_module.ReMeLightMemoryManager)
     manager.agent_id = "memory-agent"
+    manager.working_dir = "unused-workspace"
     manager._llm_job_lock = asyncio.Lock()
     manager._load_memory_config = Mock(return_value=config)
     manager._append_reme_job_result_to_inbox = AsyncMock(return_value=False)

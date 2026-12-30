@@ -461,8 +461,20 @@ BM25 擅长“宁德时代”“CATL”“碳酸锂”这类明确名称；向�
 | `resource_dir`           | `"resource"`     | Daily Paper 等工作流的原始资源目录           |
 | `daily_dir`              | `"memory"`       | 每日记忆目录                                 |
 | `digest_dir`             | `"digest"`       | 长期知识目录                                 |
+| `allow_shared_memory`    | `false`          | 允许记忆目录与其他智能体的记忆目录重叠       |
 | `embedding_model_config` | 默认关闭         | 可选向量模型配置，见 [向量模型](./embedding) |
 | `needs_reindex`          | `false`          | 向量空间变化后由运行时维护的待重建标记       |
+
+#### 智能体之间的记忆隔离
+
+ReMe 不记录笔记由哪个智能体写入，因此只有当每个智能体使用独立的记忆目录时，记忆才是隔离的。QwenPaw 会在每次读取前检查这一点。如果 `metadata_dir`、`daily_dir`、`digest_dir`、`session_dir` 或 `mem_session_dir` 的实际路径与另一个已配置智能体（包括已停用的）的记忆目录相同或互相嵌套，则对涉及的每个智能体：
+
+- `memory_search`、自动搜索、标签与图谱浏览以及其他读取记忆的操作会返回错误，而不是混合结果；Auto-Dream 也会暂停。
+- Auto-Memory 仍会继续保存笔记，修复配置期间不会丢失内容。
+
+解决方法是为每个智能体设置独立的工作区，修改后无需重启即可恢复。如果确实需要共享记忆，请在涉及的每个智能体的 `reme_light_memory_config` 中将 `allow_shared_memory` 设为 `true`；一个智能体不能替另一个智能体开启。
+
+此检查仅针对记忆检索，不限制文件工具；文件工具遵循[安全](./security)设置。
 
 旧字段 `inbox_push_enabled` 仅用于迁移：它会初始化尚未设置的四个任务级 Inbox 开关，但不会写回已验证的配置。
 

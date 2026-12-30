@@ -500,8 +500,20 @@ Automatic results are injected only into the current request. They are excluded 
 | `resource_dir`           | `"resource"`     | Raw resources for Daily Paper and future workflows                  |
 | `daily_dir`              | `"memory"`       | Daily memory directory                                              |
 | `digest_dir`             | `"digest"`       | Durable knowledge directory                                         |
+| `allow_shared_memory`    | `false`          | Allow memory directories to overlap those of another agent          |
 | `embedding_model_config` | Disabled         | Optional vector model; see [Embedding Models](./embedding)          |
 | `needs_reindex`          | `false`          | Runtime-maintained pending-rebuild flag after a vector-space change |
+
+#### Memory Isolation Between Agents
+
+ReMe does not record which agent wrote a note, so memories stay separate only while each agent has its own memory directories. QwenPaw checks this before every read. If `metadata_dir`, `daily_dir`, `digest_dir`, `session_dir`, or `mem_session_dir` resolves to the same place as, or nests with, a memory directory of another configured agent (including a disabled one), then for each of those agents:
+
+- `memory_search`, automatic search, tag and graph browsing, and other actions that read memory fail with an error instead of returning mixed results. Auto-Dream is also paused.
+- Auto-Memory keeps saving notes, so nothing is lost while you fix the configuration.
+
+To fix this, give each agent its own workspace. Access returns without a restart. If the agents are meant to share memory, set `allow_shared_memory` to `true` in `reme_light_memory_config` for every agent involved; one agent cannot opt in for another.
+
+This check covers memory retrieval only. It does not restrict file tools, which follow the [security](./security) settings.
 
 Legacy `inbox_push_enabled` is migration input only. It initializes any missing switches for the four Inbox-producing memory jobs but is not serialized back into validated configuration.
 
