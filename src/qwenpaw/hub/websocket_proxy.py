@@ -8,8 +8,15 @@ from collections.abc import Mapping
 from contextlib import suppress
 
 from fastapi import WebSocket, WebSocketDisconnect
-from websockets.asyncio.client import ClientConnection, connect
+from websockets.asyncio.client import ClientConnection, connect as _Connect
 from websockets.exceptions import ConnectionClosed
+
+
+class connect(_Connect):  # pylint: disable=invalid-name
+    """A runtime route is verified once; never redirect its credential."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
 
 
 def _public_close_code(code: int | None) -> int:

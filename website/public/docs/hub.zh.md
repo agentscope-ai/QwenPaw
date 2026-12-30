@@ -268,7 +268,7 @@ Key 只能写入或替换，管理接口也不回显原值。更新连接或模�
 
 Hub 默认统一提供模型，不设托管开关。模型目录及授权在下次访问时生效，无需为策略变更重启实例。Hub 为实例自动提供独立的模型接口，并在启动时从实例内验证鉴权与连通性。该接口只接受实例专属凭证，只开放模型目录与推理，不提供管理页面或管理员 API；控制端口不开放这些模型接口，普通 Hub 登录凭证也不能用于模型接口。供应商 API Key 始终保存在 Hub。
 
-模型监听器不绑定所有网卡：Local 使用 `127.0.0.1`；Docker Desktop 及 macOS／Windows 容器虚拟机通过 `host.docker.internal` 转发至宿主机回环监听；原生 Linux Docker Engine 额外监听默认 Docker bridge 探测到的私有 IPv4 网关，容器直接访问该地址。Hub 启动时为可用的运行后端准备对应接口，共享一个自动分配并持久化的端口。地址探测或绑定失败时直接报错，不回退到 `0.0.0.0`。更改 Docker 网络后需重启 Hub；宿主机网络需允许容器访问 bridge 上的模型端口，但不要对外开放。Colima 部署需确保容器通过 Colima 内部 DNS 解析 `host.docker.internal`。
+模型监听器不绑定所有网卡：Local 使用 `127.0.0.1`；Docker Desktop 及 macOS／Windows 容器虚拟机通过 `host.docker.internal` 转发至宿主机回环监听；原生 Linux Docker Engine 额外监听默认 Docker bridge 探测到的私有 IPv4 网关，容器直接访问该地址。Hub 启动时为可用的运行后端准备对应接口，共享一个自动分配并持久化的端口。地址探测或绑定失败时直接报错，不回退到 `0.0.0.0`。更改 Docker 网络后需重启 Hub；宿主机网络需允许容器访问 bridge 上的模型端口，但不要对外开放。Colima 部署需确保容器通过 Colima 内部 DNS 解析 `host.docker.internal`。当 Hub 本身运行在 Docker Desktop 容器内并挂载本地 Docker Unix socket 时，运行时 API 仍只发布在宿主机的 `127.0.0.1`。Hub 仅为自己管理且身份、回环绑定端口均已核验的运行时使用精确的 `host.docker.internal` 别名。探测必须先确认匿名与无效令牌均被拒绝，再用正确令牌验证就绪；运行时 HTTP 与 WebSocket 请求不跟随环境代理或重定向。原生 Docker 下若无法以 Docker 元数据确认容器采用 host network mode，Docker 运行时预检会明确失败，不在 bridge 网关上开放端口。直接在 Engine 宿主机运行 Hub 时保留原有回环路径。Hub 在宿主机和容器之间迁移后请重启已有运行时，不复用旧端点。支持 Hub 模型状态检查的镜像还需要运行时反向访问 Hub 的模型监听器；此修复不改变模型监听器绑定方式或对外开放端口：`host.docker.internal` 指向 Docker 宿主机，而不是 Hub 容器自己的回环。如果反向路由不可达，请使用支持的宿主机部署，勿扩大绑定范围或绕过模型连接检查。
 
 升级前已运行且没有模型凭证的实例，仍可使用个人供应商和普通实例 API。通过 Hub 重启该实例后，会重新配置组织模型访问；不会向已运行的进程热补凭证。升级运行程序或容器镜像仍按正常部署流程进行。
 

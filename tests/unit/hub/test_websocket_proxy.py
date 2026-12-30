@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+from http import HTTPStatus
 from typing import Any, cast
 
 import pytest
-from websockets.exceptions import ConnectionClosed
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.frames import Close
 
 from qwenpaw.hub import websocket_proxy
@@ -168,3 +170,43 @@ async def test_relay_cancels_client_pump_after_upstream_disconnect(
 
     assert client.sent == ["reply"]
     assert client.closed == (1000, "complete")
+
+
+@pytest.mark.asyncio
+async def test_runtime_websocket_does_not_follow_redirects():
+    received = []
+
+    async def target_handler(connection):
+        received.append(
+            connection.request.headers.get("X-QwenPaw-Runtime-Token"),
+        )
+        await connection.wait_closed()
+
+    async with serve(target_handler, "127.0.0.1", 0) as target:
+        target_url = (
+            f"ws://127.0.0.1:{target.sockets[0].getsockname()[1]}/other"
+        )
+
+        def redirect(connection, request):
+            del request
+            response = connection.respond(HTTPStatus.FOUND, "Moved")
+            response.headers["Location"] = target_url
+            return response
+
+        async with serve(
+            target_handler,
+            "127.0.0.1",
+            0,
+            process_request=redirect,
+        ) as source:
+            client = _Client(
+                messages=[{"type": "websocket.disconnect", "code": 1000}],
+            )
+            with pytest.raises(InvalidStatus):
+                await websocket_proxy.relay_websocket(
+                    cast(Any, client),
+                    f"ws://127.0.0.1:{source.sockets[0].getsockname()[1]}/runtime",
+                    headers={"X-QwenPaw-Runtime-Token": "controlled-token"},
+                    max_size=1024,
+                )
+            assert received == []
