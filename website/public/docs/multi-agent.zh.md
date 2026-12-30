@@ -709,6 +709,28 @@ cp -r ~/.qwenpaw/workspaces ~/backups/workspaces-$(date +%Y%m%d)
 | `spawn_subagent(fork=False)` | 与当前 Agent 相同的项目   | 无（空白 session） | 干净独立子任务                   |
 | `spawn_subagent(fork=True)`  | 取决于环境（见下方）      | 继承完整对话历史   | 需要背景的侧任务，且可能改文件   |
 
+### 为每个子任务选择模型
+
+在父 Agent 的 `agent.json` 里用已配置的供应商和模型设置别名。告诉父 Agent 哪些场景使用哪些别名，例如检索用 `fast`，复核用 `review`。
+
+```json
+{
+  "subagent_model_choices": {
+    "fast": { "provider_id": "local", "model": "small" },
+    "review": { "provider_id": "cloud", "model": "large" }
+  }
+}
+```
+
+```python
+spawn_subagent(task="", batch=[
+    {"task": "List the changed files", "model": "fast"},
+    {"task": "Review the diff", "model": "review"},
+])
+```
+
+单个任务可以向 `spawn_subagent` 传入 `model="fast"`。批量调用时，分别在各项中设置 `model`。如果别名不存在，整批任务会在提交或创建分支之前被拒绝。省略别名时沿用 `subagent_model` 或原有的模型选择逻辑。选择只对当前子任务生效。
+
 ### 核心特性
 
 - **临时性（Ephemeral）**：子 Agent 不可恢复。每次调用创建一个新 session，完成后即丢弃。
