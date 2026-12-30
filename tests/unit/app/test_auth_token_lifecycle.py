@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -216,3 +217,31 @@ class TestLoadAuthData:
         # must not raise, and not rewrite
         auth_module._add_to_revocation_list("jti", 999)
         assert (auth_env / "auth.json").read_text() == "{broken"
+
+    def test_has_registered_users_fails_closed_on_load_error(
+        self,
+        auth_env,
+        monkeypatch,
+    ):
+        (auth_env / "auth.json").write_text("{broken", encoding="utf-8")
+        assert auth_module.has_registered_users() is True
+
+        monkeypatch.setattr(auth_module, "is_auth_enabled", lambda: True)
+        cfg = SimpleNamespace(
+            security=SimpleNamespace(
+                allow_no_auth_hosts=[],
+                trusted_proxies=[],
+            ),
+        )
+        monkeypatch.setattr(
+            auth_module,
+            "_get_config_cached",
+            lambda: (cfg, []),
+        )
+        req = SimpleNamespace(
+            scope={"path": "/api/agents", "root_path": ""},
+            method="GET",
+            headers={},
+            client=SimpleNamespace(host="203.0.113.10"),
+        )
+        assert auth_module.AuthMiddleware._should_skip_auth(req) is False

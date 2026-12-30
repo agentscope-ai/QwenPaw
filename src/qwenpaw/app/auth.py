@@ -371,8 +371,10 @@ def is_auth_enabled() -> bool:
 
 
 def has_registered_users() -> bool:
-    """Return ``True`` if a user has been registered."""
+    """Return ``True`` if a user has been registered (fail closed on error)."""
     data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        return True
     return bool(data.get("user"))
 
 
