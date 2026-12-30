@@ -71,6 +71,38 @@ describe("running session discovery", () => {
     sessionApi.resetForTests();
   });
 
+  it("reselects B during B → C → B before the first B request settles", async () => {
+    const first = deferred<ChatHistory>();
+    const latest = deferred<ChatHistory>();
+    const history = vi
+      .spyOn(api, "getChat")
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ messages: [], status: "idle" })
+      .mockReturnValueOnce(latest.promise);
+    const select = (id: string) =>
+      sessionApi.preloadSession(id, sessionApi.startNewSwitch().signal);
+
+    const superseded = Promise.allSettled([select("B"), select("C")]);
+    const currentB = select("B");
+    expect(history.mock.calls.map(([id]) => id)).toEqual(["B", "C", "B"]);
+
+    first.reject(new DOMException("Aborted", "AbortError"));
+    for (const result of await superseded) {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { name: "AbortError" },
+      });
+    }
+
+    // Cleanup of the old B must leave the replacement available for sharing.
+    const shared = sessionApi.getSession("B");
+    expect(history).toHaveBeenCalledTimes(3);
+    latest.resolve({ messages: [], status: "idle" });
+    const { session } = await currentB;
+    expect(session.id).toBe("B");
+    expect(await shared).toBe(session);
+  });
+
   it("旧预加载的非取消错误不能释放新切换的轮询锁", async () => {
     const first = sessionApi.startNewSwitch();
     const pending = deferred<never>();
