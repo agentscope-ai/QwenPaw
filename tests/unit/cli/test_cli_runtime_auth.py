@@ -10,7 +10,7 @@ from threading import Thread
 import httpx
 import pytest
 from click.testing import CliRunner
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 
 from qwenpaw.agents.tools import agent_management
@@ -21,7 +21,11 @@ from qwenpaw.app import base_path
 from qwenpaw.app.auth import RuntimeBoundaryMiddleware
 from qwenpaw.cli import http as cli_http
 from qwenpaw.cli import doctor_cmd, plugin_commands, update_cmd
-from qwenpaw.utils.runtime_api import async_api_client
+from qwenpaw.utils.runtime_api import (
+    PROFILE_PROBE_HEADER,
+    async_api_client,
+    profile_probe_reply,
+)
 from qwenpaw.cli.main import cli
 from qwenpaw.config.utils import LastApiEndpoint
 
@@ -369,8 +373,12 @@ def test_cli_api_operations_pass_boundary(
     seen = []
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "DELETE"])
-    async def endpoint(request: Request, path: str):
+    async def endpoint(request: Request, response: Response, path: str):
         seen.append((request.method, path, request.url.port))
+        probe = request.headers.get(PROFILE_PROBE_HEADER)
+        reply = profile_probe_reply(probe) if probe else None
+        if reply is not None:
+            response.headers[PROFILE_PROBE_HEADER] = reply
         return {"status": "ok", "name": "demo"}
 
     if not managed:
