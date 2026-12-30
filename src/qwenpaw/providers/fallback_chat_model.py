@@ -491,7 +491,7 @@ class FallbackChatModel(ChatModelBase):
                 getattr(following, "model", "") or "unknown",
             ),
             "fallback_reason": FallbackChatModel._safe_fallback_reason(
-                decision
+                decision,
             ),
             "fallback_chain_position": chain_position,
         }
