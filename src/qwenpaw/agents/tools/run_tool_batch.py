@@ -7,10 +7,12 @@ import asyncio
 import ast
 import json
 import logging
+import math
 import operator
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +47,12 @@ _SIMPLE_ASSIGN_PATTERN = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$",
 )
 _VAR_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_COMPARE_PATTERN = re.compile(r"^(.*?)\s*(==|!=|<=|>=|<|>)\s*(.*?)$")
+_NUMBER_PATTERN = re.compile(
+    r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?",
+)
+_COMPARE_PATTERN = re.compile(
+    r"([^\s<>=!&|()]+)\s*(==|!=|<=|>=|<|>)\s*([^\s<>=!&|()]+)",
+)
 _Number = int | float
 _COMPARE_OPERATORS = {
     "==": operator.eq,
@@ -359,7 +366,7 @@ def _build_label_map(actions: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _parse_scalar(value: Any) -> Any:
-    """Parse simple bool/int string values while preserving other values."""
+    """Parse simple bool, integer and decimal literals."""
     if not isinstance(value, str):
         return value
     text = value.strip()
@@ -368,8 +375,13 @@ def _parse_scalar(value: Any) -> Any:
         return True
     if lower == "false":
         return False
-    if re.fullmatch(r"-?\d+", text):
+    if re.fullmatch(r"[+-]?\d+", text):
         return int(text)
+    if _NUMBER_PATTERN.fullmatch(text):
+        number = float(text)
+        if not math.isfinite(number):
+            raise ValueError("Numeric literal is out of range")
+        return number
     return text
 
 
@@ -403,6 +415,10 @@ def _coerce_bool(value: Any, original: str) -> bool:
     raise ValueError(f"Unsupported condition: {original}")
 
 
+class _ConditionSyntaxError(ValueError):
+    """A condition cannot safely fall through as if it were false."""
+
+
 def _evaluate_condition(
     condition: str,
     results: list[dict[str, Any]],
@@ -410,15 +426,23 @@ def _evaluate_condition(
 ) -> bool:
     """Evaluate a simple goto condition without eval/exec."""
     text = condition.strip()
-    match = _COMPARE_PATTERN.match(text)
+    match = _COMPARE_PATTERN.fullmatch(text)
     if not match:
+        # ``and``/``or``/``not`` and chained comparisons are intentionally
+        # outside this small DSL. Reject them instead of silently evaluating
+        # only the first comparison and running the wrong branch.
+        if re.search(r"[\s<>=!&|()]", text):
+            raise _ConditionSyntaxError(
+                "Unsupported condition. Use one comparison per goto. "
+                "Split compound conditions into separate goto actions.",
+            )
         return _coerce_bool(
             _resolve_token(text, results, variables),
             condition,
         )
 
-    left = _resolve_token(match.group(1), results, variables)
-    right = _resolve_token(match.group(3), results, variables)
+    left = _parse_scalar(_resolve_token(match.group(1), results, variables))
+    right = _parse_scalar(_resolve_token(match.group(3), results, variables))
     try:
         return _COMPARE_OPERATORS[match.group(2)](left, right)
     except TypeError as exc:
@@ -483,6 +507,10 @@ def _evaluate_set_var_expr(
     name = match.group(1)
     rhs = match.group(2).strip()
     resolved = _resolve_ref_string(rhs, results, variables)
+    # An exact reference is data. Preserve the source type and string
+    # spelling, including leading zeroes in identifiers such as ``007``.
+    if _STEP_REF_PATTERN.fullmatch(rhs) or _VAR_REF_PATTERN.fullmatch(rhs):
+        return name, resolved
     if not isinstance(resolved, str):
         return name, resolved
 
@@ -490,8 +518,6 @@ def _evaluate_set_var_expr(
     parsed = _parse_scalar(resolved)
     if not isinstance(parsed, str):
         return name, parsed
-    if _STEP_REF_PATTERN.match(rhs) or _VAR_REF_PATTERN.match(rhs):
-        return name, resolved
     if not _ARITHMETIC_TRIGGER_PATTERN.search(resolved):
         return name, _resolve_token(resolved, results, variables)
     if not _ARITHMETIC_EXPR_CHARS_PATTERN.fullmatch(resolved):
@@ -690,21 +716,42 @@ async def _append_error_and_should_stop(
 # --- Step execution loop --------------------------------------------------
 
 
+@dataclass
+class _BatchRun:
+    """Mutable state for one invocation of the batch interpreter."""
+
+    results: list[dict[str, Any]] = field(default_factory=list)
+    all_content_blocks: list[Any] = field(default_factory=list)
+    last_text_block: Any | None = None
+    interrupted: bool = False
+
+    def record_interruption(self, step: int, tool_name: str) -> None:
+        """Record the action that was interrupted before it produced output."""
+        self.interrupted = True
+        self.last_text_block = None
+        error = _step_error(
+            step,
+            f"Tool {tool_name} was interrupted",
+            tool_name,
+        )
+        self.results.append({**error, "interrupted": True})
+
+
 async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
     actions: list[dict[str, Any]],
     stop_on_error: bool = True,
     maxstep: int = DEFAULT_MAX_EXECUTION_STEPS,
-) -> tuple[list[dict[str, Any]], list[Any], list[Any] | None]:
+) -> _BatchRun:
     """Execute a list of actions with simple control flow support."""
-    results: list[dict[str, Any]] = []
-    all_content_blocks: list[Any] = []
-    last_text_block: Any | None = None
+    run = _BatchRun()
+    results = run.results
     variables: dict[str, Any] = {}
 
     try:
         label_map = _build_label_map(actions)
     except ValueError as exc:
-        return [{"ok": False, "error": str(exc)}], [], None
+        results.append(_step_error(None, str(exc)))
+        return run
 
     pc = 0
     execution_count = 0
@@ -726,8 +773,6 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
         if not isinstance(step, dict):
             results.append(_step_error(index, "step must be an object"))
             break
-
-        last_text_block = None
 
         tool_name = str(
             step.get("tool_name") or step.get("tool") or "",
@@ -757,7 +802,23 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
 
         if tool_name != "set_var":
             try:
-                arguments = resolve_step_refs(arguments, results, variables)
+                # Resolve condition operands only after parsing the expression.
+                # A referenced value can itself contain spaces or operators.
+                if tool_name == "goto":
+                    arguments = {
+                        **arguments,
+                        "label": resolve_step_refs(
+                            arguments.get("label"),
+                            results,
+                            variables,
+                        ),
+                    }
+                else:
+                    arguments = resolve_step_refs(
+                        arguments,
+                        results,
+                        variables,
+                    )
             except ValueError as exc:
                 if await _append_error_and_should_stop(
                     results,
@@ -819,6 +880,12 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
                         variables,
                     )
                 )
+            except _ConditionSyntaxError as exc:
+                # An invalid/compound condition must stop the batch even if
+                # this step requested stop_on_error=False. Falling through
+                # would execute an unguarded branch and report success.
+                results.append(_step_error(index, str(exc), tool_name))
+                break
             except ValueError as exc:
                 if await _append_error_and_should_stop(
                     results,
@@ -885,6 +952,7 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
 
         response = await _call_tool(tool_name, arguments)
         if getattr(response, "state", None) == ToolResultState.INTERRUPTED:
+            run.record_interruption(index, tool_name)
             break
         result = _response_payload(response)
 
@@ -902,15 +970,15 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
             else:
                 non_text_blocks.append(block)
 
-        last_text_block = current_text_block
-        all_content_blocks.extend(non_text_blocks)
+        run.last_text_block = current_text_block
+        run.all_content_blocks.extend(non_text_blocks)
 
         files_info = _extract_files_info(non_text_blocks)
         if files_info:
             result["files"] = files_info
 
         results.append(
-            {"step": index, "tool_name": tool_name, **result},
+            {**result, "step": index, "tool_name": tool_name},
         )
 
         if not result.get("ok", True) and step_stop:
@@ -920,56 +988,113 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
 
         pc += 1
 
-    return results, all_content_blocks, last_text_block
+    return run
+
+
+_CONTROL_TOOLS = {"label", "goto", "set_var"}
+
+
+def _compact_result(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the last useful result when control steps trail the work."""
+    for result in reversed(results):
+        if (
+            not result.get("ok", False)
+            or result.get("tool_name") not in _CONTROL_TOOLS
+        ):
+            return result
+    return results[-1]
+
+
+def _validate_required_results(
+    refs: list[str] | None,
+    total: int,
+) -> None:
+    """Validate required result references before executing side effects."""
+    if refs is None:
+        return
+    if not isinstance(refs, list):
+        raise ValueError("required_results must be a list of step references")
+    for ref in refs:
+        match = (
+            _STEP_REF_PATTERN.fullmatch(ref) if isinstance(ref, str) else None
+        )
+        if (
+            not match
+            or int(match.group(1)) >= total
+            or (match.group(2) and "" in match.group(2).split("."))
+        ):
+            raise ValueError(f"Invalid required_results reference: {ref!r}")
+
+
+def _check_required_results(
+    refs: list[str] | None,
+    results: list[dict[str, Any]],
+) -> str | None:
+    """Return an error when an expected output is absent or null."""
+    if not refs:
+        return None
+    for ref in refs:
+        try:
+            value = _resolve_ref_string(ref, results, {})
+        except ValueError as exc:
+            return f"Missing required result: {exc}"
+        if value is None:
+            return f"Required result {ref} is null"
+    return None
 
 
 def _build_batch_response(
     actions: list[dict[str, Any]],
-    results: list[dict[str, Any]],
-    all_content_blocks: list[Any],
+    run: _BatchRun,
     *,
     last_only: bool = False,
-    last_text_block: Any | None = None,
+    required_results: list[str] | None = None,
 ) -> ToolChunk:
     """Build the final ToolChunk for a batch run."""
-    completed = sum(1 for r in results if r.get("ok", False))
+    results = run.results
     failed = next((r for r in results if not r.get("ok", False)), None)
-    all_ok = failed is None and completed == len(results)
-
-    if last_only and results:
-        payload = {
-            "ok": all_ok,
-            "total": len(actions),
-            "completed": completed,
-            "last_step_result": results[-1],
-        }
+    if run.interrupted:
+        error = results[-1]["error"]
+        state = ToolResultState.INTERRUPTED
+    elif failed is not None:
+        error = failed.get("error")
+        state = ToolResultState.ERROR
+    elif not results:
+        error = "Batch produced no results"
+        state = ToolResultState.ERROR
     else:
-        payload = {
-            "ok": all_ok,
-            "total": len(actions),
-            "completed": completed,
-            "results": results,
-        }
+        error = _check_required_results(required_results, results)
+        state = ToolResultState.ERROR if error else ToolResultState.SUCCESS
 
-    if failed and "error" in failed:
-        payload["error"] = failed["error"]
+    payload: dict[str, Any] = {
+        "ok": state == ToolResultState.SUCCESS,
+        "interrupted": run.interrupted,
+        "total": len(actions),
+        "completed": sum(1 for r in results if r.get("ok", False)),
+    }
+    if error:
+        payload["error"] = error
 
-    state = ToolResultState.SUCCESS if all_ok else ToolResultState.ERROR
+    content = []
+    if last_only and results:
+        compact = _compact_result(results)
+        payload["last_step_result"] = compact
+        if compact.get("ok") and _should_include_last_text_block(
+            run.last_text_block,
+            [compact],
+        ):
+            content.append(run.last_text_block)
+    else:
+        payload["results"] = results
+
     summary = TextBlock(
         type="text",
         text=json.dumps(payload, ensure_ascii=False, default=str),
     )
-    if not last_only:
-        return ToolChunk(
-            state=state,
-            content=[summary, *all_content_blocks],
-        )
-
-    content: list[Any] = [summary]
-    if _should_include_last_text_block(last_text_block, results):
-        content.append(last_text_block)
-    content.extend(all_content_blocks)
-    return ToolChunk(state=state, content=content)
+    return ToolChunk(
+        state=state,
+        content=[summary, *content, *run.all_content_blocks],
+    )
 
 
 def _should_include_last_text_block(
@@ -1005,11 +1130,14 @@ def _last_step_result_contains_text(
         parsed_text = json.loads(text)
         if parsed_text == last_step_result.get("value"):
             return True
-        return parsed_text == {
+        fields = {
             key: value
             for key, value in last_step_result.items()
             if key not in {"step", "tool_name"}
         }
+        if isinstance(parsed_text, dict) and "ok" not in parsed_text:
+            fields.pop("ok", None)
+        return parsed_text == fields
     except (json.JSONDecodeError, TypeError):
         return False
 
@@ -1112,6 +1240,7 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
     stop_on_error: bool = True,
     last_only: bool = False,
     maxstep: int = DEFAULT_MAX_EXECUTION_STEPS,
+    required_results: list[str] | None = None,
 ) -> ToolChunk:
     """Execute a batch of tool calls from a JSON file.
 
@@ -1130,7 +1259,8 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
         - ``condition`` (str, optional): Simple condition expression.
           If omitted or empty, jump unconditionally. Supported forms include
           ``true``, ``false``, ``1>2``, ``i<5``,
-          ``${vars.i}<${steps.0.value}``.
+          ``${vars.i}<${steps.0.value}``. Use one comparison per ``goto``
+          and split compound conditions into separate ``goto`` actions.
 
       - ``set_var``
         - ``expr`` (str, required): Simple assignment expression used
@@ -1138,7 +1268,8 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
           for scalar values and restricted arithmetic expressions only,
           such as ``i=0``, ``i=i+1``, ``i=${vars.i}+1``,
           ``i=(${vars.i}+1)*2``. It is not a general string-templating
-          assignment language.
+          assignment language. An exact step or variable reference
+          preserves the original value, including strings such as "007".
 
     - ``arguments`` (dict): Keyword arguments for the tool.
     - ``stop_on_error`` (bool, optional): Override per-step.
@@ -1160,9 +1291,8 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
     is met, or coordinating multiple variables in a single pass.
 
     Once a batch script is stable, set ``last_only=True`` to return only
-    the final step's result and reduce token consumption. To make the
-    most of this mode, consolidate useful output into a file or place a
-    summary step at the end of the actions list.
+    the final useful tool result and reduce token consumption. Trailing
+    successful control steps do not hide the last tool output.
 
     Usage::
 
@@ -1220,6 +1350,8 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
         }
 
     Args:
+        actions: Inline actions or a JSON string. Use either ``actions``
+            or ``file_path``.
         file_path: Absolute path to a JSON batch file.
         args: Values to substitute ``${args.<name>}`` placeholders
             in the batch file.
@@ -1232,11 +1364,19 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
         maxstep: Maximum number of executed steps after control-flow
             jumps are applied. This prevents infinite loops. Defaults to
             500.
+        required_results: Optional exact step references that must resolve
+            to non-null values for the batch to be successful. This lets a
+            caller verify that a branch produced the expected output, even
+            when ``last_only`` is enabled. For example, use
+            ``["${steps.0.source}"]`` to require a source from action 0.
 
     Returns:
         ToolChunk containing a JSON summary TextBlock followed by
         all content blocks collected from each step's ToolChunk
-        (ImageBlock, FileBlock, VideoBlock, etc.).
+        (ImageBlock, FileBlock, VideoBlock, etc.). Interruption stops
+        execution and sets ``ok=false`` and ``interrupted=true``. The
+        ``completed`` count includes successful control steps and repeated
+        executions, so it may be smaller or larger than ``total``.
     """
     try:
         actions, maxstep = _prepare_batch_inputs(
@@ -1245,19 +1385,15 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
             args,
             maxstep,
         )
+        _validate_required_results(required_results, len(actions))
     except ValueError as exc:
         return _json_tool_response({"ok": False, "error": str(exc)})
 
     # --- Execute ---
-    results, all_content_blocks, last_text_block = await _run_steps(
-        actions,
-        stop_on_error,
-        maxstep=maxstep,
-    )
+    run = await _run_steps(actions, stop_on_error, maxstep=maxstep)
     return _build_batch_response(
         actions,
-        results,
-        all_content_blocks,
+        run,
         last_only=last_only,
-        last_text_block=last_text_block,
+        required_results=required_results,
     )

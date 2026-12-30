@@ -81,13 +81,13 @@ def test_parse_scalar_bool() -> None:
 
 @pytest.mark.integration
 @pytest.mark.p1
-def test_parse_scalar_int() -> None:
-    """_parse_scalar converts integer strings."""
+def test_parse_scalar_numbers() -> None:
+    """_parse_scalar converts integer and decimal strings."""
     from qwenpaw.agents.tools.run_tool_batch import _parse_scalar
 
     assert _parse_scalar("42") == 42
     assert _parse_scalar("-7") == -7
-    assert _parse_scalar("3.5") == "3.5"
+    assert _parse_scalar("3.5") == 3.5
 
 
 # ------------------------------------------------------------------ #

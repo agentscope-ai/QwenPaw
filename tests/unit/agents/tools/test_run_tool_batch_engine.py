@@ -187,7 +187,9 @@ class TestParseScalar:
             ("False", False),
             ("7", 7),
             ("-3", -3),
-            ("1.5", "1.5"),
+            ("1.5", 1.5),
+            ("-2.75", -2.75),
+            ("1e-3", 0.001),
             ("x", "x"),
         ],
     )
@@ -241,6 +243,32 @@ class TestEvaluateCondition:
     def test_steps_refs_in_condition(self):
         results = [{"step": 0, "value": 5}]
         assert rtb._evaluate_condition("${steps.0.value}>3", results, {})
+
+    @pytest.mark.parametrize(
+        ("expr", "expected"),
+        [
+            ("10.5 < 2.5", False),
+            ("2.5 < 10.5", True),
+            ("-10.5 <= -2.5", True),
+            (".5 > 0", True),
+            ("10.0==10", True),
+            ("1e-2 >= 0.1", False),
+        ],
+    )
+    def test_decimal_conditions(self, expr, expected):
+        assert rtb._evaluate_condition(expr, [], {}) is expected
+
+    def test_decimal_variables(self):
+        variables = {"left": "10.5", "right": "2.5"}
+        assert not rtb._evaluate_condition("left < right", [], variables)
+
+    @pytest.mark.parametrize(
+        "expr",
+        ["1==1 and 2==2", "1 or 2", "1<2<3", "1==1||2==2", "not true"],
+    )
+    def test_compound_conditions_are_rejected(self, expr):
+        with pytest.raises(ValueError, match="separate goto"):
+            rtb._evaluate_condition(expr, [], {})
 
     def test_undefined_variable_raises(self):
         with pytest.raises(ValueError, match="Undefined variable"):
@@ -338,6 +366,21 @@ class TestEvaluateSetVarExpr:
             results,
             {},
         ) == ("total", 5)
+
+    def test_exact_reference_preserves_leading_zeroes(self):
+        results = [{"step": 0, "order_id": "007"}]
+        assert rtb._evaluate_set_var_expr(
+            "order_id=${steps.0.order_id}",
+            results,
+            {},
+        ) == ("order_id", "007")
+
+    def test_exact_variable_reference_preserves_leading_zeroes(self):
+        assert rtb._evaluate_set_var_expr(
+            "order_id=${vars.source}",
+            [],
+            {"source": "007"},
+        ) == ("order_id", "007")
 
     def test_string_literal(self):
         # Bare identifiers look like variables; use a non-identifier literal.
@@ -685,6 +728,8 @@ class TestRunStepsControlFlow:
         response = await rtb.run_tool_batch(actions=actions)
         summary = json.loads(rtb._extract_text(response))
         assert summary["ok"] is True
+        assert summary["completed"] > summary["total"]
+        assert summary["interrupted"] is False
         assert len(calls) == 3
         assert [c[1]["i"] for c in calls] == [0, 1, 2]
 
@@ -913,6 +958,210 @@ class TestRunStepsControlFlow:
         assert [c[0] for c in calls] == ["halt"]
         summary = json.loads(rtb._extract_text(response))
         assert summary["completed"] == 0
+        assert summary["ok"] is False
+        assert summary["interrupted"] is True
+        assert summary["results"][0]["tool_name"] == "halt"
+        assert summary["results"][0]["interrupted"] is True
+        assert response.state == ToolResultState.INTERRUPTED
+
+    async def test_interruption_after_success_does_not_reuse_last_success(
+        self,
+        monkeypatch,
+    ):
+        async def handler(name, arguments):
+            if name == "halt":
+                return ToolChunk(
+                    state=ToolResultState.INTERRUPTED,
+                    content=[],
+                )
+            return _ok_chunk({"answer": "previous"})
+
+        calls = _make_mock_call_tool(monkeypatch, handler)
+        response = await rtb.run_tool_batch(
+            actions=[
+                {"tool_name": "lookup"},
+                {"tool_name": "halt"},
+                {"tool_name": "never"},
+            ],
+            last_only=True,
+            stop_on_error=False,
+            required_results=["${steps.2.answer}"],
+        )
+        assert response.state == ToolResultState.INTERRUPTED
+        assert len(response.content) == 1
+        summary = json.loads(rtb._extract_text(response))
+        assert [c[0] for c in calls] == ["lookup", "halt"]
+        assert summary["ok"] is False
+        assert summary["interrupted"] is True
+        assert summary["completed"] == 1
+        assert summary["last_step_result"]["step"] == 1
+        assert summary["last_step_result"]["ok"] is False
+        assert summary["last_step_result"]["tool_name"] == "halt"
+        assert summary["last_step_result"]["interrupted"] is True
+
+    async def test_compound_condition_stops_instead_of_falling_through(
+        self,
+        monkeypatch,
+    ):
+        calls = _make_mock_call_tool(monkeypatch, lambda n, a: _async_ok())
+        response = await rtb.run_tool_batch(
+            actions=[
+                {
+                    "tool_name": "goto",
+                    "arguments": {
+                        "label": "end",
+                        "condition": "1==1 and 2==2",
+                    },
+                },
+                {"tool_name": "wrong_branch"},
+                {"tool_name": "label", "arguments": {"name": "end"}},
+            ],
+            stop_on_error=False,
+        )
+        summary = json.loads(rtb._extract_text(response))
+        assert summary["ok"] is False
+        assert "separate goto" in summary["error"]
+        assert calls == []
+
+    async def test_goto_compares_references_as_data(self, monkeypatch):
+        calls = _make_mock_call_tool(
+            monkeypatch,
+            lambda n, a: _async_ok({"left": "a > b", "right": "a > b"}),
+        )
+        response = await rtb.run_tool_batch(
+            actions=[
+                {"tool_name": "lookup"},
+                {
+                    "tool_name": "goto",
+                    "arguments": {
+                        "label": "end",
+                        "condition": "${steps.0.left}==${steps.0.right}",
+                    },
+                },
+                {"tool_name": "skipped"},
+                {"tool_name": "label", "arguments": {"name": "end"}},
+            ],
+        )
+        assert response.state == ToolResultState.SUCCESS
+        assert [c[0] for c in calls] == ["lookup"]
+
+    async def test_last_only_keeps_output_across_jumps(self, monkeypatch):
+        calls = _make_mock_call_tool(
+            monkeypatch,
+            lambda n, a: _async_ok(
+                text=json.dumps({"answer": "A", "source": "spec-A"}),
+            ),
+        )
+        response = await rtb.run_tool_batch(
+            actions=[
+                {
+                    "tool_name": "goto",
+                    "arguments": {"label": "end", "condition": "10.5 < 2.5"},
+                },
+                {"tool_name": "lookup"},
+                {"tool_name": "goto", "arguments": {"label": "end"}},
+                {"tool_name": "skipped"},
+                {"tool_name": "label", "arguments": {"name": "end"}},
+            ],
+            last_only=True,
+            required_results=["${steps.1.answer}", "${steps.1.source}"],
+        )
+        summary = json.loads(rtb._extract_text(response))
+        assert len(response.content) == 1
+        assert [c[0] for c in calls] == ["lookup"]
+        assert summary["ok"] is True
+        assert summary["completed"] == 4 < summary["total"]
+        assert summary["last_step_result"]["tool_name"] == "lookup"
+        assert summary["last_step_result"]["answer"] == "A"
+        assert summary["last_step_result"]["source"] == "spec-A"
+
+    @pytest.mark.parametrize(
+        "ref",
+        ["${steps.0.missing}", "${steps.0.source}", "${steps.2.answer}"],
+    )
+    async def test_missing_null_or_skipped_output_fails(
+        self,
+        monkeypatch,
+        ref,
+    ):
+        _make_mock_call_tool(
+            monkeypatch,
+            lambda n, a: _async_ok({"source": None}),
+        )
+        response = await rtb.run_tool_batch(
+            actions=[
+                {"tool_name": "lookup"},
+                {"tool_name": "goto", "arguments": {"label": "end"}},
+                {"tool_name": "skipped"},
+                {"tool_name": "label", "arguments": {"name": "end"}},
+            ],
+            required_results=[ref],
+        )
+        summary = json.loads(rtb._extract_text(response))
+        assert response.state == ToolResultState.ERROR
+        assert summary["ok"] is False
+        assert summary["interrupted"] is False
+        assert ref in summary["error"]
+
+    @pytest.mark.parametrize("value", [False, 0, [], ""])
+    async def test_required_result_accepts_falsy_values(
+        self,
+        monkeypatch,
+        value,
+    ):
+        _make_mock_call_tool(
+            monkeypatch,
+            lambda n, a: _async_ok({"data": value}),
+        )
+        response = await rtb.run_tool_batch(
+            actions=[{"tool_name": "lookup"}],
+            required_results=["${steps.0.data}"],
+        )
+        assert response.state == ToolResultState.SUCCESS
+
+    @pytest.mark.parametrize(
+        "refs",
+        ["${steps.0}", ["${vars.id}"], ["${steps.1}"], ["${steps.0..id}"]],
+    )
+    async def test_invalid_required_results_prevent_calls(
+        self,
+        monkeypatch,
+        refs,
+    ):
+        calls = _make_mock_call_tool(monkeypatch, lambda n, a: _async_ok())
+        response = await rtb.run_tool_batch(
+            actions=[{"tool_name": "write"}],
+            required_results=refs,
+        )
+        assert response.state == ToolResultState.ERROR
+        assert "required_results" in rtb._extract_text(response)
+        assert calls == []
+
+    async def test_required_result_checks_latest_iteration(self, monkeypatch):
+        replies = iter([{"again": True, "source": "old"}, {"again": False}])
+        _make_mock_call_tool(
+            monkeypatch,
+            lambda n, a: _async_ok(next(replies)),
+        )
+        response = await rtb.run_tool_batch(
+            actions=[
+                {"tool_name": "label", "arguments": {"name": "loop"}},
+                {"tool_name": "lookup"},
+                {
+                    "tool_name": "goto",
+                    "arguments": {
+                        "label": "loop",
+                        "condition": "${steps.1.again}",
+                    },
+                },
+            ],
+            required_results=["${steps.1.source}"],
+            last_only=True,
+        )
+        summary = json.loads(rtb._extract_text(response))
+        assert summary["ok"] is False
+        assert "source" in summary["error"]
+        assert summary["last_step_result"]["again"] is False
 
     async def test_files_info_surfaced_in_result(self, monkeypatch):
         chunk = ToolChunk(

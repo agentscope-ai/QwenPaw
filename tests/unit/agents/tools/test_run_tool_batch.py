@@ -54,7 +54,8 @@ class _FakeChunk:
 
 def _run(actions: list[dict], stop_on_error: bool = True, maxstep: int = 50):
     """Run _run_steps synchronously with a patched tool caller."""
-    return asyncio_run(rtb._run_steps(actions, stop_on_error, maxstep))
+    run = asyncio_run(rtb._run_steps(actions, stop_on_error, maxstep))
+    return run.results, run.all_content_blocks, run.last_text_block
 
 
 def asyncio_run(coro):
@@ -373,7 +374,7 @@ class TestParseScalar:
             ("False", False),
             ("42", 42),
             ("-7", -7),
-            ("3.14", "3.14"),  # not int-parsed
+            ("3.14", 3.14),
             ("hello", "hello"),
             (99, 99),  # non-string passthrough
         ],
@@ -908,8 +909,11 @@ class TestRunStepsControlFlow:
             {"tool_name": "t2", "arguments": {}},
         ]
         results, _, _ = _run(actions)
-        # interrupted -> break before recording result
-        assert len(results) == 0
+        # The interrupted action is recorded so an empty/partial batch cannot
+        # be reported as a successful run.
+        assert len(results) == 1
+        assert results[0]["interrupted"] is True
+        assert results[0]["tool_name"] == "t1"
         assert patch_call_tool.call_count == 1
 
     def test_label_map_error_returns_error_result(self, patch_call_tool):
@@ -1073,7 +1077,7 @@ def _summary_payload(chunk: ToolChunk) -> dict:
 class TestBuildBatchResponse:
     def test_all_ok_response(self):
         results = [{"step": 0, "ok": True, "text": "a"}]
-        chunk = rtb._build_batch_response([{}], results, [])
+        chunk = rtb._build_batch_response([{}], rtb._BatchRun(results))
         payload = _summary_payload(chunk)
         assert payload["ok"] is True
         assert payload["total"] == 1
@@ -1082,7 +1086,7 @@ class TestBuildBatchResponse:
 
     def test_failed_response_includes_error(self):
         results = [{"step": 0, "ok": False, "error": "boom"}]
-        chunk = rtb._build_batch_response([{}], results, [])
+        chunk = rtb._build_batch_response([{}], rtb._BatchRun(results))
         payload = _summary_payload(chunk)
         assert payload["ok"] is False
         assert payload["error"] == "boom"
@@ -1095,13 +1099,25 @@ class TestBuildBatchResponse:
         ]
         chunk = rtb._build_batch_response(
             [{}, {}],
-            results,
-            [],
+            rtb._BatchRun(results),
             last_only=True,
         )
         payload = _summary_payload(chunk)
         assert "results" not in payload
         assert payload["last_step_result"] == results[-1]
+
+    def test_last_only_skips_trailing_control_result(self):
+        results = [
+            {"step": 0, "tool_name": "lookup", "ok": True, "value": "A"},
+            {"step": 1, "tool_name": "label", "ok": True, "label": "end"},
+        ]
+        chunk = rtb._build_batch_response(
+            [{}, {}],
+            rtb._BatchRun(results),
+            last_only=True,
+        )
+        payload = _summary_payload(chunk)
+        assert payload["last_step_result"] == results[0]
 
     def test_content_blocks_appended(self):
         block = DataBlock(
@@ -1115,8 +1131,7 @@ class TestBuildBatchResponse:
         )
         chunk = rtb._build_batch_response(
             [{}],
-            [{"step": 0, "ok": True}],
-            [block],
+            rtb._BatchRun([{"step": 0, "ok": True}], [block]),
         )
         assert block in chunk.content
 
