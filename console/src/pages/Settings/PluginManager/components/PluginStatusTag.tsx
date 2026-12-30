@@ -4,6 +4,8 @@ import { CheckCircle, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { PluginInfo } from "@/api/modules/plugin";
 
+import { isPluginActive } from "../utils";
+
 export function PluginStatusTag({
   plugin,
   style,
@@ -13,17 +15,18 @@ export function PluginStatusTag({
 }) {
   const { t } = useTranslation();
   const failed = plugin.status === "failed";
-  const Icon = !failed && plugin.loaded ? CheckCircle : XCircle;
+  const active = isPluginActive(plugin);
+  const Icon = active ? CheckCircle : XCircle;
   const label = failed
     ? "statusError"
-    : plugin.loaded
+    : active
     ? "statusLoaded"
     : "statusUnloaded";
 
   return (
     <Tag
       icon={<Icon size={12} />}
-      color={failed ? "error" : plugin.loaded ? "success" : "default"}
+      color={failed ? "error" : active ? "success" : "default"}
       style={{ display: "inline-flex", alignItems: "center", gap: 4, ...style }}
     >
       {t(`pluginManager.${label}`)}

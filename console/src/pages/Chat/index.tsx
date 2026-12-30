@@ -4,6 +4,7 @@ import {
 } from "../../components/Chat/expansionState";
 import { partialPageOwner, retainReadingWindow } from "./retainReadingWindow";
 import { TurnForkAction } from "./TurnForkAction";
+import { TurnRegenerateAction } from "./TurnRegenerateAction";
 import {
   sessionSwitch,
   useSessionSwitchStore,
@@ -25,7 +26,24 @@ import {
   withPendingSessionSettings,
 } from "@/features/session-settings/pendingSessionSettings";
 import { setPendingThinking } from "@/features/thinking/sessionThinkingApi";
-import { SessionThinking } from "@/features/thinking/SessionThinking";
+import { SessionModelPicker } from "./ModelSelector/SessionModelPicker";
+import { SessionBackendChoices } from "./ModelSelector/SessionBackendChoices";
+import { useSessionBackend } from "@/features/session-settings/useSessionBackend";
+import {
+  previewBackend,
+  displayedApproval,
+  matchesShown,
+  needsApprovalChoice,
+  shownSourceApproval,
+  type HarnessChoice,
+  type HarnessPreferences,
+} from "@/features/session-settings/sessionBackend";
+import {
+  harnessMarketPath,
+  harnessSettingsPath,
+  installedPluginPath,
+} from "@/features/harness/navigation";
+import { useHarnessCatalog } from "@/plugins/harnesses";
 import {
   AgentScopeRuntimeWebUI,
   useChatAnywhereSessionsState,
@@ -68,6 +86,7 @@ import { bindChatComposer, composer } from "../../plugins/hostSdk/composer";
 import { enqueuePluginSubmission } from "./pluginSubmission";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence } from "motion/react";
+import { useMemoizedFn } from "ahooks";
 import { useLocation, useNavigate } from "react-router-dom";
 import sessionApi, {
   buildPendingUserCard,
@@ -75,6 +94,8 @@ import sessionApi, {
 } from "./sessionApi";
 import {
   captureLiveTurn,
+  releaseRegeneration,
+  type LiveTurnOwner,
   captureResumedTurn,
   confirmHistoryResponse,
   getPendingHistoryWriter,
@@ -87,7 +108,11 @@ import {
   responseTurnId,
   reconcileHistorySnapshot,
 } from "./chatHistoryRefresh";
-import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
+import {
+  getDraftStorageKey,
+  rotatePendingComposer,
+  useChatInputDraft,
+} from "./chatInputDraft";
 import {
   discardChatQueue,
   stopBackgroundQueue,
@@ -98,8 +123,13 @@ import {
   createClientMessageId,
 } from "../../utils/clientMessageId";
 import defaultConfig, { getDefaultConfig } from "./OptionsPanel/defaultConfig";
-import { chatApi } from "../../api/modules/chat";
+import { chatApi, type RegenerationInput } from "../../api/modules/chat";
 import { ApiError } from "../../api/request";
+import {
+  admitHarness,
+  conflictMessage,
+  leavesThread,
+} from "./harnessAdmission";
 import { agentApi } from "../../api/modules/agent";
 import { skillApi } from "../../api/modules/skill";
 import { getApiUrl } from "../../api/config";
@@ -107,10 +137,7 @@ import { getConsoleAssetUrl } from "../../utils/runtimeBasePath";
 import { buildAuthHeaders } from "../../api/authHeaders";
 import { providerApi } from "../../api/modules/provider";
 import type { SkillSpec } from "../../api/types";
-import {
-  AdvisorModelsPill,
-  useIsAdvisorConversation,
-} from "./ModelSelector/AdvisorModelsPill";
+import { useIsAdvisorConversation } from "./ModelSelector/AdvisorModelsPill";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useAgentStore } from "../../stores/agentStore";
 import {
@@ -151,7 +178,11 @@ import { wrapChatResponseUsageStream } from "./turnUsage";
 import { batchLiveChatDeltas } from "./liveDeltaBatch";
 import { SESSION_LIST_REFRESH_EVENT } from "../../stores/sessionListStore";
 import { wrapReplayFastForward } from "./replayFastForward";
-import { clearTurnStopped, markTurnStopped } from "./stoppedTurns";
+import {
+  clearTurnStopped,
+  markTurnStopped,
+  useStoppedTurnsStore,
+} from "./stoppedTurns";
 import { useTurnUsageStore } from "./turnUsageStore";
 import ChatHeaderTitle from "./components/ChatHeaderTitle";
 import {
@@ -186,6 +217,7 @@ import {
 } from "../../plugins/registry/types";
 import { ChatScalar, ChatList } from "../../plugins/registry/slotKeys";
 import { HostResponseCard } from "./HostBubbles";
+import { HandoffPreview } from "./HandoffBoundary";
 import { HistoryMessageWindowCard } from "./HistoryMessageWindow";
 import { ChatUserMessageNavigation } from "./ChatUserMessageNavigation";
 import {
@@ -366,10 +398,13 @@ import {
 } from "../../hooks/useBackgroundTaskWatcher";
 import ApprovalLevelToggle from "./components/ApprovalLevelToggle";
 import BackendApprovalToggle from "./components/BackendApprovalToggle";
-import BackendModelSelector from "./components/BackendModelSelector";
 import ComposerToolsMenu from "./components/ComposerToolsMenu";
 import { useAgentRunningConfigApprovalLevel } from "../../hooks/useAgentRunningConfigApprovalLevel";
-import { normalizeLevel, type ToolExecutionLevel } from "../../utils/approval";
+import {
+  normalizeLevel,
+  savedApprovalLevel,
+  type ToolExecutionLevel,
+} from "../../utils/approval";
 import {
   useMessageQueueStore,
   getQueueKey,
@@ -620,8 +655,14 @@ function canSubmitHostInput(
     !input.images?.length &&
     !input.mentions?.length &&
     !input.quote &&
-    Object.keys(input.requestContext ?? {}).every(
-      (key) => key === "approval_level",
+    // The expected Harness and permission go along as what the input was
+    // written for: it runs as the chat is set when its turn comes.
+    Object.keys(input.requestContext ?? {}).every((key) =>
+      [
+        "approval_level",
+        "expected_session_backend",
+        "expected_approval",
+      ].includes(key),
     ) &&
     Object.keys(input.bizParams ?? {}).every((key) =>
       ["session_id", "user_id", "channel"].includes(key),
@@ -1170,12 +1211,68 @@ export default function ChatPage() {
     }>
   >([]);
   const selectedAgentInfo = agents.find((agent) => agent.id === selectedAgent);
-  const selectedAgentBackend = selectedAgentInfo?.backend ?? "qwenpaw";
-  const backendCapabilities = useBackendCapabilities(selectedAgentInfo);
+  const [chatLoading, setChatLoading] = useState<boolean | string>(false);
+  const agentDefault = selectedAgentInfo?.backend ?? "qwenpaw";
+  const {
+    view: backendView,
+    update: updateBackend,
+    busy: backendWriting,
+    ready: backendReady,
+    draft: backendDraft,
+    refreshSelection,
+  } = useSessionBackend(
+    selectedAgent,
+    queueSessionId,
+    backendChatId,
+    Boolean(chatLoading),
+    agentDefault,
+  );
+  // Until its first message has saved the Harness, the server answers for the
+  // chat from the Agent's default. What concerns the Harness is asked without
+  // the chat until then, as it is for a new one.
+  const harnessChatId = backendDraft ? undefined : backendChatId;
+  const selectedAgentBackend =
+    backendView.effective_harness ?? backendView.backend_id ?? agentDefault;
+  const backendCatalog = useHarnessCatalog();
+  const backendRow = backendCatalog.find(
+    (row) => row.id === selectedAgentBackend,
+  );
+  const harnessName =
+    (isSessionTransition ? undefined : backendRow?.label) ??
+    selectedAgentBackend;
+  const backendCapabilities = useBackendCapabilities({
+    backend: selectedAgentBackend,
+    backend_capabilities:
+      selectedAgentBackend === agentDefault
+        ? selectedAgentInfo?.backend_capabilities
+        : undefined,
+  });
+  // A chat of another channel keeps the controls it always had: the server
+  // saves no Harness, model or permission for it.
+  const sessionControls = backendView.session_controls !== false;
+  const useSessionControls =
+    sessionControls && backendRow?.capabilities.session_handoff === true;
+  const savePreferences = useMemoizedFn((settings: HarnessPreferences) =>
+    updateBackend({
+      backend_id: selectedAgentBackend,
+      settings,
+      preferences_only: true,
+    }),
+  );
   const usesQwenPawBackend = requiresQwenPawModel(selectedAgentBackend);
   const sessionIdentity = sessionApi.getSessionIdentity(chatId);
+  // A chat that still has only its draft sends its first message as a full
+  // request, which saves the choice.
   const supportsConsoleInput =
-    usesQwenPawBackend && sessionIdentity.channel === DEFAULT_CHANNEL;
+    usesQwenPawBackend &&
+    !backendDraft &&
+    sessionIdentity.channel === DEFAULT_CHANNEL;
+  // What the host still holds for a chat stays in view after the chat moved
+  // to another Harness: it runs as the chat is set when its turn comes.
+  const restoresHostQueue =
+    (usesQwenPawBackend || (backendReady && sessionControls)) &&
+    !backendDraft &&
+    sessionIdentity.channel === DEFAULT_CHANNEL;
   // An Advisor conversation runs two models, so its pill shows the pair.
   const advisorConversation = useIsAdvisorConversation();
   useAdvisorDecisionAvailability({
@@ -1185,6 +1282,42 @@ export default function ChatPage() {
     chatId: backendChatId,
     onChange: handleDecisionConfiguredChange,
   });
+  const approvalDefault =
+    selectedAgentInfo?.backend_approval_defaults?.[selectedAgentBackend];
+  const serverApproval = displayedApproval(
+    backendView,
+    selectedAgentBackend,
+    backendCapabilities?.approval_presets ?? [],
+    approvalDefault,
+  );
+  // Read again at each send: the older choice lives in browser storage.
+  const approvalHold = useMemoizedFn(() => {
+    if (!sessionControls) return undefined;
+    // Whether the chat keeps its own permission. With no catalog row, a
+    // permission from the server or from the Agent's defaults says that it
+    // does. Until one of them answers this is not known, and a send waits.
+    const kept = backendRow
+      ? useSessionControls
+      : serverApproval
+      ? true
+      : usesQwenPawBackend
+      ? false
+      : undefined;
+    const older =
+      kept !== false &&
+      needsApprovalChoice(
+        backendView,
+        selectedAgent,
+        queueSessionId,
+        selectedAgentBackend,
+      );
+    if (!older) return undefined;
+    return kept ? "choose" : "wait";
+  });
+  const approvalChoiceNeeded = approvalHold() === "choose";
+  const effectiveApproval = approvalChoiceNeeded
+    ? "unavailable"
+    : serverApproval;
   const supportsAttachments = supportsAgentAttachments(
     selectedAgentBackend,
     backendCapabilities,
@@ -1203,6 +1336,7 @@ export default function ChatPage() {
       sessionId: string,
       session: IAgentScopeRuntimeWebUISession,
       disconnectedWriter?: PendingHistoryWriter,
+      regeneration?: { owner?: LiveTurnOwner },
     ) => {
       const sdk = chatRef.current?.messages;
       if (!sdk) return;
@@ -1214,6 +1348,27 @@ export default function ChatPage() {
       // The SDK allocates its request and response before invoking fetch.
       // Keep that short preparation window intact until capture is possible.
       if (hasUncapturedLiveTurn(previous, preparing)) return;
+      if (regeneration) {
+        if (regeneration.owner)
+          releaseRegeneration(previous, regeneration.owner);
+        const scroll = document.querySelector<HTMLElement>(
+          '[data-history-message-window="true"]',
+        );
+        // Regeneration replaces a turn ID. The normal history window only
+        // patches matching rows. Follow the verified snapshot directly unless
+        // the reader has navigated away from the latest answer.
+        if (
+          !sessionApi.isBrowsingHistory(sessionId) &&
+          !historyMessageWindow.getSnapshot()?.canLoadNewer &&
+          !historyMessageWindow.getSnapshot()?.loading &&
+          (!scroll || distanceFromBottom(scroll) <= BOTTOM_THRESHOLD_PX)
+        ) {
+          historyMessageWindow.end(sessionId);
+          latestViewRef.current = true;
+          historyLoadAbortRef.current?.abort();
+        }
+      }
+
       const sync = activeRunSyncRef.current;
       const last = session.messages[session.messages.length - 1];
       sync.disconnected = disconnectedWriter?.receipt
@@ -1283,6 +1438,31 @@ export default function ChatPage() {
   const autoSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueRunState = useMessageQueueStore((s) => s.runStates[queueKey]);
   const handoffPending = useMessageQueueStore((s) => s.handoffs.has(queueKey));
+  // A preselection belongs to this visit only. Keep the live request, its
+  // approvals and all model controls bound to the current Harness.
+  const [preselection, setPreselection] = useState<{
+    visit: typeof queueVisit;
+    source: string;
+    target: string;
+    choice?: HarnessChoice;
+  }>();
+  const nextHarness =
+    preselection?.visit === queueVisit ? preselection : undefined;
+  const turnRunning = Boolean(chatLoading) || queueRunState === "running";
+  const backendSaving = backendWriting || Boolean(nextHarness && !turnRunning);
+  // Why nothing can be sent before the chat's Harness and permission are
+  // known. What a preselection means is up to each way of sending.
+  const selectionHold = useCallback(() => {
+    const hold = !backendReady || backendSaving ? "wait" : approvalHold();
+    return (
+      hold &&
+      t(
+        hold === "choose"
+          ? "harnessSettings.choosePermission"
+          : "agent.backend.waitForSelection",
+      )
+    );
+  }, [backendReady, backendSaving, approvalHold, t]);
 
   const sessionApprovalLevelRef = useRef<ToolExecutionLevel | null>(null);
   const backendControlsRef = useRef<Record<string, unknown>>({});
@@ -1290,16 +1470,37 @@ export default function ChatPage() {
   const captureRequestContext = useCallback(
     (context?: Record<string, unknown>) => ({
       ...context,
+      expected_session_backend: selectedAgentBackend,
+      // Expected only where the chat keeps the permission. A Harness without
+      // handoff is sent its controls with each message instead.
+      ...(sessionControls &&
+        (usesQwenPawBackend ||
+          ((!backendRow || useSessionControls) && effectiveApproval) ||
+          approvalHold()) && {
+          expected_approval: approvalHold()
+            ? "unavailable"
+            : effectiveApproval ?? "inherited",
+        }),
       ...(usesQwenPawBackend
         ? {
             approval_level:
               sessionApprovalLevelRef.current ?? runningConfigApprovalLevel,
           }
-        : Object.keys(backendControlsRef.current).length > 0
+        : !useSessionControls &&
+          Object.keys(backendControlsRef.current).length > 0
         ? { backend_controls: { ...backendControlsRef.current } }
         : {}),
     }),
-    [usesQwenPawBackend, runningConfigApprovalLevel],
+    [
+      sessionControls,
+      backendRow,
+      usesQwenPawBackend,
+      useSessionControls,
+      selectedAgentBackend,
+      effectiveApproval,
+      approvalHold,
+      runningConfigApprovalLevel,
+    ],
   );
 
   // Build SDK fileList from QueueItem.attachments
@@ -1631,7 +1832,6 @@ export default function ChatPage() {
   const bgTaskCount = useBackgroundTasksStore(
     (s) => selectTasksForSession(s.tasks, bgBackendSessionId).length,
   );
-  const showSenderBeforeUI = hasQueueItems || bgTaskCount > 0;
 
   // On session load / switch: prune other sessions' watchers, then rehydrate
   // still-offloaded tools from GET /tool-calls/{session_id}.
@@ -1787,16 +1987,28 @@ export default function ChatPage() {
       scheduleNextSend();
     }
   }, [queueSessionId, scheduleNextSend, queueKey]);
-  const [chatLoading, setChatLoading] = useState<boolean | string>(false);
   const chatLoadingRef = useRef<boolean | string>(false);
   chatLoadingRef.current = chatLoading;
   const { message } = useAppMessage();
   const prevChatLoadingRef = useRef<boolean | string>(false);
+  // A stopped external stream can close before it has produced even one
+  // response card. External runs do not have the native idle poll below.
+  // A chat without session controls refreshes as it always did, and whether
+  // it has them is not known before its Harness has been read.
+  const stoppedExternalRun = useStoppedTurnsStore(
+    (state) =>
+      backendReady &&
+      sessionControls &&
+      !usesQwenPawBackend &&
+      state.stoppedSessionIds.has(
+        sessionApi.getBackendSessionId(queueSessionId),
+      ),
+  );
   useEffect(() => {
     if (
       !ownsQueue ||
       chatLoading ||
-      pendingHandoffRefreshRef.current !== queueKey ||
+      (!stoppedExternalRun && pendingHandoffRefreshRef.current !== queueKey) ||
       queueSessionId === "new"
     )
       return;
@@ -1825,7 +2037,13 @@ export default function ChatPage() {
         return;
       // Update only this Chat through the SDK's public message API. Do not
       // remount the input or write session selection while handing over.
-      applyRefreshedHistory(queueSessionId, session);
+      const stoppedWriter = stoppedExternalRun
+        ? getPendingHistoryWriter(
+            chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
+            queueVisit,
+          )
+        : undefined;
+      applyRefreshedHistory(queueSessionId, session, stoppedWriter);
       pendingHandoffRefreshRef.current = null;
     }).finally(() => {
       if (!controller.signal.aborted) scheduleNextSend();
@@ -1833,6 +2051,8 @@ export default function ChatPage() {
     return () => controller.abort();
   }, [
     applyRefreshedHistory,
+    stoppedExternalRun,
+    queueVisit,
     ownsQueue,
     chatLoading,
     queueSessionId,
@@ -1909,6 +2129,7 @@ export default function ChatPage() {
     }
   }, []);
 
+  const regenerationVisit = useRef<object>();
   const notifyRecoveryExhaustedRef = useRef(() => {});
   notifyRecoveryExhaustedRef.current = () => {
     message.error(t("chat.recoveryExhausted"));
@@ -2090,6 +2311,9 @@ export default function ChatPage() {
       if (
         inFlight ||
         syncState.awaitingHeaders ||
+        // SDK replacements have no active Run. Polling would resume our own
+        // stream and merge both branches before the replacement commits.
+        regenerationVisit.current === queueVisit ||
         controller.signal.aborted ||
         !isChatActiveRef.current
       )
@@ -2731,6 +2955,8 @@ export default function ChatPage() {
     const binding = bindChatSubmit(async (input) => {
       if (!sessionSwitch.canSubmit())
         throw new Error(t("chat.pluginSubmission.staleConversation"));
+      const hold = selectionHold();
+      if (hold) throw new Error(hold);
       enqueuePluginSubmission(input, {
         active: isChatActiveRef.current && !isSessionTransitionRef.current,
         ready: sdkSessionAdapter.isReady(chatIdRef.current),
@@ -2752,6 +2978,7 @@ export default function ChatPage() {
     queueKey,
     sdkSessionAdapter,
     captureRequestContext,
+    selectionHold,
     usesQwenPawBackend,
     t,
   ]);
@@ -2766,7 +2993,10 @@ export default function ChatPage() {
       const store = useMessageQueueStore.getState();
       const inputId = item.clientMessageId ?? item.id;
       const agentId = item.agentId || selectedAgent;
-      const approvalLevel = item.requestContext?.approval_level;
+      const written = (key: string) => {
+        const value = item.requestContext?.[key];
+        return typeof value === "string" ? value : undefined;
+      };
       submittingHostInputs.add(item.id);
       // Another tab can read this shared row before the POST reaches the host.
       await withSendLock(
@@ -2780,8 +3010,9 @@ export default function ChatPage() {
               agentId,
               {
                 intent,
-                approvalLevel:
-                  typeof approvalLevel === "string" ? approvalLevel : undefined,
+                approvalLevel: written("approval_level"),
+                expectedHarness: written("expected_session_backend"),
+                expectedApproval: written("expected_approval"),
                 duringRunId,
               },
             );
@@ -2869,7 +3100,7 @@ export default function ChatPage() {
   useEffect(() => {
     if (
       !backendChatId ||
-      !supportsConsoleInput ||
+      !restoresHostQueue ||
       !isChatActivePage ||
       isSessionTransition
     )
@@ -2894,7 +3125,7 @@ export default function ChatPage() {
     };
   }, [
     backendChatId,
-    supportsConsoleInput,
+    restoresHostQueue,
     isChatActivePage,
     isSessionTransition,
     selectedAgent,
@@ -3170,6 +3401,16 @@ export default function ChatPage() {
         if (!isCurrent()) return;
         const store = useMessageQueueStore.getState();
         if (item.status === "draft") {
+          // A draft in the queue is sent as the composer's text is: not
+          // before the chat's Harness and permission are known, and not while
+          // another Harness is preselected for the next turn.
+          const wait = nextHarness
+            ? t("harnessSettings.waitForNextTurn")
+            : selectionHold();
+          if (wait) {
+            message.warning(wait);
+            return;
+          }
           const duringReply = chatLoadingRef.current || showDetachedRunStop;
           const duringRunId = duringReply ? getObservedRunId() : undefined;
           const hostChat =
@@ -3305,6 +3546,8 @@ export default function ChatPage() {
       showDetachedRunStop,
       t,
       supportsConsoleInput,
+      nextHarness,
+      selectionHold,
     ],
   );
 
@@ -4161,6 +4404,139 @@ export default function ChatPage() {
     [message, t],
   );
 
+  const leaveForSetup = useMemoizedFn((path: string) =>
+    navigate(path, {
+      state: {
+        fromChat: location.pathname + location.search,
+        fromDraft: getDraftStorageKey(selectedAgent, routeChatId),
+        fromAgent: selectedAgent,
+      },
+    }),
+  );
+  const openHarnessMarket = useMemoizedFn((plugin?: string) =>
+    leaveForSetup(plugin ? installedPluginPath(plugin) : harnessMarketPath),
+  );
+  const pendingRegeneration = useRef<{
+    context: ReturnType<typeof captureRequestContext>;
+    owner?: LiveTurnOwner;
+    accepted: boolean;
+    chatId: string;
+    original: RegenerationInput;
+    actionId: string;
+    identity: ReturnType<typeof sessionApi.getSessionIdentity>;
+  }>();
+  const regenerateTurn = useMemoizedFn(
+    async (turn: string, replace: () => Promise<void>) => {
+      const origin = chatIdRef.current;
+      const visit = queueVisitRef.current;
+      const version = useSessionSwitchStore.getState().version;
+      const signal = queueExecutionScopeRef.current.signal;
+      const current = () =>
+        !signal.aborted &&
+        queueVisitRef.current === visit &&
+        sessionSwitch.canSubmit(version) &&
+        chatIdRef.current === origin;
+      if (
+        !origin ||
+        !backendChatId ||
+        !backendReady ||
+        backendSaving ||
+        !current() ||
+        chatLoadingRef.current ||
+        regenerationVisit.current === visit
+      )
+        return;
+      regenerationVisit.current = visit;
+      const context = captureRequestContext();
+      try {
+        // Read first: the server refuses a turn that cannot be regenerated,
+        // and consent to replace the thread must not be recorded for it.
+        const original = await chatApi.getRegenerationInput(
+          backendChatId,
+          turn,
+          selectedAgent,
+        );
+        if (!current() || chatLoadingRef.current) return;
+        if (original.effective_harness !== context.expected_session_backend) {
+          void refreshSelection();
+          message.warning(t("chat.regenerateChanged"));
+          return;
+        }
+        if (
+          !(await admitHarness(
+            backendChatId,
+            selectedAgent,
+            context,
+            true,
+            current,
+            refreshSelection,
+            openHarnessMarket,
+            message,
+          )) ||
+          !current() ||
+          chatLoadingRef.current
+        )
+          return;
+        const pending: NonNullable<typeof pendingRegeneration.current> = {
+          chatId: backendChatId,
+          original,
+          context,
+          accepted: false,
+          actionId: createClientMessageId(),
+          identity: sessionApi.getSessionIdentity(origin),
+        };
+        pendingRegeneration.current = pending;
+        try {
+          // The SDK calls fetch synchronously. Never lend another send the override.
+          const replacement = (async () => replace())();
+          pendingRegeneration.current = undefined;
+          await replacement;
+        } finally {
+          // The transport can finish before the server releases its run.
+          // Retry reads only, never the user's regeneration request.
+          for (let attempt = 0; current() && attempt < 3; attempt++) {
+            if (
+              !(await waitForChatStatusIdle(
+                backendChatId,
+                signal,
+                selectedAgent,
+              )) ||
+              !current()
+            )
+              break;
+            const history = await sessionApi.refreshSession(origin, signal);
+            if (!current()) break;
+            if (history && !history.generating) {
+              const turns = history.messages.map(responseTurnId);
+              const received = turns.includes(
+                "delivery_id:" + pending.actionId,
+              );
+              // A failed replacement leaves the original on the active branch.
+              // A shorter stale page is never evidence that the turn vanished.
+              if (
+                (received ||
+                  (turns.includes(turn) &&
+                    (!pending.accepted || attempt === 2))) &&
+                applyRefreshedHistory(origin, history, undefined, pending)
+              ) {
+                if (pending.accepted && !received)
+                  message.warning(t("chat.regenerateRefresh"));
+                break;
+              }
+            }
+            if (attempt === 2) message.warning(t("chat.regenerateRefresh"));
+            else await new Promise((resolve) => setTimeout(resolve, 120));
+          }
+        }
+      } catch (error) {
+        if (current()) message.error(conflictMessage(error));
+      } finally {
+        if (regenerationVisit.current === visit)
+          regenerationVisit.current = undefined;
+      }
+    },
+  );
+
   const customFetch = useCallback(
     async (
       data: {
@@ -4169,6 +4545,7 @@ export default function ChatPage() {
         submission?: IAgentScopeRuntimeWebUISubmissionContext;
         chatSessionId?: string;
         clientRequestId?: string;
+        runId?: string;
       } & Partial<
         Pick<
           IAgentScopeRuntimeWebUIInputData,
@@ -4181,6 +4558,36 @@ export default function ChatPage() {
         >
       >,
     ): Promise<Response> => {
+      const pending = pendingRegeneration.current;
+      const sdkInput = data.input?.[data.input.length - 1];
+      // The SDK labels handleReplace as a direct submission without a run ID.
+      // Regular sends have their own submission context and must keep it.
+      const isRegeneration =
+        pending &&
+        data.submission?.source === "direct" &&
+        !data.runId &&
+        !data.clientRequestId &&
+        (data.chatSessionId === pending.chatId ||
+          resolveBackendChatId(data.chatSessionId) === pending.chatId);
+      if (isRegeneration) {
+        const { original, identity, actionId } = pending;
+        data = {
+          ...data,
+          input: [{ role: "user", type: "message", content: original.content }],
+          session_id: identity.sessionId,
+          user_id: identity.userId,
+          channel: identity.channel,
+          agent_id: selectedAgent,
+          clientRequestId: actionId,
+          context: {
+            ...pending.context,
+            qwenpaw_regenerate_from: original.client_message_id ?? {
+              message_id: original.message_id,
+            },
+            delivery_id: actionId,
+          },
+        };
+      }
       if (!data.input?.length) {
         throw new Error(
           "Chat submission has no input; wait for session history to load",
@@ -4231,13 +4638,16 @@ export default function ChatPage() {
         syncState.recovery = { attempts: 0, notified: false };
         syncState.resumeAttempted = false;
       }
+      // Only a message from the queue follows its chat. Neither a caller's
+      // context nor an extension says so.
+      const queued = data.submission?.source === "host-queue";
       const approvalAtSubmission =
         typeof entrySnapshot.context.approval_level === "string"
           ? normalizeLevel(entrySnapshot.context.approval_level)
           : sessionApprovalLevelRef.current ?? runningConfigApprovalLevel;
-      const controlsAtSubmission = entrySnapshot.context.backend_controls ?? {
-        ...backendControlsRef.current,
-      };
+      const controlsAtSubmission =
+        entrySnapshot.context.backend_controls ??
+        (useSessionControls ? undefined : { ...backendControlsRef.current });
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         ...buildAuthHeaders(),
@@ -4253,10 +4663,11 @@ export default function ChatPage() {
         : [];
       const owner = captureLiveTurn(
         sdkMessages,
-        data.input[data.input.length - 1],
+        sdkInput,
         data.clientRequestId || data.submission?.queueItemId,
         submissionVisit,
       );
+      if (isRegeneration) pending.owner = owner;
       if (owner && fallbackLocalChatId === chatIdRef.current) {
         // A rejected model gate still leaves a local pair to navigate to.
         historyMessageWindow.setReturnToLatest(fallbackLocalChatId, () =>
@@ -4274,8 +4685,26 @@ export default function ChatPage() {
           !activeModels?.active_llm?.provider_id ||
           !activeModels?.active_llm?.model
         ) {
-          setShowModelPrompt(true);
-          return buildModelError();
+          // A queued message runs as its chat is set by now. Another tab may
+          // have moved the chat to a Harness that needs no model of ours.
+          const moved =
+            queued &&
+            sessionControls &&
+            !!expectedChatId &&
+            (await chatApi
+              .getChatHarness(expectedChatId, entrySnapshot.agentId)
+              .then(
+                (view) =>
+                  !!view.effective_harness &&
+                  !requiresQwenPawModel(view.effective_harness),
+                () => false,
+              ));
+          assertCurrentSubmission();
+          if (!moved) {
+            setShowModelPrompt(true);
+            return buildModelError();
+          }
+          void refreshSelection();
         }
       }
 
@@ -4317,7 +4746,7 @@ export default function ChatPage() {
 
       // Keep the receipt identity on the SDK's visible user card as well as
       // the wire request. Regenerate targets this identity, never text.
-      if (clientMessageId && fallbackLocalChatId) {
+      if (!isRegeneration && clientMessageId && fallbackLocalChatId) {
         const api = chatRef.current?.messages;
         const users = api
           ?.getSessionMessages(fallbackLocalChatId)
@@ -4373,24 +4802,23 @@ export default function ChatPage() {
         requestSnapshot.agentId,
         clientMessageId,
         extLists[ChatList.requestPayloadTransforms],
-        usesQwenPawBackend
-          ? { approval_level: approvalAtSubmission }
-          : { backend_controls: controlsAtSubmission },
+        {
+          ...entrySnapshot.context,
+          follows_chat_selection: queued || undefined,
+          ...(usesQwenPawBackend
+            ? { approval_level: approvalAtSubmission }
+            : { backend_controls: controlsAtSubmission }),
+        },
       );
-      let projectSessionId: string | null = null;
-      let appliedProjectDir: string | null = null;
-
-      if (usesQwenPawBackend) {
-        projectSessionId =
-          fallbackLocalChatId ?? String(requestBody.session_id || "new");
-        const pendingRequest = withPendingSessionSettings(
-          requestBody,
-          requestSnapshot.agentId,
-          projectSessionId,
-        );
-        requestBody = pendingRequest.requestBody;
-        appliedProjectDir = pendingRequest.projectDir ?? null;
-      }
+      const projectSessionId =
+        fallbackLocalChatId ?? String(requestBody.session_id || "new");
+      const pendingRequest = withPendingSessionSettings(
+        requestBody,
+        requestSnapshot.agentId,
+        projectSessionId,
+      );
+      requestBody = pendingRequest.requestBody;
+      const appliedProjectDir = pendingRequest.projectDir ?? null;
 
       assertCurrentSubmission();
       // The SDK's ordinary sender may have no Run handle. A running status
@@ -4435,6 +4863,26 @@ export default function ChatPage() {
         runState.runId = runId;
       }
       const localIdToResolve = fallbackLocalChatId;
+      if (isRegeneration) pending.accepted = response.ok;
+      // A chat without session controls passes every response on, as before.
+      if (sessionControls && response.status === 409) {
+        const conflict = new ApiError(409, await response.text());
+        if (queueVisitRef.current === submissionVisit) void refreshSelection();
+        const reason = conflictMessage(conflict);
+        // The SDK shows nothing for a rejected send. Regeneration reports
+        // its own failure.
+        if (!isRegeneration) message.error(reason);
+        throw new Error(reason);
+      }
+      // The first message has saved the chat's choice. It is read now, so that
+      // the chat is no draft by the time its model can be changed.
+      if (
+        response.ok &&
+        sessionControls &&
+        backendDraft &&
+        queueVisitRef.current === submissionVisit
+      )
+        void refreshSelection();
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -4488,6 +4936,11 @@ export default function ChatPage() {
       usesQwenPawBackend,
       recoverReplayOverflow,
       restoreLatestHistory,
+      refreshSelection,
+      backendDraft,
+      sessionControls,
+      useSessionControls,
+      message,
     ],
   );
 
@@ -5434,6 +5887,151 @@ export default function ChatPage() {
     };
   }, [loadOlderHistory]);
 
+  const setupHarness =
+    location.state?.fromAgent === selectedAgent &&
+    typeof location.state?.setupHarness === "string" &&
+    location.state.fromDraft === getDraftStorageKey(selectedAgent, routeChatId)
+      ? location.state.setupHarness
+      : undefined;
+  const waitingForApproval = approvalRequests.size > 0;
+  const preselectionNotice = nextHarness
+    ? t("harnessSettings.preselected", {
+        name:
+          backendCatalog.find((row) => row.id === nextHarness.target)?.label ??
+          nextHarness.target,
+      })
+    : undefined;
+  const lockReason = waitingForApproval
+    ? t("harnessSettings.waitApproval")
+    : preselectionNotice ??
+      (turnRunning ? t("harnessSettings.waitTurn") : undefined);
+  // The model and permission chosen during a reply apply from the next turn.
+  // A preselected Harness was confirmed with the ones shown.
+  const settingsLocked =
+    !backendReady ||
+    backendSaving ||
+    !!nextHarness ||
+    (turnRunning && !harnessChatId);
+  const nativeSwitchLevel = useMemoizedFn((preset: string | null) => {
+    const level = preset
+      ? normalizeLevel(preset)
+      : savedApprovalLevel(queueKey) ?? runningConfigApprovalLevel;
+    return level === "JEV" && decisionModelConfigured === false
+      ? "STRICT"
+      : level;
+  });
+  const previewChoice = useCallback(
+    async (target: string): Promise<HarnessChoice> => {
+      const plan = await previewBackend(
+        selectedAgent,
+        harnessChatId,
+        backendView,
+        selectedAgentBackend,
+        target,
+      );
+      if (target !== "qwenpaw") return plan;
+      return {
+        ...plan,
+        nativeLevel: nativeSwitchLevel(plan.expected_switch.target_approval),
+      };
+    },
+    [
+      selectedAgent,
+      harnessChatId,
+      backendView,
+      selectedAgentBackend,
+      nativeSwitchLevel,
+    ],
+  );
+  // Applies a choice at once. The permission that the page shows by now is
+  // held to the one that was previewed.
+  const selectBackend = useMemoizedFn(
+    (target: string, choice?: HarnessChoice) => {
+      const shown = {
+        source: selectedAgentBackend,
+        source_approval: shownSourceApproval(
+          backendView,
+          selectedAgentBackend,
+          serverApproval,
+          backendCatalog,
+        ),
+        target,
+      };
+      if (!choice || !matchesShown(choice, shown, nativeSwitchLevel)) {
+        message.warning(t("harnessSettings.permissionChanged"));
+        void refreshSelection();
+        return;
+      }
+      void updateBackend({
+        backend_id: target,
+        expected_switch: choice.expected_switch,
+      });
+    },
+  );
+  // A click in the picker. During a reply it only names the next Harness, or
+  // takes that back.
+  const chooseBackend = useMemoizedFn(
+    (target: string, choice?: HarnessChoice) => {
+      const source = selectedAgentBackend;
+      if (turnRunning)
+        setPreselection(
+          target === source
+            ? undefined
+            : { visit: queueVisit, source, target, choice },
+        );
+      else if (target !== source) selectBackend(target, choice);
+    },
+  );
+  useEffect(() => {
+    if (
+      !nextHarness ||
+      turnRunning ||
+      waitingForApproval ||
+      !backendReady ||
+      backendWriting ||
+      isSessionTransition ||
+      !backendChatId
+    )
+      return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { visit, source, target, choice } = nextHarness;
+    // Streaming can end before TaskTracker releases the server's idle guard.
+    void waitForChatStatusIdle(backendChatId, signal, selectedAgent)
+      .catch(() => false)
+      .then((idle) => {
+        if (signal.aborted || queueVisitRef.current !== visit) return;
+        setPreselection(undefined);
+        // Revalidate the permission captured when this choice was made.
+        if (idle && source === selectedAgentBackend)
+          selectBackend(target, choice);
+        else message.warning(t("harnessSettings.preselectionChanged"));
+      });
+    return () => controller.abort();
+  }, [
+    nextHarness,
+    turnRunning,
+    waitingForApproval,
+    backendReady,
+    backendWriting,
+    isSessionTransition,
+    backendChatId,
+    selectedAgent,
+    selectedAgentBackend,
+    selectBackend,
+    message,
+    t,
+  ]);
+
+  const showSenderBeforeUI =
+    hasQueueItems || bgTaskCount > 0 || !!preselectionNotice;
+  // The picker also carries the Harness choices. A chat without them shows
+  // it only where there is a model to choose.
+  const showModelPicker =
+    !isSessionTransition &&
+    (sessionControls ||
+      usesQwenPawBackend ||
+      !!backendCapabilities?.model_selection);
   const options = useMemo(() => {
     const backendCommands = backendCapabilities?.commands ?? [];
     const approvalPresets = backendCapabilities?.approval_presets ?? [];
@@ -5671,7 +6269,44 @@ export default function ChatPage() {
           quote: data.quote,
         }),
       };
+      // A chat that still has only its draft is checked by its first message,
+      // as a new one is.
+      const harnessChatId = backendDraft ? undefined : backendChatId;
+      // An input sent now would steer the running turn or wait behind it.
+      // Never deliver a draft meant for the preselected Harness that way.
+      if (preselectionNotice) {
+        message.warning(t("harnessSettings.waitForNextTurn"));
+        return false;
+      }
+      const hold = selectionHold();
+      if (hold) {
+        message.warning(hold);
+        return false;
+      }
+      if (!harnessChatId && effectiveApproval === "unavailable") {
+        message.warning(t("chat.approvalUnavailable"));
+        return false;
+      }
       const requestContext = captureRequestContext(data.context);
+      // A chat without session controls sends as it always did, unchecked.
+      if (
+        sessionControls &&
+        harnessChatId &&
+        !leavesThread(val, files.length + (data.images?.length ?? 0)) &&
+        !(await admitHarness(
+          harnessChatId,
+          selectedAgent,
+          requestContext,
+          false,
+          () =>
+            queueVisitRef.current === admissionVisit &&
+            sessionSwitch.canSubmit(switchVersion),
+          refreshSelection,
+          openHarnessMarket,
+          message,
+        ))
+      )
+        return false;
       let observedRunId = submittedDuringRunId;
       let backendRunning = submittedWhileRunning;
       const queueBusy = () => {
@@ -5771,7 +6406,7 @@ export default function ChatPage() {
         session_id: identity.sessionId || undefined,
         context: buildChatSubmissionContext(
           {
-            ...captureRequestContext(data.context),
+            ...requestContext,
             [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
               privateReplyId,
               question: val,
@@ -6217,26 +6852,31 @@ export default function ChatPage() {
           : false,
         allowSpeech: whisperChecked && !whisperEnabled,
         beforeUI: showSenderBeforeUI ? (
-          <ChatSenderTabsPanel
-            bgSessionId={bgBackendSessionId}
-            queueSessionId={queueKey}
-            onWithdraw={restoreWaitingInput}
-            onDelete={(id) => void updateWaitingInput(id, "delete")}
-            onEdit={handleQueueEdit}
-            onUploadDraftFiles={
-              supportsAttachments ? uploadDraftFiles : undefined
-            }
-            onRemoveDraftFile={removeDraftFile}
-            onReorder={handleQueueReorder}
-            onSendInput={sendQueueInput}
-            onClear={handleQueueClear}
-            onStopAll={
-              usesQwenPawBackend
-                ? () => void clearConsoleQueue(true)
-                : undefined
-            }
-            onPauseResume={handleQueuePauseResume}
-          />
+          <>
+            {preselectionNotice && (
+              <Alert type="info" banner message={preselectionNotice} />
+            )}
+            <ChatSenderTabsPanel
+              bgSessionId={bgBackendSessionId}
+              queueSessionId={queueKey}
+              onWithdraw={restoreWaitingInput}
+              onDelete={(id) => void updateWaitingInput(id, "delete")}
+              onEdit={handleQueueEdit}
+              onUploadDraftFiles={
+                supportsAttachments ? uploadDraftFiles : undefined
+              }
+              onRemoveDraftFile={removeDraftFile}
+              onReorder={handleQueueReorder}
+              onSendInput={sendQueueInput}
+              onClear={handleQueueClear}
+              onStopAll={
+                usesQwenPawBackend
+                  ? () => void clearConsoleQueue(true)
+                  : undefined
+              }
+              onPauseResume={handleQueuePauseResume}
+            />
+          </>
         ) : undefined,
         prefix: (
           <>
@@ -6255,29 +6895,63 @@ export default function ChatPage() {
                 />
               </ComposerResponsiveItem>
             )}
-            {usesQwenPawBackend && !isSessionTransition ? (
+            {showModelPicker && (
               <ComposerResponsiveItem id="model">
-                {advisorConversation ? (
-                  <AdvisorModelsPill compact={false} />
-                ) : (
-                  <SessionThinking
-                    agentId={selectedAgent}
-                    sessionId={queueSessionId}
-                    chatId={backendChatId}
-                    compact={false}
-                    onDecisionConfiguredChange={handleDecisionConfiguredChange}
-                  />
-                )}
-              </ComposerResponsiveItem>
-            ) : backendCapabilities?.model_selection ? (
-              <ComposerResponsiveItem id="model">
-                <BackendModelSelector
-                  backendId={selectedAgentBackend}
-                  capabilities={backendCapabilities}
-                  compact={false}
+                <SessionModelPicker
+                  key={JSON.stringify([
+                    selectedAgent,
+                    queueSessionId,
+                    backendChatId,
+                  ])}
+                  agentId={selectedAgent}
+                  sessionId={queueSessionId}
+                  chatId={harnessChatId}
+                  backendChoices={
+                    sessionControls && (
+                      <SessionBackendChoices
+                        catalog={backendCatalog}
+                        existingChat={Boolean(harnessChatId)}
+                        selected={selectedAgentBackend}
+                        saving={backendSaving}
+                        disabled={
+                          !backendReady ||
+                          waitingForApproval ||
+                          (turnRunning && !harnessChatId)
+                        }
+                        setupHarness={setupHarness}
+                        lockReason={lockReason}
+                        onConfigure={(id) =>
+                          leaveForSetup(harnessSettingsPath(id))
+                        }
+                        preview={previewChoice}
+                        onSelect={chooseBackend}
+                        onOpenPluginMarket={() => openHarnessMarket()}
+                      />
+                    )
+                  }
+                  locked={sessionControls && settingsLocked}
+                  backendLabel={harnessName}
+                  externalBackend={
+                    usesQwenPawBackend
+                      ? undefined
+                      : {
+                          backendId: selectedAgentBackend,
+                          capabilities: backendCapabilities,
+                          sessionControl: useSessionControls
+                            ? {
+                                values:
+                                  backendView.settings[selectedAgentBackend] ??
+                                  {},
+                                save: savePreferences,
+                              }
+                            : undefined,
+                        }
+                  }
+                  advisor={usesQwenPawBackend && advisorConversation}
+                  onDecisionConfiguredChange={handleDecisionConfiguredChange}
                 />
               </ComposerResponsiveItem>
-            ) : null}
+            )}
             {pluginSenderPrefix}
           </>
         ),
@@ -6317,19 +6991,53 @@ export default function ChatPage() {
                   />
                 </span>
               )}
-              {usesQwenPawBackend && !isSessionTransition && (
-                <ComposerResponsiveItem id="project-directory">
-                  <SessionProjectDirectory
-                    scope={sessionScope}
-                    compact={false}
-                    className={styles.senderProjectControl}
-                  />
+              {/* Only where the run uses it: other Harness chats stay in
+                  the workspace. */}
+              {(usesQwenPawBackend || useSessionControls) &&
+                !isSessionTransition && (
+                  <ComposerResponsiveItem id="project-directory">
+                    <SessionProjectDirectory
+                      scope={sessionScope}
+                      compact={false}
+                      className={styles.senderProjectControl}
+                    />
+                  </ComposerResponsiveItem>
+                )}
+              {effectiveApproval === "unavailable" &&
+              !(useSessionControls && approvalPresets.length) ? (
+                <ComposerResponsiveItem id="approval">
+                  <Button
+                    size="small"
+                    disabled={settingsLocked}
+                    onClick={() =>
+                      Modal.confirm({
+                        title: t("chat.approvalUnavailable"),
+                        content: t("chat.approvalResetDescription"),
+                        okText: t("chat.approvalReset"),
+                        cancelText: t("common.cancel"),
+                        onOk: () => savePreferences({ approval_preset: null }),
+                      })
+                    }
+                  >
+                    {t("chat.approvalUnavailable")}
+                  </Button>
                 </ComposerResponsiveItem>
-              )}
-              {usesQwenPawBackend ? (
+              ) : usesQwenPawBackend ? (
                 <ComposerResponsiveItem id="approval">
                   <ApprovalLevelToggle
                     sessionId={queueKey}
+                    sessionControl={
+                      !sessionControls
+                        ? undefined
+                        : {
+                            selected: effectiveApproval
+                              ? normalizeLevel(effectiveApproval)
+                              : undefined,
+                            disabled: settingsLocked,
+                            save: (level) =>
+                              void savePreferences({ approval_preset: level }),
+                          }
+                    }
                     runningConfigApprovalLevel={runningConfigApprovalLevel}
                     decisionModelConfigured={decisionModelConfigured}
                     compact={false}
@@ -6342,6 +7050,16 @@ export default function ChatPage() {
               ) : approvalPresets.length > 0 ? (
                 <ComposerResponsiveItem id="approval">
                   <BackendApprovalToggle
+                    sessionControl={
+                      useSessionControls
+                        ? {
+                            selected: effectiveApproval,
+                            disabled: settingsLocked,
+                            save: (preset) =>
+                              void savePreferences({ approval_preset: preset }),
+                          }
+                        : undefined
+                    }
                     backend={selectedAgentBackend}
                     sessionId={queueKey}
                     presets={approvalPresets}
@@ -6788,7 +7506,10 @@ export default function ChatPage() {
               void copyResponse(data);
             },
           },
-          ...(usesQwenPawBackend ||
+          // With session controls each turn asks the server: the Harness that
+          // ran it decides.
+          ...(sessionControls ||
+          usesQwenPawBackend ||
           (backendCapabilities?.fork_mode &&
             backendCapabilities.fork_mode !== "none")
             ? [
@@ -6821,9 +7542,23 @@ export default function ChatPage() {
               );
             },
           },
+          ...(sessionControls && (usesQwenPawBackend || useSessionControls)
+            ? [
+                {
+                  key: "regenerate",
+                  render: ({ data }: { data: CopyableResponse }) => (
+                    <TurnRegenerateAction
+                      data={data}
+                      title={t("chat.regenerateWith", { harness: harnessName })}
+                      onRegenerate={regenerateTurn}
+                    />
+                  ),
+                },
+              ]
+            : []),
           ...pluginActions,
         ],
-        replace: !usesQwenPawBackend,
+        replace: !usesQwenPawBackend && !useSessionControls,
         right: false,
       },
       requestActions: {
@@ -6866,6 +7601,7 @@ export default function ChatPage() {
     navigateToHistoryUserMessage,
     copyResponse,
     forkResponse,
+    regenerateTurn,
     getSubmitScope,
     onDraftChange,
     onDraftConsumed,
@@ -6885,11 +7621,32 @@ export default function ChatPage() {
     loopAvailableModes,
     advisorConversation,
     backendChatId,
+    backendDraft,
+    harnessChatId,
     decisionModelConfigured,
     handleDecisionConfiguredChange,
     selectedAgent,
     selectedAgentBackend,
+    backendCatalog,
+    previewChoice,
+    chooseBackend,
+    waitingForApproval,
+    turnRunning,
+    queueVisit,
+    lockReason,
+    setupHarness,
+    harnessName,
+    backendReady,
+    backendSaving,
+    refreshSelection,
+    settingsLocked,
+    savePreferences,
+    backendView.settings,
+    useSessionControls,
     backendCapabilities,
+    selectionHold,
+    sessionControls,
+    effectiveApproval,
     usesQwenPawBackend,
     supportsConsoleInput,
     supportsAttachments,
@@ -6903,6 +7660,8 @@ export default function ChatPage() {
     isComposingRef,
     message,
     showSenderBeforeUI,
+    showModelPicker,
+    preselectionNotice,
     showDetachedRunStop,
     stoppingDetachedRun,
     scheduleNextSend,
@@ -6977,6 +7736,18 @@ export default function ChatPage() {
               sessionId={chatId}
               disabled={historyViewActive || isSessionTransition}
             />
+            {!chatLoading && backendView.delivery_notice && (
+              <Alert
+                banner
+                className={styles.historyNotice}
+                type="warning"
+                message={t(
+                  backendView.delivery_notice === "unknown"
+                    ? "chat.harnessDeliveryUnknown"
+                    : "chat.harnessDeliveryNotSent",
+                )}
+              />
+            )}
             {historyLoadFailed && (
               <Alert
                 banner
@@ -7023,11 +7794,22 @@ export default function ChatPage() {
                 >
                   {!isAgentTransition && (
                     <ExpansionContext.Provider value={queueVisit.expansion}>
-                      <AgentScopeRuntimeWebUI
-                        ref={chatRef}
-                        key={refreshKey}
-                        options={options}
-                      />
+                      <HandoffPreview
+                        enabled={
+                          !!backendView.needs_handoff &&
+                          backendReady &&
+                          !backendSaving &&
+                          !isSessionTransition &&
+                          sessionControls &&
+                          (usesQwenPawBackend || useSessionControls)
+                        }
+                      >
+                        <AgentScopeRuntimeWebUI
+                          ref={chatRef}
+                          key={refreshKey}
+                          options={options}
+                        />
+                      </HandoffPreview>
                     </ExpansionContext.Provider>
                   )}
                 </ChatSessionTransition>

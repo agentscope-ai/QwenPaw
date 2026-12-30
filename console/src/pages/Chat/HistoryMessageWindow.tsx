@@ -23,6 +23,7 @@ import { ChatAnywhereMessagesContext } from "@agentscope-ai/chat/lib/AgentScopeR
 import { useTranslation } from "react-i18next";
 import { FixedSizeList } from "react-window";
 import { EagerHistoryContent } from "./HostBubbles";
+import { HandoffHistory } from "./handoffContext";
 import {
   MeasuredMessageWindow,
   revealCachedMessage,
@@ -784,13 +785,15 @@ export function HistoryMessageWindowCard() {
                 tabIndex={0}
                 onScroll={updateActiveMessage}
               >
-                <HistoryContents
-                  key={current.sessionId}
-                  messages={messages}
-                  sessionId={current.sessionId}
-                  canLoadOlder={current.canLoadOlder}
-                  canLoadNewer={current.canLoadNewer}
-                />
+                <HandoffHistory.Provider value={messages}>
+                  <HistoryContents
+                    key={current.sessionId}
+                    messages={messages}
+                    sessionId={current.sessionId}
+                    canLoadOlder={current.canLoadOlder}
+                    canLoadNewer={current.canLoadNewer}
+                  />
+                </HandoffHistory.Provider>
               </div>
               {current.newerLoadFailed && (
                 <button

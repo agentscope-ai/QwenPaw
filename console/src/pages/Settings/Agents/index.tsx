@@ -62,6 +62,7 @@ export default function AgentsPage() {
       const config = await agentsApi.getAgent(agent.id);
       setEditingAgent(agent);
       const { mail, ...configRest } = config;
+      form.resetFields();
       form.setFieldsValue({
         ...configRest,
         mail_mode: mail

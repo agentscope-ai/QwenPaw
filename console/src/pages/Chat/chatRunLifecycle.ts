@@ -138,8 +138,18 @@ export async function restoreHostQueue(
         type: file.type ?? undefined,
         name: file.name ?? undefined,
       })),
+      // The level is kept with what it was written for: resent from this
+      // page, the input still runs as its chat is set by then.
       requestContext: row.approval_level
-        ? { approval_level: row.approval_level }
+        ? {
+            approval_level: row.approval_level,
+            ...(row.expected_session_backend && {
+              expected_session_backend: row.expected_session_backend,
+            }),
+            ...(row.expected_approval && {
+              expected_approval: row.expected_approval,
+            }),
+          }
         : undefined,
       hostInput: row.status,
       status: "sending",

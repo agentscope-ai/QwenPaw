@@ -36,7 +36,13 @@
  *    plugin list must arrive at the child as an empty array.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
 import { useLocation } from "react-router-dom";
 import { renderWithProviders } from "@/test/common_setup";
@@ -227,7 +233,14 @@ import PluginManagerPage from "./index";
 
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="probe-search">{location.search}</div>;
+  return (
+    <>
+      <div data-testid="probe-search">{location.search}</div>
+      <div data-testid="probe-state">
+        {location.state?.installedHarnessPlugin?.id}
+      </div>
+    </>
+  );
 }
 
 function renderPage(initialEntry = "/market?tab=plugins") {
@@ -462,6 +475,14 @@ describe("PluginManagerPage", () => {
     expect(env.openModal).toHaveBeenCalledTimes(1);
   });
 
+  it("offers local ZIP installation in the official Harness category", () => {
+    renderPage("/market?tab=plugins&view=official&category=harness");
+    fireEvent.click(
+      screen.getByRole("button", { name: "harnessSettings.installZip" }),
+    );
+    expect(env.openModal).toHaveBeenCalledTimes(1);
+  });
+
   it("mirrors the install modal open flag into the modal component", () => {
     env.installOpen = true;
 
@@ -494,6 +515,23 @@ describe("PluginManagerPage", () => {
     expect(env.reloadFrontendPlugin.mock.invocationCallOrder[0]).toBeLessThan(
       env.refresh.mock.invocationCallOrder[0],
     );
+  });
+
+  it("leaves the tab chosen during a Harness install where the user put it", async () => {
+    renderPage("/market?tab=plugins&category=harness&view=official");
+    // The install started on this render and finishes after the next one.
+    const started = env.capturedOnSuccess!;
+    fireEvent.click(
+      screen.getByRole("tab", { name: "pluginManager.marketTitle" }),
+    );
+    await act(async () => {
+      await started({ id: "p-new", version: "1" } as InstallPluginResult);
+    });
+
+    expect(screen.getByTestId("probe-search").textContent).toBe(
+      "?tab=plugins&category=harness&view=market",
+    );
+    expect(screen.getByTestId("probe-state").textContent).toBe("p-new");
   });
 
   it("still refreshes when the frontend reload fails", async () => {

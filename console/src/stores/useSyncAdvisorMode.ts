@@ -13,12 +13,12 @@ import { advisorModeApi } from "../api/modules/advisorMode";
  * the chat and the Advisor loop template), so nothing is fetched until
  * one of them renders.
  */
-export function useSyncAdvisorMode(): void {
+export function useSyncAdvisorMode(enabled = true): void {
   const { selectedAgent } = useAgentStore();
   const setAdvisorMode = useAdvisorModeStore((s) => s.setAdvisorMode);
 
   useEffect(() => {
-    if (!selectedAgent) return;
+    if (!enabled || !selectedAgent) return;
     let cancelled = false;
     const startRevision =
       useAdvisorModeStore.getState().advisorModeRevisionByAgent[
@@ -47,5 +47,5 @@ export function useSyncAdvisorMode(): void {
     return () => {
       cancelled = true;
     };
-  }, [selectedAgent, setAdvisorMode]);
+  }, [enabled, selectedAgent, setAdvisorMode]);
 }

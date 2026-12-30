@@ -9,7 +9,7 @@ import uuid
 from contextlib import aclosing
 from typing import Any, AsyncGenerator, Dict
 
-from ...schemas import RunStatus
+from ...schemas import AgentRequest, RunStatus
 from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...tool_calls import CancelReason
 from ...utils.io_utils import run_async_to_completion, run_sync_io
@@ -295,21 +295,29 @@ class CronExecutor:
 
             (await run_sync_io(_validate_execution_model, req))
             if req.get("model_slot_override") is not None:
-                backend = getattr(
-                    getattr(self._workspace, "config", None),
-                    "backend",
-                    "qwenpaw",
+                # A job that shares a user's chat runs the Harness which
+                # that chat chose, as it is by now.
+                backend = await self._workspace.chat_harness(
+                    self._workspace.config,
+                    _chat_spec and await chat_manager.get_chat(_chat_spec.id),
                 )
                 if backend != "qwenpaw":
                     raise ValueError(
                         "Per-task execution models require the QwenPaw "
                         "backend; select Default for this agent",
                     )
+                # The chat may still switch before the run starts. Its
+                # dispatch then refuses the job, whose model no other
+                # Harness would use.
+                req["request_context"]["expected_session_backend"] = "qwenpaw"
             final_event: Any | None = None
+            # The job chose this turn's approval level, not the chat it is in.
+            request = AgentRequest(**req)
+            request._host_approval = True
             async with aclosing(
                 stream_inbox_query(
                     self._workspace,
-                    req,
+                    request,
                     trace,
                     scheduled=True,
                 ),

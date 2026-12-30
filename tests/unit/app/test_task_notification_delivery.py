@@ -326,9 +326,10 @@ def test_trusted_tag_cannot_arrive_from_a_request_body():
         input=[],
         session_id="session-1",
         _trusted_tag=TASK_NOTIFICATION_MESSAGE_TAG,
+        _host_approval=True,
     )
 
-    assert request._trusted_tag is None
+    assert request._trusted_tag is None and not request._host_approval
 
 
 @pytest.mark.asyncio

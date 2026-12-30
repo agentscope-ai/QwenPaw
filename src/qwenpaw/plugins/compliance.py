@@ -196,6 +196,8 @@ PUBLIC_API = MappingProxyType(
             "HarnessSkillDefinition",
             "HarnessMCPServerDefinition",
             "HarnessBackend",
+            "HarnessThreadBinding",
+            "HarnessPreparedTurn",
             "HarnessArchiveBackend",
             "HarnessOperationNotSupportedError",
             "MCPTransport",
@@ -387,6 +389,27 @@ _MEMBER_VERSIONS = {
         ("run_hooks.session_saved", "1.2.0"),
     ),
     "qwenpaw.plugins.compliance.APIExport": (("members", "1.2.0"),),
+    # Session handoff between the built-in Agent and a Harness.
+    "qwenpaw.plugins.harnesses.HarnessCapabilities": (
+        ("session_handoff", "1.4.0"),
+        ("verified_resume", "1.4.0"),
+        ("handoff_transport", "1.4.0"),
+    ),
+    "qwenpaw.plugins.harnesses.HarnessApprovalPreset": (
+        ("mode", "1.4.0"),
+        ("is_default", "1.4.0"),
+    ),
+    "qwenpaw.plugins.harnesses.HarnessCallContext": (
+        ("managed_session", "1.4.0"),
+        ("thread_binding", "1.4.0"),
+    ),
+    "qwenpaw.plugins.harnesses.HarnessRunRequest": (
+        ("prepared", "1.4.0"),
+        ("on_interrupt", "1.4.0"),
+    ),
+    "qwenpaw.plugins.harnesses.HarnessEventKind": (
+        ("INPUT_ACCEPTED", "1.4.0"),
+    ),
 }
 
 _EXPORT_VERSIONS = {
@@ -398,6 +421,8 @@ _EXPORT_VERSIONS = {
         )
         for name in PUBLIC_API[module]
     },
+    "qwenpaw.plugins.harnesses.HarnessThreadBinding": "1.4.0",
+    "qwenpaw.plugins.harnesses.HarnessPreparedTurn": "1.4.0",
     **{
         f"qwenpaw.plugins.channel_ingress.{name}": "1.2.0"
         for name in PUBLIC_API["qwenpaw.plugins.channel_ingress"]
@@ -487,7 +512,7 @@ class CheckReport:
     runtime_checked: bool = False
     package_hash: str = ""
     sdk_version: str = SDK_VERSION
-    rules_version: str = "1.3.0"
+    rules_version: str = "1.4.0"
     checked_at: str = ""
     plugin_id: str = ""
     declared_sdk_version: str = ""

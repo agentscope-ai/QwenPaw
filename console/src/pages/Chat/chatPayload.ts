@@ -5,7 +5,10 @@ import {
   type QueueAttachment,
   type QueueItemInput,
 } from "../../stores/messageQueueStore";
-import { attachClientMessageId } from "../../utils/clientMessageId";
+import {
+  attachClientMessageId,
+  createClientMessageId,
+} from "../../utils/clientMessageId";
 import { formatBlockquote, toStoredName } from "./utils";
 
 export const DEFAULT_USER_ID = "default";
@@ -83,6 +86,18 @@ export function applyChatPayloadTransforms(
   ],
   controls?: Record<string, unknown>,
 ): Record<string, unknown> {
+  const frozen: Record<string, unknown> = {};
+  for (const key of [
+    "expected_session_backend",
+    "expected_approval",
+    "follows_chat_selection",
+    "approval_level",
+    "backend_controls",
+    "qwenpaw_regenerate_from",
+    "delivery_id",
+  ]) {
+    if (controls?.[key] !== undefined) frozen[key] = controls[key];
+  }
   let requestBody = payload;
   for (const entry of transforms
     .slice()
@@ -106,19 +121,25 @@ export function applyChatPayloadTransforms(
   }
   // Host approval/backend controls are frozen when the user submits. A
   // background handoff or a plugin replacement must not drop that policy.
-  if (controls && (controls.approval_level || controls.backend_controls)) {
-    const existing = requestBody.request_context;
+  // Only the host says that a message follows its chat: an extension can
+  // neither add that nor take it away.
+  const named = requestBody.request_context;
+  const existing: Record<string, unknown> =
+    named && typeof named === "object" ? { ...named } : {};
+  if (Object.keys(frozen).length || "follows_chat_selection" in existing) {
+    delete existing.follows_chat_selection;
     requestBody = {
       ...requestBody,
-      request_context: {
-        ...(existing && typeof existing === "object" ? existing : {}),
-        ...(controls.approval_level
-          ? { approval_level: controls.approval_level }
-          : {}),
-        ...(controls.backend_controls
-          ? { backend_controls: controls.backend_controls }
-          : {}),
-      },
+      request_context: { ...existing, ...frozen },
+    };
+  }
+  const context = requestBody.request_context as
+    | Record<string, unknown>
+    | undefined;
+  if (context?.qwenpaw_regenerate_from && !context.delivery_id) {
+    requestBody = {
+      ...requestBody,
+      request_context: { ...context, delivery_id: createClientMessageId() },
     };
   }
   return requestBody;

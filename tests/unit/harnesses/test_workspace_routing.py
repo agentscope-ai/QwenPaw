@@ -120,6 +120,9 @@ class FakeBackendRuntime:
     def __init__(self) -> None:
         self.call: dict[str, Any] | None = None
 
+    def approval_capabilities(self, backend: str) -> None:
+        del backend
+
     async def stream(
         self,
         backend: str,

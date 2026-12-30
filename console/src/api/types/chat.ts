@@ -42,6 +42,7 @@ export interface Message {
 }
 
 export interface TranscriptPosition {
+  harness?: string;
   turn_id: string;
   turn_seq: number;
   ordinal: number;

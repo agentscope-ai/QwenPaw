@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import re
+from copy import deepcopy
 from datetime import datetime, timezone
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -192,6 +193,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         group_id: str | None = None,
         parent_session_id: str | None = None,
         root_session_id: str | None = None,
+        meta: dict | None = None,
     ) -> ChatSpec:
         """Get existing chat or create new one.
 
@@ -202,6 +204,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             user_id: User identifier
             channel: Channel name
             name: Chat name
+            meta: Metadata of a new chat; an existing one keeps its own
 
         Returns:
             Chat specification (existing or newly created)
@@ -250,6 +253,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 group_id=group_id or _default_group_id(resolved_source),
                 parent_session_id=parent_session_id,
                 root_session_id=root_session_id,
+                meta=dict(meta or {}),
             )
             logger.debug(f"get_or_create_chat: created spec={spec.id}")
             # Call internal create without lock (already locked)
@@ -605,6 +609,36 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 meta.pop("runtime_context", None)
             updated = existing.model_copy(update={"meta": meta})
             updated.updated_at = datetime.now(timezone.utc)
+            await self._repo.upsert_chat(updated)
+            return updated
+
+    async def edit_runtime_context(
+        self,
+        chat_id: str,
+        edit: Callable[[dict], dict | None],
+    ) -> Optional[ChatSpec]:
+        """Derive a chat's settings from the ones that are saved by now.
+
+        ``edit`` gets a copy of them. It returns the new ones, or None to
+        keep what is saved, and may refuse with an error. Every other write
+        waits for it, so it decides from what its caller has read and does
+        no I/O of its own.
+        """
+        async with self._lock:
+            existing = await self._repo.get_chat(chat_id)
+            if existing is None:
+                return None
+            meta = dict(existing.meta or {})
+            runtime = edit(deepcopy(meta.get("runtime_context") or {}))
+            if runtime is None:
+                return existing
+            meta["runtime_context"] = runtime
+            updated = existing.model_copy(
+                update={
+                    "meta": meta,
+                    "updated_at": datetime.now(timezone.utc),
+                },
+            )
             await self._repo.upsert_chat(updated)
             return updated
 

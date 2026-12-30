@@ -143,7 +143,7 @@ def test_start_failure_reports_server_error(
     monkeypatch.setattr(
         console,
         "_persist_pending_project_dirs",
-        AsyncMock(side_effect=lambda _ws, chat, _payload: chat),
+        AsyncMock(side_effect=lambda _ws, chat, _payload, **_: chat),
     )
     response = client.post(
         path,
@@ -423,7 +423,7 @@ async def test_new_message_rejects_active_run(
     monkeypatch.setattr(
         console,
         "_persist_pending_project_dirs",
-        AsyncMock(side_effect=lambda _ws, chat, _payload: chat),
+        AsyncMock(side_effect=lambda _ws, chat, _payload, **_: chat),
     )
 
     request = Request(
@@ -538,7 +538,7 @@ async def test_parent_stop_during_foreground_child_admission(
     monkeypatch.setattr(
         console,
         "_persist_pending_project_dirs",
-        AsyncMock(side_effect=lambda _ws, chat, _payload: chat),
+        AsyncMock(side_effect=lambda _ws, chat, _payload, **_: chat),
     )
     monkeypatch.setattr(
         agent_management,

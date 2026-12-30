@@ -94,6 +94,6 @@ def console_workspace(workspace_mock, tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "qwenpaw.app.routers.console._persist_pending_project_dirs",
-        AsyncMock(side_effect=lambda _ws, chat_obj, _payload: chat_obj),
+        AsyncMock(side_effect=lambda _ws, chat_obj, _payload, **_: chat_obj),
     )
     return workspace_mock

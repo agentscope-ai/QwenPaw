@@ -1265,8 +1265,7 @@ class HistoryStore:
             cursor = self._conn.execute(
                 "INSERT INTO conversation_history (" + columns + ") "
                 "VALUES (" + placeholders + ") "
-                "ON CONFLICT(session_id, dedup_key) DO NOTHING "
-                "ON CONFLICT(seq) DO NOTHING",
+                "ON CONFLICT DO NOTHING",
                 (seq, *(value[key] for key in _INSERT_COLUMNS)),
             )
             inserted += cursor.rowcount

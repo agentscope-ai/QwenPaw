@@ -1,7 +1,15 @@
 /**
  * Console page behavior with test doubles for the Chat SDK and HTTP APIs.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+} from "vitest";
 import { forwardRef, useImperativeHandle, useEffect } from "react";
 import {
   screen,
@@ -26,6 +34,14 @@ import sessionApi from "./sessionApi";
 import { startBackgroundQueue } from "./backgroundQueue";
 import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
+import { harnessRegistry } from "@/plugins/harnesses";
+import {
+  defaultBackendView,
+  pendingBackend,
+  saveBackend,
+  startBackendDraft,
+  type SessionBackendUpdate,
+} from "@/features/session-settings/sessionBackend";
 import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
@@ -49,6 +65,9 @@ const {
   mockSetSessionMessages,
   mockGetApiUrl,
   mockSelectedAgent,
+  mockAgentBackend,
+  mockGetChatHarness,
+  mockGetHarnessAdmission,
   mockSetSelectedAgent,
   mockGetTranscriptionProviderType,
   mockCopyText,
@@ -82,6 +101,9 @@ const {
   mockSetSessionMessages: vi.fn(),
   mockGetApiUrl: vi.fn((p: string) => `http://localhost:3000${p}`),
   mockSelectedAgent: vi.fn(() => "default"),
+  mockAgentBackend: vi.fn(() => "qwenpaw"),
+  mockGetChatHarness: vi.fn(),
+  mockGetHarnessAdmission: vi.fn(),
   mockSetSelectedAgent: vi.fn(),
   mockGetTranscriptionProviderType: vi.fn(),
   mockCopyText: vi.fn().mockResolvedValue(undefined),
@@ -116,16 +138,15 @@ function storedUser(id: string) {
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
-vi.mock("../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({
-    message: {
-      success: vi.fn(),
-      error: vi.fn(),
-      warning: vi.fn(),
-      info: vi.fn(),
-    },
-  }),
-}));
+vi.mock("../../hooks/useAppMessage", () => {
+  const message = {
+    success: vi.fn(),
+    error: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+  };
+  return { useAppMessage: () => ({ message }) };
+});
 
 vi.mock("../../contexts/ApprovalContext", () => ({
   useApprovalContext: () => ({
@@ -244,6 +265,10 @@ vi.mock("@/api/modules/chat", () => ({
     uploadFile: mockUploadFile,
     filePreviewUrl: mockFilePreviewUrl,
     getChatStatus: mockGetChatStatus,
+    getChatHarness: mockGetChatHarness,
+    getHarnessAdmission: mockGetHarnessAdmission,
+    getRegenerationInput: vi.fn(),
+    authorizeHarnessReplacement: vi.fn(),
     submitChatInput: mockSubmitChatInput,
     getChatQueue: vi.fn(async () => []),
     queueLabels: vi.fn(async () => ({})),
@@ -292,7 +317,10 @@ vi.mock("@/stores/agentStore", () => {
       return mockSelectedAgent();
     },
     setSelectedAgent: mockSetSelectedAgent,
-    agents: [{ id: "default", name: "Default", backend: "qwenpaw" }],
+    refreshAgents: vi.fn(async () => {}),
+    get agents() {
+      return [{ id: "default", name: "Default", backend: mockAgentBackend() }];
+    },
     setLastChatId: vi.fn(),
     getLastChatId: vi.fn(() => null),
     removeLastChatId: vi.fn(),
@@ -479,7 +507,7 @@ vi.mock("@/hooks/useBackgroundTaskWatcher", () => ({
 }));
 
 vi.mock("@/hooks/useAgentRunningConfigApprovalLevel", () => ({
-  useAgentRunningConfigApprovalLevel: vi.fn(() => "standard"),
+  useAgentRunningConfigApprovalLevel: vi.fn(() => "AUTO"),
 }));
 
 vi.mock("@/stores/messageQueueStore", async (importOriginal) => {
@@ -493,10 +521,10 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => {
   };
 });
 
-vi.mock("@/utils/agentBackend", () => ({
+vi.mock("@/utils/agentBackend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/agentBackend")>()),
   requiresQwenPawModel: mockRequiresQwenPawModel,
   supportsAgentAttachments: vi.fn(() => true),
-  useBackendCapabilities: vi.fn(() => undefined),
 }));
 
 vi.mock("@/plugins/registry/useChatExtensions", () => ({
@@ -559,11 +587,31 @@ vi.mock("../../features/project-directory/SessionProjectDirectory", () => ({
 }));
 
 vi.mock("./components/BackendApprovalToggle", () => ({
-  default: () => <div data-testid="harness-approval" />,
+  // Without a session control, the toggle reports its preset's settings.
+  default: (props: {
+    presets: { settings: Record<string, unknown> }[];
+    sessionControl?: object;
+    onChange: (settings: Record<string, unknown>) => void;
+  }) => {
+    if (!props.sessionControl) props.onChange(props.presets[0].settings);
+    return <div data-testid="harness-approval" />;
+  },
 }));
 
-vi.mock("./components/BackendModelSelector", () => ({
-  default: () => <div data-testid="harness-model" />,
+vi.mock("./ModelSelector/SessionModelPicker", () => ({
+  SessionModelPicker: ({
+    backendChoices,
+    locked,
+    chatId,
+  }: {
+    backendChoices: React.ReactNode;
+    locked?: boolean;
+    chatId?: string;
+  }) => (
+    <div data-testid="harness-model" data-locked={locked} data-chat={chatId}>
+      {backendChoices}
+    </div>
+  ),
 }));
 
 vi.mock("./replayFastForward", () => ({
@@ -729,6 +777,16 @@ describe("ChatPage coverage", () => {
     mockGetSessionMessages.mockReset().mockReturnValue([]);
     mockSetSessionMessages.mockReset();
     mockSelectedAgent.mockReturnValue("default");
+    mockAgentBackend.mockReturnValue("qwenpaw");
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: null,
+      settings: {},
+      effective_harness: "qwenpaw",
+    });
+    mockGetHarnessAdmission.mockResolvedValue({
+      harness: "codex",
+      issue: null,
+    });
     mockFetchActiveLoopMode.mockClear();
     mockSessionProjectDirectory.mockClear();
     mockApprovalLevelToggle.mockClear();
@@ -813,6 +871,9 @@ describe("ChatPage coverage", () => {
     stopBackgroundQueue();
     chatExtensions.__resetForTests();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
+    startBackendDraft("default");
+    act(() => harnessRegistry.syncCatalog([]));
   });
 
   it.each([false, true])(
@@ -977,6 +1038,97 @@ describe("ChatPage coverage", () => {
     },
   );
 
+  async function openPage(path = "/chat/test-session") {
+    renderWithProviders(<ChatPage />, { initialEntries: [path] });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+  }
+  const harness = (
+    id: string,
+    capabilities: Record<string, unknown> = { session_handoff: true },
+    label = id,
+  ) => ({
+    id,
+    label,
+    plugin_id: id,
+    status: "available" as const,
+    capabilities,
+    config_fields: [],
+  });
+  const setupCodex = () => {
+    mockRequiresQwenPawModel.mockReturnValue(false);
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: "codex",
+      effective_harness: "codex",
+      effective_approval: "read-only",
+      settings: {},
+    });
+    harnessRegistry.syncCatalog([harness("codex", undefined, "Codex")]);
+  };
+  const spyConfirm = () =>
+    vi
+      .spyOn(Modal, "confirm")
+      .mockReturnValue({ destroy: vi.fn(), update: vi.fn() });
+  function mockSwitchPreview(approvals: {
+    source_approval: string | null;
+    target_approval: string | null;
+  }) {
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const { source, target, backend_id } = JSON.parse(
+        String(init?.body ?? "{}"),
+      );
+      if (String(url).endsWith("/chats/harness/preview")) {
+        return Response.json({
+          expected_switch: {
+            source,
+            target,
+            ...approvals,
+            ...(target === "qwenpaw" && { target_approval: null }),
+          },
+        });
+      }
+      return Response.json({
+        status: "idle",
+        backend_id,
+        settings: {},
+        needs_handoff: true,
+      });
+    });
+  }
+  const clickHarness = async (label: string) => {
+    const button = screen.getByText(label).closest("button")!;
+    await waitFor(() =>
+      expect(button).toHaveAttribute("aria-disabled", "false"),
+    );
+    fireEvent.click(button);
+  };
+  const draft = () => pendingBackend("default", "new");
+  const saveDraft = (update: SessionBackendUpdate) =>
+    saveBackend("default", "new", null, draft() ?? defaultBackendView, update);
+  const storedReply = (id: string, turn_id: string, data = {}) => ({
+    id,
+    role: "assistant" as const,
+    cards: [
+      {
+        code: "AgentScopeRuntimeResponseCard",
+        data: { ...data, metadata: { turn_id } },
+      },
+    ],
+  });
+  const history = (
+    messages: ReturnType<typeof storedReply>[],
+    generating = false,
+  ) => ({ id: "test-session", name: "Test session", generating, messages });
+  const originalInput = {
+    message_id: "original-message",
+    client_message_id: "original",
+    content: [{ type: "text", text: "original question" }],
+  };
+  const regenerateAction = () =>
+    capturedOptions.actions.list
+      .find((item: { key: string }) => item.key === "regenerate")
+      .render({ data: {} }).props;
+
   it("does not remount the chat SDK after delayed ownership acquisition", async () => {
     vi.mocked(fetch).mockResolvedValue({
       ok: true,
@@ -1016,6 +1168,36 @@ describe("ChatPage coverage", () => {
     await screen.findByTestId("chat-ui");
     await act(async () => {});
     expect(capturedOptions).toBeTruthy();
+  });
+
+  it("does not resume a regeneration while the SDK is replacing the old reply", async () => {
+    vi.mocked(chatApi.getRegenerationInput).mockResolvedValueOnce({
+      ...originalInput,
+      effective_harness: "qwenpaw",
+    });
+    const intervals = vi.spyOn(window, "setInterval");
+    await openPage();
+    const poll = intervals.mock.calls.find(
+      ([, delay]) => delay === 5000,
+    )![0] as () => void;
+    vi.mocked(fetch).mockImplementation(async () =>
+      Response.json({ status: "idle" }),
+    );
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    const replace = vi.fn(async () => {
+      // No SDK Run handle is registered for handleReplace. A running
+      // transcript would still contain both the original and its replacement.
+      mockGetChatStatus.mockResolvedValue({ status: "running" });
+      refresh
+        .mockClear()
+        .mockResolvedValueOnce(history([storedReply("original", "old")]));
+      await act(async () => poll());
+      mockGetChatStatus.mockResolvedValue({ status: "idle" });
+    });
+    await act(() => regenerateAction().onRegenerate("old", replace));
+    expect(replace).toHaveBeenCalledOnce();
+    expect(mockRuntimeResume).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledOnce();
   });
 
   it("does not reconnect over a direct send awaiting response headers", async () => {
@@ -2449,6 +2631,63 @@ describe("ChatPage coverage", () => {
     }
   });
 
+  it("sends a queued message as its chat is set by now, also from a page that another tab left behind", async () => {
+    mockRequiresQwenPawModel.mockImplementation(
+      (...named: unknown[]) => named[0] === "qwenpaw",
+    );
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const send = (source: string) =>
+      capturedOptions.api.fetch({
+        input: [{ role: "user", content: "hello" }],
+        chatSessionId: "test-session",
+        session_id: "test-session",
+        context: { follows_chat_selection: true },
+        submission: { source },
+      });
+    const sent = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(
+          ([url, init]) =>
+            String(url).endsWith("/console/chat") && init?.method === "POST",
+        )
+        .map(([, init]) => JSON.parse(String(init?.body)).request_context);
+    // Only the queue says that a message follows its chat.
+    await send("direct");
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).not.toHaveProperty("follows_chat_selection");
+    // Another tab moved the chat to Codex, which needs no model of ours.
+    mockGetActiveModels.mockResolvedValue({ active_llm: null });
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: "codex",
+      settings: {},
+      effective_harness: "codex",
+    });
+    expect((await send("direct")).status).toBe(400);
+    expect(sent()).toHaveLength(1);
+    await send("host-queue");
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1].follows_chat_selection).toBe(true);
+  });
+
+  it("keeps what the host holds for a chat in view after the chat moved to another Harness", async () => {
+    mockRequiresQwenPawModel.mockReturnValue(false);
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: "codex",
+      settings: {},
+      effective_harness: "codex",
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await waitFor(() => expect(chatApi.getChatQueue).toHaveBeenCalled());
+  });
+
   // ── customFetch: getActiveModels throws → shows model prompt ──────────
   it("customFetch shows model prompt when getActiveModels throws", async () => {
     mockGetActiveModels.mockRejectedValueOnce(new Error("network error"));
@@ -2529,6 +2768,86 @@ describe("ChatPage coverage", () => {
       expect(useStoppedTurnsStore.getState().stoppedSessionIds).toEqual(
         new Set(expectPaused ? ["runtime-A"] : []),
       );
+    },
+  );
+
+  it.each([true, false, "unread"] as const)(
+    "reconciles an external stop even when no terminal event arrived, in a chat with its own controls only: %s",
+    async (controls) => {
+      setupCodex();
+      const view = {
+        backend_id: "codex",
+        effective_harness: "codex",
+        effective_approval: "read-only",
+        settings: {},
+        session_controls: controls !== false,
+      };
+      // Until its Harness has been read, a chat is not known to have them.
+      let finishRead!: (read: typeof view) => void;
+      if (controls === "unread")
+        mockGetChatHarness.mockReturnValue(
+          new Promise((resolve) => (finishRead = resolve)),
+        );
+      else mockGetChatHarness.mockResolvedValue(view);
+      vi.mocked(fetch).mockImplementation(async () =>
+        Response.json({ status: "idle", messages: [] }),
+      );
+      await openPage();
+      const terminal = storedReply("stopped-reply", "stopped", {
+        status: "canceled",
+        output: [],
+      });
+      // Stop needs the run it stops.
+      const run = {
+        session_id: "test-session",
+        chatSessionId: "test-session",
+        signal: new AbortController().signal,
+      };
+      vi.mocked(fetch).mockResolvedValueOnce(
+        new Response(null, { headers: { "X-QwenPaw-Run-Id": "run-1" } }),
+      );
+      await capturedOptions.api.fetch({
+        ...run,
+        runId: "sdk-run-1",
+        input: [{ role: "user", content: "hello" }],
+      });
+      const refresh = vi.mocked(sessionApi.refreshSession);
+      refresh.mockClear().mockResolvedValueOnce(history([terminal]));
+      await act(() => capturedOptions.api.cancel(run));
+      if (controls !== true) {
+        await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+        expect(refresh).not.toHaveBeenCalled();
+        if (!controls) return;
+        await act(async () => finishRead(view));
+      }
+      await waitFor(() =>
+        expect(mockSetSessionMessages).toHaveBeenCalledWith(
+          "test-session",
+          expect.arrayContaining([expect.objectContaining(terminal)]),
+        ),
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "reports a send that the server refused in a chat with its own controls only: %s",
+    async (controls) => {
+      mockGetChatHarness.mockResolvedValue({
+        backend_id: null,
+        settings: {},
+        session_controls: controls,
+      });
+      vi.mocked(fetch).mockImplementation(async (url) =>
+        String(url).endsWith("/console/chat")
+          ? Response.json({ detail: "changed" }, { status: 409 })
+          : Response.json({ status: "idle", messages: [] }),
+      );
+      await openPage();
+      const sent = capturedOptions.api.fetch({
+        input: [{ role: "user", content: "hello" }],
+      });
+      if (controls) await expect(sent).rejects.toThrow("changed");
+      else await expect(sent).resolves.toMatchObject({ status: 409 });
     },
   );
 
@@ -2647,7 +2966,7 @@ describe("ChatPage coverage", () => {
         session_id: "test-session",
         attachments,
       });
-      expect(resolve).toBeTypeOf("function");
+      await waitFor(() => expect(resolve).toBeTypeOf("function"));
       act(() => {
         const intent = sessionSwitch.begin({
           owner: { agentId: "default", generation: 1 },
@@ -2802,6 +3121,8 @@ describe("ChatPage coverage", () => {
       );
     expect(JSON.parse(String(post?.[1]?.body)).request_context).toEqual({
       captured: "keep on wire",
+      expected_session_backend: "qwenpaw",
+      expected_approval: "inherited",
       approval_level: expect.any(String),
       session_id: "test-session",
       user_id: "test-user",
@@ -4499,6 +4820,9 @@ describe("ChatPage coverage", () => {
         {
           intent: "auto",
           approvalLevel: expect.anything(),
+          // What the input was written for goes along with it.
+          expectedHarness: "qwenpaw",
+          expectedApproval: "inherited",
           duringRunId: "previous-run",
         },
       );
@@ -4639,7 +4963,7 @@ describe("ChatPage coverage", () => {
       expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
         request_context: {
           ui_capabilities: { openui: "v1" },
-          approval_level: "standard",
+          approval_level: "AUTO",
         },
         user_prompt_params: { language: "fr" },
         input: [
@@ -4774,7 +5098,9 @@ describe("ChatPage coverage", () => {
       "default",
       {
         intent: "auto",
-        approvalLevel: "standard",
+        approvalLevel: "AUTO",
+        expectedHarness: "qwenpaw",
+        expectedApproval: "inherited",
         duringRunId: "previous-run",
       },
     );
@@ -5004,7 +5330,13 @@ describe("ChatPage coverage", () => {
       expect.any(String),
       [{ type: "text", text: "late supplement" }],
       "default",
-      { intent: "auto", approvalLevel: "standard", duringRunId: "old" },
+      {
+        intent: "auto",
+        approvalLevel: "AUTO",
+        expectedHarness: "qwenpaw",
+        expectedApproval: "inherited",
+        duringRunId: "old",
+      },
     );
     expect(useMessageQueueStore.getState().getQueue(chatId)).toMatchObject([
       { text: "late supplement", hostInput: "paused" },
@@ -6183,17 +6515,684 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions?.theme?.rightHeader).toBeTruthy();
   });
 
-  // ── actions config ─────────────────────────────────────────────────────
-  it("actions keep host regenerate and hide SDK replace/right", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
+  it("switches from Codex in one click without permission labels in the picker", async () => {
+    const confirm = spyConfirm();
+    setupCodex();
+    harnessRegistry.syncCatalog([
+      harness("codex"),
+      harness("qwenpaw", {}, "QwenPaw"),
+    ]);
+    const approvals = {
+      source_approval: "read-only",
+      target_approval: null,
+    };
+    mockSwitchPreview(approvals);
+    await openPage();
+    await waitFor(() =>
+      expect(screen.getByText("QwenPaw").closest("button")).toHaveAttribute(
+        "aria-disabled",
+        "false",
+      ),
+    );
+    expect(screen.getByText("QwenPaw").closest("button")).toHaveTextContent(
+      /^QwenPaw$/,
+    );
+    expect(screen.queryByText(/Switch to the agent default/)).toBeNull();
+    await clickHarness("QwenPaw");
+    const writes = vi
+      .mocked(fetch)
+      .mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+      backend_id: "qwenpaw",
+      expected_switch: { source: "codex", target: "qwenpaw", ...approvals },
     });
-    await screen.findByTestId("chat-ui");
-    await act(async () => {});
+    expect(confirm).not.toHaveBeenCalled();
+  });
 
-    expect(capturedOptions?.actions?.replace).toBe(false);
-    expect(capturedOptions?.actions?.right).toBe(false);
-    expect(capturedOptions?.actions?.list).toHaveLength(3);
+  it.each([false, true])(
+    "asks again when another tab changed the permission before the preview, chosen during a reply: %s",
+    async (replying) => {
+      setupCodex();
+      harnessRegistry.syncCatalog([
+        harness("codex", undefined, "Codex"),
+        harness("qwenpaw", {}, "QwenPaw"),
+      ]);
+      // The page shows read-only. The server would accept this preview.
+      mockSwitchPreview({
+        source_approval: "full-access",
+        target_approval: null,
+      });
+      const run = (state: "running" | "idle") =>
+        act(async () =>
+          useMessageQueueStore.getState().setRunState("test-session", state),
+        );
+      await openPage();
+      if (replying) await run("running");
+      const reads = mockGetChatHarness.mock.calls.length;
+      await clickHarness("QwenPaw");
+      if (replying) {
+        expect(mockGetChatHarness.mock.calls.length).toBe(reads);
+        await run("idle");
+      }
+      await waitFor(() =>
+        expect(mockGetChatHarness.mock.calls.length).toBeGreaterThan(reads),
+      );
+      const sent = vi.mocked(fetch).mock.calls.map(([, init]) => init?.method);
+      expect(sent).toContain("POST");
+      expect(sent).not.toContain("PUT");
+    },
+  );
+
+  it("applies the Harness chosen last during a reply once the chat is idle", async () => {
+    setupCodex();
+    harnessRegistry.syncCatalog([
+      harness("codex", undefined, "Codex"),
+      harness("qwenpaw", {}, "QwenPaw"),
+    ]);
+    const approvals = { source_approval: "read-only", target_approval: null };
+    mockSwitchPreview(approvals);
+    const run = (state: "running" | "idle") =>
+      act(async () =>
+        useMessageQueueStore.getState().setRunState("test-session", state),
+      );
+    const switches = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([, init]) => init?.method === "PUT")
+        .map(([, init]) => JSON.parse(String(init?.body)));
+    await openPage();
+    // Choosing the current Harness again takes the choice back.
+    await run("running");
+    await clickHarness("QwenPaw");
+    await clickHarness("Codex");
+    await run("idle");
+    await act(async () => {});
+    expect(switches()).toEqual([]);
+    await run("running");
+    await clickHarness("QwenPaw");
+    expect(switches()).toEqual([]);
+    await run("idle");
+    await waitFor(() =>
+      expect(switches()).toEqual([
+        {
+          backend_id: "qwenpaw",
+          expected_switch: { source: "codex", target: "qwenpaw", ...approvals },
+        },
+      ]),
+    );
+  });
+
+  it.each(["explicit", "inherited"])(
+    "keeps a draft's read-only choice on an %s Harness when switching",
+    async (origin) => {
+      const confirm = spyConfirm();
+      mockRequiresQwenPawModel.mockReturnValue(false);
+      const read = {
+        id: "read",
+        name: "Read only",
+        is_default: true,
+        settings: {},
+      };
+      const external = { session_handoff: true, approval_presets: [read] };
+      harnessRegistry.syncCatalog([
+        harness("codex", external),
+        harness("claude-agent", external),
+        harness("qwenpaw", {}),
+      ]);
+      const kept = {
+        source_approval: "read",
+        target_approval: "read",
+      };
+      mockSwitchPreview(kept);
+      // A draft following the Agent may still have a preset for its old default.
+      const inherited = origin === "inherited";
+      const previous = inherited ? "claude-agent" : "codex";
+      if (inherited) mockAgentBackend.mockReturnValue("codex");
+      await saveDraft({ backend_id: inherited ? null : "codex" });
+      await saveDraft({
+        backend_id: previous,
+        preferences_only: true,
+        settings: { approval_preset: "read", model: "test-model" },
+      });
+      await openPage("/chat");
+      await clickHarness("claude-agent");
+      await waitFor(() => expect(draft()?.backend_id).toBe("claude-agent"));
+      expect(screen.getByText("qwenpaw").closest("button")).toHaveTextContent(
+        /^qwenpaw$/,
+      );
+      mockRequiresQwenPawModel.mockReturnValue(true);
+      await clickHarness("qwenpaw");
+      await waitFor(() => expect(draft()?.backend_id).toBe("qwenpaw"));
+      expect(confirm).not.toHaveBeenCalled();
+      expect(draft()?.settings).toEqual({
+        [previous]: { model: "test-model", approval_preset: "read" },
+      });
+      expect(mockApprovalLevelToggle.mock.lastCall?.[0]).toMatchObject({
+        sessionControl: { selected: undefined },
+      });
+      expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    // No handoff: the draft keeps no permission, whatever the Harness declares,
+    // and one saved for it cannot be applied.
+    { source: "qoder", row: "available", saved: null, kept: null },
+    { source: "qoder", row: "available", saved: "ask", kept: "unavailable" },
+    { source: "qwenpaw", row: "available", saved: "AUTO", kept: "AUTO" },
+    // Not available: nothing is kept, whatever was saved.
+    { source: "qoder", row: "disabled", saved: "ask", kept: null },
+    { source: "qoder", row: "uninstalled", saved: "ask", kept: null },
+  ])(
+    "switches a draft away from $row $source with $saved saved, which keeps the permission $kept",
+    async ({ source, row, saved, kept }) => {
+      mockRequiresQwenPawModel.mockReturnValue(source === "qwenpaw");
+      const ask = { id: "ask", name: "Ask", is_default: true, settings: {} };
+      const qoder =
+        row === "disabled"
+          ? { ...harness("qoder", {}), status: "disabled" as const }
+          : harness("qoder", { approval_presets: [ask] });
+      harnessRegistry.syncCatalog([
+        ...(row === "uninstalled" ? [] : [qoder]),
+        harness("claude-agent"),
+        harness("qwenpaw", {}),
+      ]);
+      mockSwitchPreview({ source_approval: kept, target_approval: null });
+      await saveDraft({
+        backend_id: source,
+        settings: { approval_preset: saved },
+      });
+      await openPage("/chat");
+      await clickHarness("claude-agent");
+      await waitFor(() => expect(draft()?.backend_id).toBe("claude-agent"));
+    },
+  );
+
+  it("switches a chat away from a disabled Harness that has a saved permission", async () => {
+    mockRequiresQwenPawModel.mockReturnValue(false);
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: "codex",
+      effective_harness: "codex",
+      effective_approval: null,
+      settings: { codex: { approval_preset: "ask" } },
+    });
+    harnessRegistry.syncCatalog([
+      { ...harness("codex", {}), status: "disabled" },
+      harness("qwenpaw", {}, "QwenPaw"),
+    ]);
+    mockSwitchPreview({ source_approval: null, target_approval: null });
+    await openPage();
+    await clickHarness("QwenPaw");
+    await waitFor(() =>
+      expect(
+        vi.mocked(fetch).mock.calls.map(([, init]) => init?.method),
+      ).toContain("PUT"),
+    );
+  });
+
+  // A chat that was allocated for a first message which the server did not
+  // take. It has no selection there, and this browser still holds the draft.
+  const unsent = () => pendingBackend("default", "test-session");
+  const openUnsentChat = async () => {
+    onTestFinished(() => sessionStorage.clear());
+    mockAgentBackend.mockReturnValue("codex");
+    harnessRegistry.syncCatalog([
+      harness("codex", undefined, "Codex"),
+      harness("qwenpaw", {}, "QwenPaw"),
+    ]);
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: null,
+      effective_harness: "codex",
+      effective_approval: "ask",
+      settings: {},
+      accepts_draft: true,
+    });
+    mockSwitchPreview({ source_approval: null, target_approval: "ask" });
+    await saveBackend("default", "test-session", null, defaultBackendView, {
+      backend_id: "qwenpaw",
+    });
+    await openPage();
+  };
+  // What the server answers once the first message has saved the draft.
+  const savedChoice = {
+    backend_id: "qwenpaw",
+    effective_harness: "qwenpaw",
+    effective_approval: "AUTO",
+    settings: { qwenpaw: { approval_preset: "AUTO" } },
+    accepts_draft: false,
+  };
+  const followsChat = () =>
+    waitFor(() =>
+      expect(screen.getByTestId("harness-model")).toHaveAttribute(
+        "data-chat",
+        "test-session",
+      ),
+    );
+  const methods = () =>
+    vi.mocked(fetch).mock.calls.map(([, init]) => init?.method);
+  const savePermission = (level: string) =>
+    act(async () =>
+      (
+        mockApprovalLevelToggle.mock.lastCall?.[0] as {
+          sessionControl: { save: (level: string) => void };
+        }
+      ).sessionControl.save(level),
+    );
+
+  it("sends the first message of a chat that still has only its draft without checking the chat", async () => {
+    await openUnsentChat();
+    expect(screen.getByTestId("harness-model")).not.toHaveAttribute(
+      "data-chat",
+    );
+    const admission = await capturedOptions.sender.beforeSubmit({
+      query: "again",
+      session_id: "test-session",
+    });
+    expect(mockGetHarnessAdmission).not.toHaveBeenCalled();
+    await capturedOptions.api.fetch({
+      context: admission.context,
+      input: [{ role: "user", content: "again" }],
+      chatSessionId: "test-session",
+    });
+    const post = vi
+      .mocked(fetch)
+      .mock.calls.find(([url]) => String(url).endsWith("/console/chat"));
+    expect(JSON.parse(String(post?.[1]?.body)).request_context).toMatchObject({
+      expected_session_backend: "qwenpaw",
+      session_backend: { backend_id: "qwenpaw" },
+    });
+  });
+
+  it("changes the draft of a chat that still has only its draft, not the chat", async () => {
+    await openUnsentChat();
+    mockSwitchPreview({ source_approval: "STRICT", target_approval: "ask" });
+    await savePermission("STRICT");
+    expect(unsent()?.settings).toEqual({
+      qwenpaw: { approval_preset: "STRICT" },
+    });
+    await clickHarness("Codex");
+    await waitFor(() => expect(unsent()?.backend_id).toBe("codex"));
+    const previews = vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => String(url).endsWith("/harness/preview"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(previews).toContainEqual({
+      source: "qwenpaw",
+      target: "codex",
+      draft_presets: { qwenpaw: "STRICT" },
+    });
+    expect(previews.some((body) => "chat_id" in body)).toBe(false);
+    expect(methods()).not.toContain("PUT");
+  });
+
+  it("goes by the chat again once the server shows the choice of its first message", async () => {
+    await openUnsentChat();
+    mockGetChatHarness.mockResolvedValue(savedChoice);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await followsChat();
+    expect(unsent()).toBeNull();
+    await capturedOptions.sender.beforeSubmit({
+      query: "next",
+      session_id: "test-session",
+    });
+    expect(mockGetHarnessAdmission).toHaveBeenCalledWith(
+      "test-session",
+      "default",
+      "qwenpaw",
+      "AUTO",
+    );
+    await savePermission("STRICT");
+    expect(methods()).toContain("PUT");
+  });
+
+  it("reads the chat's choice when its first message is accepted, and for no later message", async () => {
+    await openUnsentChat();
+    mockGetChatHarness.mockResolvedValue(savedChoice);
+    for (const reads of [1, 0]) {
+      mockGetChatHarness.mockClear();
+      await act(() =>
+        capturedOptions.api.fetch({
+          input: [{ role: "user", content: "hello" }],
+          chatSessionId: "test-session",
+        }),
+      );
+      expect(mockGetChatHarness).toHaveBeenCalledTimes(reads);
+      // Without waiting for another event, the chat is no draft from then on.
+      await followsChat();
+    }
+  });
+
+  it("keeps a draft and its attachment if the selected permission was removed", async () => {
+    mockRequiresQwenPawModel.mockReturnValue(false);
+    harnessRegistry.syncCatalog([
+      harness("codex", {
+        session_handoff: true,
+        approval_presets: [
+          { id: "ask", name: "Ask", is_default: true, settings: {} },
+        ],
+      }),
+    ]);
+    await saveDraft({
+      backend_id: "codex",
+      settings: { approval_preset: "read-only" },
+    });
+    await openPage("/chat");
+    expect(screen.queryByTestId("approval-toggle")).toBeNull();
+    const file = { name: "notes.txt", url: "/media/notes.txt", status: "done" };
+    const input = { query: "review", attachments: [file] };
+    expect(await capturedOptions.sender.beforeSubmit(input)).toBe(false);
+    expect(input.attachments).toEqual([file]);
+    expect(draft()?.settings.codex.approval_preset).toBe("read-only");
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+  });
+
+  it("applies the next-turn choice only after idle without another prompt", async () => {
+    const confirm = spyConfirm();
+    harnessRegistry.syncCatalog([
+      harness("claude-agent", undefined, "Claude Agent"),
+      harness("qwenpaw", {}, "QwenPaw"),
+    ]);
+    mockSwitchPreview({
+      source_approval: null,
+      target_approval: null,
+    });
+    const writes = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([, init]) => init?.method === "PUT")
+        .map(([, init]) => JSON.parse(String(init?.body)));
+    const run = (state: "running" | "idle") =>
+      act(async () =>
+        useMessageQueueStore.getState().setRunState("test-session", state),
+      );
+    await openPage();
+    await run("running");
+    await clickHarness("Claude Agent");
+    expect(
+      await capturedOptions.sender.beforeSubmit({ query: "next turn" }),
+    ).toBe(false);
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    await clickHarness("QwenPaw");
+    await run("idle");
+    expect(confirm).not.toHaveBeenCalled();
+    await run("running");
+    await clickHarness("Claude Agent");
+    expect(writes()).toEqual([]);
+    expect(confirm).not.toHaveBeenCalled();
+    await run("idle");
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(capturedOptions.sender.beforeUI).toBeUndefined();
+    expect(writes()).toEqual([
+      expect.objectContaining({
+        backend_id: "claude-agent",
+        expected_switch: expect.objectContaining({
+          source: "qwenpaw",
+          target: "claude-agent",
+        }),
+      }),
+    ]);
+  });
+
+  it("keeps the draft on cancel and sends it once on project confirmation", async () => {
+    setupCodex();
+    const confirm = spyConfirm();
+    const issue = {
+      code: "harness_resume_unverified",
+      message: "changed",
+      previous_project: "/A",
+      replacement: { revision: "rev", project: "/B" },
+    };
+    mockGetHarnessAdmission.mockResolvedValue({ harness: "codex", issue });
+    renderWithProviders(
+      <div className="sender">
+        <textarea aria-label="composer" />
+      </div>,
+    );
+    await openPage();
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "composer",
+    });
+    const submit = async (query: string) => {
+      fireEvent.input(editor, { target: { value: query } });
+      confirm.mockClear();
+      const result = capturedOptions.sender.beforeSubmit({
+        query,
+        session_id: "test-session",
+      });
+      await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      return { result, dialog: confirm.mock.calls[0][0] };
+    };
+    const canceled = await submit("draft");
+    expect(canceled.dialog.title).toContain("Codex");
+    canceled.dialog.onCancel?.();
+    expect(await canceled.result).toBe(false);
+    expect(editor).toHaveValue("draft");
+    expect(chatApi.authorizeHarnessReplacement).not.toHaveBeenCalled();
+    const sent = await submit("draft");
+    // Text typed after the send does not hold it back.
+    fireEvent.input(editor, { target: { value: "draft, and more" } });
+    sent.dialog.onOk?.();
+    expect(await sent.result).toMatchObject({ proceed: true, query: "draft" });
+    expect(chatApi.authorizeHarnessReplacement).toHaveBeenCalledOnce();
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each(["typing", "leaving"])(
+    "still sends a message that needs no answer after %s during its check",
+    async (meanwhile) => {
+      const chatId = "33322222-2222-4222-8222-222222222228";
+      let answer!: (value: object) => void;
+      mockGetHarnessAdmission.mockReturnValueOnce(
+        new Promise((resolve) => (answer = resolve)),
+      );
+      mockGetChatStatus.mockResolvedValue({ status: "running" });
+      function Page() {
+        const navigate = useNavigate();
+        return (
+          <>
+            <div className="sender">
+              <textarea aria-label="composer" />
+            </div>
+            <button onClick={() => navigate("/chat/other")}>Leave</button>
+            <ChatPage />
+          </>
+        );
+      }
+      renderWithProviders(<Page />, { initialEntries: [`/chat/${chatId}`] });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {});
+      const editor = screen.getByRole("textbox", { name: "composer" });
+      fireEvent.input(editor, { target: { value: "hello" } });
+      const result = capturedOptions.sender.beforeSubmit({ query: "hello" });
+      await waitFor(() => expect(mockGetHarnessAdmission).toHaveBeenCalled());
+      if (meanwhile === "typing")
+        fireEvent.input(editor, { target: { value: "hello, and more" } });
+      else fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+      await act(async () => answer({ harness: "qwenpaw", issue: null }));
+      // The chat is replying, so the message waits in the chat's own queue.
+      expect(await result).toEqual({
+        proceed: false,
+        clear: meanwhile === "typing",
+      });
+      const store = useMessageQueueStore.getState();
+      expect(store.getQueue(chatId).map(({ text }) => text)).toEqual(["hello"]);
+      stopBackgroundQueue(chatId);
+      act(() => store.clear(chatId));
+    },
+  );
+
+  it("confirms a replacement before touching the SDK, executes once and waits for committed history", async () => {
+    setupCodex();
+    const confirm = spyConfirm();
+    const issue = {
+      code: "harness_resume_unverified",
+      message: "changed",
+      replacement: { revision: "rev", project: "/project" },
+    };
+    mockGetHarnessAdmission.mockResolvedValue({ harness: "codex", issue });
+    // Each attempt reads the turn before it asks for consent. The server
+    // refuses a steered turn.
+    const input = { ...originalInput, effective_harness: "codex" };
+    vi.mocked(chatApi.getRegenerationInput)
+      .mockRejectedValueOnce(new Error("steered"))
+      .mockResolvedValueOnce(input)
+      .mockResolvedValueOnce(input);
+    const sent: {
+      input: { content: unknown }[];
+      request_context: { delivery_id: string };
+    }[] = [];
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (String(url).endsWith("/console/chat")) {
+        sent.push(JSON.parse(String(options?.body)));
+        return new Response(null, { status: 200 });
+      }
+      return Response.json({ status: "idle", messages: [] });
+    });
+    await openPage();
+    const key = getDraftStorageKey("default", "test-session");
+    localStorage.setItem(key, "unrelated draft");
+    const { title, onRegenerate: run } = regenerateAction();
+    expect(title).toBe("Regenerate with Codex and replace this reply");
+    const replace = vi.fn(async () => {
+      await capturedOptions.api.fetch({
+        chatSessionId: "test-session",
+        submission: { source: "direct" },
+        input: [{ role: "user", content: "not the composer" }],
+      });
+    });
+    // No consent is asked for a turn that cannot be regenerated.
+    await act(() => run("old", replace));
+    expect(mockGetHarnessAdmission).not.toHaveBeenCalled();
+    const canceled = run("old", replace);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    confirm.mock.calls[0][0].onCancel?.();
+    await canceled;
+    expect(replace).not.toHaveBeenCalled();
+    expect(chatApi.authorizeHarnessReplacement).not.toHaveBeenCalled();
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    refresh
+      .mockClear()
+      .mockResolvedValueOnce(history([], true))
+      .mockResolvedValueOnce(history([]))
+      .mockImplementation(async () =>
+        history([
+          storedReply(
+            "new",
+            "delivery_id:" + sent[0].request_context.delivery_id,
+          ),
+        ]),
+      );
+    const pending = run("old", replace);
+    await run("old", replace);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => {
+      confirm.mock.calls[1][0].onOk?.();
+      await pending;
+    });
+    expect(chatApi.authorizeHarnessReplacement).toHaveBeenCalledTimes(1);
+    expect(chatApi.getRegenerationInput).toHaveBeenCalledTimes(3);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].input[0].content).toEqual(originalInput.content);
+    expect(sent[0].request_context).toMatchObject({
+      expected_session_backend: "codex",
+      expected_approval: "read-only",
+      qwenpaw_regenerate_from: "original",
+      delivery_id: expect.any(String),
+    });
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(mockSetSessionMessages.mock.lastCall?.[1]).toContainEqual(
+      expect.objectContaining({ id: "new" }),
+    );
+    expect(localStorage.getItem(key)).toBe("unrelated draft");
+  });
+
+  // ── actions config ─────────────────────────────────────────────────────
+  it.each([
+    { backend: "qwenpaw", handoff: false, legacyReplace: false },
+    { backend: "codex", handoff: true, legacyReplace: false },
+    { backend: "qoder", handoff: false, legacyReplace: true },
+    // A chat of another channel keeps no Harness or permission of its own.
+    { backend: "codex", handoff: true, legacyReplace: true, foreign: true },
+  ])(
+    "shows the project directory where it applies, and the correct approval and regenerate controls for $backend",
+    async ({ backend, handoff, legacyReplace, foreign }) => {
+      const native = backend === "qwenpaw";
+      const kept = handoff && !foreign;
+      mockAgentBackend.mockReturnValue(backend);
+      mockRequiresQwenPawModel.mockReturnValue(native);
+      const ask = {
+        id: "ask",
+        name: "Ask before changes",
+        is_default: true,
+        settings: { permission_mode: "default" },
+      };
+      harnessRegistry.syncCatalog([
+        harness(backend, {
+          session_handoff: handoff,
+          fork_mode: "none",
+          approval_presets: native ? [] : [ask],
+        }),
+      ]);
+      if (foreign)
+        mockGetChatHarness.mockResolvedValue({
+          backend_id: null,
+          settings: {},
+          session_controls: false,
+        });
+      await openPage(foreign ? undefined : "/chat");
+      // A Harness without a project of its own runs in the workspace.
+      expect(screen.queryAllByTestId("session-project-directory")).toHaveLength(
+        native || kept ? 1 : 0,
+      );
+      expect(screen.queryAllByTestId("approval-toggle")).toHaveLength(
+        native ? 1 : 0,
+      );
+      expect(screen.queryAllByTestId("harness-approval")).toHaveLength(
+        native ? 0 : 1,
+      );
+      const { list, replace, right } = capturedOptions.actions;
+      expect(replace).toBe(legacyReplace);
+      expect(right).toBe(false);
+      const keys = list.map((action: { key?: string }) => action.key);
+      // Without the chat's own controls, a Harness with no model to choose
+      // and no fork shows neither, as it did before.
+      expect(keys.includes("fork")).toBe(!foreign);
+      expect(screen.queryAllByTestId("harness-model")).toHaveLength(
+        foreign ? 0 : 1,
+      );
+      expect(keys.includes("regenerate")).toBe(!legacyReplace);
+      // Only a chat that keeps the permission expects one; any other Harness
+      // chat is sent its controls. A chat of another channel is not checked
+      // before the send, and a draft has no chat to check.
+      const sent = await capturedOptions.sender.beforeSubmit({ query: "hi" });
+      expect(sent.context.expected_approval).toBe(
+        native ? "inherited" : kept ? "ask" : undefined,
+      );
+      expect(sent.context.backend_controls).toEqual(
+        native || kept ? undefined : ask.settings,
+      );
+      expect(mockGetHarnessAdmission).not.toHaveBeenCalled();
+    },
+  );
+
+  it("takes a model and permission for the next turn during a reply, until another Harness is chosen for it", async () => {
+    harnessRegistry.syncCatalog([harness("codex", undefined, "Codex")]);
+    mockSwitchPreview({ source_approval: null, target_approval: "ask" });
+    await openPage();
+    await act(async () =>
+      useMessageQueueStore.getState().setRunState("test-session", "running"),
+    );
+    const locked = () => [
+      screen.getByTestId("harness-model").dataset.locked,
+      mockApprovalLevelToggle.mock.lastCall?.[0].sessionControl.disabled,
+    ];
+    expect(locked()).toEqual(["false", false]);
+    await clickHarness("Codex");
+    await waitFor(() => expect(locked()).toEqual(["true", true]));
   });
 
   // ── customToolRenderConfig ─────────────────────────────────────────────

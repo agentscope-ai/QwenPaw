@@ -769,6 +769,27 @@ it.each([
   },
 );
 
+it("restores a held input with its level and what that was written for", async () => {
+  const written = {
+    approval_level: "OFF",
+    expected_session_backend: "qwenpaw",
+    expected_approval: "OFF",
+  };
+  vi.mocked(request).mockResolvedValue([
+    {
+      input_id: "held",
+      status: "paused",
+      text: "follow-up",
+      received_at: new Date().toISOString(),
+      attachments: [],
+      ...written,
+    },
+  ]);
+  await restoreHostQueue(key, "agent-a", key);
+  const [restored] = useMessageQueueStore.getState().getQueue(key);
+  expect(restored.requestContext).toEqual(written);
+});
+
 it.each(["paused", "pending"] as const)(
   "reconciles a missing receipt with a %s host input before retry",
   async (status) => {

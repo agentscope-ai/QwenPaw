@@ -24,6 +24,7 @@ re-read path works everywhere.
 import base64
 import binascii
 import hashlib
+import inspect
 import json
 import logging
 import sqlite3
@@ -334,6 +335,26 @@ Args:
     end (str): days_between only — strict ISO end date/timestamp.
     inclusive (bool): days_between only — include both endpoints.
     cursor (str): Opaque continuation cursor returned by a previous page.
+"""
+
+# Added to the description where the chat's own record can be read.
+_CHAT_RECORD_DOC = """\
+Without op, read the record of this chat by ref or by query. Quoted chat
+history shows each record as "— seq=#12.1.0 role=…"; one that is folded or
+not shown there is still stored:
+
+  • ref="#12.1.0" — that record in full. Continue a long one with
+    offset=next_offset; add query="…" to find literal text inside it.
+  • query="release token" alone — every record of this chat that contains
+    the literal text, each with the ref to read. Continue with
+    cursor=next_cursor.
+
+"""
+_CHAT_RECORD_ARGS = """\
+    include_harness (bool): Without op, verify who replied or used a tool.
+        If the record has no attribution, the source is unknown.
+    ref (str): chat record only — a handle such as "#12.1.0".
+    offset (int): chat record only — character offset to continue from.
 """
 
 # Keys rendered per row, in display order, when present and non-empty.
@@ -854,6 +875,7 @@ def make_recall_history(  # pylint: disable=too-many-statements
     loop_guard: RecallLoopGuard | None = None,
     page_max_bytes: int = DEFAULT_MAX_BYTES,
     on_database_error: Optional[Callable[[BaseException], None]] = None,
+    read_chat_record: Optional[Callable[..., Any]] = None,
 ):
     """Build a ``recall_history`` tool bound to one session's history.
 
@@ -861,7 +883,41 @@ def make_recall_history(  # pylint: disable=too-many-statements
     read-only query, so the model never supplies code. A fresh
     :class:`MemorySpace` per call keeps the read-only ATTACH + authorizer
     setup identical to the REPL's and leaks no connection across calls.
+
+    ``read_chat_record`` reads the chat's own record, which also holds the
+    turns other Harnesses ran. A call without ``op`` goes to it, so the
+    agent has one recall tool and reads a quoted record by its ``ref`` the
+    way an external Harness does.
     """
+
+    async def _chat_record(
+        query: Optional[str],
+        include_harness: bool,
+        **position: Any,
+    ) -> ToolChunk:
+        state = ToolResultState.ERROR
+        text = f"RECALL FAILED — pass op (one of: {', '.join(_OPS)})"
+        if read_chat_record is None:
+            text += "."
+        elif position["ref"] is None and not query and not include_harness:
+            text += (
+                ', or ref="#turn.message.block" to read a record of this chat.'
+            )
+        else:
+            try:
+                page = await read_chat_record(
+                    query=query or "",
+                    **position,
+                    **({"include_harness": True} if include_harness else {}),
+                )
+                text = json.dumps(page, ensure_ascii=False)
+                state = ToolResultState.SUCCESS
+            except ValueError as exc:
+                text = str(exc)
+        return ToolChunk(
+            content=[TextBlock(type="text", text=text)],
+            state=state,
+        )
 
     def _open_ms() -> Any:
         # Imported lazily (not at module top) for symmetry with the sandboxed
@@ -997,7 +1053,7 @@ def make_recall_history(  # pylint: disable=too-many-statements
         )
 
     async def recall_history(
-        op: str,
+        op: Optional[str] = None,
         lo: Optional[int | str] = None,
         hi: Optional[int | str] = None,
         query: Optional[str] = None,
@@ -1014,7 +1070,18 @@ def make_recall_history(  # pylint: disable=too-many-statements
         end: Optional[str] = None,
         inclusive: bool = False,
         cursor: Optional[str] = None,
+        ref: Optional[str] = None,
+        offset: int = 0,
+        include_harness: bool = False,
     ) -> ToolChunk:
+        if op is None:
+            return await _chat_record(
+                query,
+                include_harness,
+                ref=ref,
+                offset=offset,
+                cursor=cursor,
+            )
         normalized = _normalize_expand_args(op, lo, hi, page_max_bytes)
         if isinstance(normalized, ToolChunk):
             return normalized
@@ -1123,7 +1190,27 @@ def make_recall_history(  # pylint: disable=too-many-statements
                     block=block_target,
                 )
 
-    recall_history.__doc__ = _DOC
+    doc = _DOC
+    if read_chat_record is None:
+        # Where the chat's record cannot be read, the model is offered the
+        # tool as it always was: ``op`` is required, and nothing reads a ref.
+        signature = inspect.signature(recall_history)
+        offered = signature.replace(
+            parameters=[
+                p.replace(annotation=str, default=inspect.Parameter.empty)
+                if p.name == "op"
+                else p
+                for p in signature.parameters.values()
+                if p.name not in {"ref", "offset", "include_harness"}
+            ],
+        )
+        recall_history.__signature__ = offered  # type: ignore[attr-defined]
+        # The schema takes the type from the annotations.
+        recall_history.__annotations__["op"] = str
+    else:
+        doc = doc.replace("Args:\n", _CHAT_RECORD_DOC + "Args:\n", 1)
+        doc += _CHAT_RECORD_ARGS
+    recall_history.__doc__ = doc
     # Attach the descriptor directly (not via @tool_descriptor) so the tool is
     # NOT auto-collected into the global builtin set — it exists only when the
     # scroll strategy wires it in. No ``requires_sandbox``: parameterized

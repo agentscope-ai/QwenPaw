@@ -9,9 +9,10 @@ import sqlite3
 import threading
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partialmethod
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 from uuid import uuid4
 
 from ...utils.sqlite_uri import sqlite_uri
@@ -22,6 +23,7 @@ from .repo.json_repo import (
 )
 from .models import ChatSpec, session_storage_identity
 from .legacy_status import migration_status, validate_source_binding
+from .harness_session import HarnessResumeState
 from .transcript import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -29,6 +31,9 @@ from .transcript import (
     TranscriptStore,
     TranscriptUserMessagePage,
 )
+
+if TYPE_CHECKING:
+    from .harness_history import HandoffForm
 
 logger = logging.getLogger(__name__)
 
@@ -654,6 +659,47 @@ class TranscriptCatalog:
             with self._condition:
                 handle.running_turns.add(str(kwargs["turn_id"]))
 
+    def _on_store(
+        self,
+        method: str,
+        missing: str | None = None,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        **arguments: Any,
+    ) -> Any:
+        """Call one store method for a conversation that already exists."""
+        with self._lease(
+            create=False,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        ) as handle:
+            if handle is not None:
+                return getattr(handle.store, method)(
+                    session_id=session_id,
+                    **arguments,
+                )
+        if missing:
+            raise ValueError(missing)
+        return None
+
+    delivery_status = partialmethod(_on_store, "delivery_status")
+    latest_delivery_notice = partialmethod(_on_store, "latest_delivery_notice")
+    legacy_harness = partialmethod(_on_store, "legacy_harness")
+    harness_thread_account = partialmethod(_on_store, "harness_thread_account")
+    record_delivery = partialmethod(
+        _on_store,
+        "record_delivery",
+        "submission transcript missing",
+    )
+    authorize_harness_replacement = partialmethod(
+        _on_store,
+        "authorize_harness_replacement",
+        "Conversation history is unavailable.",
+    )
+
     def read_provider_state(self, **identity: Any) -> dict[str, Any]:
         """Read native session and Turn bindings for one conversation."""
         with self._lease(create=False, **identity) as handle:
@@ -662,10 +708,36 @@ class TranscriptCatalog:
                     "binding": None,
                     "boundaries": {},
                     "has_history": False,
+                    "has_failed_delivery": False,
                 }
             return handle.store.read_provider_state(
                 session_id=identity["session_id"],
             )
+
+    def harness_resume_state(self, **call: Any) -> HarnessResumeState:
+        """Look up a Harness thread only inside the caller's conversation."""
+        state = self._on_store("harness_resume_state", **call)
+        return state or HarnessResumeState()
+
+    def public_handoff(self, *, form: HandoffForm, **call: Any) -> Any:
+        quoted = self._on_store(
+            "public_handoff",
+            None
+            if form == "built_in"
+            else "Conversation history is unavailable.",
+            form=form,
+            **call,
+        )
+        return quoted or ("" if form == "inline" else [])
+
+    def read_public_history(self, **call: Any) -> dict[str, Any]:
+        from .harness_history import HISTORY_REFERENCE_UNAVAILABLE
+
+        return self._on_store(
+            "read_public_history",
+            HISTORY_REFERENCE_UNAVAILABLE,
+            **call,
+        )
 
     def read_legacy_turn_blocks(self, **identity: Any) -> dict:
         """Read imported turns under the conversation identity lease."""
@@ -1054,6 +1126,23 @@ class TranscriptCatalog:
                 return False
             return handle.store.turn_context_exists(**kwargs)
 
+    def replaced_append(self, *, turn_id, **identity):
+        """Read what the turn replaced by ``turn_id`` added to the context."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.replaced_append(turn_id=turn_id, **identity)
+
+    def replaces_unsaved_harness_turn(self, *, turn_id, **identity):
+        """Whether ``turn_id`` replaces a Harness turn that saved nothing."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return False
+            return handle.store.replaces_unsaved_harness_turn(
+                turn_id=turn_id,
+                **identity,
+            )
+
     def update_runtime_state(
         self,
         *,
@@ -1417,6 +1506,7 @@ class TranscriptCatalog:
         target_channel: str,
         target_storage_id: str,
         native_context: bool = False,
+        keeps_runtime: bool = False,
     ) -> int:
         """Create one independently rebuildable conversation at a turn."""
         with self._lock:
@@ -1455,6 +1545,7 @@ class TranscriptCatalog:
                         target_user_id=target_user_id,
                         target_channel=target_channel,
                         native_context=native_context,
+                        keeps_runtime=keeps_runtime,
                     )
         except BaseException:
             if not target_existed:
@@ -1527,6 +1618,16 @@ class TranscriptCatalog:
             if snapshot is not None:
                 result.append((session_id, channel, snapshot.state))
         return result
+
+    def regeneration_input(self, *, turn_id, questions_only=False, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.regeneration_input(
+                turn_id=turn_id,
+                questions_only=questions_only,
+                **identity,
+            )
 
     def find_message_position(
         self,
@@ -1857,13 +1958,19 @@ class TranscriptCatalog:
         self,
         child_chat_id: str,
         external_id: str,
+        binding: dict[str, Any] | None = None,
     ) -> None:
-        """Persist the external identity before chat registration."""
+        """Persist the external identity before chat registration.
+
+        A fork whose account and project were confirmed keeps its whole
+        ``binding``, as JSON in place of the identity alone.
+        """
+        saved = json.dumps(binding) if binding else external_id
         with self._condition, self._conn:
             self._conn.execute(
                 "UPDATE pending_forks SET phase = 'provider_bound', "
                 "external_id = ? WHERE child_chat_id = ?",
-                (external_id, child_chat_id),
+                (saved, child_chat_id),
             )
 
     def finish_pending_fork(self, child_chat_id: str) -> None:
@@ -1881,16 +1988,30 @@ class TranscriptCatalog:
                 "SELECT child_chat_id, chat_json, provider, phase, "
                 "external_id FROM pending_forks ORDER BY rowid",
             ).fetchall()
-        return [
-            {
-                "child_chat_id": str(row["child_chat_id"]),
-                "chat": json.loads(row["chat_json"]),
-                "provider": str(row["provider"]),
-                "phase": str(row["phase"]),
-                "external_id": row["external_id"],
-            }
-            for row in rows
-        ]
+        forks = []
+        for row in rows:
+            # A whole binding is a JSON object that names its thread. Any
+            # other value is the thread identity, as stored.
+            external_id, binding = row["external_id"], None
+            if external_id and external_id.startswith("{"):
+                try:
+                    saved = json.loads(external_id)
+                except ValueError:
+                    saved = {}
+                thread = saved.get("external_session_id")
+                if thread and isinstance(thread, str):
+                    external_id, binding = thread, saved
+            forks.append(
+                {
+                    "child_chat_id": str(row["child_chat_id"]),
+                    "chat": json.loads(row["chat_json"]),
+                    "provider": str(row["provider"]),
+                    "phase": str(row["phase"]),
+                    "external_id": external_id,
+                    "binding": binding,
+                },
+            )
+        return forks
 
     def pending_fork_for(
         self,

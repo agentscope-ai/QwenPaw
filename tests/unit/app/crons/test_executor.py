@@ -8,10 +8,12 @@ from unittest.mock import ANY, AsyncMock
 
 import pytest
 
+from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.crons.executor import CronExecutor
 from qwenpaw.app.crons.models import DispatchSpec, DispatchTarget
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.runtime.session_input import SessionInput
 from qwenpaw.schemas import AgentRequest, Event, Message, RunStatus
 from tests.unit.app.conftest import make_cron_job_spec
@@ -19,6 +21,10 @@ from tests.unit.app.conftest import make_cron_job_spec
 
 class _Workspace:
     chat_manager = None
+    transcript_store = None
+    session = None
+    config = SimpleNamespace(backend="qwenpaw")
+    chat_harness = Workspace.chat_harness
 
     def __init__(self, events=None) -> None:
         self.sessions = SessionRegistry()
@@ -35,6 +41,7 @@ class _Workspace:
 
     async def stream_query(self, request):
         self.requests.append(request.model_dump(exclude_unset=True))
+        self.host_approval = getattr(request, "_host_approval", False)
         for event in self.events:
             self.events_consumed += 1
             yield event
@@ -244,6 +251,8 @@ async def test_non_shared_job_reuses_its_dedicated_session(
     assert len(first_session) <= 115
     assert re.fullmatch(r"[A-Za-z0-9:._-]+", first_session)
     assert workspace.requests[0]["session_source"] == "cron"
+    # The job chose the approval level, whatever chat it runs in.
+    assert workspace.host_approval
 
     chat_calls = workspace.chat_manager.get_or_create_chat.await_args_list
     assert [call.kwargs["session_id"] for call in chat_calls] == [
@@ -471,6 +480,12 @@ async def test_execution_model_override_is_per_request(monkeypatch, selection):
         channel_manager=AsyncMock(),
     ).execute(job)
     assert workspace.requests[0]["model_slot_override"] == selection
+    # Only a job with a model of its own names the Harness it was checked
+    # for, so that its chat cannot switch to another before the run starts.
+    context = workspace.requests[0]["request_context"]
+    assert context.get("expected_session_backend") == (
+        "qwenpaw" if selection else None
+    )
     manager.set_active_model.assert_not_called()
     if selection is None:
         manager.get_provider.assert_not_called()
@@ -538,12 +553,28 @@ async def test_default_clears_nested_override_without_changing_job(
 
 
 @pytest.mark.asyncio
-async def test_external_backend_does_not_silently_ignore_model(monkeypatch):
+@pytest.mark.parametrize("chosen", [None, "codex"])
+async def test_external_backend_does_not_silently_ignore_model(
+    monkeypatch,
+    chosen,
+):
+    """The Agent's, or the one that a user's chat chose when the job shares
+    that chat."""
     from unittest.mock import MagicMock
     from qwenpaw.providers import ProviderManager
 
     workspace = _Workspace()
-    workspace.config = SimpleNamespace(backend="external")
+    if chosen:
+        chat = ChatSpec(
+            session_id="console:u1",
+            user_id="u1",
+            meta={"runtime_context": {"backend": chosen}},
+        )
+        workspace.chat_manager = AsyncMock()
+        workspace.chat_manager.get_or_create_chat.return_value = chat
+        workspace.chat_manager.get_chat.return_value = chat
+    else:
+        workspace.config = SimpleNamespace(backend="external")
     job = make_cron_job_spec(job_id="external-job")
     job.request = job.request.model_copy(
         update={

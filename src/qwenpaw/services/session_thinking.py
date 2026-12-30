@@ -175,9 +175,12 @@ def _with_session_model(config, selected, *, source: str | None = None):
     return copied
 
 
-def decision_model_configured(config) -> bool:
-    """Whether the agent has an explicit or inherited decision model."""
-    if config.backend != "qwenpaw":
+def decision_model_configured(config, harness=None) -> bool:
+    """Whether the agent has an explicit or inherited decision model.
+
+    ``harness`` is the one that runs the chat, where it is not the Agent's.
+    """
+    if (harness or config.backend) != "qwenpaw":
         return False
     try:
         provider, model = resolve_decision_model(config.decision_model)
@@ -245,9 +248,16 @@ async def thinking_view(
     model_override=None,
     *,
     meta=None,
+    chat=None,
+    native_draft=False,
 ) -> dict:
     """Return requested and effective values plus model-owned constraints."""
     config = await run_sync_io(load_agent_config, workspace.agent_id)
+    if chat is not None:
+        harness = await workspace.chat_harness(config, chat)
+        config = config.model_copy(update={"backend": harness})
+    elif native_draft:
+        config = config.model_copy(update={"backend": "qwenpaw"})
     model_source = (
         f"session"
         if model_override

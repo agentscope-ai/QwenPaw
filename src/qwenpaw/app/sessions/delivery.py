@@ -15,6 +15,7 @@ from ...runtime.session_input import (
 )
 from ...schemas import AgentRequest
 from ..channels.input_capacity import reserve_channel_input
+from ..chats.harness_selection import registered_harness
 from .runtime import InputBudget, RunRequest, foreground_tool_cancellation
 
 # Count the full source and addressing envelope as well as the event data.
@@ -56,6 +57,21 @@ async def _channel_is_current(workspace, channel, envelope):
     )
 
 
+def _shown_selection(request):
+    """What a Console input names of its chat, where it is held to that.
+
+    Only a message that was sent from the page of a chat a user opened in
+    the Console is. One that waited in a queue runs as the chat is set when
+    its turn comes.
+    """
+    context = getattr(request, "request_context", None) or {}
+    if context.get("follows_chat_selection") is True or not (
+        context.keys() & {"expected_session_backend", "expected_approval"}
+    ):
+        return None
+    return context
+
+
 async def _channel_admission_error(workspace, channel, envelope, request):
     if not await _channel_is_current(workspace, channel, envelope):
         return "stale_generation"
@@ -64,11 +80,31 @@ async def _channel_admission_error(workspace, channel, envelope, request):
             return "access_denied"
         if not await _channel_is_current(workspace, channel, envelope):
             return "stale_generation"
-    return None
+        return None
+    shown = _shown_selection(request)
+    if shown is None:
+        return None
+    _, reason = await registered_harness(
+        workspace,
+        envelope.session_id,
+        shown,
+    )
+    return reason
 
 
-def prepare_channel_run(workspace, channel, envelope, request, stream=None):
-    """Bind a delivery to the current workspace and channel."""
+def prepare_channel_run(
+    workspace,
+    channel,
+    envelope,
+    request,
+    stream=None,
+    steering=None,
+):
+    """Bind a delivery to the current workspace and channel.
+
+    ``steering`` says whether its run takes input while it replies, where
+    the chat and not the Agent decides that.
+    """
     console = channel.channel == "console"
     discard = getattr(channel, "discard_session_input", None)
 
@@ -124,7 +160,11 @@ def prepare_channel_run(workspace, channel, envelope, request, stream=None):
         channel.channel,
         workspace.chat_manager.mark_chat_finished,
         envelope=envelope,
-        steering=getattr(workspace.config, "backend", "qwenpaw") == "qwenpaw",
+        steering=(
+            getattr(workspace.config, "backend", "qwenpaw") == "qwenpaw"
+            if steering is None
+            else steering
+        ),
         reauthorize=reauthorize,
         discard=release if not console else None,
         reserve_input=(
@@ -163,6 +203,18 @@ async def receive_channel(
             request,
         )
 
+    console = channel.channel == "console"
+
+    async def recheck():
+        # The run gets its inbox as it is registered, right after this.
+        harness, reason = await registered_harness(
+            workspace,
+            envelope.session_id,
+            _shown_selection(request),
+        )
+        work.steering = harness == "qwenpaw"
+        return reason
+
     work = prepare_channel_run(workspace, channel, envelope, request, stream)
     return await workspace.sessions.admit(
         work,
@@ -174,7 +226,7 @@ async def receive_channel(
             and not envelope.expected_run_id
         ),
         resolve_chat=workspace.chat_manager.get_chat,
-        authorize=authorize if channel.channel != "console" else None,
+        authorize=recheck if console else authorize,
         numbered=(
             channel.channel != "console"
             and bool(envelope.source.account)
