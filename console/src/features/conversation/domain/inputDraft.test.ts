@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   draftKey,
   clearInputDrafts,
+  queueAttempt,
   readDraft,
   writeDraft,
 } from "./inputDraft";
@@ -9,6 +10,40 @@ import {
 afterEach(() => {
   vi.restoreAllMocks();
   clearInputDrafts();
+});
+
+it("keeps retries across edits but isolates replacement drafts and logout", () => {
+  const key = draftKey("a", "chat", "");
+  const old = queueAttempt(key, "A", []);
+  old.remember("first");
+  writeDraft(key, { text: "B", start: 1, end: 1 });
+  expect(queueAttempt(key, "B", []).previous).toBeUndefined();
+  expect(queueAttempt(key, "A", []).previous).toBe("first");
+  writeDraft(key, { text: "", start: 0, end: 0 });
+  expect(queueAttempt(key, "A", []).previous).toBeUndefined();
+  queueAttempt(key, "A", []).remember("second");
+  old.forget("first");
+  expect(queueAttempt(key, "A", []).previous).toBe("second");
+  clearInputDrafts();
+  expect(queueAttempt(key, "A", []).previous).toBeUndefined();
+});
+
+it("retains retries in memory on quota failure without storing attachments", () => {
+  const key = draftKey("a", "chat", "");
+  const files = [{ type: "image", url: "private" }];
+  queueAttempt(key, "A", files).remember("file");
+  const save = vi.spyOn(Storage.prototype, "setItem");
+  queueAttempt(key, "A", []).remember("text");
+  expect(save.mock.calls[0][1]).not.toContain("private");
+  save.mockImplementation(() => {
+    throw new DOMException("quota");
+  });
+  queueAttempt(key, "B", []).remember("other");
+  expect(queueAttempt(key, "B", []).previous).toBe("other");
+  queueAttempt(key, "B", []).forget("other");
+  expect(queueAttempt(key, "B", []).previous).toBeUndefined();
+  expect(queueAttempt(key, "A", files).previous).toBe("file");
+  expect(queueAttempt(key, "A", []).previous).toBe("text");
 });
 
 it("isolates visits, agents and chats and migrates the exact selection", () => {

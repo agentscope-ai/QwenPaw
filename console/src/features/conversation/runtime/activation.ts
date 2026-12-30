@@ -2,7 +2,7 @@ import { ExecutionIssue } from "./executionIssue";
 import { chatApi } from "../../../api/modules/chat";
 import { createClientMessageId } from "../../../utils/clientMessageId";
 import type { ConversationRow } from "../domain/conversationRows";
-import { draftKey } from "../domain/inputDraft";
+import { draftKey, queueAttempt } from "../domain/inputDraft";
 import { conversationActivity } from "../../conversation-host/activityGate";
 import type { SubmissionPreparation } from "./execution";
 import { createConversationAttachments } from "./attachments";
@@ -29,10 +29,6 @@ export function conversationTargetKey(target: ConversationTarget): string {
         target.session.channel,
       ]);
 }
-
-// A restored draft can outlive its activation. Keep ambiguous queue attempts
-// in this tab, including edits followed by a retry of the original content.
-const unconfirmedInputs = new Map<string, string>();
 
 /** One frontend visit, including the transition from draft to confirmed chat. */
 export function createConversationActivation(
@@ -339,16 +335,18 @@ export function createConversationActivation(
       admitting = true;
       publish();
       try {
+        const files = attachments.capture(attachmentIds);
         const content = [
           ...(text.trim() ? [{ type: "text", text }] : []),
-          ...attachments.capture(attachmentIds),
+          ...files,
         ];
         // Approval settings may still be loading when the draft reappears.
-        const key = JSON.stringify([
+        const attempt = queueAttempt(
           draftKey(owner.agentId, owner.chatId, ""),
-          content,
-        ]);
-        const previous = unconfirmedInputs.get(key);
+          text,
+          files,
+        );
+        const previous = attempt.previous;
         const inputId = previous ?? createClientMessageId();
         const known = previous
           ? (
@@ -360,7 +358,7 @@ export function createConversationActivation(
             )[0]
           : null;
         if (disposed) return { outcome: "rejected" };
-        unconfirmedInputs.set(key, inputId);
+        attempt.remember(inputId);
         const receipt =
           known ??
           (await chatApi.submitChatInput(
@@ -373,7 +371,7 @@ export function createConversationActivation(
         if (receipt.disposition === "accepted_pending")
           throw new Error(receipt.reason || "Queue submission is unconfirmed");
         // A late success cannot clear the saved draft in a departed visit.
-        if (!disposed) unconfirmedInputs.delete(key);
+        if (!disposed) attempt.forget(inputId);
         if (
           (receipt.disposition !== "followup_queued" &&
             receipt.disposition !== "started") ||

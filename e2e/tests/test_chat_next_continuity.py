@@ -551,6 +551,66 @@ def test_next_draft_keyup_before_selectionchange(page):
     assert saved == {"text": "draft 中文 123", "start": 10, "end": 12}
 
 
+@pytest.mark.ui_smoke
+@pytest.mark.parametrize("scenario", ["reload", "missing", "new-draft"])
+def test_next_queue_retry_identity(page, scenario):
+    _open(page, native=True)
+    editor = page.locator(EDITOR).first
+    posted = []
+    lookups = []
+    accepted = {"disposition": "followup_queued", "status": "completed"}
+
+    def submit(route):
+        body = route.request.post_data_json
+        posted.append(body["input_id"])
+        if len(posted) == 1:
+            # The client cannot tell whether A was admitted.
+            route.abort()
+        else:
+            route.fulfill(json=accepted)
+
+    def receipts(route):
+        ids = route.request.post_data_json
+        lookups.extend(ids)
+        route.fulfill(
+            json=[
+                None if scenario == "missing" and len(posted) == 1
+                else accepted
+                for _ in ids
+            ],
+        )
+
+    page.route("**/api/console/chat/input", submit)
+    page.route("**/api/console/chat/queue/*", lambda r: r.fulfill(json=[]))
+    page.route("**/api/console/chat/queue/*/receipts", receipts)
+    editor.fill("Queue A")
+    with page.expect_event(
+        "requestfailed",
+        lambda r: r.url.endswith("/input"),
+    ):
+        editor.press("Control+Enter")
+    expect(editor).to_have_text("Queue A")
+    if scenario != "new-draft":
+        page.reload()
+        expect(editor).to_have_text("Queue A")
+    else:
+        editor.fill("Queue B")
+        editor.press("Control+Enter")
+        expect(editor).to_have_text("")
+        editor.fill("Queue A")
+    editor.press("Control+Enter")
+    expect(editor).to_have_text("")
+    if scenario == "reload":
+        assert len(posted) == 1
+        assert posted[0] in lookups
+    elif scenario == "missing":
+        assert len(posted) == 2
+        assert posted[0] == posted[1]
+        assert posted[0] in lookups
+    else:
+        assert len(posted) == len(set(posted)) == 3
+
+
 @pytest.mark.parametrize("new", [False, True])
 def test_next_draft_refresh(page, new):
     held, sent, _ = _open(page, new=new)
