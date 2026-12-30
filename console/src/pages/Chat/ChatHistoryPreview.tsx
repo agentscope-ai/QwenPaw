@@ -96,7 +96,7 @@ export function ChatHistoryPreview({ history }: { history: ChatHistory }) {
                   {finalMessages.map((message, messageIndex) => (
                     <ReactMarkdown
                       key={String(message.id ?? `answer-${messageIndex}`)}
-                      remarkPlugins={[remarkGfm]}
+                      remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
                       components={externalLinkMarkdownComponents}
                     >
                       {latestHistoryMarkdownChunk(contentText(message.content))}

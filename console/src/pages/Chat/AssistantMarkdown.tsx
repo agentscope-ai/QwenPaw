@@ -20,6 +20,7 @@ import {
 } from "../../plugins/hostSdk/hooks";
 import type { ChatListSnapshot } from "../../plugins/registry/chatExtensions";
 import { resolveLanguage } from "../../components/RenderableCodeBlock/language";
+import { escapeSingleTildes } from "../../utils/markdown";
 import { CodeBlockSlot, StableCodeBlocks } from "./StableCodeBlocks";
 
 import {
@@ -155,6 +156,12 @@ function AssistantMarkdownDocument({
   messageId: string;
 }) {
   const deferredContent = useDeferredValue(content);
+  // marked treats a single `~` as a strikethrough delimiter; escape it
+  // so numeric ranges like `600~1500 t/s` render literally (#9465).
+  const safeContent = useMemo(
+    () => escapeSingleTildes(deferredContent),
+    [deferredContent],
+  );
   const baseFontSize = useEffectiveFontSize();
   const entries = useChatListSnapshot()["response.codeBlocks"];
   const agent = useHostSelectedAgent();
@@ -174,7 +181,7 @@ function AssistantMarkdownDocument({
       <Markdown
         baseFontSize={baseFontSize}
         components={chatCodeComponents}
-        content={deferredContent}
+        content={safeContent}
         cursor={cursor}
       />
     );
@@ -194,7 +201,7 @@ function AssistantMarkdownDocument({
         <Markdown
           baseFontSize={baseFontSize}
           components={assistantCodeComponents}
-          content={deferredContent}
+          content={safeContent}
           // The vendor cursor appends a literal token, which corrupts unfinished DSL.
           cursor={false}
         />
