@@ -134,6 +134,17 @@ vi.mock("@agentscope-ai/design", () => {
       error: vi.fn(),
     }),
     Select: selectLike,
+    Switch: (props: Record<string, unknown>) =>
+      React.createElement("input", {
+        type: "checkbox",
+        checked: Boolean(props.checked),
+        disabled: Boolean(props.disabled),
+        "aria-label": props["aria-label"],
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+          (props.onChange as ((value: boolean) => void) | undefined)?.(
+            event.target.checked,
+          ),
+      }),
     Tooltip: passThrough,
     Tag: passThrough,
     Spin: passThrough,
@@ -245,6 +256,9 @@ const mockServerStatus: LocalServerStatus = {
   port: 8080,
   model_name: null,
   message: null,
+  accelerator: "metal",
+  device_name: "Apple M5 Max",
+  version: "0.9.0",
 };
 
 const mockLlamacppProgress: LocalDownloadProgress = {
@@ -276,6 +290,8 @@ const mockUpdateStatus: LocalServerUpdateStatus = {
 const mockConfig: LocalModelConfig = {
   max_context_length: 65536,
   port: 8080,
+  gpu_acceleration: true,
+  auto_update: false,
 };
 
 // Helper to setup default API mocks
@@ -686,6 +702,8 @@ describe("LocalModelManageModal", () => {
       vi.mocked(api.getLocalModelConfig).mockResolvedValue({
         max_context_length: 131072,
         port: 9090,
+        gpu_acceleration: true,
+        auto_update: false,
       });
 
       renderModal();
@@ -725,8 +743,8 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      // the first save button belongs to max context length
-      await user.click(saveButtons[0]);
+      // max context length follows the two switch rows
+      await user.click(saveButtons[2]);
 
       // the settings API must be called
       await waitFor(() => {
@@ -759,8 +777,8 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      // the second save button belongs to server port
-      await user.click(saveButtons[1]);
+      // server port follows the two switch rows and max context length
+      await user.click(saveButtons[3]);
 
       // the settings API must be called
       await waitFor(() => {
@@ -902,7 +920,7 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      await user.click(saveButtons[0]);
+      await user.click(saveButtons[2]);
 
       // the API must be called (the error is handled internally)
       await waitFor(() => {
@@ -1002,7 +1020,7 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      await user.click(saveButtons[0]);
+      await user.click(saveButtons[2]);
 
       // Below the minimum, the save API must NOT be called
       await new Promise((r) => setTimeout(r, 50));
@@ -1022,7 +1040,7 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      await user.click(saveButtons[0]);
+      await user.click(saveButtons[2]);
 
       await new Promise((r) => setTimeout(r, 50));
       expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
@@ -1041,8 +1059,8 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      // the second save button belongs to server port
-      await user.click(saveButtons[1]);
+      // server port follows the two switch rows and max context length
+      await user.click(saveButtons[3]);
 
       await new Promise((r) => setTimeout(r, 50));
       expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
@@ -1114,6 +1132,91 @@ describe("LocalModelManageModal", () => {
           expect(api.startLocalModelDownload).toHaveBeenCalled(),
         );
       }
+    });
+  });
+
+  describe("加速器状态与运行库开关", () => {
+    it("显示检测到的 Metal 加速器", async () => {
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localRuntimeAcceleratorLabel"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("models.localRuntimeAcceleratorMetal"),
+      ).toBeInTheDocument();
+    });
+
+    it("探测中显示检测状态而不是 CPU", async () => {
+      vi.mocked(api.getLocalServerStatus).mockResolvedValue({
+        ...mockServerStatus,
+        accelerator: null,
+        device_name: null,
+        version: null,
+      });
+
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localRuntimeAcceleratorPending"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("models.localRuntimeAcceleratorCpu"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("保存 GPU 加速开关", async () => {
+      const user = userEvent.setup();
+      renderModal();
+
+      await waitFor(() => expect(api.getLocalModelConfig).toHaveBeenCalled());
+      await user.click(screen.getByText("models.localAdvancedConfigTitle"));
+
+      const gpuSwitch = screen.getAllByRole("checkbox")[0];
+      await user.click(gpuSwitch);
+
+      const saveButtons = screen.getAllByRole("button", {
+        name: /models.save/i,
+      });
+      await user.click(saveButtons[0]);
+
+      await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          gpu_acceleration: false,
+        });
+      });
+    });
+
+    it("保存自动更新开关", async () => {
+      const user = userEvent.setup();
+      renderModal();
+
+      await waitFor(() => expect(api.getLocalModelConfig).toHaveBeenCalled());
+      await user.click(screen.getByText("models.localAdvancedConfigTitle"));
+
+      const autoUpdateSwitch = screen.getAllByRole("checkbox")[1];
+      await user.click(autoUpdateSwitch);
+
+      const saveButtons = screen.getAllByRole("button", {
+        name: /models.save/i,
+      });
+      await user.click(saveButtons[1]);
+
+      await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          auto_update: true,
+        });
+      });
+    });
+
+    it("自动更新开关默认关闭", async () => {
+      const user = userEvent.setup();
+      renderModal();
+
+      await waitFor(() => expect(api.getLocalModelConfig).toHaveBeenCalled());
+      await user.click(screen.getByText("models.localAdvancedConfigTitle"));
+
+      expect(screen.getAllByRole("checkbox")[1]).not.toBeChecked();
     });
   });
 });

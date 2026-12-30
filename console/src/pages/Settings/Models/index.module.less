@@ -3193,3 +3193,74 @@
     padding-inline: 8px;
   }
 }
+
+.localRuntimeAcceleratorRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--app-border-subtle);
+  border-radius: 8px;
+  background: var(--app-surface-subtle);
+}
+
+.localRuntimeAcceleratorRow .localStatusBadge {
+  gap: 4px;
+}
+
+.localRuntimeAcceleratorLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--models-text-faint);
+  font-size: var(--app-font-caption);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.localRuntimeAcceleratorSpinner {
+  animation: localRuntimeSpin 1s linear infinite;
+}
+
+.localAdvancedConfigSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--app-border-subtle);
+  border-radius: 10px;
+  background: var(--app-surface-subtle);
+}
+
+.localAdvancedConfigSwitchLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--models-text);
+  font-size: var(--app-font-secondary);
+  font-weight: 500;
+}
+
+.localAdvancedConfigSwitchControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@keyframes localRuntimeSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .localRuntimeAcceleratorSpinner {
+    animation: none;
+  }
+}

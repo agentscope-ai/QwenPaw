@@ -1,8 +1,15 @@
 import { memo } from "react";
 import { Button, Modal, Tooltip } from "@agentscope-ai/design";
-import { X as CloseOutlined, Download as DownloadOutlined } from "lucide-react";
+import {
+  X as CloseOutlined,
+  Download as DownloadOutlined,
+  Cpu as CpuOutlined,
+  LoaderCircle,
+  Zap as ZapOutlined,
+} from "lucide-react";
 import { Progress } from "antd";
 import { useTranslation } from "react-i18next";
+import InlineHelp from "../../../../../../components/InlineHelp";
 import type {
   LocalDownloadProgress,
   LocalServerStatus,
@@ -75,6 +82,22 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
   const progressPercent = getProgressPercent(progress);
   const progressText = isDownloading ? formatProgressText(progress) : null;
   const canTriggerUpdate = hasUpdate && !isDownloading;
+  const accelerator = serverStatus?.accelerator;
+  const acceleratorPending = installed && accelerator === null;
+  const hasGpuAccelerator = accelerator === "metal" || accelerator === "cuda";
+  const acceleratorLabel = acceleratorPending
+    ? t("models.localRuntimeAcceleratorPending")
+    : accelerator === "metal"
+    ? t("models.localRuntimeAcceleratorMetal", {
+        device:
+          serverStatus?.device_name ?? t("models.localRuntimeAcceleratorGpu"),
+      })
+    : accelerator === "cuda"
+    ? t("models.localRuntimeAcceleratorCuda", {
+        device:
+          serverStatus?.device_name ?? t("models.localRuntimeAcceleratorGpu"),
+      })
+    : t("models.localRuntimeAcceleratorCpu");
 
   const handleConfirmUpdate = () => {
     Modal.confirm({
@@ -105,8 +128,33 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
         </div>
       </div>
 
-      <div className={styles.localSectionNotice}>
-        {t("models.localRuntimeComputeHint")}
+      <div className={styles.localRuntimeAcceleratorRow}>
+        <span className={styles.localRuntimeAcceleratorLabel}>
+          {t("models.localRuntimeAcceleratorLabel")}
+          <InlineHelp subject={t("models.localRuntimeAcceleratorLabel")}>
+            {t("models.localRuntimeAcceleratorHint")}
+          </InlineHelp>
+        </span>
+        <span
+          className={`${styles.localStatusBadge} ${
+            hasGpuAccelerator
+              ? styles.localStatusBadgeInstalled
+              : styles.localStatusBadgeMuted
+          }`}
+        >
+          {acceleratorPending ? (
+            <LoaderCircle
+              size="1em"
+              aria-hidden="true"
+              className={styles.localRuntimeAcceleratorSpinner}
+            />
+          ) : hasGpuAccelerator ? (
+            <ZapOutlined size="1em" aria-hidden="true" />
+          ) : (
+            <CpuOutlined size="1em" aria-hidden="true" />
+          )}
+          <span>{acceleratorLabel}</span>
+        </span>
       </div>
 
       <div className={styles.localEngineStatusRow}>
