@@ -4,9 +4,14 @@
 
 from __future__ import annotations
 
-import sys
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, mock_open, patch
+import errno
+import os
+import signal
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
 
@@ -231,8 +236,8 @@ class TestDetectPlatformMode:
 class TestLinuxSandboxExecution:
     """Test Landlock sandbox process configuration."""
 
-    def test_execute_redirects_stdin_to_devnull(self, tmp_path):
-        """Landlock commands must not inherit the parent console stdin."""
+    async def test_anonymous_launcher_and_group_cleanup(self, tmp_path):
+        """No shared launcher file, including after a normal leader exit."""
         from qwenpaw.sandbox.linux_sandbox import LinuxSandbox
 
         sandbox = LinuxSandbox(
@@ -241,28 +246,197 @@ class TestLinuxSandboxExecution:
                 workspace_dir=str(tmp_path),
             ),
         )
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"ok", b""))
-
         with (
             patch(
                 "qwenpaw.sandbox.linux_sandbox._generate_sandbox_script",
-                return_value="print('sandbox')",
+                return_value=(
+                    "import sys\n"
+                    "print('sandbox', sys.flags.isolated, sys.flags.no_site)"
+                ),
             ),
             patch(
-                "qwenpaw.sandbox.linux_sandbox."
                 "asyncio.create_subprocess_exec",
-                new=AsyncMock(return_value=proc),
+                wraps=asyncio.create_subprocess_exec,
             ) as create_process,
+            patch("os.killpg") as kill_group,
+            patch("tempfile.mkstemp", side_effect=AssertionError),
         ):
-            result = asyncio.run(sandbox.execute("echo ok"))
+            async with sandbox:
+                result = await sandbox.execute("echo ok")
 
-        assert result.exit_code == 0
-        assert (
-            create_process.call_args.kwargs["stdin"]
-            is asyncio.subprocess.DEVNULL
+        assert result.exit_code == 0, result.stderr
+        assert result.stdout.strip() == "sandbox 1 1"
+        args, options = create_process.call_args
+        assert options["stdin"] is asyncio.subprocess.DEVNULL
+        assert options["start_new_session"]
+        assert len(options["pass_fds"]) == 1
+        assert all("print(" not in arg for arg in args)
+        kill_group.assert_called_once()
+        assert kill_group.call_args.args[1] == signal.SIGKILL
+
+    async def test_incomplete_launcher_is_rejected(self):
+        from qwenpaw.sandbox.linux_sandbox import _spawn_landlock
+
+        loop = asyncio.get_running_loop()
+        send = loop.sock_sendall
+
+        async def truncate(sock, data):
+            await send(sock, data[:-1])
+
+        with patch.object(loop, "sock_sendall", truncate):
+            proc = await _spawn_landlock(
+                sys.executable,
+                "print('must not run')\n",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        out, err = await proc.communicate()
+        assert proc.returncode != 0
+        assert not out
+        assert b"incomplete launcher" in err
+
+    async def test_private_tmp_per_command(self, tmp_path):
+        from qwenpaw.sandbox import linux_sandbox as linux
+
+        config = SandboxConfig(
+            mode=SandboxMode.LANDLOCK,
+            workspace_dir=str(tmp_path),
+            allow_read_all=False,
+            env_vars={"TMPDIR": "/tmp"},
         )
+        sandbox = linux.LinuxSandbox(config)
+        directories = []
+        generate = linux._generate_sandbox_script
+
+        def inspect_policy(effective, *args):
+            directory = Path(effective.env_vars["TMPDIR"])
+            directories.append(directory)
+            assert directory.parent == Path("/tmp")
+            assert directory.is_dir()
+            assert effective.env_vars["TMP"] == str(directory)
+            assert effective.env_vars["TEMP"] == str(directory)
+            script = generate(effective, *args)
+            assert "add_path('/tmp'," not in script
+            assert f"add_path({str(directory)!r}," in script
+            assert effective.mounts[-1].writable
+            return "print('ok')"
+
+        with patch.object(linux, "_generate_sandbox_script", inspect_policy):
+            for _ in range(2):
+                result = await sandbox.execute("true")
+                assert result.exit_code == 0, result.stderr
+                assert not directories[-1].exists()
+        assert directories[0] != directories[1]
+        assert config.env_vars == {"TMPDIR": "/tmp"}
+        assert not config.mounts
+
+    async def test_worker_keeps_stdin_for_ipc(self, tmp_path):
+        from qwenpaw.sandbox import process
+        from qwenpaw.sandbox.linux_sandbox import LinuxSandbox
+
+        config = SandboxConfig(
+            mode=SandboxMode.LANDLOCK,
+            workspace_dir=str(tmp_path),
+        )
+        session = process.SandboxProcess(
+            config,
+            [sys.executable, "-u"],
+            cwd=str(tmp_path),
+            env={},
+            limit=4096,
+        )
+        # Larger than typical socket buffers and Linux's single-argument limit.
+        script = "#" + "x" * 524288 + "\nprint(input(), flush=True)"
+        with (
+            patch.object(
+                process,
+                "create_sandbox",
+                return_value=LinuxSandbox(config),
+            ),
+            patch.object(
+                process,
+                "_generate_sandbox_script",
+                return_value=script,
+            ),
+            patch.object(Path, "write_text", side_effect=AssertionError),
+        ):
+            async with asyncio.timeout(10), session:
+                await session.write(b"ping\n")
+                assert await session.readline() == b"ping\n"
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    async def test_cleanup_on_interruption(self, tmp_path, cancel):
+        from qwenpaw.sandbox import linux_sandbox as linux
+
+        sandbox = linux.LinuxSandbox(
+            SandboxConfig(
+                mode=SandboxMode.LANDLOCK,
+                workspace_dir=str(tmp_path),
+                timeout_seconds=10 if cancel else 0.1,
+            ),
+        )
+        started = asyncio.Event()
+
+        async def wait_for_exit():
+            started.set()
+            await asyncio.Future()
+
+        proc = MagicMock(pid=123, returncode=None)
+        proc.communicate = wait_for_exit
+        with (
+            patch.object(linux, "_spawn_landlock", return_value=proc),
+            patch.object(
+                linux,
+                "_generate_sandbox_script",
+                return_value="pass",
+            ) as generate,
+            patch("os.killpg") as kill_group,
+        ):
+            task = asyncio.create_task(sandbox.execute("true"))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                assert (await task).timed_out
+        kill_group.assert_called_once_with(proc.pid, signal.SIGKILL)
+        assert not Path(generate.call_args.args[0].env_vars["TMPDIR"]).exists()
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="requires Landlock")
+    async def test_kernel_isolates_scratch_directory(self, tmp_path):
+        from qwenpaw.sandbox import linux_sandbox as linux
+
+        # Containers may support Landlock without exposing securityfs.
+        try:
+            fd = linux._landlock_create_ruleset(
+                linux._get_libc(),
+                linux._FS_READ_ACCESS,
+            )
+        except OSError as exc:
+            if exc.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM):
+                pytest.skip(str(exc))
+            raise
+        os.close(fd)
+        sandbox = linux.LinuxSandbox(
+            SandboxConfig(
+                mode=SandboxMode.LANDLOCK,
+                workspace_dir=str(tmp_path),
+                mounts=[MountSpec(str(tmp_path), writable=True)],
+                allow_read_all=False,
+            ),
+        )
+        result = await sandbox.execute(
+            'test -w "$TMPDIR" && touch "$TMPDIR/file" && '
+            'test "$TMPDIR" != /tmp && printf "%s" "$TMPDIR"',
+        )
+        assert result.exit_code == 0, result.stderr
+        assert not Path(result.stdout).exists()
+        # A sibling outside every grant must remain inaccessible.
+        with tempfile.TemporaryDirectory(dir="/tmp") as sibling:
+            result = await sandbox.execute(f"touch {sibling}/file")
+            assert result.exit_code != 0
+            assert not (Path(sibling) / "file").exists()
 
 
 class TestLinuxSandboxRuleCompilation:
