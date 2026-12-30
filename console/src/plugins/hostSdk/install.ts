@@ -50,11 +50,16 @@ import {
   getCurrentSessionId,
 } from "./hooks";
 import { hostFetch } from "./fetch";
+import { HostLink } from "./HostLink";
 import { submitChat } from "./chatSubmit";
 import { composer } from "./composer";
 import { selectAgent } from "./selectAgent";
 import { openExternalLink } from "../../utils/openExternalLink";
-import type { ChatCodeBlockProps, ChatSubmitInput } from "../types/qwenpaw";
+import type {
+  ChatCodeBlockProps,
+  ChatPanelProps,
+  ChatSubmitInput,
+} from "../types/qwenpaw";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Plugin-facing API surface
@@ -161,6 +166,11 @@ interface ResponsePartial {
 }
 
 export interface QwenPawChatNamespace {
+  /** Mount a panel above the conversation. */
+  panel(
+    pluginId: string,
+    component: React.ComponentType<ChatPanelProps>,
+  ): Disposable;
   composer: typeof composer;
   codeBlock(
     pluginId: string,
@@ -353,6 +363,7 @@ function makeChatNamespace(): QwenPawChatNamespace {
   };
 
   return {
+    panel: (pid, component) => chatExtensions.addPanel(pid, component),
     welcome: {
       set: (pid, partial) => applyPartial(pid, partial, welcomeFieldMap),
       render: (pid, value) =>
@@ -509,4 +520,5 @@ export function installHostSdk(): void {
   if (!host.getCurrentSessionId) host.getCurrentSessionId = getCurrentSessionId;
   if (!host.fetch) host.fetch = hostFetch;
   if (!host.openExternalLink) host.openExternalLink = openExternalLink;
+  if (!host.Link) host.Link = HostLink;
 }

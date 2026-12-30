@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocation, useNavigate } from "react-router-dom";
+import { HostLink } from "../plugins/hostSdk/HostLink";
 import WindowRouter from "./WindowRouter";
 import { useOsRoute } from "./osRouteStore";
 import { useOsWindows } from "./osWindowStore";
@@ -94,6 +95,27 @@ describe("WindowRouter", () => {
       expect(screen.getByTestId("path").textContent).toBe("/chat"),
     );
     expect(useOsRoute.getState().navigateTo).not.toHaveBeenCalled();
+  });
+
+  it("opens the window of the page that a plugin links to", async () => {
+    render(
+      <WindowRouter
+        routeId="core.chat"
+        base="/chat"
+        element={<HostLink to="/models">Models</HostLink>}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("link", { name: "Models" }));
+
+    await waitFor(() =>
+      expect(useOsRoute.getState().navigateTo).toHaveBeenCalledWith(
+        "core.models",
+        "/models",
+      ),
+    );
+    // The plugin's own window still shows the plugin.
+    expect(screen.getByRole("link", { name: "Models" })).toBeInTheDocument();
   });
 
   it("navigates to a deep-link target already pending when the window opens", () => {

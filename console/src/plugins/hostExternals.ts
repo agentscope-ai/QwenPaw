@@ -35,6 +35,7 @@ import { combineDisposables, type Disposable } from "./registry/types";
 import type {
   Localized,
   HostAgentInfo,
+  HostLinkProps,
   HostSessionInfo,
   HostThemeMode,
   QwenPawChatNamespace,
@@ -73,6 +74,7 @@ export interface HostExternals {
   getSelectedAgentId?: () => string;
   getCurrentSessionId?: () => string | null;
   openExternalLink?: (url: string) => void;
+  Link?: React.ComponentType<HostLinkProps>;
   fetch?: (path: string, init?: RequestInit) => Promise<Response>;
 }
 

@@ -1,22 +1,31 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useState,
+  type MutableRefObject,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { ArrowDown } from "lucide-react";
-import { attachBottomFollow } from "./bottomFollow";
+import {
+  attachBottomFollow,
+  type BottomFollowController,
+} from "./bottomFollow";
 import { getMessageScroller } from "./messageScroll";
 import styles from "./HistoryMessageWindow.module.less";
 
 export function ChatBottomFollow({
   rootRef,
+  controllerRef: controller,
   sessionId,
   disabled,
 }: {
   rootRef: RefObject<HTMLDivElement>;
+  controllerRef: MutableRefObject<BottomFollowController | undefined>;
   sessionId?: string;
   disabled: boolean;
 }) {
   const [target, setTarget] = useState<HTMLElement | null>(null);
   const [away, setAway] = useState(false);
-  const controller = useRef<ReturnType<typeof attachBottomFollow>>();
   useEffect(() => {
     const root = rootRef.current;
     if (!root || disabled) return;
@@ -42,7 +51,7 @@ export function ChatBottomFollow({
       controller.current = undefined;
       attached?.parentElement?.removeAttribute("data-chat-bottom-owner");
     };
-  }, [rootRef, sessionId, disabled]);
+  }, [rootRef, controller, sessionId, disabled]);
   if (disabled || !target || !away) return null;
   return createPortal(
     <button

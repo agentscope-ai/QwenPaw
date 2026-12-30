@@ -23,6 +23,17 @@ export type PageResult = {
   pendingForwardFill?: boolean;
 };
 
+/** Where to read on backwards in a turn that forward paging has begun. */
+type ForwardCursor = {
+  boundary: string;
+  before: string;
+  /** Its first message here is a slice that lacks its beginning. */
+  open?: boolean;
+  /** The turn, and a stored message of it to page forward from. */
+  turnId?: string;
+  after?: string;
+};
+
 function turn(m: Bubble) {
   return positionOf(m)?.turn_id ?? responseTurnId(m);
 }
@@ -44,7 +55,9 @@ export class HistoryRanges {
   private latest: Range;
 
   private readonly join: Join;
-  forwardFragment?: { boundary: string; before: string; messages: Bubble[] };
+  forwardFragment?: ForwardCursor & { messages: Bubble[] };
+  /** The last turn read forward, while `boundary` is the last user message. */
+  forwardTurn?: { boundary: string; after: string };
   constructor(
     messages: Bubble[],
     page: ChatHistoryMetadata | undefined,
@@ -59,6 +72,11 @@ export class HistoryRanges {
   }
   get current() {
     return this.pages[this.pages.length - 1];
+  }
+  /** The message to page forward from, for a caller that has `target`. */
+  forwardAfter(target?: string) {
+    const turn = this.forwardTurn;
+    return turn && turn.boundary === target ? turn.after : target;
   }
   hasCompleteHead(head: Bubble) {
     const old = this.latest.messages.find((m) => same(m, head));
@@ -128,18 +146,17 @@ export class HistoryRanges {
   containsLatest(target: string) {
     return hasHistoryQuestion(this.latest.messages, target);
   }
-  jump(messages: Bubble[], page: ChatHistoryMetadata, isLatest: boolean) {
-    if (isLatest) {
-      this.refresh(messages, page, false);
-      return this.restore();
-    }
+  /** An anchor ends at its own turn. Only `restore` shows the latest range. */
+  jump(messages: Bubble[], page: ChatHistoryMetadata) {
     this.pages = [{ messages, page }];
     this.forwardFragment = undefined;
+    this.forwardTurn = undefined;
     return this.current;
   }
   restore() {
     this.pages = [this.latest];
     this.forwardFragment = undefined;
+    this.forwardTurn = undefined;
     return this.latest;
   }
   // Capture aliases without ever caching an SDK writer or placeholder.
@@ -153,6 +170,7 @@ export class HistoryRanges {
 
   /** Commit a page only after assembly and validation succeeded. */
   prepend(messages: Bubble[], page: ChatHistoryMetadata, accumulate: boolean) {
+    const fromLatest = accumulate && !this.browsing;
     const previous = this.current.messages;
     const boundary = accumulate ? previous : previous.slice(0, 1);
     const joined = this.join(messages, boundary);
@@ -166,6 +184,8 @@ export class HistoryRanges {
     const range = { messages: visible, page };
     if (accumulate) this.pages[this.pages.length - 1] = range;
     else this.pages.push(range);
+    // Older turns that only extend the latest page do not leave it.
+    if (fromLatest && visible.length === joined.length) this.latest = range;
     if (this.pages.length > 4) this.pages.shift();
 
     return visible;
@@ -177,7 +197,7 @@ export class HistoryRanges {
     messages: Bubble[],
     page: ChatHistoryMetadata,
     continuation: string | undefined,
-    next?: { boundary: string; before: string },
+    next?: ForwardCursor,
   ) {
     const suffix =
       continuation && this.forwardFragment?.before === continuation
@@ -186,6 +206,7 @@ export class HistoryRanges {
     const joined = suffix.length ? this.join(messages, suffix) : messages;
     this.extendLatest(messages, joined, page, suffix);
     this.forwardFragment = next ? { ...next, messages: joined } : undefined;
+    this.forwardTurn = undefined;
   }
 
   // Both directions extend exactly the leading incomplete turn. When the

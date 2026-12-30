@@ -114,6 +114,8 @@ export interface HistoryWindowSnapshot {
   onNavigateToUserMessage: (
     message: HistoryUserMessage,
     mode: HistoryNavigationMode,
+    /** The window only fills its viewport. The reader did not ask for it. */
+    fill?: boolean,
   ) => void;
   onCancelPending: () => void;
   onReturnToLatest?: () => void;
@@ -193,8 +195,13 @@ export const historyMessageWindow = {
       publish({ ...snapshot, onReturnToLatest });
   },
   setCanLoadNewer(sessionId: string, canLoadNewer: boolean) {
+    // Past the end nothing is left to fill, whatever the last page asked for.
     if (snapshot?.sessionId === sessionId)
-      publish({ ...snapshot, canLoadNewer });
+      publish({
+        ...snapshot,
+        canLoadNewer,
+        pendingForwardFill: canLoadNewer && snapshot.pendingForwardFill,
+      });
   },
   setNewerLoadFailed(sessionId: string, newerLoadFailed: boolean) {
     if (snapshot?.sessionId === sessionId)

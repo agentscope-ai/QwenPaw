@@ -41,6 +41,7 @@ export type ChatScalarField = (typeof ChatScalar)[keyof typeof ChatScalar];
 
 /** Additive list slot keys. */
 export const ChatList = {
+  panels: "panels",
   rightHeader: "header.rightHeader",
   senderPrefix: "sender.prefix",
   senderSuggestions: "sender.suggestions",

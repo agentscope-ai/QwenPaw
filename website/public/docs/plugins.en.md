@@ -1130,6 +1130,15 @@ const agent = window.QwenPaw.host.useSelectedAgent(); // { id: string }
 const session = window.QwenPaw.host.useCurrentSession(); // { id: string } | null
 ```
 
+**Link to a Console page from a React component**
+
+```tsx
+const { Link } = window.QwenPaw.host;
+<Link to="/models">Manage models</Link>;
+```
+
+`Link` preserves the Console's base path and navigates without reloading the page. In desktop mode it opens the window for the target page.
+
 **Imperative getters (can be called anywhere):**
 
 ```ts
