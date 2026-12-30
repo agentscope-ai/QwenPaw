@@ -306,11 +306,9 @@ class FallbackChatModel(ChatModelBase):
         )
 
     def _begin_request(self) -> tuple[Token, tuple[int, ...]]:
-        """Plan this request and activate its first candidate."""
+        """Plan this request and snapshot the pre-request active model."""
         plan = self._request_plan()
-        start = self._models[plan[0]]
-        token = self._active_model_var.set(start)
-        self._apply_thinking_omit_ids(start)
+        token = self._active_model_var.set(self._models[plan[0]])
         return token, plan
 
     def _end_request(self, token: Token) -> None:
@@ -348,7 +346,6 @@ class FallbackChatModel(ChatModelBase):
         *args: Any,
         **kwargs: Any,
     ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
-        last_error: Exception | None = None
         errors: dict[int, Exception] = {}
         fallback_events: list[dict[str, str]] = []
         token: Token | None
@@ -362,7 +359,6 @@ class FallbackChatModel(ChatModelBase):
                 try:
                     response = await model(*args, **kwargs)
                 except Exception as exc:
-                    last_error = exc
                     errors[index] = exc
                     if not self._can_try_next(position, plan, exc):
                         selected = self._finish_failed_attempt(
@@ -400,8 +396,7 @@ class FallbackChatModel(ChatModelBase):
                     fallback_events,
                     model,
                 )
-            assert last_error is not None
-            raise self._select_final_error(errors, last_error)
+            raise AssertionError(f"Unreachable fallback loop exit")
         finally:
             if token is not None:
                 self._end_request(token)
@@ -533,7 +528,7 @@ class FallbackChatModel(ChatModelBase):
                     if selected is exc:
                         raise
                     raise selected
-        raise self._select_final_error(errors, last_error)
+        raise AssertionError(f"Unreachable fallback loop exit")
 
     def _select_final_error(
         self,
@@ -721,7 +716,6 @@ class FallbackChatModel(ChatModelBase):
         *args: Any,
         **kwargs: Any,
     ) -> Any:
-        last_error: Exception | None = None
         errors: dict[int, Exception] = {}
         fallback_events: list[dict[str, str]] = []
         token, plan = self._begin_request()
@@ -737,7 +731,6 @@ class FallbackChatModel(ChatModelBase):
                         **kwargs,
                     )
                 except Exception as exc:
-                    last_error = exc
                     errors[index] = exc
                     if not self._can_try_next(position, plan, exc):
                         selected = self._finish_failed_attempt(
@@ -760,7 +753,6 @@ class FallbackChatModel(ChatModelBase):
                     fallback_events,
                     model,
                 )
-            assert last_error is not None
-            raise self._select_final_error(errors, last_error)
+            raise AssertionError(f"Unreachable fallback loop exit")
         finally:
             self._end_request(token)

@@ -393,7 +393,11 @@ async def test_reme_memory_model_respects_disabled_cooldown(
     agent_config.running.reme_light_memory_config.memory_model = (
         ModelSlotConfig(provider_id=f"mem-prov", model=f"mem-fast")
     )
-    main_model = _DummyMemoryModel(f"main-chat", f"main-prov")
+    main_primary = _DummyMemoryModel(f"main-chat", f"main-prov")
+    main_model = FallbackChatModel(
+        [main_primary, _DummyMemoryModel(f"backup", f"backup-prov")],
+        cooldown=CooldownPolicy(enabled=False),
+    )
     memory_model = _DummyMemoryModel(
         f"mem-fast",
         f"mem-prov",
@@ -420,7 +424,7 @@ async def test_reme_memory_model_respects_disabled_cooldown(
         response = await actual_model(messages=[])
         assert response.content[0][f"text"] == f"ok"
     assert memory_model.calls == 2
-    assert main_model.calls == 2
+    assert main_primary.calls == 2
     assert model_cooldown.is_on_cooldown(f"mem-prov:mem-fast") is False
 
 
@@ -442,7 +446,12 @@ async def test_reme_memory_model_forwards_custom_cooldown_durations(
     agent_config.running.reme_light_memory_config.memory_model = (
         ModelSlotConfig(provider_id=f"mem-prov", model=f"mem-fast")
     )
-    main_model = _DummyMemoryModel(f"main-chat", f"main-prov")
+    main_model = FallbackChatModel(
+        [
+            _DummyMemoryModel(f"main-chat", f"main-prov"),
+            _DummyMemoryModel(f"backup", f"backup-prov"),
+        ],
+    )
     memory_model = _DummyMemoryModel(f"mem-fast", f"mem-prov")
     factory = AsyncMock(side_effect=[(main_model, None), (memory_model, None)])
     monkeypatch.setattr(
@@ -476,8 +485,17 @@ async def test_reme_memory_model_forwards_custom_cooldown_durations(
             False,
             [ModelSlotConfig(provider_id=f"backup-prov", model=f"backup")],
         ),
+        (
+            True,
+            [ModelSlotConfig(provider_id=f"backup-prov", model=f"backup")],
+        ),
     ],
-    ids=[f"disabled-no-fallbacks", f"enabled-no-fallbacks", f"disabled-list"],
+    ids=[
+        f"disabled-no-fallbacks",
+        f"enabled-no-fallbacks",
+        f"disabled-list",
+        f"filtered-empty-chain",
+    ],
 )
 async def test_reme_memory_model_disables_cooldown_without_active_fallback(
     monkeypatch,

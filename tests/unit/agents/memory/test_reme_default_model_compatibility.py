@@ -182,6 +182,43 @@ async def test_cooldown_keeps_dedicated_vision_memory_model(
 
 
 @pytest.mark.parametrize(
+    (f"fallback_names", f"target_scope", f"expect_cooldown"),
+    [
+        ([f"missing-model"], f"configured", False),
+        ([f"agent"], f"configured", False),
+        ([f"vision-fallback"], f"free_only", False),
+        ([f"vision-fallback"], f"configured", True),
+        ([f"global"], f"configured", True),
+    ],
+    ids=[
+        f"missing-model",
+        f"duplicate-primary",
+        f"free-only-filtered",
+        f"active-fallback",
+        f"deduped-memory-slot",
+    ],
+)
+async def test_reme_cooldown_matches_filtered_chat_fallback_chain(
+    local_models,
+    make_memory_model_manager,
+    make_memory_profile,
+    fallback_names: list[str],
+    target_scope: str,
+    expect_cooldown: bool,
+) -> None:
+    """ReMe cooldown follows whether filtered chat fallbacks actually exist."""
+    _ = local_models
+    profile = make_memory_profile(_slot(f"global"), fallback_names)
+    profile.fallback_policy.target_scope = target_scope
+    manager = make_memory_model_manager(profile.id)
+
+    actual = await manager._update_qwenpaw_model()
+
+    assert isinstance(actual, FallbackChatModel)
+    assert actual._cooldown.enabled is expect_cooldown
+
+
+@pytest.mark.parametrize(
     "provider_id",
     ["OLLAMA", ""],
     ids=["alias", "inherited"],

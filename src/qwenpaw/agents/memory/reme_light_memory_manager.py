@@ -109,19 +109,6 @@ def _supports_images(model: Any) -> bool:
     )
 
 
-def _resolve_reme_cooldown_policy(agent_config: Any) -> CooldownPolicy:
-    """Enable ReMe cooldown only when agent fallback models are active."""
-    fallback_policy = getattr(agent_config, f"fallback_policy", None)
-    fallback_models = getattr(agent_config, f"fallback_models", None) or ()
-    if (
-        fallback_policy is None
-        or not bool(getattr(fallback_policy, f"enabled", False))
-        or not fallback_models
-    ):
-        return CooldownPolicy(enabled=False)
-    return resolve_cooldown_policy(fallback_policy)
-
-
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -693,11 +680,17 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                     ):
                         # Never send memory images to a text-only main model.
                         fallback = None
+                    # Match the filtered chat fallback chain before
+                    # deduplication drops a slot shared with memory_model.
+                    cooldown_policy = (
+                        resolve_cooldown_policy(
+                            getattr(agent_config, f"fallback_policy", None),
+                        )
+                        if isinstance(main_model, FallbackChatModel)
+                        else CooldownPolicy(enabled=False)
+                    )
                     if isinstance(fallback, FallbackChatModel):
                         fallback = fallback.without_models({memory_identity})
-                    cooldown_policy = _resolve_reme_cooldown_policy(
-                        agent_config,
-                    )
                     if fallback is None:
                         model = memory_model
                     else:
