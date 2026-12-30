@@ -30,18 +30,33 @@ QWENPAW_BIN="$QWENPAW_HOME/bin"
 PYTHON_VERSION="3.12"
 QWENPAW_REPO="https://github.com/agentscope-ai/QwenPaw.git"
 
-# New: Intelligent selection of PyPI source (automatically using Alibaba Cloud mirror for domestic users, and official source for overseas users)
-choose_pypi_mirror() {
-    # Test the connectivity of the official PyPI source (timeout 3 seconds, no output)
-    if curl -s --connect-timeout 3 https://pypi.org/simple/ > /dev/null 2>&1; then
-        echo "https://pypi.org/simple/"
-        info "Using official PyPI source (network is good)" >&2
-    else
-        echo "https://mirrors.aliyun.com/pypi/simple/"
-        info "Using Aliyun PyPI mirror (official source is unreachable)" >&2
-    fi
+# GET a single project page, not the entire Simple index. Each source gets
+# at most 8 seconds (up to 2 probes); override retries inherited from .curlrc.
+probe_pypi_index() {
+    curl -fsL --retry 0 --connect-timeout 3 --max-time 8 \
+        --output /dev/null "${1}pip/" 2>/dev/null
 }
-PYPI_MIRROR=$(choose_pypi_mirror)
+
+choose_pypi_mirror() {
+    local official="https://pypi.org/simple/"
+    local aliyun="https://mirrors.aliyun.com/pypi/simple/"
+    info "Checking official PyPI connectivity..." >&2
+    if probe_pypi_index "$official"; then
+        info "Using official PyPI source ($official)" >&2
+        echo "$official"
+        return 0
+    fi
+
+    warn "Official PyPI check failed or timed out; checking Aliyun mirror ($aliyun)" >&2
+    if probe_pypi_index "$aliyun"; then
+        info "Using Aliyun mirror ($aliyun)" >&2
+        echo "$aliyun"
+        return 0
+    fi
+
+    error "Neither PyPI nor the Aliyun mirror is reachable; check your network and retry. No environment was changed."
+    return 1
+}
 
 # New: Automatically clear old virtual environments and skip interactive prompts
 export UV_VENV_CLEAR=1
@@ -104,6 +119,10 @@ case "$OS" in
 esac
 
 printf "${GREEN}[qwenpaw]${RESET} Installing QwenPaw into ${BOLD}%s${RESET}\n" "$QWENPAW_HOME"
+
+# After --help and the startup line so help stays offline and a slow PyPI
+# cannot look like a silent hang.
+PYPI_MIRROR=$(choose_pypi_mirror)
 
 # ── Step 1: Ensure uv is available ───────────────────────────────────────────
 ensure_uv() {
