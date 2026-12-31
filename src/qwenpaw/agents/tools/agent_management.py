@@ -2260,12 +2260,14 @@ async def _spawn_forked_subagent(
         from ..acp.meta import ACP_PROJECT_DIR_META_KEY
 
         workspace_dir = get_current_workspace_dir()
+        fork_scope_id = get_active_fork_scope(workspace_dir)
         registered = await asyncio.to_thread(
             register_fork,
             worktree_path,
             worktree_branch,
             session_id=fork_session_id,
             workspace_dir=workspace_dir,
+            scope_id=fork_scope_id,
         )
         if not registered:
             return _tool_text_response(
@@ -2273,7 +2275,6 @@ async def _spawn_forked_subagent(
                 f"(branch={worktree_branch or '?'}). Aborting spawn so "
                 "the merge gate cannot be bypassed.",
             )
-        fork_scope_id = get_active_fork_scope(workspace_dir)
         fork_extra = {
             "fork_project_dir": worktree_path,
             ACP_PROJECT_DIR_META_KEY: worktree_path,
