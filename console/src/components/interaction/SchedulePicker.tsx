@@ -5,11 +5,19 @@ import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import NumberFlow from "@number-flow/react";
 import { useTranslation } from "react-i18next";
 import { DurationWheel } from "./DurationWheel";
+import { NumberStepper } from "./NumberStepper";
 import { SharedModal } from "./SharedModal";
-import { readSchedule, writeSchedule, scheduleDays } from "./scheduleValue";
+import {
+  readSchedule,
+  scheduleDays,
+  writeHourlySchedule,
+  writeSchedule,
+} from "./scheduleValue";
 import styles from "./SchedulePicker.module.less";
 
-/** Edit common schedules directly; retain the original expression for advanced patterns. */
+const DEFAULT_TIME = 9 * 60;
+
+/** Edit common schedules and retain the original expression for custom patterns. */
 export function SchedulePicker({
   value = "0 9 * * *",
   onChange,
@@ -25,12 +33,17 @@ export function SchedulePicker({
   const surfaceId = useId();
   const reduced = useReducedMotion();
   const [open, setOpen] = useState(false);
-  const [advanced, setAdvanced] = useState(false);
+  const [editingCustom, setEditingCustom] = useState(false);
   const parsed = readSchedule(value);
-  const minutes = parsed?.minutes ?? 540;
-  const days = parsed?.days ?? [];
-  const mode =
-    advanced || !parsed ? "custom" : days.length ? "weekly" : "daily";
+  const minutes =
+    parsed?.mode === "hourly"
+      ? DEFAULT_TIME + parsed.minute
+      : parsed?.minutes ?? DEFAULT_TIME;
+  const days = parsed && parsed.mode !== "hourly" ? parsed.days : [];
+  const mode = editingCustom ? "custom" : parsed?.mode ?? "custom";
+  const hours = parsed?.mode === "hourly" ? parsed.hours : 1;
+  const hourlyIntervalId = `${surfaceId}-hourly-interval`;
+  const hourlyMinuteId = `${surfaceId}-hourly-minute`;
   const weekday = new Intl.DateTimeFormat(
     i18n.resolvedLanguage || i18n.language,
     { weekday: "short", timeZone: "UTC" },
@@ -47,19 +60,23 @@ export function SchedulePicker({
           disabled={disabled}
           aria-label={t("cronJobs.repeatFrequency")}
           options={[
+            { value: "hourly", label: t("cronJobs.cronTypeHourly") },
             { value: "daily", label: t("cronJobs.cronTypeDaily") },
             { value: "weekly", label: t("cronJobs.cronTypeWeekly") },
-            { value: "custom", label: t("common.advancedSettings") },
+            { value: "custom", label: t("cronJobs.cronTypeCustom") },
           ]}
           onChange={(mode) => {
-            setAdvanced(mode === "custom");
-            if (mode !== "custom")
+            setEditingCustom(mode === "custom");
+            if (mode === "hourly") {
+              onChange?.(writeHourlySchedule(minutes % 60));
+            } else if (mode !== "custom") {
               onChange?.(
                 writeSchedule(
                   minutes,
                   mode === "weekly" ? (days.length ? days : ["mon"]) : [],
                 ),
               );
+            }
           }}
         />
         {mode === "custom" ? (
@@ -69,6 +86,51 @@ export function SchedulePicker({
             aria-label={t("cronJobs.cronExpression")}
             onChange={(event) => onChange?.(event.target.value)}
           />
+        ) : mode === "hourly" ? (
+          <div className={styles.hourly}>
+            <label htmlFor={hourlyIntervalId}>
+              {t("cronJobs.cronHourInterval")}
+            </label>
+            <NumberStepper
+              id={hourlyIntervalId}
+              value={hours}
+              min={1}
+              max={23}
+              precision={0}
+              disabled={disabled}
+              onChange={(next) => {
+                if (
+                  next != null &&
+                  Number.isInteger(next) &&
+                  next >= 1 &&
+                  next <= 23
+                ) {
+                  onChange?.(writeHourlySchedule(minutes % 60, next));
+                }
+              }}
+            />
+            <label htmlFor={hourlyMinuteId}>
+              {t("cronJobs.cronMinuteOfHour")}
+            </label>
+            <NumberStepper
+              id={hourlyMinuteId}
+              value={minutes % 60}
+              min={0}
+              max={59}
+              precision={0}
+              disabled={disabled}
+              onChange={(minute) => {
+                if (
+                  minute != null &&
+                  Number.isInteger(minute) &&
+                  minute >= 0 &&
+                  minute <= 59
+                ) {
+                  onChange?.(writeHourlySchedule(minute, hours));
+                }
+              }}
+            />
+          </div>
         ) : (
           <>
             <motion.button
@@ -123,6 +185,11 @@ export function SchedulePicker({
               </div>
             )}
           </>
+        )}
+        {mode !== "custom" && (
+          <span className={styles.expression}>
+            {t("cronJobs.cronExpression")} <code>{value}</code>
+          </span>
         )}
       </div>
       <SharedModal
