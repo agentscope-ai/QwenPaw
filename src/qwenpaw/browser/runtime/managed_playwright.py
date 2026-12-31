@@ -18,6 +18,7 @@ import contextlib
 import json
 import logging
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -33,7 +34,7 @@ _INSTALL_TIMEOUT_SECONDS = 600.0
 _PROCESS_STOP_TIMEOUT_SECONDS = 5.0
 _INSTALL_MARKER = "INSTALLATION_COMPLETE"
 _download_task: asyncio.Task[None] | None = None
-_install_process: asyncio.subprocess.Process | None = None
+_install_process: subprocess.Popen[bytes] | None = None
 _last_download_error = ""
 _last_failure_at = 0.0
 
@@ -106,28 +107,31 @@ def _trim_output(output: bytes) -> str:
     return text[-4000:] if len(text) > 4000 else text
 
 
-async def _stop_install_process(process: asyncio.subprocess.Process) -> None:
+def _stop_install_process(process: subprocess.Popen[bytes]) -> None:
+    """Stop a sync installer, escalating from terminate to kill.
+
+    Uses a sync Popen instead of ``asyncio.create_subprocess_exec`` on
+    purpose: asyncio's Windows proactor wires subprocess stdio through
+    named pipes, and AppContainer runtimes cannot create named pipe
+    objects (CreateNamedPipe fails with WinError 5). Plain anonymous
+    pipes work inside the sandbox, so the installer is spawned
+    synchronously and drained in a worker thread instead.
+    """
     if process.returncode is not None:
         return
     with contextlib.suppress(ProcessLookupError):
         process.terminate()
     try:
-        await asyncio.wait_for(
-            process.wait(),
-            timeout=_PROCESS_STOP_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
+        process.wait(timeout=_PROCESS_STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
         pass
     if process.returncode is not None:
         return
     with contextlib.suppress(ProcessLookupError):
         process.kill()
     try:
-        await asyncio.wait_for(
-            process.wait(),
-            timeout=_PROCESS_STOP_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
+        process.wait(timeout=_PROCESS_STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
         pass
     if process.returncode is None:
         logger.warning(
@@ -163,26 +167,23 @@ async def _download_chromium() -> None:
     env = get_driver_env()
     env[_PLAYWRIGHT_BROWSERS_PATH_ENV] = str(cache_dir)
     logger.info("Installing managed Playwright Chromium into %s", cache_dir)
-    process = await asyncio.create_subprocess_exec(
-        node,
-        cli,
-        "install",
-        "chromium",
+    process = subprocess.Popen(
+        [node, cli, "install", "chromium"],
         env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
     )
     _install_process = process
     try:
         output, _ = await asyncio.wait_for(
-            process.communicate(),
+            asyncio.to_thread(process.communicate),
             timeout=_INSTALL_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
-        await _stop_install_process(process)
+        _stop_install_process(process)
         raise RuntimeError("Playwright Chromium download timed out") from None
     except asyncio.CancelledError:
-        await _stop_install_process(process)
+        _stop_install_process(process)
         raise
     finally:
         if process.returncode is not None:
@@ -292,6 +293,6 @@ async def stop_managed_chromium_download() -> None:
     process = _install_process
     if process is None:
         return
-    await _stop_install_process(process)
+    _stop_install_process(process)
     if process.returncode is not None:
         _install_process = None

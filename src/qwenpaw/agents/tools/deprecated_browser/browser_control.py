@@ -23,6 +23,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Optional
@@ -1315,10 +1316,16 @@ def _start_managed_chromium_process(
     if headless:
         args.extend(["--headless=new", "--disable-gpu"])
 
+    # AppContainer runtimes cannot open the NUL device, so plain anonymous
+    # temp files stand in for subprocess.DEVNULL/stdin. The child inherits
+    # the handles; the parent closes its copies right after spawn.
+    stdin_sink = tempfile.TemporaryFile()
+    stdout_sink = tempfile.TemporaryFile()
+    stderr_sink = tempfile.TemporaryFile()
     popen_kwargs: dict[str, Any] = {
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "stdin": subprocess.DEVNULL,
+        "stdout": stdout_sink,
+        "stderr": stderr_sink,
+        "stdin": stdin_sink,
         "cwd": str(Path(user_data_dir).parent),
     }
     if sys.platform == "win32":
@@ -1326,7 +1333,11 @@ def _start_managed_chromium_process(
     else:
         popen_kwargs["start_new_session"] = True
 
-    return subprocess.Popen(args, **popen_kwargs)
+    try:
+        return subprocess.Popen(args, **popen_kwargs)
+    finally:
+        for sink in (stdin_sink, stdout_sink, stderr_sink):
+            sink.close()
 
 
 async def _stop_owned_browser_process(state: dict) -> bool:

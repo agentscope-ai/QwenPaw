@@ -2342,7 +2342,11 @@ def test_execute_subprocess_sync_reaps_after_fallback_kill(tmp_path):
         )
 
     assert code == -1
-    assert popen_mock.call_args.kwargs["stdin"] is subprocess.DEVNULL
+    # AppContainer runtimes cannot open the NUL device, so stdin is an
+    # empty anonymous temp file rather than subprocess.DEVNULL.
+    stdin_arg = popen_mock.call_args.kwargs["stdin"]
+    assert stdin_arg is not subprocess.DEVNULL
+    assert hasattr(stdin_arg, "read")
     assert popen_mock.call_args.kwargs["creationflags"] == (
         0x00000200 | 0x08000000
     )
