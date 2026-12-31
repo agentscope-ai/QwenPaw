@@ -962,6 +962,70 @@ class TestRunStepsControlFlow:
         assert summary["last_step_result"]["text"] == "final answer"
         assert len(response.content) == 1
 
+    @pytest.mark.parametrize("last_only", [False, True])
+    async def test_mixed_content_preserves_attachments_and_final_text(
+        self,
+        monkeypatch,
+        last_only,
+    ):
+        async def handler(name, arguments):
+            return ToolChunk(
+                state=ToolResultState.SUCCESS,
+                content=[
+                    TextBlock(text=name),
+                    DataBlock(
+                        source=URLSource(
+                            url=f"file:///{name}.csv",
+                            media_type="text/csv",
+                        ),
+                        name=f"{name}.csv",
+                    ),
+                    TextBlock(text=f"{name} details"),
+                ],
+            )
+
+        _make_mock_call_tool(monkeypatch, handler)
+        response = await rtb.run_tool_batch(
+            actions=[{"tool_name": "draft"}, {"tool_name": "final"}],
+            last_only=last_only,
+        )
+        summary = json.loads(response.content[0].text)
+        assert summary["completed"] == 2
+        blocks = [
+            block.text if block.type == "text" else block.name
+            for block in response.content[1:]
+        ]
+        if last_only:
+            assert summary["last_step_result"]["text"] == "final"
+            assert blocks == ["draft.csv", "final.csv", "final details"]
+        else:
+            assert summary["results"][0]["text"] == "draft"
+            assert blocks == [
+                "draft.csv",
+                "draft details",
+                "final.csv",
+                "final details",
+            ]
+
+    async def test_last_only_keeps_details_when_error_stops_batch(
+        self,
+        monkeypatch,
+    ):
+        async def handler(name, arguments):
+            return ToolChunk(
+                state=ToolResultState.ERROR,
+                content=[TextBlock(text="error"), TextBlock(text="details")],
+            )
+
+        calls = _make_mock_call_tool(monkeypatch, handler)
+        response = await rtb.run_tool_batch(
+            actions=[{"tool_name": "fail"}, {"tool_name": "never"}],
+            last_only=True,
+        )
+        assert calls == [("fail", {})]
+        assert response.state == ToolResultState.ERROR
+        assert response.content[-1].text == "details"
+
 
 async def _async_ok(payload: dict | None = None, text: str | None = None):
     return _ok_chunk(payload, text)
