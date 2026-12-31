@@ -30,6 +30,7 @@ from ...agents.context.scroll.history import (
     backup_history_database,
     validate_history_database,
 )
+from .restore_helpers import collect_workspace_agents_from_zip
 from .sqlite_snapshot import stage_workspace_files
 
 logger = logging.getLogger(__name__)
@@ -417,6 +418,9 @@ def add_files_to_zip(
     ):
         return []
 
+    # Missing, empty or entirely skipped workspaces cannot be restored.
+    archived = collect_workspace_agents_from_zip(zf)
+
     if meta.scope.include_global_config:
         add_global_config(zf)
     if meta.scope.include_secrets:
@@ -426,4 +430,5 @@ def add_files_to_zip(
         if not add_skill_pool(zf, stop_event):
             return []
 
-    return [aid for aid, _ in valid_agents]
+    # Preserve request order and count each archived agent once.
+    return [aid for aid in dict(valid_agents) if aid in archived]
