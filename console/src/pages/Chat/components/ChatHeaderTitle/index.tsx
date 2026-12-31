@@ -23,10 +23,17 @@ import { useAppMessage } from "../../../../hooks/useAppMessage";
 // Intl.DateTimeFormat construction is expensive. The session-switch menu
 // formats a timestamp for every session on render; with hundreds of
 // accumulated sessions that cost dominates the switch transition. Cache one
-// formatter per language instead of rebuilding it for every row.
+// formatter per language+timezone instead of rebuilding it for every row.
+// The resolved zone must be part of the key: Intl.DateTimeFormat resolves
+// the zone at construction time, so a language-only cache would keep
+// rendering the old zone after the system zone changes.
 const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
-function getSessionDateTimeFormatter(lang: string): Intl.DateTimeFormat {
-  let fmt = dateTimeFormatters.get(lang);
+function getSessionDateTimeFormatter(
+  lang: string,
+  timeZone: string,
+): Intl.DateTimeFormat {
+  const key = `${lang}|${timeZone}`;
+  let fmt = dateTimeFormatters.get(key);
   if (!fmt) {
     fmt = new Intl.DateTimeFormat(lang, {
       year: "numeric",
@@ -36,8 +43,9 @@ function getSessionDateTimeFormatter(lang: string): Intl.DateTimeFormat {
       minute: "2-digit",
       second: "2-digit",
       hour12: false,
+      timeZone,
     });
-    dateTimeFormatters.set(lang, fmt);
+    dateTimeFormatters.set(key, fmt);
   }
   return fmt;
 }
@@ -91,6 +99,8 @@ const ChatHeaderTitle: React.FC<{ actions?: React.ReactNode }> = ({
     [navigate],
   );
 
+  // Re-read every render so a system timezone change picks a fresh formatter.
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   // Rebuilding the full menu-item list is expensive with hundreds of sessions;
   // memoize so unrelated re-renders (e.g. the 60s clock tick) skip it.
   const menuItems = useMemo(
@@ -110,7 +120,10 @@ const ChatHeaderTitle: React.FC<{ actions?: React.ReactNode }> = ({
                 <span className={styles.menuItemMeta}>
                   {valid ? (
                     <time dateTime={date.toISOString()}>
-                      {getSessionDateTimeFormatter(i18n.language).format(date)}
+                      {getSessionDateTimeFormatter(
+                        i18n.language,
+                        timeZone,
+                      ).format(date)}
                     </time>
                   ) : (
                     <span>#{(item.realId || item.id).slice(-8)}</span>
@@ -134,7 +147,7 @@ const ChatHeaderTitle: React.FC<{ actions?: React.ReactNode }> = ({
           onClick: () => handleSessionClick(session.id),
         };
       }),
-    [sessions, currentSession, i18n.language, handleSessionClick],
+    [sessions, currentSession, i18n.language, timeZone, handleSessionClick],
   );
 
   const className = codingMode

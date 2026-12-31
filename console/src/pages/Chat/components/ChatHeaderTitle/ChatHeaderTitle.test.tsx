@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "@/test/common_setup";
@@ -184,4 +184,79 @@ it("distinguishes duplicate titles with activity time and channel", async () => 
   ).toEqual(["2026-09-21T10:15:00.000Z", "2026-09-22T11:30:00.000Z"]);
   expect(menu).toHaveTextContent("console");
   expect(menu).toHaveTextContent("telegram");
+});
+
+describe("Session switch menu memo", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("refreshes the memoized menu when sessions or selection change", async () => {
+    const user = userEvent.setup();
+    const sessions = [
+      { id: "sess-1", name: "Chat A", updatedAt: "2026-09-21T10:15:00Z" },
+      { id: "sess-2", name: "Chat B", updatedAt: "2026-09-22T11:30:00Z" },
+    ];
+    mockUseChatAnywhereSessionsState.mockReturnValue({
+      sessions,
+      currentSessionId: "sess-1",
+    });
+    const { rerender } = renderWithProviders(<ChatHeaderTitle />);
+    await user.click(
+      screen.getByRole("button", { name: "chat.switchSession" }),
+    );
+    const menu = await screen.findByRole("menu");
+    expect(menu).toHaveTextContent("Chat A");
+    expect(menu).toHaveTextContent("Chat B");
+
+    // A selection-only change must move the active check inside the menu.
+    mockUseChatAnywhereSessionsState.mockReturnValue({
+      sessions,
+      currentSessionId: "sess-2",
+    });
+    rerender(<ChatHeaderTitle />);
+    const activeRow = screen
+      .getByRole("menu")
+      .querySelector(`.${styles.menuItemActive}`)
+      ?.closest(`.${styles.menuItem}`);
+    expect(activeRow).toHaveTextContent("Chat B");
+
+    // A new session in the list must appear (stale-menu regression guard).
+    mockUseChatAnywhereSessionsState.mockReturnValue({
+      sessions: [...sessions, { id: "sess-3", name: "Chat C" }],
+      currentSessionId: "sess-2",
+    });
+    rerender(<ChatHeaderTitle />);
+    expect(screen.getByRole("menu")).toHaveTextContent("Chat C");
+  });
+
+  it("reformats session times after a system timezone change", async () => {
+    const resolved = Intl.DateTimeFormat().resolvedOptions();
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockReturnValue({ ...resolved, timeZone: "UTC" });
+    const user = userEvent.setup();
+    const sessions = [
+      { id: "sess-1", name: "Chat A", updatedAt: "2026-09-21T10:15:00Z" },
+      { id: "sess-2", name: "Chat B", updatedAt: "2026-09-22T11:30:00Z" },
+    ];
+    mockUseChatAnywhereSessionsState.mockReturnValue({
+      sessions,
+      currentSessionId: "sess-1",
+    });
+    const { rerender } = renderWithProviders(<ChatHeaderTitle />);
+    await user.click(
+      screen.getByRole("button", { name: "chat.switchSession" }),
+    );
+    const menu = await screen.findByRole("menu");
+    const utcText = menu.querySelector("time")?.textContent ?? "";
+    expect(utcText).toContain("10:15:00");
+
+    spy.mockReturnValue({ ...resolved, timeZone: "Asia/Tokyo" });
+    rerender(<ChatHeaderTitle />);
+    const tokyoText =
+      screen.getByRole("menu").querySelector("time")?.textContent ?? "";
+    expect(tokyoText).toContain("19:15:00");
+    expect(tokyoText).not.toBe(utcText);
+  });
 });
