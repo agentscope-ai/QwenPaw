@@ -1192,6 +1192,35 @@ async def _history_fork_capabilities(
     try:
         if "state" not in cache:
             cache["state"] = await _chat_fork_state(workspace, chat)
+        qwenpaw_turns = [
+            turn_id
+            for turn_id in turn_ids
+            if turn_id not in by_turn
+            and _turn_harness(workspace, chat, cache["state"], turn_id)
+            == "qwenpaw"
+        ]
+        if len(qwenpaw_turns) > 1 and hasattr(
+            workspace.transcript_store,
+            "can_fork_turns",
+        ):
+            try:
+                batched = await run_sync_io(
+                    workspace.transcript_store.can_fork_turns,
+                    session_id=chat.session_id,
+                    user_id=chat.user_id,
+                    channel=chat.channel,
+                    turn_ids=qwenpaw_turns,
+                )
+            except (KeyError, ValueError):
+                batched = {}
+            for turn_id in qwenpaw_turns:
+                available = bool(batched.get(turn_id, False))
+                by_turn[turn_id] = {
+                    "can_fork": available,
+                    "reason": (
+                        None if available else "Incomplete turn boundary"
+                    ),
+                }
         for turn_id in turn_ids:
             if turn_id not in by_turn:
                 by_turn[turn_id] = await _turn_fork_capability(

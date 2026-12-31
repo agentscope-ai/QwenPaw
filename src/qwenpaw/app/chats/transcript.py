@@ -19,7 +19,7 @@ from ...schemas import Message, TextContent
 from ...token_usage.turn_usage import TURN_USAGE_META_KEY
 from ...utils.sqlite_uri import sqlite_uri
 from ..visible_output import visible_replay_message
-from .fork_boundary import can_fork_at_turn
+from .fork_boundary import can_fork_at_turn, can_fork_turns_for_session
 from .models import session_storage_identity
 from .context_revisions import (
     commit_turn_revision,
@@ -2821,6 +2821,16 @@ class TranscriptStore:
                 connection,
                 session_id,
                 turn_id,
+                validate_state=False,
+            )
+
+    def can_fork_turns(self, *, session_id, turn_ids, **_):
+        """Report batch readiness; actual forks validate stored state."""
+        with self._read_connection() as connection:
+            return can_fork_turns_for_session(
+                connection,
+                session_id,
+                turn_ids,
                 validate_state=False,
             )
 
