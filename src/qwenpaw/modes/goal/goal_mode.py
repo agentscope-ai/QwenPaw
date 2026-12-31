@@ -369,7 +369,7 @@ class GoalMode(AgentMode):
             session_key,
         )
 
-        rewrite_user_msg(ctx, goal_text)
+        rewrite_user_msg(ctx, goal_text, preserve_non_text=True)
         return None
 
     # ---- prompt / session helpers ----

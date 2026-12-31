@@ -356,6 +356,16 @@ export const chatApi = {
       body: JSON.stringify(chat),
     }),
 
+  switchLoopMode: async (chatId: string, modeId: string, activeId?: string) => {
+    const query = activeId
+      ? `?expected_active_mode_id=${encodeURIComponent(activeId)}`
+      : "";
+    await request<ChatSpec>(`/chats/${encodeURIComponent(chatId)}${query}`, {
+      method: "PUT",
+      body: JSON.stringify({ loop_mode_id: modeId }),
+    });
+  },
+
   deleteChat: (chatId: string) =>
     request<ChatDeleteResponse>(`/chats/${encodeURIComponent(chatId)}`, {
       method: "DELETE",

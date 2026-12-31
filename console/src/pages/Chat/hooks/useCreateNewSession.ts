@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useChatAnywhereSessionsState } from "@agentscope-ai/chat";
 import { CHAT_BASE_PATH } from "../../../utils/sessionRoute";
 import { useAgentStore } from "../../../stores/agentStore";
+import { useLoopStore } from "../../../stores/loopStore";
 import sessionApi from "../sessionApi";
 import { rotatePendingComposer } from "../chatInputDraft";
 import { clearPendingModel } from "../../../features/session-settings/sessionModel";
@@ -19,6 +20,7 @@ export function useCreateNewSession(): () => Promise<void> {
   const { setCurrentSessionId } = useChatAnywhereSessionsState();
   return useCallback(async () => {
     rotatePendingComposer(useAgentStore.getState().selectedAgent);
+    useLoopStore.getState().resetSessionMode();
     sessionApi.invalidateSessionCreation();
     sessionApi.finishSessionSwitch();
     sessionApi.lastActiveChatId = null;

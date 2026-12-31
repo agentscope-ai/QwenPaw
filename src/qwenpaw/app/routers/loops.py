@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -20,7 +19,8 @@ from ...loop.catalog import get_gate_catalog
 from ...loop.compiler import compile_loop_mode
 from ...modes.catalog import LoopModeInfo, build_loop_catalog
 from ...utils.logging import sanitize_log_value
-from ..agent_context import get_agent_for_request, scoped_session_id
+from ..agent_context import get_agent_for_request
+from ..chats.loop_mode import inspect_loop_modes, loop_context
 from ..utils import schedule_agent_reload
 
 logger = logging.getLogger(__name__)
@@ -29,24 +29,11 @@ router = APIRouter(prefix="/loops", tags=["loops"])
 
 
 class LoopModeStatus(BaseModel):
-    """Active loop state for one conversation session."""
+    """Active loop and the independent Console choice for the next turn."""
 
     state: Literal["idle", "running", "awaiting_user"]
     mode: LoopModeInfo | None = None
-
-
-def _session_context_state(
-    saved_state: dict[str, Any] | None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return the agent payload and its persisted mode_state."""
-    agent_state = saved_state or {}
-    nested_agent = agent_state.get("agent")
-    if isinstance(nested_agent, dict):
-        agent_state = nested_agent
-    mode_state = agent_state.get("mode_state")
-    if not isinstance(mode_state, dict):
-        mode_state = {}
-    return agent_state, mode_state
+    selected_mode_id: str = "default"
 
 
 @router.get("", response_model=list[LoopModeInfo])
@@ -65,13 +52,16 @@ async def get_loop_status(
 ) -> LoopModeStatus:
     """Return the explicit loop mode active in one session."""
     workspace = await get_agent_for_request(request)
+    chat = None
     session_state: dict[str, Any] | None = None
+    selected_mode_id = "default"
     execution_phase: Literal["running", "awaiting_user"] = "awaiting_user"
     if chat_id:
         chat = await workspace.chat_manager.get_chat(chat_id)
         if chat is None and not session_id:
             raise HTTPException(status_code=404, detail="Chat not found")
         if chat is not None:
+            selected_mode_id = chat.loop_mode_id
             session_id = chat.session_id
             run_status = await workspace.sessions.get_status(chat.id)
             if run_status == "running":
@@ -84,43 +74,23 @@ async def get_loop_status(
     if not session_id:
         return LoopModeStatus(state="idle")
 
-    catalog, runtime_modes = build_loop_catalog(workspace)
-    by_id = {mode.id: mode for mode in catalog}
-    agent_state, mode_state = _session_context_state(session_state)
-    ctx = SimpleNamespace(
-        session_id=session_id,
-        session_state=agent_state,
-        mode_state=mode_state,
-        workspace=workspace,
-        agent_config=workspace.config,
-        agent=getattr(workspace, "agent", None),
-    )
-    active: list[LoopModeInfo] = []
-    with scoped_session_id(session_id):
-        for mode in getattr(workspace.plugins, "modes", []):
-            descriptor_id = runtime_modes.get(getattr(mode, "name", ""))
-            if descriptor_id is None or descriptor_id == "default":
-                continue
-            try:
-                if mode.is_active(ctx):
-                    descriptor = by_id.get(descriptor_id)
-                    if descriptor is not None:
-                        active.append(descriptor)
-            except Exception:
-                logger.warning(
-                    "Failed to inspect loop mode '%s'",
-                    getattr(mode, "name", "?"),
-                    exc_info=True,
-                )
+    ctx = loop_context(workspace, session_id, session_state, chat)
+    by_id, active = inspect_loop_modes(ctx)
+    if selected_mode_id not in by_id:
+        selected_mode_id = "default"
     if not active:
-        return LoopModeStatus(state="idle")
+        return LoopModeStatus(state="idle", selected_mode_id=selected_mode_id)
     if len(active) > 1:
         logger.warning(
             "Multiple loop modes active for session '%s': %s",
             sanitize_log_value(session_id),
-            [mode.id for mode in active],
+            [mode.id for mode, _ in active],
         )
-    return LoopModeStatus(state=execution_phase, mode=active[0])
+    return LoopModeStatus(
+        state=execution_phase,
+        mode=active[0][0],
+        selected_mode_id=selected_mode_id,
+    )
 
 
 @router.get("/gates/catalog")

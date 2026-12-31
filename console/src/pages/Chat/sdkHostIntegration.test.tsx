@@ -72,6 +72,7 @@ const {
   mockOwnershipState,
   mockCopyText,
   mockBeginLoopModeSubmission,
+  mockPendingSelection,
   mockRequiresQwenPawModel,
   mockSdkInput,
   mockResolveChat,
@@ -101,6 +102,7 @@ const {
   mockOwnershipState: { acquire: true },
   mockCopyText: vi.fn().mockResolvedValue(undefined),
   mockBeginLoopModeSubmission: vi.fn((text: string) => text),
+  mockPendingSelection: vi.fn<() => Promise<boolean> | null>(() => null),
   mockRequiresQwenPawModel: vi.fn(() => true),
   mockSdkInput: {
     loading: false,
@@ -471,6 +473,7 @@ vi.mock("@/stores/loopStore", () => ({
     {
       getState: vi.fn(() => ({
         availableModes: [],
+        pendingSelection: mockPendingSelection(),
         selectedMode: null,
         setSelectedMode: vi.fn(),
         resetSessionMode: vi.fn(),
@@ -807,6 +810,7 @@ describe("ChatPage coverage", () => {
     mockOwnershipState.acquire = true;
     mockCopyText.mockClear();
     mockBeginLoopModeSubmission.mockReset();
+    mockPendingSelection.mockReset();
     mockBeginLoopModeSubmission.mockImplementation((text: string) => text);
     mockRequiresQwenPawModel.mockReset();
     mockRequiresQwenPawModel.mockReturnValue(true);
@@ -1234,11 +1238,16 @@ describe("ChatPage coverage", () => {
         expect.any(AbortSignal),
       ),
     );
+    const { prepareLoopModeMessage } = await import("@/stores/loopStore");
+    vi.mocked(prepareLoopModeMessage).mockImplementationOnce(
+      (text) => `/goal ${text}`,
+    );
     const admission = capturedOptions.sender.beforeSubmit({
       query: "source pending input",
       fileList: [],
     });
     await waitFor(() => expect(mockGetChatStatus).toHaveBeenCalledTimes(1));
+    expect(prepareLoopModeMessage).toHaveBeenCalledWith("source pending input");
     await act(async () => {
       navigateToTarget();
     });
@@ -1255,7 +1264,7 @@ describe("ChatPage coverage", () => {
     expect(mockQueueEnqueue).toHaveBeenCalledWith(
       source,
       expect.objectContaining({
-        text: "source pending input",
+        text: "/goal source pending input",
         agentId: "default",
         backendSessionId: "test-session",
       }),
@@ -2488,6 +2497,61 @@ describe("ChatPage coverage", () => {
   });
 
   // ── handleBeforeSubmit: SDK query override ─────────────────────────────
+  it.each([true, false])(
+    "waits for the selector write before submitting (saved=%s)",
+    async (saved) => {
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      let finish!: (success: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+      mockPendingSelection.mockReturnValue(pending);
+      const submission = capturedOptions.sender.beforeSubmit({ query: "next" });
+      await act(async () => {});
+      expect(mockBeginLoopModeSubmission).not.toHaveBeenCalled();
+      mockBeginLoopModeSubmission.mockImplementation(
+        (text: string) => `/goal ${text}`,
+      );
+      finish(saved);
+      if (saved) {
+        expect(await submission).toMatchObject({
+          proceed: true,
+          query: "/goal next",
+        });
+      } else {
+        expect(await submission).toBe(false);
+        expect(mockBeginLoopModeSubmission).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("waits for the session mode before preparing a fast first message", async () => {
+    const { fetchActiveLoopMode } = await import("@/stores/loopStore");
+    let restore!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      restore = resolve;
+    });
+    vi.mocked(fetchActiveLoopMode).mockReturnValueOnce(pending);
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    const submission = capturedOptions.sender.beforeSubmit({ query: "next" });
+    await act(async () => {});
+    expect(mockBeginLoopModeSubmission).not.toHaveBeenCalled();
+    mockBeginLoopModeSubmission.mockImplementation(
+      (text: string) => `/goal ${text}`,
+    );
+    restore();
+    expect(await submission).toMatchObject({
+      proceed: true,
+      query: "/goal next",
+    });
+  });
+
   it("returns the prepared query after the SDK captures input data", async () => {
     const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
     let acquireOwnership: ((tookOver: boolean) => void) | undefined;

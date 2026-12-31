@@ -1,17 +1,30 @@
 # -*- coding: utf-8 -*-
 """Tests for custom loop mode persistence endpoints."""
+
 # pylint: disable=redefined-outer-name
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from qwenpaw.app.routers.loops import router
 from qwenpaw.app.agent_context import get_current_session_id
+from qwenpaw.app.chats import api as chats_api
+from qwenpaw.app.chats.api import create_chat, update_chat
+from qwenpaw.app.chats.manager import ChatManager
+from qwenpaw.app.chats.models import ChatSpec, ChatUpdate
+from qwenpaw.app.chats.repo import JsonChatRepository
+from qwenpaw.app.chats.session import DatabaseSession, SafeJSONSession
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.app.sessions.registry import SessionRegistry
+from qwenpaw.app.chats.loop_mode import idle_loop_chat
+from qwenpaw.modes.goal.goal_mode import GoalMode, GoalSession
+from qwenpaw.modes.advisor import AdvisorMode
 from qwenpaw.config.config import (
     CustomLoopModeConfig,
     GateInstanceConfig,
@@ -138,6 +151,7 @@ def test_loop_status_reports_chat_execution_phase(
 
     chat = SimpleNamespace(
         id="chat-a",
+        loop_mode_id="default",
         session_id="session-a",
         user_id="user-a",
         channel="console",
@@ -161,6 +175,7 @@ def test_loop_status_reports_chat_execution_phase(
     assert response.status_code == 200
     assert response.json()["state"] == expected_state
     assert response.json()["mode"]["id"] == "plugin:review"
+    assert response.json()["selected_mode_id"] == "default"
 
 
 def test_loop_status_treats_default_as_idle(client, workspace) -> None:
@@ -181,13 +196,316 @@ def test_loop_status_treats_default_as_idle(client, workspace) -> None:
     )
 
     assert response.status_code == 200
-    assert response.json() == {"state": "idle", "mode": None}
+    assert response.json() == {
+        "state": "idle",
+        "mode": None,
+        "selected_mode_id": "default",
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_loop_preference_survives_reload(
+    client,
+    workspace,
+    tmp_path,
+):
+    """Creation, changes and reset persist independently of active loops."""
+    path = tmp_path / "chats.json"
+    manager = ChatManager(repo=JsonChatRepository(path))
+    workspace.plugins.register_mode(MissionMode(), workspace)
+    workspace.sessions = SessionRegistry()
+    workspace.session = SimpleNamespace(
+        get_session_state_dict=AsyncMock(return_value={}),
+    )
+    first = await create_chat(
+        ChatSpec(session_id="a", user_id="u", loop_mode_id="mission"),
+        mgr=manager,
+    )
+    second = await create_chat(
+        ChatSpec(session_id="b", user_id="u"),
+        mgr=manager,
+    )
+
+    def selection(chat):
+        workspace.chat_manager = ChatManager(repo=JsonChatRepository(path))
+        response = client[0].get(
+            "/api/loops/status",
+            params={"chat_id": chat.id},
+        )
+        assert response.status_code == 200
+        assert response.json()["state"] == "idle"
+        assert response.json()["mode"] is None
+        return response.json()["selected_mode_id"]
+
+    assert selection(first) == "mission"
+    assert selection(second) == "default"
+    workspace.chat_manager = manager
+    await update_chat(
+        first.id,
+        ChatUpdate(loop_mode_id="default"),
+        workspace=workspace,
+    )
+    await update_chat(
+        second.id,
+        ChatUpdate(loop_mode_id="mission"),
+        workspace=workspace,
+    )
+    await update_chat(
+        second.id, ChatUpdate(name="renamed"), workspace=workspace
+    )
+    assert selection(first) == "default"
+    assert selection(second) == "mission"
+    workspace.plugins = WorkspacePlugins()
+    assert selection(second) == "default"
+
+
+@pytest.fixture
+async def chat(workspace, tmp_path, client):
+    workspace.sessions = SessionRegistry()
+    workspace.session = SafeJSONSession(str(tmp_path))
+    workspace.chat_manager = ChatManager(
+        repo=JsonChatRepository(tmp_path / "chats.json"),
+    )
+    workspace.plugins.register_mode(GoalMode(), workspace)
+    app = client[0].app
+    app.include_router(chats_api.router, prefix="/api")
+    app.dependency_overrides[chats_api.get_workspace] = lambda: workspace
+    return await workspace.chat_manager.create_chat(
+        ChatSpec(session_id="s", user_id="u", channel="console"),
+    )
+
+
+@pytest.mark.parametrize("nested", [True, False])
+async def test_exit_mission_preserves_history_and_files(
+    client,
+    workspace,
+    chat,
+    tmp_path,
+    nested,
+):
+    mission = MissionMode()
+    workspace.plugins.register_mode(mission, workspace)
+    artifact = tmp_path / "prd.md"
+    artifact.write_text("project plan")
+    state = {
+        "mode_state": {
+            "mission": {"active": True, "loop_dir": str(tmp_path)},
+            "other": {"value": 42},
+        },
+        "messages": ["history"],
+    }
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        catalog.write_runtime_state(
+            session_id="s",
+            user_id="u",
+            channel="console",
+            state={"agent": state} if nested else state,
+        )
+        workspace.session = DatabaseSession(
+            catalog=catalog,
+            legacy_save_dir=str(tmp_path / "legacy"),
+        )
+        if nested:
+            mission.start_internal_mission("s", tmp_path)
+        response = client[0].put(
+            f"/api/chats/{chat.id}?expected_active_mode_id=mission",
+            json={"loop_mode_id": "goal"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["loop_mode_id"] == "goal"
+        snapshot = await workspace.session.get_session_state_dict(
+            "s",
+            "u",
+            "console",
+        )
+        agent = snapshot["agent"] if nested else snapshot
+        assert agent["mode_state"] == {"other": {"value": 42}}
+        assert agent["messages"] == ["history"]
+        assert artifact.read_text() == "project plan"
+        status = client[0].get(
+            "/api/loops/status", params={"chat_id": chat.id}
+        )
+        assert status.json() == {
+            "state": "idle",
+            "mode": None,
+            "selected_mode_id": "goal",
+        }
+    finally:
+        catalog.close()
+
+
+@pytest.mark.parametrize("mode_id", ["goal", "advisor", "custom:quality"])
+async def test_exit_only_target_session(client, workspace, chat, mode_id):
+    workspace.config.advisor_mode = SimpleNamespace(enabled=True)
+    advisor = AdvisorMode()
+    store = LoopModeActivationStore()
+    workspace.plugins.register_mode(advisor, workspace)
+    workspace.plugins.register_mode(
+        DeclarativeLoopMode(_mode(), store),
+        workspace,
+    )
+    goal = workspace.plugins.modes[0]
+    for session_id in ("s", "other"):
+        if mode_id == "goal":
+            goal.sessions[session_id] = GoalSession(goal="test")
+        elif mode_id == "advisor":
+            advisor.session_state(session_id).override = True
+        else:
+            store.activate(session_id, "quality")
+    response = client[0].put(
+        f"/api/chats/{chat.id}",
+        params={"expected_active_mode_id": mode_id},
+        json={"loop_mode_id": "default"},
+    )
+    assert response.status_code == 200, response.text
+    for session_id, expected in (("s", "idle"), ("other", "awaiting_user")):
+        status = client[0].get(
+            "/api/loops/status",
+            params={"session_id": session_id},
+        )
+        assert status.json()["state"] == expected
+    assert get_current_session_id() is None
+
+
+async def test_stale_or_invalid_switch_keeps_waiting_goal(
+    client,
+    workspace,
+    chat,
+):
+    goal = workspace.plugins.modes[0]
+    session = goal.sessions["s"] = GoalSession(goal="keep")
+    for params, target, code in (
+        ({}, "default", 409),
+        ({"expected_active_mode_id": "mission"}, "default", 409),
+        ({"expected_active_mode_id": "goal"}, "missing", 422),
+        ({"expected_active_mode_id": "goal"}, "goal", 200),
+    ):
+        response = client[0].put(
+            f"/api/chats/{chat.id}",
+            params=params,
+            json={"loop_mode_id": target},
+        )
+        assert response.status_code == code
+        assert goal.sessions["s"] is session
+
+
+@pytest.mark.parametrize("supports_exit", [True, False])
+async def test_plugin_exit_or_rollback(client, workspace, chat, supports_exit):
+    class ReviewMode(AgentMode):
+        name = "review"
+        loop_entry = "review"
+        active = True
+
+        def commands(self):
+            return [CommandSpec(name="review", handler=AsyncMock())]
+
+        def is_active(self, ctx):
+            return self.active
+
+        async def on_conversation_reset(self, ctx):
+            assert ctx.session_id == get_current_session_id() == "s"
+            assert ctx.request.user_id == "u"
+            assert ctx.request.channel == "console"
+            assert ctx.agent_id == "default"
+            ctx.mode_state[self.name].clear()
+            if supports_exit:
+                self.active = False
+
+    workspace.plugins.register_mode(ReviewMode(), workspace)
+    await workspace.session.update_session_state(
+        "s",
+        ["mode_state", "review"],
+        {"step": 2},
+        "u",
+        "console",
+    )
+    response = client[0].put(
+        f"/api/chats/{chat.id}",
+        params={"expected_active_mode_id": "plugin:review"},
+        json={"loop_mode_id": "goal"},
+    )
+    assert response.status_code == (200 if supports_exit else 409)
+    updated = await workspace.chat_manager.get_chat(chat.id)
+    assert updated.loop_mode_id == ("goal" if supports_exit else "default")
+    saved = await workspace.session.get_session_state_dict("s", "u", "console")
+    assert saved["mode_state"] == (
+        {} if supports_exit else {"review": {"step": 2}}
+    )
+
+
+async def test_switch_excludes_runs_and_session_writers(workspace, chat):
+    sessions = workspace.sessions
+    identity = ("s", "u", "console")
+
+    async def choose_goal():
+        return await update_chat(
+            chat.id,
+            ChatUpdate(loop_mode_id="goal"),
+            workspace=workspace,
+        )
+
+    done = asyncio.Event()
+    task = sessions.start_background_task(
+        chat.id,
+        lambda: asyncio.create_task(done.wait()),
+        workspace,
+    )
+    try:
+        with pytest.raises(HTTPException) as error:
+            await choose_goal()
+        assert error.value.status_code == 409
+        assert not task.done()
+    finally:
+        done.set()
+        await task
+    with sessions.session_execution(workspace) as bind:
+        bind(identity)
+        with pytest.raises(HTTPException) as error:
+            await choose_goal()
+        assert error.value.status_code == 409
+    async with idle_loop_chat(workspace, chat.id):
+        assert sessions.state_writer(identity).locked()
+        with pytest.raises(HTTPException) as error:
+            await choose_goal()
+        assert error.value.status_code == 409
+    assert not sessions.state_writer(identity).locked()
+    assert (await choose_goal()).loop_mode_id == "goal"
+
+
+async def test_failed_snapshot_write_keeps_mission(workspace, chat):
+    workspace.plugins.register_mode(MissionMode(), workspace)
+    await workspace.session.update_session_state(
+        "s",
+        ["agent", "mode_state", "mission"],
+        {"active": True},
+        "u",
+        "console",
+    )
+    with (
+        patch.object(
+            workspace.session, "update_session_state", side_effect=OSError
+        ),
+        pytest.raises(OSError),
+    ):
+        await update_chat(
+            chat.id,
+            ChatUpdate(loop_mode_id="goal"),
+            workspace=workspace,
+            expected_active_mode_id="mission",
+        )
+    assert (
+        await workspace.chat_manager.get_chat(chat.id)
+    ).loop_mode_id == "default"
+    saved = await workspace.session.get_session_state_dict("s", "u", "console")
+    assert saved["agent"]["mode_state"]["mission"]["active"]
 
 
 def test_loop_status_restores_stage_one_mission(client, workspace) -> None:
     """Persisted Mission Stage 1 remains visible after mode reload."""
     chat = SimpleNamespace(
         id="chat-a",
+        loop_mode_id="default",
         session_id="session-a",
         user_id="user-a",
         channel="console",

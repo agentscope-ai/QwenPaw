@@ -5366,15 +5366,14 @@
   "loop": {
     "gotoSettings": "Настройки Loop агента",
     "selectorTitle": "Режим Loop",
-    "selectorHint": "Выберите способ продолжения работы агента",
+    "selectorHint": "Выбранный режим будет применяться к следующим сообщениям в этом чате.",
     "selectorAria": "Выбрать режим Loop",
     "builtInModes": "Встроенные",
     "customModes": "Пользовательские и плагины",
     "starting": "Запуск",
     "running": "Выполняется",
     "awaiting_user": "Ожидание вашего ответа",
-    "activePersistentDescription": "Режим действует в этом диалоге до завершения задачи или сброса диалога.",
-    "activeCustomDescription": "Пользовательский режим действует до команды /mode off, /clear или /new.",
+    "stopBeforeSwitch": "Чтобы сменить режим, сначала остановите текущее выполнение.",
     "loadError": "Не удалось загрузить некоторые режимы Loop.",
     "retry": "Повторить",
     "modes": {

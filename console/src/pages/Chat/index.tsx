@@ -1575,6 +1575,15 @@ export default function ChatPage() {
     });
   }, []);
 
+  // A fast follow-up must use this chat's saved mode and active loop status.
+  const loopReadyRef = useRef<Promise<unknown> | null>(null);
+  const trackLoopSync = useCallback((pending: Promise<unknown>) => {
+    loopReadyRef.current = pending;
+    void pending.finally(() => {
+      if (loopReadyRef.current === pending) loopReadyRef.current = null;
+    });
+  }, []);
+
   /**
    * Execute one CoPaw-owned queue item through the SDK Run pipeline.
    * CoPaw keeps ordering/persistence/Web Locks; the SDK owns message creation,
@@ -1645,6 +1654,9 @@ export default function ChatPage() {
             if (!locateQueue()) return true;
           }
         }
+        const selection = useLoopStore.getState().pendingSelection;
+        if (selection && !(await selection)) return false;
+        if (loopReadyRef.current) await loopReadyRef.current;
         const store = useMessageQueueStore.getState();
         const freshQueueId = locateQueue();
         if (!canSend() || !freshQueueId) return false;
@@ -1811,17 +1823,25 @@ export default function ChatPage() {
   useEffect(() => {
     const controller = new AbortController();
     useLoopStore.getState().resetSessionMode();
-    void fetchAvailableLoopModes(controller.signal);
-    const verifiedChatId = resolveBackendChatId(chatId);
-    if (verifiedChatId && !isSessionTransition) {
-      void fetchActiveLoopMode({
-        chatId: verifiedChatId,
+    const catalog = fetchAvailableLoopModes(controller.signal);
+    if (backendChatId && !isSessionTransition) {
+      const status = fetchActiveLoopMode({
+        chatId: backendChatId,
         sessionId: sessionApi.getSessionIdentity(chatId).sessionId,
         signal: controller.signal,
       });
+      trackLoopSync(Promise.all([catalog, status]));
+    } else {
+      loopReadyRef.current = null;
     }
     return () => controller.abort();
-  }, [chatId, isSessionTransition, selectedAgent]);
+  }, [
+    backendChatId,
+    chatId,
+    isSessionTransition,
+    selectedAgent,
+    trackLoopSync,
+  ]);
 
   const hasQueueItems = messageQueue.length > 0;
 
@@ -2926,7 +2946,11 @@ export default function ChatPage() {
     const itemsJustQueued = messageQueue.length > 0 && !chatLoading;
 
     if (responseJustCompleted) {
-      void syncLoopModeStatus().finally(scheduleNextSend);
+      // Refresh loop mode before scheduling the next item. The execution
+      // that owns the sending marker clears it in its own finally block.
+      const status = syncLoopModeStatus();
+      trackLoopSync(status);
+      void status.finally(scheduleNextSend);
     } else if (itemsJustQueued) {
       scheduleNextSend();
     }
@@ -2936,6 +2960,7 @@ export default function ChatPage() {
     queueRunState,
     scheduleNextSend,
     syncLoopModeStatus,
+    trackLoopSync,
   ]);
 
   // When this tab acquires ownership (e.g., previous owner closed), kick the
@@ -3045,6 +3070,7 @@ export default function ChatPage() {
   const enqueueComposerInput = useCallback(
     (
       input: QueueItemInput,
+      localText: string,
       runningChatId?: string,
       duringRunId?: string,
       intent: "auto" | "follow_up" | "steer" | "interrupt" = "auto",
@@ -3073,10 +3099,7 @@ export default function ChatPage() {
       }
       const item = store.enqueue(queueKey, {
         ...input,
-        text:
-          usesQwenPawBackend && !hostChat
-            ? prepareLoopModeMessage(input.text)
-            : input.text,
+        text: hostChat ? input.text : localText,
         hostInput: hostChat ? "submitting" : undefined,
       });
       if (!item) {
@@ -3087,14 +3110,7 @@ export default function ChatPage() {
         void submitHostChatInput(hostChat, item, duringRunId, intent);
       return item;
     },
-    [
-      message,
-      queueKey,
-      submitHostChatInput,
-      supportsConsoleInput,
-      t,
-      usesQwenPawBackend,
-    ],
+    [message, queueKey, submitHostChatInput, supportsConsoleInput, t],
   );
 
   useEffect(() => {
@@ -6288,6 +6304,19 @@ export default function ChatPage() {
         return false;
       }
       const requestContext = captureRequestContext(data.context);
+      if (usesQwenPawBackend) {
+        const selection = useLoopStore.getState().pendingSelection;
+        if (selection && !(await selection)) return false;
+        if (loopReadyRef.current) await loopReadyRef.current;
+        if (
+          queueVisitRef.current !== admissionVisit ||
+          !sessionSwitch.canSubmit(switchVersion)
+        )
+          return false;
+      }
+      // Admission may finish after navigation. Only local queue items use
+      // this chat's mode command. Live host inputs keep their original text.
+      const localText = usesQwenPawBackend ? prepareLoopModeMessage(val) : val;
       // A chat without session controls sends as it always did, unchecked.
       if (
         sessionControls &&
@@ -6363,6 +6392,7 @@ export default function ChatPage() {
               ...buildSubmissionBizParams(enqueueIdentity),
             },
           },
+          localText,
           sameVisit && (backendRunning || chatLoadingRef.current)
             ? backendChatId
             : undefined,
@@ -6892,6 +6922,7 @@ export default function ChatPage() {
                   compact={false}
                   chatId={backendChatId}
                   agentId={selectedAgent}
+                  busy={Boolean(chatLoading) || showDetachedRunStop}
                 />
               </ComposerResponsiveItem>
             )}

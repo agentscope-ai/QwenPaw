@@ -4421,15 +4421,14 @@
   "loop": {
     "gotoSettings": "Cài đặt Loop Agent",
     "selectorTitle": "Chế độ Loop",
-    "selectorHint": "Chọn cách agent tiếp tục công việc",
+    "selectorHint": "Chế độ này áp dụng cho các tin nhắn tiếp theo trong cuộc trò chuyện này.",
     "selectorAria": "Chọn chế độ Loop",
     "builtInModes": "Tích hợp",
     "customModes": "Tùy chỉnh và plugin",
     "starting": "Đang bắt đầu",
     "running": "Đang chạy",
     "awaiting_user": "Đang chờ bạn trả lời",
-    "activePersistentDescription": "Chế độ này duy trì trong cuộc trò chuyện cho đến khi hoàn tất hoặc cuộc trò chuyện được đặt lại.",
-    "activeCustomDescription": "Chế độ tùy chỉnh này duy trì cho đến khi dùng /mode off, /clear hoặc /new.",
+    "stopBeforeSwitch": "Hãy dừng lượt chạy hiện tại trước khi chuyển chế độ.",
     "loadError": "Không thể tải một số chế độ Loop.",
     "retry": "Thử lại",
     "modes": {

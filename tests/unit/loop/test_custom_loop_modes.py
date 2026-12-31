@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from agentscope.message import Msg, TextBlock
+from agentscope.message import Base64Source, DataBlock, Msg, TextBlock
 from pydantic import ValidationError
 
 from qwenpaw.config.config import (
@@ -400,10 +400,13 @@ async def test_custom_mode_command_activates_current_session() -> None:
     )
     workspace = SimpleNamespace(plugins=plugins)
     mode.setup(workspace)
+    image = DataBlock(
+        source=Base64Source(data="aGVsbG8=", media_type="image/png"),
+    )
     message = Msg(
         name="user",
         role="user",
-        content=[TextBlock(type="text", text="/quality verify it")],
+        content=[TextBlock(type="text", text="/quality verify it"), image],
     )
     ctx = SimpleNamespace(
         session_id="session-a",
@@ -416,6 +419,7 @@ async def test_custom_mode_command_activates_current_session() -> None:
     assert response is None
     assert store.current("session-a") == "quality"
     assert message.content[0].text == "verify it"
+    assert message.content[1:] == [image]
 
 
 @pytest.mark.asyncio

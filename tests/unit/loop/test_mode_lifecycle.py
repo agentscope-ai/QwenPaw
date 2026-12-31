@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from agentscope.message import Base64Source, DataBlock, TextBlock, UserMsg
 
 from qwenpaw.loop.gates.base import (
     StopAction,
@@ -82,6 +83,34 @@ async def test_goal_reset_removes_only_current_session():
 
     assert "session-a" not in mode._sessions
     assert "session-b" in mode._sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["goal", "mission"])
+async def test_mode_command_preserves_attached_media(name, tmp_path):
+    """The Console can prefix any follow-up with a saved loop command."""
+    mode = GoalMode() if name == "goal" else MissionMode()
+    image = DataBlock(
+        source=Base64Source(data="aGVsbG8=", media_type="image/png"),
+    )
+    msg = UserMsg(
+        name="user",
+        content=[TextBlock(text=f"/{name} inspect this"), image],
+    )
+    ctx = SimpleNamespace(
+        input_msgs=[msg],
+        session_id="with-image",
+        workspace_dir=tmp_path,
+        mode_state={},
+    )
+    with patch(
+        "qwenpaw.modes.mission.handler.start_mission",
+        return_value=("mission prompt", tmp_path),
+    ):
+        assert await mode.commands()[0].handler(ctx, "inspect this") is None
+    expected = "inspect this" if name == "goal" else "mission prompt"
+    assert msg.get_text_content() == expected
+    assert msg.content[1:] == [image]
 
 
 @pytest.mark.asyncio

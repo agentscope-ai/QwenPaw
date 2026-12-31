@@ -5401,15 +5401,14 @@
   "loop": {
     "gotoSettings": "Configurações de Loop do Agente",
     "selectorTitle": "Modo de Loop",
-    "selectorHint": "Escolha como o agente deve continuar",
+    "selectorHint": "Este modo se aplica às próximas mensagens desta conversa.",
     "selectorAria": "Selecionar modo de Loop",
     "builtInModes": "Integrados",
     "customModes": "Personalizados e plugins",
     "starting": "Iniciando",
     "running": "Em execução",
     "awaiting_user": "Aguardando sua resposta",
-    "activePersistentDescription": "Este modo permanece ativo na conversa até terminar ou a conversa ser reiniciada.",
-    "activeCustomDescription": "Este modo personalizado permanece ativo até usar /mode off, /clear ou /new.",
+    "stopBeforeSwitch": "Interrompa a execução atual antes de trocar de modo.",
     "loadError": "Não foi possível carregar alguns modos de Loop.",
     "retry": "Tentar novamente",
     "modes": {

@@ -163,6 +163,10 @@ class AgentMode:
         or any mode-specific data. Default is no-op.
         """
 
+    async def on_loop_exit(self, ctx: HookContext) -> None:
+        """Release this mode for one session, keeping conversation history."""
+        await self.on_conversation_reset(ctx)
+
     def is_active(  # noqa: ARG002
         self,
         ctx: HookContext,  # pylint: disable=unused-argument
