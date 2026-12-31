@@ -50,6 +50,14 @@ _SHELL_OUTPUT_DRAIN_GRACE_SECS = 10.0
 _WINDOWS_PROCESS_REAP_SECS = 0.5
 _WINDOWS_PROCESS_KILL_REAP_SECS = 5.0
 
+# CSI formatting and OSC strings terminated by BEL or ST.
+_ANSI_ESCAPE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\))",
+)
+_PARTIAL_ANSI_ESCAPE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b\r\n]*\x1b?)?\Z",
+)
+
 # Maximum combined disk usage for stdout + stderr temp files (default 10 MB).
 # When exceeded during the poll loop the process tree is killed.
 # Configurable via environment variable QWENPAW_SHELL_MAX_OUTPUT_BYTES.
@@ -412,8 +420,9 @@ def _read_output_snapshot(
     except OSError:
         return ""
 
-    text = smart_decode(data)
-    if snapshot_size > len(data):
+    truncated = snapshot_size > len(data)
+    text = smart_decode(data, truncated=truncated)
+    if truncated:
         notice = (
             f"⚠️ Output truncated: captured the first {len(data)} bytes "
             f"from a {snapshot_size}-byte snapshot "
@@ -1710,11 +1719,38 @@ async def execute_shell_command(
         )
 
 
-def smart_decode(data: bytes) -> str:
+def _decode_output_line(line: bytes, fallback: str, truncated: bool) -> str:
+    try:
+        return line.decode("utf-8")
+    except UnicodeDecodeError as error:
+        # Favor a split UTF-8 character only after a valid multibyte prefix.
+        # An ASCII prefix gives no evidence against the local encoding.
+        if (
+            truncated
+            and error.reason == "unexpected end of data"
+            and not line[: error.start].isascii()
+        ):
+            return line.decode("utf-8", errors="replace")
+        return line.decode(fallback, errors="replace")
+
+
+def smart_decode(data: bytes, *, truncated: bool = False) -> str:
+    """Decode shell output and remove terminal formatting."""
     try:
         decoded_str = data.decode("utf-8")
     except UnicodeDecodeError:
-        encoding = locale.getpreferredencoding(False) or "utf-8"
-        decoded_str = data.decode(encoding, errors="replace")
+        # Windows shells can use the system code page in Python UTF-8 mode.
+        encoding = (
+            locale.getencoding()
+            if sys.platform == "win32"
+            else locale.getpreferredencoding(False) or "utf-8"
+        )
+        decoded_str = "".join(
+            _decode_output_line(line, encoding, truncated)
+            for line in data.splitlines(keepends=True)
+        )
 
+    decoded_str = _ANSI_ESCAPE.sub("", decoded_str)
+    if truncated:
+        decoded_str = _PARTIAL_ANSI_ESCAPE.sub("", decoded_str)
     return decoded_str.strip("\r\n")

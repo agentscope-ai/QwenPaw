@@ -389,6 +389,32 @@ class TestReadTempFile:
 class TestReadOutputSnapshot:
     """Tests for fixed-size output snapshot reads."""
 
+    @pytest.mark.parametrize(
+        ("tail", "expected"),
+        [
+            ("啊".encode(), "你好\ufffd"),
+            (b"\x1b[32m", "你好"),
+            (b"\x1b]0;title\x07", "你好"),
+        ],
+    )
+    def test_truncated_multibyte_or_escape(self, tmp_path, tail, expected):
+        data = "你好".encode() + tail
+        path = tmp_path / "out"
+        path.write_bytes(data)
+        limit = len(data) - 1
+        with (
+            path.open("rb") as output,
+            patch("sys.platform", "win32"),
+            patch("locale.getencoding", return_value="cp936"),
+            patch("locale.getpreferredencoding", return_value="cp936"),
+        ):
+            result = _read_output_snapshot(output, max_bytes=limit)
+
+        assert result == (
+            f"{expected}\n⚠️ Output truncated: captured the first {limit} "
+            f"bytes from a {len(data)}-byte snapshot (limit: {limit} bytes)."
+        )
+
     def test_reads_only_recorded_bounded_size(self):
         output = MagicMock()
         output.fileno.return_value = 123
@@ -675,6 +701,46 @@ class TestExtractPowershellCommand:
 
 class TestSmartDecode:
     """Tests for smart_decode."""
+
+    @pytest.mark.parametrize("preferred", ["cp936", "utf-8"])
+    def test_windows_mixed_output(self, preferred):
+        utf8 = "基线 136 项 汇总\r\n".encode("utf-8")
+        cp936 = "校验完成 OK\r\n".encode("cp936")
+        with (
+            patch("sys.platform", "win32"),
+            patch("locale.getencoding", return_value="cp936"),
+            patch("locale.getpreferredencoding", return_value=preferred),
+        ):
+            assert smart_decode(cp936) == "校验完成 OK"
+            assert smart_decode(utf8 + cp936 + utf8) == (
+                "基线 136 项 汇总\r\n校验完成 OK\r\n基线 136 项 汇总"
+            )
+            # The last line is valid in both encodings. Prefer UTF-8.
+            assert smart_decode(cp936 + b"\xc2\xa9") == "校验完成 OK\r\n©"
+            # A complete CP936 character can look like a UTF-8 prefix.
+            assert smart_decode(b"\xe8\xa4", truncated=True) == "瑜"
+
+    def test_preserves_non_windows_locale_fallback(self):
+        with (
+            patch("sys.platform", "linux"),
+            patch("locale.getpreferredencoding", return_value="cp1252"),
+        ):
+            assert smart_decode(b"caf\xe9\n") == "café"
+            assert smart_decode(b"caf\xe9", truncated=True) == "café"
+
+    def test_strips_ansi_table_styles_and_preserves_spacing(self):
+        data = (
+            b"\x1b[32;1mName        \x1b[0m\x1b[32;1m Length\x1b[0m\r\n"
+            b"sample.md         6\r\n\x1b[0m"
+        )
+        assert (
+            smart_decode(data) == "Name         Length\r\nsample.md         6"
+        )
+
+    @pytest.mark.parametrize("end", [b"\x07", b"\x1b\\"])
+    def test_strips_osc_but_keeps_link_text(self, end):
+        data = b"\x1b]8;;https://example.org" + end + b"docs\x1b]8;;" + end
+        assert smart_decode(data) == "docs"
 
     def test_utf8_bytes(self):
         result = smart_decode("hello".encode("utf-8"))
