@@ -112,6 +112,7 @@ BUILTIN_DISCOVERY_POLICIES: dict[str, ProviderDiscoveryPolicy] = {
     "volcengine-cn-agentplan": _CATALOG_PLAN,
     "mimo-tokenplan": _CATALOG_PLAN,
     "mimo": _OPENAI_DYNAMIC,
+    "voight": _OPENAI_DYNAMIC,
 }
 
 CUSTOM_DISCOVERY_POLICIES: dict[str, ProviderDiscoveryPolicy] = {

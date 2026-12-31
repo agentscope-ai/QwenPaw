@@ -1,9 +1,12 @@
 import agentscopePlatformLogo from "./agentscope-platform.png";
+import voightLogo from "./voight.svg";
 
 export const providerIcon = (provider: string) => {
   switch (provider) {
     case "agentscope-platform":
       return agentscopePlatformLogo;
+    case "voight":
+      return voightLogo;
     case "modelscope":
       return "https://gw.alicdn.com/imgextra/i4/O1CN01exenB61EAwhgY4pmA_!!6000000000312-2-tps-400-400.png";
     case "aliyun-codingplan":

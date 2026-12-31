@@ -27,6 +27,7 @@ const PROVIDER_LETTER_COLORS: Record<string, string> = {
   openrouter: "#6366F1",
   opencode: "#2563EB",
   kilo: "#FF5722",
+  voight: "#0A0A0A",
 };
 
 /** A palette of fallback colors for providers without a predefined color. */

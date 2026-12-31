@@ -17553,6 +17553,191 @@
         ]
       },
       "free_model_ids": []
+    },
+    "voight": {
+      "path": "providers/voight.json",
+      "free_model_ids": [],
+      "sha256": "00b565864ebfd66957113ef3ffb994fba35aa877539ca3c0d23746a02b78ec4e",
+      "api_urls": [
+        "https://gateway.voight.xyz/v1"
+      ],
+      "templates": [],
+      "defaults": {
+        "api_urls": [
+          "https://gateway.voight.xyz/v1"
+        ],
+        "remote_id": null,
+        "template_owner": false,
+        "default_model_ids": [
+          "qwen/qwen4-35b-a3b",
+          "qwen/qwen3.8-27b",
+          "z-ai/glm-5.4"
+        ],
+        "models": [
+          {
+            "id": "qwen/qwen4-35b-a3b",
+            "name": "Qwen4 35B-A3B",
+            "supports_image": true,
+            "supports_video": false,
+            "supports_audio": false,
+            "supports_tool_calling": true,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 131072,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "max_output_length": 8192,
+            "max_output_length_source": "catalog",
+            "billing": "paid",
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen4-35b-a3b",
+                "updated_at": "2026-12-31"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen4-35b-a3b",
+                "updated_at": "2026-12-31"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen4-35b-a3b",
+                "updated_at": "2026-12-31"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen4-35b-a3b",
+                "updated_at": "2026-12-31"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen4-35b-a3b",
+                "updated_at": "2026-12-31"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen4-35b-a3b",
+                "updated_at": "2026-12-31"
+              }
+            }
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen 3.8 27B",
+            "supports_image": true,
+            "supports_video": false,
+            "supports_audio": false,
+            "supports_tool_calling": true,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 131072,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "max_output_length": 16384,
+            "max_output_length_source": "catalog",
+            "billing": "paid",
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen3.8-27b",
+                "updated_at": "2026-12-31"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen3.8-27b",
+                "updated_at": "2026-12-31"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen3.8-27b",
+                "updated_at": "2026-12-31"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen3.8-27b",
+                "updated_at": "2026-12-31"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen3.8-27b",
+                "updated_at": "2026-12-31"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/qwen/qwen3.8-27b",
+                "updated_at": "2026-12-31"
+              }
+            }
+          },
+          {
+            "id": "z-ai/glm-5.4",
+            "name": "GLM-5.4",
+            "supports_image": true,
+            "supports_video": false,
+            "supports_audio": false,
+            "supports_tool_calling": true,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1000000,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "max_output_length": 32768,
+            "max_output_length_source": "catalog",
+            "billing": "paid",
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/z-ai/glm-5.4",
+                "updated_at": "2026-12-31"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/z-ai/glm-5.4",
+                "updated_at": "2026-12-31"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/z-ai/glm-5.4",
+                "updated_at": "2026-12-31"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/z-ai/glm-5.4",
+                "updated_at": "2026-12-31"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/z-ai/glm-5.4",
+                "updated_at": "2026-12-31"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://voight.xyz/models/z-ai/glm-5.4",
+                "updated_at": "2026-12-31"
+              }
+            }
+          }
+        ]
+      }
     }
   }
 }
