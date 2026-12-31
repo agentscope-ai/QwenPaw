@@ -3182,6 +3182,29 @@ export default function ChatPage() {
         }
         return;
       }
+      if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        usesQwenPawBackend &&
+        chatLoadingRef.current &&
+        target instanceof HTMLTextAreaElement &&
+        target.matches('textarea[data-quote-composer][enterkeyhint="enter"]') &&
+        chatMessagesAreaRef.current?.contains(target)
+      ) {
+        // The SDK captures Enter for steering before the textarea receives it.
+        // Keep Enter available to the mention list while it is open.
+        const popup = target
+          .closest("[aria-describedby]")
+          ?.getAttribute("aria-describedby");
+        if (
+          !popup ||
+          !document.getElementById(popup)?.querySelector('[role="listbox"]')
+        ) {
+          event.stopPropagation();
+        }
+        return;
+      }
       if (!event.ctrlKey && !event.metaKey) return;
       const input = getSenderTextareaFromTarget(target);
       if (!input) return;
@@ -3206,7 +3229,7 @@ export default function ChatPage() {
       document.removeEventListener("keydown", markQueueShortcut, true);
       queueShortcutRef.current = null;
     };
-  }, [isChatActive, isComposingRef]);
+  }, [isChatActive, isComposingRef, usesQwenPawBackend]);
 
   const discardFailedQueueItem = useCallback(
     (id: string) => {

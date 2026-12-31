@@ -225,7 +225,7 @@ vi.mock("@agentscope-ai/chat", () => ({
   useChatAnywhereSessions: vi.fn(() => ({ createSession: vi.fn() })),
   useChatAnywhereInput: vi.fn((select: any) =>
     select({
-      loading: false,
+      loading: mockGetLoading(),
       setLoading: vi.fn(),
       getLoading: mockGetLoading,
       setSessionLoading: vi.fn(),
@@ -7342,6 +7342,44 @@ describe("ChatPage coverage", () => {
       expect(parsed.output.length).toBeGreaterThanOrEqual(1);
     }
   });
+
+  it.each([
+    { busy: false, mentionOpen: false, reachesInput: true },
+    { busy: true, mentionOpen: false, reachesInput: false },
+    { busy: true, mentionOpen: true, reachesInput: true },
+  ])(
+    "routes Android Enter for busy=$busy, mentionOpen=$mentionOpen",
+    async ({ busy, mentionOpen, reachesInput }) => {
+      mockGetLoading.mockReturnValue(busy);
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      const root = await screen.findByTestId("chat-ui");
+      const input = document.createElement("textarea");
+      input.setAttribute("enterkeyhint", "enter");
+      input.setAttribute("data-quote-composer", "");
+      const wrapper = document.createElement("div");
+      wrapper.append(input);
+      root.append(wrapper);
+      if (mentionOpen) {
+        const popup = document.createElement("div");
+        popup.id = "composer-mentions-test";
+        popup.innerHTML = '<div role="listbox"></div>';
+        root.append(popup);
+        wrapper.setAttribute("aria-describedby", popup.id);
+      }
+      const sdkEnter = vi.fn();
+      input.addEventListener("keydown", sdkEnter);
+      const key = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(key);
+      expect(key.defaultPrevented).toBe(false);
+      expect(sdkEnter).toHaveBeenCalledTimes(reachesInput ? 1 : 0);
+    },
+  );
 
   it("preserves IME keys without querying input history", async () => {
     renderWithProviders(<ChatPage />, {
