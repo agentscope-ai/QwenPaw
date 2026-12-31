@@ -45,18 +45,19 @@ class TokenUsageBuffer:
         # Format: { date: { colon key or unit-separator triple: {...} } }
         self._disk_cache: dict = {}
         self._cache_loaded = False
+        self._seed_lock = asyncio.Lock()
 
         self._dirty: bool = False
         self._queue: asyncio.Queue = asyncio.Queue()
         self._consumer_task: Optional[asyncio.Task] = None
         self._flush_task: Optional[asyncio.Task] = None
-        self._stopped = False
+        self._stop_requested = asyncio.Event()
 
     def start(self) -> None:
         """Start consumer and flush tasks (call once from async context)."""
         if self._consumer_task is not None:
             return
-        self._stopped = False
+        self._stop_requested.clear()
         self._consumer_task = asyncio.create_task(
             self._consumer_loop(),
             name="token-usage-consumer",
@@ -68,27 +69,29 @@ class TokenUsageBuffer:
 
     async def stop(self) -> None:
         """Drain queue, stop tasks, perform final flush."""
-        self._stopped = True
+        self._stop_requested.set()
 
-        # Cancel periodic flush first so it does not race with drain.
+        # A running disk write must finish before the final snapshot.
         if self._flush_task is not None:
-            self._flush_task.cancel()
-            try:
-                await self._flush_task
-            except asyncio.CancelledError:
-                pass
+            await asyncio.shield(self._flush_task)
             self._flush_task = None
 
-        # Drain all queued events through the consumer.
+        # Take ownership of the queue even if the consumer is waiting to
+        # retry its initial read. Joining it in that state can hang shutdown.
         if self._consumer_task is not None:
-            # Signal consumer to finish by waiting for queue to empty.
-            await self._queue.join()
             self._consumer_task.cancel()
             try:
                 await self._consumer_task
             except asyncio.CancelledError:
                 pass
             self._consumer_task = None
+
+        if not self._queue.empty():
+            # A failed read leaves every pending event in the queue for a
+            # later stop or restart, and the existing file stays untouched.
+            await self._seed_cache()
+            while not self._queue.empty():
+                self._consume_event(self._queue.get_nowait())
 
         # Final flush to disk.
         await self._flush_once(force=True)
@@ -109,10 +112,11 @@ class TokenUsageBuffer:
 
         Combines ``_disk_cache`` (fully processed events) with a snapshot
         of events currently sitting in the queue (not yet consumed).
-        The merge is purely in-memory — no disk I/O.
+        If the initial disk read fails, expose pending events and leave
+        history loading retryable.
         """
         if not self._cache_loaded:
-            await self._seed_cache()
+            await self._try_seed_cache()
 
         # Deep-copy the cache so the caller can freely iterate it while
         # the consumer continues mutating the original.
@@ -128,27 +132,17 @@ class TokenUsageBuffer:
 
     async def _consumer_loop(self) -> None:
         """Drain events from the queue one by one, updating ``_disk_cache``."""
-        # Ensure cache is loaded before processing events.
-        if not self._cache_loaded:
-            await self._seed_cache()
+        while not await self._try_seed_cache():
+            await asyncio.sleep(self._flush_interval)
+        while True:
+            self._consume_event(await self._queue.get())
+
+    def _consume_event(self, event: _UsageEvent) -> None:
         try:
-            while True:
-                event = await self._queue.get()
-                try:
-                    _apply_event(self._disk_cache, event)
-                    self._dirty = True
-                finally:
-                    self._queue.task_done()
-        except asyncio.CancelledError:
-            # Drain whatever is left synchronously before exiting.
-            while not self._queue.empty():
-                try:
-                    event = self._queue.get_nowait()
-                    _apply_event(self._disk_cache, event)
-                    self._dirty = True
-                    self._queue.task_done()
-                except asyncio.QueueEmpty:
-                    break
+            _apply_event(self._disk_cache, event)
+            self._dirty = True
+        finally:
+            self._queue.task_done()
 
     async def _flush_once(self, force: bool = False) -> None:
         """Write ``_disk_cache`` to disk if dirty."""
@@ -171,25 +165,36 @@ class TokenUsageBuffer:
 
     async def _flush_loop(self) -> None:
         """Periodically flush the cache to disk."""
+        while not self._stop_requested.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._stop_requested.wait(),
+                    timeout=self._flush_interval,
+                )
+                return
+            except asyncio.TimeoutError:
+                pass
+            try:
+                await self._flush_once()
+            except Exception:
+                logger.exception("token_usage: error during periodic flush")
+
+    async def _try_seed_cache(self) -> bool:
         try:
-            while not self._stopped:
-                await asyncio.sleep(self._flush_interval)
-                try:
-                    await self._flush_once()
-                except Exception:
-                    logger.exception(
-                        "token_usage: error during periodic flush",
-                    )
-        except asyncio.CancelledError:
-            pass
+            await self._seed_cache()
+        except OSError as exc:
+            logger.warning("token_usage: history read failed: %s", exc)
+            return False
+        return True
 
     async def _seed_cache(self) -> None:
         """Load existing data from disk into ``_disk_cache`` (once)."""
-        if self._cache_loaded:
-            return
-        self._disk_cache = await load_data(self._path)
-        self._cache_loaded = True
-        logger.debug("token_usage: cache seeded from disk")
+        async with self._seed_lock:
+            if self._cache_loaded:
+                return
+            self._disk_cache = await load_data(self._path)
+            self._cache_loaded = True
+            logger.debug("token_usage: cache seeded from disk")
 
 
 def _apply_event(cache: dict, ev: _UsageEvent) -> None:
