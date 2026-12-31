@@ -21,6 +21,7 @@ import os
 import sys
 from contextlib import aclosing, ExitStack
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import AsyncGenerator, Sequence, Mapping, Any
@@ -280,6 +281,7 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
         from ..app.app_services.app_service_manager import AppServiceManager
 
         self._app_services = AppServiceManager()
+        self._app_services.events.start(self._workspace_manager)
         self._http_app = FastAPI()
         self._http_app.state.multi_agent_manager = self._workspace_manager
         self._http_app.state.app_services = self._app_services
@@ -299,6 +301,7 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
         if _ACTIVE_HOST is not self:
             return
 
+        await self._app_services.events.close()
         for connection in tuple(self._connections):
             await connection.close()
         for workspace_id, workspace in tuple(self._workspaces.items()):
@@ -616,6 +619,10 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
 
             workspace._service_manager.services["chat_manager"] = ChatManager(
                 repo=JsonChatRepository(path / "chats.json"),
+                on_availability_changed=partial(
+                    self._app_services.events.chats_changed,
+                    workspace_id,
+                ),
                 shell_workspace_id=workspace_id,
                 shell_targets_dir=self.root / "shell-targets",
             )

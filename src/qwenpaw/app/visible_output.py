@@ -57,6 +57,33 @@ def visible_replay_message(payload: str) -> str:
     return payload if visible is message else visible.model_dump_json()
 
 
+def error_summary(value: object) -> dict[str, str] | None:
+    """Retain the failure code without exception text or diagnostic paths."""
+    if not value:
+        return None
+    if isinstance(value, dict):
+        return {"code": str(value.get("code") or "error"), "message": ""}
+    return {"code": type(value).__name__, "message": ""}
+
+
+async def review_output(stream, publish):
+    """Keep private review steps out of the live stream and transcript."""
+    async for event in stream:
+        if isinstance(event, AgentResponse):
+            update: dict[str, object] = {"output": []}
+            if error := getattr(event, "error", None):
+                update["error"] = error_summary(error)
+            elif event.status == RunStatus.Completed and await publish():
+                answer = event.final_answer
+                if answer and visible_message(answer).text_content.strip():
+                    update["output"] = [answer]
+                    yield answer
+                else:
+                    update["status"] = RunStatus.Failed
+                    update["error"] = {"code": "missing_answer", "message": ""}
+            yield event.model_copy(update=update)
+
+
 class VisibleOutput:
     """One execution's public events, with independent partial text blocks."""
 

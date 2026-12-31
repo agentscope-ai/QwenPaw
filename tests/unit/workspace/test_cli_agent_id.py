@@ -219,6 +219,87 @@ def test_chats_list_with_agent_id():
             assert call_args[1]["headers"]["X-Agent-Id"] == "xyz789"
 
 
+def test_chats_commands_forward_target_and_input_identity(monkeypatch):
+    import httpx
+
+    from qwenpaw.cli import chats_cmd
+
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={"run_id": "r"})
+
+    def connect(url):
+        return httpx.Client(
+            base_url=url,
+            transport=httpx.MockTransport(respond),
+        )
+
+    monkeypatch.setattr(chats_cmd, "client", connect)
+    runner = CliRunner()
+
+    def invoke(*args):
+        return runner.invoke(chats_group, [*args, "--agent-id", "agent"])
+
+    assert invoke("status", "chat").exit_code == 0
+    assert calls[-1].url.path == "/api/chats/chat/status"
+    path = "/api/console/chat/chat/subscriptions"
+    assert invoke("subscriptions", "chat").exit_code == 0
+    assert calls[-1].url.path == path
+    spec = {"source": "agent:analyst", "topic": "market.alert"}
+    assert (
+        invoke("subscriptions", "chat", "--add", json.dumps(spec)).exit_code
+        == 0
+    )
+    assert calls[-1].method == "POST" and json.loads(calls[-1].content) == spec
+    assert invoke("subscriptions", "chat", "--remove", "watch").exit_code == 0
+    assert (
+        calls[-1].method == "DELETE" and calls[-1].url.path == path + "/watch"
+    )
+    assert invoke("follow-up", "chat", "task-1").exit_code == 0
+    assert calls[-1].url.path == "/api/console/chat/task/task-1/follow-up"
+    assert dict(calls[-1].url.params) == {"chat_id": "chat", "enabled": "true"}
+    for intent in ("inject", "steer", "interrupt", "follow_up", "auto"):
+        target = intent in ("steer", "interrupt")
+        options = ["--run-id", "r"] if target else []
+        result = invoke(
+            "send",
+            "chat",
+            "green",
+            "--intent",
+            intent,
+            "--event-id",
+            "build",
+            *options,
+        )
+        assert result.exit_code == 0, result.output
+        assert calls[-1].url.path == "/api/console/chat/input"
+        assert json.loads(calls[-1].content) == {
+            "chat_id": "chat",
+            "intent": intent,
+            "input_id": "build",
+            "expected_run_id": "r" if target else None,
+            "input": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "green"}],
+                },
+            ],
+        }
+    assert invoke("stop", "chat", "--run-id", "r").exit_code == 0
+    assert calls[-1].url.path == "/api/console/chat/stop"
+    assert dict(calls[-1].url.params) == {
+        "chat_id": "chat",
+        "expected_run_id": "r",
+    }
+    assert all(r.headers["X-Agent-Id"] == "agent" for r in calls)
+    calls.clear()
+    assert invoke("stop", "chat").exit_code == 2
+    assert invoke("send", "chat", "green", "--intent", "steer").exit_code == 2
+    assert not calls
+
+
 def test_chats_update_uses_minimal_payload():
     """Chat rename should send only the intended patch fields."""
     runner = CliRunner()

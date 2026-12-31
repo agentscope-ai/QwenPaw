@@ -372,6 +372,13 @@ def test_submit_background_task_sets_headless_tool_guard(
     assert seen["payload"]["request_context"] == {
         "_headless_tool_guard": "false",
     }
+    assert "continue_on_completion" not in seen["payload"]
+    result = CliRunner().invoke(
+        cli,
+        _chat_args("--background", "--continue-on-completion"),
+    )
+    assert result.exit_code == 0
+    assert seen["payload"]["continue_on_completion"] is True
 
 
 def test_submit_background_task_surfaces_server_error(monkeypatch) -> None:

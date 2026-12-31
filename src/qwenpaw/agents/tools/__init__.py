@@ -54,12 +54,13 @@ from .agent_management import (  # noqa: E402
     list_agents,
     chat_with_agent,
     submit_to_agent,
-    check_agent_task,
-    list_agent_tasks,
-    wait_agent_tasks,
+    get_agent_tasks,
+    wait_agent,
     cancel_agent_task,
+    send_message,
     spawn_subagent,
 )  # noqa: E402
+from .subscriptions import manage_subscriptions  # noqa: E402
 from .delegate_external_agent import delegate_external_agent  # noqa: E402
 from .migration_compatibility import (  # noqa: E402
     migration_compat_finalize,

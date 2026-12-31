@@ -7,7 +7,11 @@ session scheduler only needs the resulting request and admission policy.
 
 from __future__ import annotations
 
+import inspect
+from functools import partial
+
 from ...exceptions import ConfigurationException
+from ...runtime.backends.session import session_harness
 from ...runtime.session_input import (
     MAX_NOTICE_BYTES,
     ExternalNotice,
@@ -182,6 +186,17 @@ def prepare_channel_run(
     )
 
 
+async def authorize_console_run(work):
+    """Set up the inbox for the Harness selected at registration."""
+    harness, reason = await registered_harness(
+        work.owner,
+        work.envelope.session_id,
+        _shown_selection(work.payload),
+    )
+    work.steering = harness == "qwenpaw"
+    return reason
+
+
 async def receive_channel(
     workspace,
     channel,
@@ -190,6 +205,7 @@ async def receive_channel(
     stream=None,
     start_only=False,
     subscribe=False,
+    caller=None,
 ):
     """Preserve the admitted adapter's request, native reply handle and generation."""
     if not await workspace_accepts_input(workspace):
@@ -205,28 +221,18 @@ async def receive_channel(
 
     console = channel.channel == "console"
 
-    async def recheck():
-        # The run gets its inbox as it is registered, right after this.
-        harness, reason = await registered_harness(
-            workspace,
-            envelope.session_id,
-            _shown_selection(request),
-        )
-        work.steering = harness == "qwenpaw"
-        return reason
-
     work = prepare_channel_run(workspace, channel, envelope, request, stream)
+    if caller and (parent := caller()):
+        work.caller = caller
+        work.trigger_path = parent.request.trigger_path
     return await workspace.sessions.admit(
         work,
         subscribe=subscribe,
         start_only=start_only,
-        preempt_notification=(
-            channel.channel == "console"
-            and envelope.intent in ("auto", "follow_up")
-            and not envelope.expected_run_id
-        ),
         resolve_chat=workspace.chat_manager.get_chat,
-        authorize=recheck if console else authorize,
+        authorize=partial(authorize_console_run, work)
+        if console
+        else authorize,
         numbered=(
             channel.channel != "console"
             and bool(envelope.source.account)
@@ -281,6 +287,7 @@ async def deliver(
     envelope,
     native_request=None,
     context_grant=None,
+    on_settled=None,
 ):
     """Host IPC for an authenticated producer addressing an existing ChatSpec."""
     if isinstance(envelope.payload, ExternalNotice):
@@ -301,11 +308,32 @@ async def deliver(
         )
         if reason:
             return InputReceipt.for_input(envelope, reason)
-        if not context_grant(chat):
+
+        async def granted(current):
+            address = current.channel, current.session_id, current.user_id
+            decision = context_grant(current)
+            if inspect.isawaitable(decision):
+                if not await decision:
+                    return False
+                latest, error = await workspace.sessions.resolve_destination(
+                    envelope.session_id,
+                    workspace.chat_manager.get_chat,
+                    check_workspace,
+                )
+                return (
+                    not error
+                    and latest.id == envelope.session_id
+                    and not latest.archived
+                    and (latest.channel, latest.session_id, latest.user_id)
+                    == address
+                )
+            return decision
+
+        if not await granted(chat):
             return InputReceipt.for_input(envelope, "unauthorized_source")
         if envelope.intent != "auto":
             return InputReceipt.for_input(envelope, "run_control_denied")
-        if workspace.config.backend != "qwenpaw":
+        if await session_harness(workspace, chat.id) != "qwenpaw":
             return InputReceipt.for_input(envelope, "unsupported_backend")
         if envelope.route.fields or envelope.route.requires_live_request:
             return InputReceipt.for_input(envelope, "scoped_context")
@@ -322,7 +350,7 @@ async def deliver(
                 and (current.channel, current.session_id, current.user_id)
                 == address
                 and await workspace_accepts_input(workspace)
-                and context_grant(current)
+                and await granted(current)
                 and not run.stopping
                 and workspace.sessions.active_run(chat_id) is run
             )
@@ -333,6 +361,7 @@ async def deliver(
             workspace,
             envelope=envelope,
             reauthorize=authorize_notice,
+            on_settled=on_settled,
             reserve_input=reserve_notice,
         )
         receipt, _ = await workspace.sessions.admit(work)

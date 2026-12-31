@@ -50,9 +50,16 @@ class SkillsCommandHandler(BaseControlCommandHandler):
             return "**Error**: Workspace not initialized."
 
         channel_id = context.channel.channel
+        request_context = (
+            getattr(context.payload, "request_context", None) or {}
+        )
         manifest = reconcile_workspace_manifest(workspace_dir)
         lines = []
-        for folder_name in resolve_effective_skills(workspace_dir, channel_id):
+        for folder_name in resolve_effective_skills(
+            workspace_dir,
+            channel_id,
+            request_context.get("subagent_skills"),
+        ):
             entry = manifest.get("skills", {}).get(folder_name, {})
             description = (
                 entry.get("metadata", {}).get("description")

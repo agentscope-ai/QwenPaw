@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Users as TeamOutlined } from "lucide-react";
 import type { ToolCallContent } from "../shared/types";
 import { ToolCardShell, DefaultBlock } from "../shared";
-import { formatAgentList } from "../shared/utils";
+import { formatAgentList, stringifyResult } from "../shared/utils";
 
 export interface ListAgentsCardProps {
   content: ToolCallContent;
@@ -17,14 +17,7 @@ const ListAgentsCard: React.FC<ListAgentsCardProps> = ({
   const { t } = useTranslation();
   const title = t("tool.listAgents");
 
-  // Use the raw result for formatAgentList — it expects JSON to parse.
-  const rawResult =
-    typeof content.result === "string"
-      ? content.result
-      : content.result != null
-      ? JSON.stringify(content.result)
-      : "";
-  const formattedResult = rawResult ? formatAgentList(rawResult, t) : "";
+  const formattedResult = formatAgentList(stringifyResult(content.result), t);
 
   return (
     <ToolCardShell

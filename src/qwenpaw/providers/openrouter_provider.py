@@ -9,6 +9,7 @@ from agentscope.model import ChatModelBase
 from openai import APIError, AsyncOpenAI
 from pydantic import Field
 
+from .adapters.request_transport import request_scoped
 from qwenpaw.exceptions import ProviderError
 from qwenpaw.providers.provider import (
     Provider,
@@ -460,6 +461,7 @@ class OpenRouterProvider(Provider):
             timeout=timeout,
         )
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential._openai import OpenAICredential
 

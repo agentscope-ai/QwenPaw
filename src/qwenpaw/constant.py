@@ -248,6 +248,9 @@ HEARTBEAT_MAX_TIMEOUT_SECONDS = 3600
 # Default execution budget for POST /console/chat/task when the request
 # omits ``timeout``. Aligned with Xiaoyi channel task_timeout_ms (1 hour).
 DEFAULT_STREAM_TASK_TIMEOUT_SECONDS = 3600
+# Bound one Console HTTP request, independent of the tool wait.
+MAX_TASK_WAIT_SECONDS = 60
+TASK_WAIT_HTTP_TIMEOUT_SECONDS = MAX_TASK_WAIT_SECONDS + 10
 # Parent HTTP wait for spawn_subagent foreground (/console/chat).
 DEFAULT_SPAWN_FOREGROUND_TIMEOUT_SECONDS = 600
 HEARTBEAT_TARGET_LAST = "last"

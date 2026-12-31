@@ -12,9 +12,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
+from qwenpaw.app import task_execution
 from qwenpaw.app.routers import console as console_mod
 from qwenpaw.app.routers.console import (
-    _background_task_cancel_error,
     _resolve_effective_stream_task_timeout,
 )
 from qwenpaw.app.sessions import REPLAY_END_SSE
@@ -84,14 +84,14 @@ def test_shared_parse_used_by_tool_and_console() -> None:
 
 
 def test_background_cancel_error_distinguishes_timeout() -> None:
-    timed_out = _background_task_cancel_error(
+    timed_out = task_execution._background_task_cancel_error(
         timed_out=True,
         timeout_seconds=30,
     )
     assert timed_out["code"] == "timeout"
     assert timed_out["message"] == "Task timed out after 30s"
 
-    cancelled = _background_task_cancel_error(
+    cancelled = task_execution._background_task_cancel_error(
         timed_out=False,
         timeout_seconds=30,
     )
@@ -500,8 +500,8 @@ async def test_cancel_descendant_tasks_forwards_timeout_reason(monkeypatch):
             True,
         )
 
-    monkeypatch.setattr(console_mod, "_cancel_task_record", _fake_cancel)
-    cancelled = await console_mod._cancel_descendant_tasks(
+    monkeypatch.setattr(task_execution, "_cancel_task_record", _fake_cancel)
+    cancelled = await task_execution._cancel_descendant_tasks(
         "parent",
         reason="Parent task timed out",
         wait=False,

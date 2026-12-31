@@ -534,12 +534,14 @@ class TestOnCompressContextAutomationSkip:
             inspect_result.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("source", ["heartbeat", "task_notification"])
     async def test_automation_eviction_preserves_without_flushing_user_turn(
         self,
+        source,
     ):
         mm = _make_memory_manager()
         mw = MemoryMiddleware(memory_manager=mm)
-        agent = _make_agent(source="heartbeat")
+        agent = _make_agent(source=source)
         agent.state.context = [_user_msg("pending user turn")]
         _turn_state(agent)["pending"] = ["turn-1"]
         agent._context_manager = SimpleNamespace(

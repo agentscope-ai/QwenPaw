@@ -9,6 +9,7 @@ import math
 import os
 import re
 import stat
+import sys
 import time
 from collections import defaultdict
 from contextlib import contextmanager
@@ -29,7 +30,14 @@ def _instance(process):
 
 def _directory():
     # GUI and terminal launchers can have different TMPDIR values on macOS.
-    directory = Path("/tmp") / f"qwenpaw-shutdown-{os.getuid()}"
+    root = Path("/tmp")
+    if (
+        sys.platform == "darwin"
+        and os.environ.get("QWENPAW_RUNTIME_PROVISIONER") == "local"
+    ):
+        # The Hub gives each sandbox its own writable temporary directory.
+        root = Path(os.environ["TMPDIR"])
+    directory = root / f"qwenpaw-shutdown-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.lstat()
     if (

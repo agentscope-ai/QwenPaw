@@ -121,6 +121,7 @@ def build_scroll_components(
     channel: str = "",
     context_generation: int = 0,
     ephemeral: bool = False,
+    active_turn: bool = True,
     agent_id: str | None = None,
     offloader: Any = None,
     history_store: HistoryStore | None = None,
@@ -224,6 +225,7 @@ def build_scroll_components(
         )
         tool = make_recall_history_python(
             history_db_path=str(history.path),
+            active_turn=active_turn,
             session_id=history_session_id,
             agent_id=agent_id,
             scratch_root=scratch_root,
@@ -237,6 +239,7 @@ def build_scroll_components(
         # sandboxed REPL is unavailable.
         recall = make_recall_history(
             history_db_path=str(history.path),
+            active_turn=active_turn,
             session_id=history_session_id,
             agent_id=agent_id,
             loop_guard=recall_loop_guard,

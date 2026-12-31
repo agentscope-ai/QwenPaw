@@ -9,6 +9,7 @@ event types.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union, TYPE_CHECKING
@@ -25,6 +26,8 @@ from pydantic import (
 from ._control_state import ControlCommandState
 
 if TYPE_CHECKING:
+    from agentscope.message import AssistantMsg
+
     from .tool_calls._hint import BackgroundToolResults
     from .runtime.steer import RunInbox
 
@@ -298,9 +301,6 @@ class AgentRequest(BaseModel):
         default=None,
     )
     _channel_actor_unknown: bool = PrivateAttr(default=False)
-    # In-process only: the message tag the runtime stamps on request input.
-    # Never read from JSON — the validator below strips it from any body.
-    _trusted_tag: Optional[str] = PrivateAttr(default=None)
     # In-process only: the host chose this turn's approval level for a turn
     # nobody watches, and a chat's saved permission does not replace it.
     _host_approval: bool = PrivateAttr(default=False)
@@ -311,6 +311,11 @@ class AgentRequest(BaseModel):
         default=None,
     )
     _run_inbox: RunInbox | None = PrivateAttr(default=None)
+    _notice: AssistantMsg | None = PrivateAttr(default=None)
+    # A host-initiated review publishes only its authorized final answer.
+    _publish_answer: Callable[[], Awaitable[bool]] | None = PrivateAttr(
+        default=None,
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -318,22 +323,24 @@ class AgentRequest(BaseModel):
         if isinstance(value, dict) and (
             "_channel_control_state" in value
             or "_channel_actor_unknown" in value
-            or "_trusted_tag" in value
             or "_host_approval" in value
             or "_channel_control" in value
             or "_channel_command_parsed" in value
             or "_background_tool_results" in value
             or "_run_id" in value
             or "_run_inbox" in value
+            or "_notice" in value
+            or "_publish_answer" in value
         ):
             value = dict(value)
             value.pop("_channel_control_state", None)
             value.pop("_channel_actor_unknown", None)
-            value.pop("_trusted_tag", None)
             value.pop("_host_approval", None)
             value.pop("_background_tool_results", None)
             value.pop("_run_id", None)
             value.pop("_run_inbox", None)
+            value.pop("_notice", None)
+            value.pop("_publish_answer", None)
             value.pop("_channel_control", None)
             value.pop("_channel_command_parsed", None)
         return value

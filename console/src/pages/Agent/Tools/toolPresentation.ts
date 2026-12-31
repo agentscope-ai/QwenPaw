@@ -1,6 +1,8 @@
 import type { ToolInfo } from "../../../api/modules/tools";
 import {
+  Bell,
   Blocks,
+  CircleStop,
   Bot,
   CheckCheck,
   Clock,
@@ -64,7 +66,11 @@ export const TOOL_PRESENTATION: Record<
   list_agents: { group: "agents", Icon: Users },
   chat_with_agent: { group: "agents", Icon: MessagesSquare },
   submit_to_agent: { group: "agents", Icon: Send },
-  check_agent_task: { group: "agents", Icon: ListChecks },
+  send_message: { group: "agents", Icon: MessagesSquare },
+  get_agent_tasks: { group: "agents", Icon: ListChecks },
+  wait_agent: { group: "agents", Icon: Clock },
+  cancel_agent_task: { group: "agents", Icon: CircleStop },
+  manage_subscriptions: { group: "agents", Icon: Bell },
   spawn_subagent: { group: "agents", Icon: Workflow },
   delegate_external_agent: { group: "agents", Icon: Bot },
   send_file_to_user: { group: "files", Icon: Send },

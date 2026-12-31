@@ -15,6 +15,7 @@ from qwenpaw.plugins import PluginBusyError, SDKError, StaleContextError
 from qwenpaw.runtime.provider_turn import ProviderTurn
 from qwenpaw.plugins.registry import PluginRegistry
 from qwenpaw.plugins.testing import PluginTestHost
+from qwenpaw.providers.adapters.request_transport import ModelLease
 from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider_manager import ProviderManager
 
@@ -144,14 +145,18 @@ async def test_native_wire_request_and_response_match_host(
             },
         )
         provider = manager.get_provider("native-test")
-        model = provider.get_chat_model_instance("model-A")
+        # Isolated requests must also use the endpoint chosen by connect().
+        lease = ModelLease()
+        model = lease.create(provider, "model-A")
+        original = model.client
         baseline = OpenAIProvider(
             **provider.model_dump(),
         ).get_chat_model_instance("model-A")
         assert type(model.formatter) is type(baseline.formatter)
         outputs = []
         for current in (baseline, model):
-            await current.client.close()
+            if current is baseline:
+                await current.client.close()
             current.stream = streaming
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(respond),
@@ -205,6 +210,8 @@ async def test_native_wire_request_and_response_match_host(
                     == "https://configured.test/v1/"
                 )
                 assert current.client.api_key == "test"
+        await lease.close()
+        assert original.is_closed()
         assert outputs[0] == outputs[1]
         assert outputs[1][1:] == (12, 3)
         assert requests[0][1] == requests[1][1]

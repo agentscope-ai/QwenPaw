@@ -871,6 +871,7 @@ def make_recall_history(  # pylint: disable=too-many-statements
     *,
     history_db_path: str,
     session_id: str | None,
+    active_turn: bool = True,
     agent_id: str | None = None,
     loop_guard: RecallLoopGuard | None = None,
     page_max_bytes: int = DEFAULT_MAX_BYTES,
@@ -928,6 +929,7 @@ def make_recall_history(  # pylint: disable=too-many-statements
         return MemorySpace(
             history_db_path=history_db_path,
             session_id=session_id,
+            active_turn=active_turn,
             agent_id=agent_id,
         )
 

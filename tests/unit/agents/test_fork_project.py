@@ -1166,7 +1166,7 @@ def test_finalize_idempotent_and_mark_failed_skips_finalized(
         )
         is True
     )
-    # Second finalize path (console hook / watcher / check_agent_task).
+    # A second finalize path must be idempotent.
     assert (
         finalize_fork_worktree_or_fail(
             str(wt),

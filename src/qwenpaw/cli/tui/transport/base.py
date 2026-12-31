@@ -25,6 +25,9 @@ class TuiTransport(Protocol):
     async def interrupt(self) -> None:
         """Cancel the in-flight turn, if any."""
 
+    async def session_message(self, action: str, text: str = "") -> dict:
+        """Query the run, steer it, or post a passive session notice."""
+
     async def list_sessions(self) -> list[SessionSummary]:
         """Return resumable past sessions (most recent first)."""
 

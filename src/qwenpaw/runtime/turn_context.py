@@ -20,6 +20,20 @@ current_run_streams: ContextVar["_RunStreams | None"] = ContextVar(
 )
 
 
+@contextmanager
+def model_step(ctx) -> Iterator[None]:
+    """Bind the executing model and host identity for one awaited step."""
+    from ..plugins._identity import from_runtime, request_identity
+    from ..providers.model_selection import runtime_model_context
+
+    with runtime_model_context(getattr(ctx.agent, "model", None)):
+        token = request_identity.set(from_runtime(ctx))
+        try:
+            yield
+        finally:
+            request_identity.reset(token)
+
+
 @dataclass
 class TurnUsage:
     """Staged usage shared by the producer and observers of one execution."""

@@ -1144,9 +1144,15 @@ class TestTokenRecordingModelWrapper:
         usage.cache_creation_input_tokens = 0
         wrapper._record_usage(usage)
         assert captured[0].agent_id == "bot-a"
+        from qwenpaw.agents.model_request import model_context
+
+        with model_context(tmp_path, "", "reviewer"):
+            wrapper._record_usage(usage)
+        assert captured[-1].agent_id == "reviewer"
+        assert _usage_agent_id() == "bot-a"
         fake_var.get.return_value = None
         wrapper._record_usage(usage)
-        assert captured[1].agent_id == ""
+        assert captured[-1].agent_id == ""
         monkeypatch.setattr(
             "qwenpaw.app.agent_context._current_agent_id",
             ContextVar("current_agent_id", default=None),

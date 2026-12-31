@@ -515,24 +515,25 @@ def _shutdown_acp_services() -> None:
     _acp_services.clear()
     if not services:
         return
+
+    async def close_services():
+        # Bind gather and every close operation to the same running loop.
+        await asyncio.gather(
+            *(service.close_all_sessions() for service in services),
+            return_exceptions=True,
+        )
+
     try:
         loop = asyncio.get_running_loop()
-        if loop.is_running():
-            for service in services:
-                loop.create_task(service.close_all_sessions())
-            return
     except RuntimeError:
-        pass
-    try:
         loop = asyncio.new_event_loop()
-        loop.run_until_complete(
-            asyncio.gather(
-                *(service.close_all_sessions() for service in services),
-            ),
-        )
-        loop.close()
-    except Exception:
-        pass
+        try:
+            loop.run_until_complete(close_services())
+        finally:
+            loop.close()
+    else:
+        for service in services:
+            loop.create_task(service.close_all_sessions())
 
 
 atexit.register(_shutdown_acp_services)

@@ -26,6 +26,7 @@ from qwenpaw.schemas import (
     RunStatus,
 )
 
+from ...._session_request import is_review_request
 from ....config.config import ConsoleConfig as ConsoleChannelConfig
 from ...console_push_store import append as push_store_append
 from ...replay_persistence import ReplayEvent
@@ -304,6 +305,7 @@ class ConsoleChannel(BaseChannel):
         self,
         payload: Any,
         private_reply: PrivateReply | None = None,
+        on_completion=None,
     ) -> AsyncGenerator[str, None]:
         """Process one payload and yield SSE-formatted events"""
         if isinstance(payload, dict) and "content_parts" in payload:
@@ -340,14 +342,11 @@ class ConsoleChannel(BaseChannel):
         user_id = getattr(request, "user_id", "") or ""
         channel_name = getattr(request, "channel", "") or self.channel
         notification_session_id = session_id
+        private_review = is_review_request(request)
 
-        # Refresh the chat's updated_at so the console session list surfaces
-        # this new message as the latest activity (issue #6131). stream_one is
-        # the single console executor for the web streaming, background-task,
-        # and terminal CLI paths, so touching here covers them all. We only
-        # touch an already-existing chat (never create one) to preserve the
-        # current behavior for sessions that have no ChatSpec yet.
-        if self._workspace is not None and session_id:
+        # Surface the user's message immediately in an existing chat (#6131).
+        # Reviews update the chat only when they publish an answer.
+        if self._workspace is not None and session_id and not private_review:
             try:
                 chat_mgr = getattr(self._workspace, "chat_manager", None)
                 if chat_mgr is not None:
@@ -477,22 +476,26 @@ class ConsoleChannel(BaseChannel):
             )
 
             to_handle = request.user_id or ""
-            if self._on_reply_sent:
+            if self._on_reply_sent and not private_review:
                 await self._on_reply_sent(
                     self.channel,
                     to_handle,
                     request.session_id or f"{self.channel}:{to_handle}",
                 )
 
-            # "Reply completion" is about the user's own turns: a subagent
-            # or another agent's call finishing is not a reply to the user
+            # Explicit host callbacks own directed answers. Only the user's
+            # own turns receive a conversation notification by default.
             if (
                 not err_msg
                 and last_response is not None
                 and last_response.status == RunStatus.Completed
                 and session_id
-                and not _started_by_agent(request)
             ):
+                if on_completion is not None:
+                    await on_completion(last_response.final_answer)
+                    return
+                if _started_by_agent(request):
+                    return
                 publish_notification(
                     category=f"conversation",
                     agent_id=getattr(self._workspace, f"agent_id", f"default"),
@@ -507,21 +510,23 @@ class ConsoleChannel(BaseChannel):
         except ModelQuotaExceededException as e:
             self._clear_session_turn_usage(session_id)
             logger.warning("rate limit hit: %s", e)
+            err_msg = e.error_code if private_review else str(e).strip()
             alternatives = self._get_free_model_alternatives()
             rl_event = _json.dumps(
                 {
                     "type": "rate_limited",
-                    "error": str(e).strip(),
+                    "error": err_msg,
                     "alternatives": alternatives,
                 },
             )
             yield f"data: {rl_event}\n\n"
-            self._print_error(str(e).strip())
+            self._print_error(err_msg)
         except Exception as e:
             self._clear_session_turn_usage(session_id)
             logger.exception("console process/reply failed")
             err_msg = str(e).strip() or "An error occurred while processing."
-            self._print_error(err_msg)
+            if not private_review:
+                self._print_error(err_msg)
             if isinstance(e, (SDKError, PluginBusyError)):
                 response = AgentResponse(
                     object="response",
@@ -537,7 +542,7 @@ class ConsoleChannel(BaseChannel):
                                 else "sdk_error"
                             )
                         ),
-                        "message": err_msg,
+                        "message": "" if private_review else err_msg,
                     },
                 )
                 yield f"data: {self._serialize_event_for_sse(response)}\n\n"

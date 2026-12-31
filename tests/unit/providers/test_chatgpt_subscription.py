@@ -19,6 +19,7 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from qwenpaw.providers import chatgpt_provider as model_module
+from qwenpaw.providers.adapters.request_transport import ModelLease
 from qwenpaw.providers.oauth import chatgpt as auth_module
 from qwenpaw.providers.provider import agent_thinking_level
 from qwenpaw.security import secret_store
@@ -518,8 +519,11 @@ async def test_account_catalog_does_not_include_api_key_models(monkeypatch):
     assert card.thinking_control.efforts == [f"low", f"high"]
     assert card.reasoning_effort == f"low"
     assert provider.thinking_control(card.id).kind == f"effort"
+    lease = ModelLease()
     with agent_thinking_level(f"high"):
-        runtime = provider.get_chat_model_instance(card.id)
+        runtime = lease.create(provider, card.id)
+    await lease.close()
+    assert runtime.client.is_closed()
     assert runtime._extra_generate_kwargs[f"reasoning"] == {
         f"effort": f"high",
     }

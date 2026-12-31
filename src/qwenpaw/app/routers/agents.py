@@ -74,7 +74,11 @@ from ...services.agent_setup import (
     register_agent,
 )
 from ...constant import WORKING_DIR
-from ...utils.io_utils import read_json_async, run_sync_io
+from ...utils.io_utils import (
+    read_json_async,
+    run_async_to_completion,
+    run_sync_io,
+)
 from ...utils.logging import sanitize_log_value
 
 logger = logging.getLogger(__name__)
@@ -2054,11 +2058,17 @@ async def delete_agent(
             latest_config,
         )
 
+    async def commit_deletion():
+        await run_sync_io(mutate_config, remove_agent)
+        services = getattr(request.app.state, "app_services", None)
+        if services is not None:
+            await services.agent_deleted(agentId)
+
     sessions = getattr(request.app.state, "channel_qrcode_sessions", None)
     guard = sessions.operation_guard(agentId) if sessions else nullcontext()
     async with guard:
         await manager.stop_agent(agentId)
-        await run_sync_io(mutate_config, remove_agent)
+        await run_async_to_completion(commit_deletion())
 
     return {"success": True, "agent_id": agentId}
 

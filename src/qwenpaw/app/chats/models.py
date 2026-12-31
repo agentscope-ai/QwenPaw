@@ -99,6 +99,26 @@ def default_chat_groups() -> list[ChatGroup]:
     ]
 
 
+class Address(BaseModel):
+    """A conversation and its owner, pinned across workspace reloads."""
+
+    workspace: str
+    chat: str
+    channel: str
+    session: str
+    user: str
+
+    @classmethod
+    def of(cls, workspace, chat):
+        return cls(
+            workspace=workspace.agent_id,
+            chat=chat.id,
+            channel=chat.channel,
+            session=chat.session_id,
+            user=chat.user_id,
+        )
+
+
 class ChatSpec(BaseModel):
     """Chat specification with UUID identifier.
 

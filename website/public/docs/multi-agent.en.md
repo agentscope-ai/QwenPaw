@@ -777,7 +777,6 @@ spawn_subagent(
 )
 → Returns: [TASK_ID: task-cd34]
             [SESSION: sub-ef56]
-            Task submitted. Poll with check_agent_task(task_id="task-cd34").
 ```
 
 #### fork=True with git repo — Inherit History, Isolated Worktree
@@ -810,12 +809,17 @@ spawn_subagent(
 
 ### Background Task Lifecycle
 
-Every `background=True` submission is a task record persisted in
-`WORKING_DIR/background_tasks.json` (newest first, bounded to 2000
-records; terminal records expire after 7 days). Records survive a
-restart. A task that was still running when the process stopped is
-marked `failed` (`process restarted`) on the next startup, because no
-process owns its execution any more.
+The host stores background tasks in `WORKING_DIR/background_tasks.sqlite3`.
+Queries return the newest tasks first. Above 2,000 records, the host removes
+the oldest terminal tasks and their artifacts. Running tasks stay available
+even when their count temporarily exceeds the limit. After a restart the host
+marks orphaned tasks as `failed` with the reason `process restarted`.
+
+On first access the host imports `background_tasks.json` and removes the
+imported file only after the transaction commits. Existing results and states
+remain available. Migration grants no new permission to start a turn.
+Back up your working directory before upgrading if you plan to downgrade.
+JSON-only versions cannot read tasks created after the upgrade.
 
 **States.** A task is `running` until exactly one terminal state is
 written: `completed`, `failed`, `cancelled`, or `timed_out`. The first
@@ -837,20 +841,18 @@ Cancellation and timeout cascade along that tree.
 
 **Managing tasks from tools.**
 
-- `list_agent_tasks()` lists the calling session's tasks, newest first,
-  with cursor pagination; it accepts `state`, `parent_task_id`, `limit`,
-  and `cursor`.
-- `wait_agent_tasks(task_ids, mode="all", timeout=30)` waits until all
-  (or any) of the given tasks reach a terminal state, up to 60 seconds.
+- `get_agent_tasks()` lists tasks in this conversation, newest first. Use `state`, `parent_task_id`, `limit` and `cursor` to filter and page through tasks. Listing leaves reports pending.
+- `get_agent_tasks([task_id])` reads one full result immediately. Multiple IDs return summaries.
+- `wait_agent(task_ids)` waits for all specified tasks. Set `mode="any"` to wait for the first. Ordinary messages do not interrupt this wait.
+- `wait_agent()` waits in the current conversation for a peer message or a delegated result. The session delivers message text. Queued follow-ups keep their own turns.
+  Waits last until ready or interrupted. Optional `timeout` limits the wait in seconds. Timing out or stopping the wait leaves tasks running.
+  Targeted waits return summaries and the tasks still running. A result counts as collected when a foreground read or wait delivers it to the conversation context. Checking HTTP status alone leaves the default report enabled.
 - `cancel_agent_task(task_id, cascade="request_cancel")` cancels one
   task. Policies:
   - `abandon` — cancel only this task; its descendants keep running.
   - `request_cancel` (default) — cancel the task and its descendants.
   - `terminate` — cancel the task and its descendants, and wait for the
     runners to exit.
-
-`check_agent_task` still polls a single task and now returns the
-rehydrated result for tasks whose result spilled to an artifact.
 
 **HTTP.** The console API exposes `GET /api/console/chat/tasks` (owned,
 cursor-paginated list), `GET /api/console/chat/task/{task_id}` (detail),
@@ -865,14 +867,26 @@ results.
 short summary. When `caller_session_id` is supplied, the artifact is
 only served to the task owner.
 
-**Completion notifications.** When a task reaches a terminal state and
-the submitting chat is idle, the chat is woken with a single
-`<task-notification>` turn that lists each finished task's id, title,
-terminal state and result summary; tasks that finish together share one
-turn. The turn is server-authored (it cannot be supplied from a request
-body) and runs with approval prompts off. If the chat is busy, the
-notification is retried on a later sweep; results always remain
-available through `check_agent_task` and the list endpoint.
+**Messages, results and subscriptions**
+
+- Use `chat_with_agent` for an immediate answer. Use `submit_to_agent` to create a task you can wait for or cancel separately.
+  A native Console chat reports unread delegated results when idle. An active `system:jobs` wakeup takes over that report. Passive subscriptions and unmatched rules preserve the default report.
+  Private task steps remain private. A job submitted directly from Console answers in its original chat and sends a summary to Inbox.
+- Use `send_message(task_id, message)` to send context. A child can address its direct caller as `"parent"`.
+  The default `inject` waits for the next reasoning step. Use `mode="steer"` to redirect an active child and `mode="follow_up"` to request another turn.
+  Sending normally returns a receipt. A child continuation returns its answer as context, leaving an idle parent asleep.
+- Use `send_message(task_id, question, mode="steer", wait=True)` to wait for that child's next message or terminal result. Other tasks cannot end this wait. The user can steer or stop it.
+  Waiting supports `steer` and `inject` to a running child. Inject still waits for the child's next reasoning step. An unsolicited message from the same task also counts.
+- In the original Console chat, use `manage_subscriptions(action="sources", topic="market")` to find streams by keyword. Omit `topic` to list all sources.
+  Plugins filter and aggregate events. A subscription inherits the stream's mode at creation.
+  `inject` waits for the next reasoning step. `follow_up` wakes the same chat for a normal reply. Use `target="inbox"` for a receipt only.
+- For example, call `manage_subscriptions(action="subscribe", source="plugin:demo-feed", topic="market.news", parameters={"symbol": "BABA"})`.
+  Use the subscription ID returned on creation, in the event header or in `action="list"`. Pass `subscription_id` with `action="update"` to change its delivery or `action="unsubscribe"` to stop it.
+  Enter `/subscribe` to view and remove subscriptions, `/subscribe #BABA` to filter by label or `/subscribe <ID>` for a short ID.
+- Use `lifetime={"once": true}` for a single input or `expires_at` for a Unix deadline in seconds.
+  The first queued match reserves the one-shot subscription. Editing it with `once` still enabled arms it again. Queued events keep their original settings.
+  For a decision based on the analysis, the agent can unsubscribe before answering. Already accepted events keep their original delivery and can still trigger further replies.
+  With Scroll enabled, use `recall_history` to find saved notices.
 
 **Retention.** Terminal records older than 7 days are purged together
 with their artifacts. Storage is safe for multiple processes, but live

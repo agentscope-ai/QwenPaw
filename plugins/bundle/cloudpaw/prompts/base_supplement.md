@@ -63,7 +63,7 @@ submit_to_agent(to_agent="cloud-executor", text="<任务描述prompt>")
 - `submit_to_agent` 立即返回 TASK_ID，任务在后台执行
 - `to_agent` 只能是 `cloud-executor` 或 `cloud-verifier`
 - `text` 中的任务描述必须自包含（子 Agent 无历史记忆）
-- 查询任务结果：`check_agent_task(task_id="<TASK_ID>")`
+- 用 `get_agent_tasks(["<TASK_ID>"])` 立即读取结果
 - 子 Agent 触发的安全防护弹窗会自动路由到主控窗口供用户审批
 
 ### iac-code 调用规范（阿里云资源操作必用）
@@ -283,10 +283,9 @@ delegate_external_agent(
 | `wait_task(task_id="xxx", timeout=30)` | delegate_external_agent | 阻塞等待，超时返回 "still running"（推荐） |
 | `view_task(task_id="xxx")` | delegate_external_agent | 非阻塞查看（结果只返回一次） |
 | `cancel_task(task_id="xxx")` | delegate_external_agent | 取消任务 |
-| `check_agent_task(task_id="xxx")` | submit_to_agent | 查询子 Agent 任务状态和结果 |
+| `wait_agent(["xxx"])` | submit_to_agent | 等待子 Agent 完成并返回摘要 |
 
 **⚠️ view_task 注意事项**：结果只返回一次，获取后必须立即记录。
-**⚠️ check_agent_task 注意事项**：可多次调用查询同一任务直到完成。
 **⚠️ 权限请求可能多次出现**：每次 `respond` 后会生成新的 task_id，需继续 `wait_task` 直到任务真正完成（没有 permission_required 且返回最终文本）。
 
 ### proposal_choice 方案确认
@@ -365,7 +364,7 @@ proposal_choice(
 
 ### 轮询节流（强制）
 
-轮询 worker / verifier / iac-code 任务状态时（`check_agent_task` 或 `wait_task`）：
+轮询 iac-code 任务状态时（`wait_task`）：
 - 每次轮询前必须先 `sleep`：默认起步 30 秒
 - 长耐时任务逐步递增至 60–90 秒
 - 禁止在同一 turn 内无 sleep 或 sleep < 10 秒地连续轮询

@@ -322,6 +322,27 @@ def test_session_handoff_requires_sdk_14(tmp_path):
     assert package(tmp_path, source, "1.4").ok
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from qwenpaw.plugins.events import EventSpec\n",
+        (
+            "from qwenpaw.plugins import PluginContext\n"
+            "def f(ctx: PluginContext):\n    ctx.register_event(None)\n"
+        ),
+        (
+            "from qwenpaw.plugins import PluginContext\n"
+            "async def f(ctx: PluginContext):\n"
+            "    await ctx.publish('build', {}, '42', 'dev')\n"
+        ),
+    ],
+)
+def test_custom_events_require_sdk_14(tmp_path, source):
+    old = package(tmp_path, source, "1.3")
+    assert {item.code for item in old.findings} == {"sdk-version"}
+    assert package(tmp_path, source, "1.4").ok
+
+
 def test_private_context_remains_forbidden(tmp_path):
     report = package(tmp_path, "def f(ctx):\n    return ctx._api\n", "1.2")
     assert any(f.code == "private-context" for f in report.findings)

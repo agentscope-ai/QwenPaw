@@ -622,7 +622,8 @@ class PawApp(App):
             self.exit()
 
     async def _handle_local_command(self, raw: str) -> None:
-        command, _, rest = raw.partition(" ")
+        command, *args = raw.split(maxsplit=1)
+        rest = args[0] if args else ""
         match command:
             case "/help":
                 await self._mount(InfoMessage(_HELP_TEXT))
@@ -632,6 +633,30 @@ class PawApp(App):
                 await self._handle_theme_command(rest.strip())
             case "/inspect":
                 self.action_toggle_inspection()
+            case "/run" | "/steer" | "/inject":
+                try:
+                    if command == "/run" and rest.strip():
+                        raise ValueError("Usage: /run")
+                    if command != "/run" and not rest.strip():
+                        raise ValueError(f"Usage: {command} <text>")
+                    receipt = await self._transport.session_message(
+                        command[1:],
+                        rest.strip(),
+                    )
+                except Exception as exc:
+                    await self._mount(ErrorMessage(str(exc)))
+                    prompt = self.query_one("#prompt", PromptInput)
+                    if not prompt.value:
+                        prompt.set_programmatic_value(raw)
+                        self._resize_prompt(raw)
+                    return
+                if command == "/run":
+                    run_id = receipt.get("runId") or "Idle"
+                    await self._mount(InfoMessage(run_id))
+                elif command == "/steer":
+                    self.notify("Correction accepted", timeout=2)
+                else:
+                    self.notify("Context accepted", timeout=2)
             case _:
                 # Everything else (including QwenPaw's own slash commands such
                 # as /model and /clear) is forwarded to the agent.
@@ -1018,8 +1043,7 @@ class PawApp(App):
                 await self._mount(FileLinkBox(link.name, link.uri))
 
         elif isinstance(event, UserTurn):
-            # A user turn replayed from a resumed session. Close any open
-            # assistant lane so the next replayed reply starts its own bubble.
+            # A committed correction or a replayed user turn separates replies.
             if self._thought is not None:
                 self._thought.done()
                 self._thought = None
@@ -1217,6 +1241,9 @@ _HELP_TEXT = f"""Slash commands:
 /theme or /theme gallery — open the theme gallery
 /theme <theme-id|prompt> — apply a named or custom theme
 /inspect — toggle thought/tool inspection
+/run — show the current execution ID
+/steer <text> — correct the current turn
+/inject <text> — add reference data without starting a turn
 /model — show the current model
 /model list — list available models
 /model <provider>:<model> — switch this conversation's model

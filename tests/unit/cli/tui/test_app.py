@@ -1626,6 +1626,32 @@ async def test_messages_queue_while_busy_and_drain_on_turn_end():
 
 
 @pytest.mark.asyncio
+async def test_session_commands_never_become_queued_prompts():
+    class MessagingTransport(FakeTransport):
+        async def session_message(self, action, text=""):
+            if action == "steer":
+                raise RuntimeError("stale_run")
+            assert (action, text) == ("inject", "green")
+            return {"disposition": "accepted_pending"}
+
+    transport = MessagingTransport()
+    app = PawApp(transport)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+        prompt = app.query_one("#prompt")
+        prompt.value = "/inject\ngreen"
+        await pilot.press("enter")
+        assert not app.query(UserMessage)
+        assert not app.query(ErrorMessage)
+        prompt.value = "/steer revise"
+        await pilot.press("enter")
+        assert prompt.value == "/steer revise"
+        assert len(app.query(ErrorMessage)) == 1
+        assert not app._queued and not transport.sent
+
+
+@pytest.mark.asyncio
 async def test_up_recalls_queued_message_to_edit():
     transport = FakeTransport()
     app = PawApp(transport)

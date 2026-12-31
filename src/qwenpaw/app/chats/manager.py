@@ -90,6 +90,8 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         *,
         repo: BaseChatRepository,
         on_session_closed: Callable[[str], Awaitable[None]] | None = None,
+        on_availability_changed: Callable[[list[str]], Awaitable[None]]
+        | None = None,
         shell_workspace_id: str | None = None,
         shell_targets_dir: Path = SECRET_DIR / "shell-targets",
     ):
@@ -100,6 +102,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         """
         self._repo = repo
         self._on_session_closed = on_session_closed
+        self._on_availability_changed = on_availability_changed
         self._lock = asyncio.Lock()
         # Chat metadata and workspace files can be written through the Console.
         # Keep execution routing in the host's private state directory.
@@ -781,6 +784,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             )
 
         if deleted:
+            await self._availability_changed(chat_ids)
             logger.debug(f"Deleted chats: {chat_ids}")
             for session_id in {session_id for session_id, _, _ in removed}:
                 await self._close_browser_session(session_id)
@@ -842,8 +846,16 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 assert archived is not None
                 await self._repo.upsert_chat(archived)
                 logger.debug("Archived chat: %s", sanitize_log_value(chat_id))
+        await self._availability_changed()
         await self._close_browser_session(archived.session_id)
         return archived
+
+    async def _availability_changed(self, deleted=None):
+        if self._on_availability_changed:
+            try:
+                await self._on_availability_changed(deleted or [])
+            except Exception:
+                logger.exception("Chat availability cleanup failed")
 
     async def _close_browser_session(self, session_id: str) -> None:
         """Ask the optional lifecycle owner to close one chat's browser."""
@@ -875,8 +887,9 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 return existing
             merged = existing.model_copy(update={"archived_at": None})
             await self._repo.upsert_chat(merged)
-            logger.debug("Unarchived chat: %s", sanitize_log_value(chat_id))
-            return merged
+        await self._availability_changed()
+        logger.debug("Unarchived chat: %s", sanitize_log_value(chat_id))
+        return merged
 
     async def batch_archive(
         self,
@@ -926,6 +939,8 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                     await self._repo.upsert_chat(merged)
                 result.succeeded.append(chat_id)
                 session_ids.add(existing.session_id)
+        if session_ids:
+            await self._availability_changed()
         for session_id in session_ids:
             await self._close_browser_session(session_id)
         logger.debug(
@@ -963,6 +978,8 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                     merged = existing.model_copy(update={"archived_at": None})
                     await self._repo.upsert_chat(merged)
                 result.succeeded.append(chat_id)
+        if result.succeeded:
+            await self._availability_changed()
         logger.debug(
             f"batch_unarchive: {len(result.succeeded)} succeeded, "
             f"{len(result.failed)} failed",

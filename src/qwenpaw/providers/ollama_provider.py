@@ -9,6 +9,7 @@ from typing import Any, List
 from agentscope.model import ChatModelBase
 from openai import AsyncOpenAI
 
+from .adapters.request_transport import request_scoped
 from qwenpaw.providers.capping_formatter import _CappingOpenAIFormatter
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.ollama_discovery import enrich_listed_models
@@ -148,6 +149,7 @@ class OllamaProvider(OpenAIProvider):
             timeout,
         )
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential._openai import OpenAICredential
         from agentscope.model import OpenAIChatModel

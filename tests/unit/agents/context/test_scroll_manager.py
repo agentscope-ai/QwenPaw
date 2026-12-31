@@ -40,7 +40,6 @@ from qwenpaw.agents.context.scroll.recall_tool import (
     make_recall_history,
 )
 from qwenpaw.agents.context.types import ContextWindowUnfitError, LogEntry
-from qwenpaw.constant import SESSION_NOTICE_SOURCE
 from qwenpaw.agents.memory.base_memory_manager import BaseMemoryManager
 from qwenpaw.agents.tools.utils import truncate_text_output
 from qwenpaw.constant import (
@@ -48,6 +47,7 @@ from qwenpaw.constant import (
     LOOP_CONTINUATION_MESSAGE_TAG,
     QWENPAW_MESSAGE_TAG_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
+    SESSION_NOTICE_SOURCE,
     STEERING_HISTORY,
 )
 from qwenpaw.utils.tool_call_extra import (
@@ -756,6 +756,56 @@ async def test_compress_restores_complete_non_active_tool_boundary(
     )
 
 
+def _wake(text):
+    from qwenpaw.app.outputs import follow_up_request
+    from qwenpaw.runtime.session_input import ExternalNotice, InputSource
+
+    return follow_up_request(
+        "s1",
+        "u",
+        "console",
+        InputSource(
+            channel="subscription",
+            actor="plugin:feed",
+            sender="news",
+            conversation="s1",
+        ),
+        ExternalNotice(topic="news", data=text),
+        origin="subscription",
+    )._notice
+
+
+async def test_scroll_protects_only_the_current_wakeup(store: HistoryStore):
+    first = _wake("BABA order")
+    current = _wake("TSLA delivery")
+    passive = Msg(
+        role="assistant",
+        name="external",
+        content=[HintBlock(source=SESSION_NOTICE_SOURCE, hint="CI pending")],
+    )
+    ctx = [
+        user("track"),
+        first,
+        assistant("noted", headline="OLD"),
+        current,
+        passive,
+    ]
+    mgr = make_manager(store)
+    agent = FakeAgent(ctx, tokens=200)
+    agent._split_return = (ctx, [])
+    await mgr.compress(agent)
+    assert first not in agent.state.context
+    assert agent.state.context[-2:] == [current, passive]
+    recall = make_recall_history(
+        history_db_path=str(store.path),
+        session_id="s1",
+        agent_id="ag1",
+    )
+    hit = await recall(op="search", query="BABA")
+    assert "BABA order" in hit.content[0].text
+    assert "TSLA delivery" not in hit.content[0].text
+
+
 async def test_compress_keeps_active_turn_live(store: HistoryStore):
     """The token-based split may push the CURRENT user request (and its
     running assistant chain) into the compress half. The active turn must
@@ -814,6 +864,75 @@ def continuation_stub(text: str = "Continue working on the task.") -> Msg:
         content=[TextBlock(type="text", text=text)],
         metadata={QWENPAW_MESSAGE_TAG_KEY: LOOP_CONTINUATION_MESSAGE_TAG},
     )
+
+
+async def test_only_committed_history_is_recallable_during_review(
+    store,
+    tmp_path,
+):
+    from contextlib import closing
+    from agentscope.state import AgentState
+    from qwenpaw.agents.react_agent import QwenPawAgent
+    from qwenpaw.app.chats.transcript import TranscriptStore
+    from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
+    from qwenpaw.hooks.session.session_hook import SessionSaveHook
+    from qwenpaw.runtime.builder import AgentBuilder
+    from qwenpaw.runtime.console_turn_state import remember_review_answer
+
+    data = {"state": {"context": [user("monitor").model_dump()]}}
+    remember_review_answer(data, "report one")
+    remember_review_answer(data, "report two")
+    public = [Msg.model_validate(m) for m in data["state"]["context"]]
+    assert [m.content[0].text for m in public] == [
+        "monitor",
+        "report one",
+        "report two",
+    ]
+
+    mgr = make_manager(store)
+    agent = FakeAgent(public)
+    agent.state = AgentState(context=public)
+    agent._context_manager = mgr
+    agent.state_dict = lambda: QwenPawAgent.state_dict(agent)
+    agent.compress_context = lambda: mgr.compress(agent)
+    agent._split_return = (public, [])
+    identity = dict(session_id="s1", user_id="u", channel="console")
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(**identity, _publish_answer=AsyncMock()),
+        session_state=data,
+        agent=agent,
+        extras={},
+    )
+    with closing(TranscriptStore(tmp_path / "session.db")) as db:
+        recorder = TranscriptRecorder(store=db, request=ctx.request)
+        await recorder.start()
+        await AgentBuilder._prepare_review_history(
+            ctx,
+            SimpleNamespace(context_manager=mgr),
+        )
+        assert not any(msg in agent.state.context for msg in public)
+        compacted = agent.state_dict()
+
+        request = _wake("private event")
+        agent.state.context.extend([request, assistant("private result")])
+        agent._split_return = (agent.state.context, [])
+        await mgr.compress(agent)
+        assert request in agent.state.context
+        await SessionSaveHook().run(ctx)
+        await recorder.finish("completed")
+        assert db.read_runtime_state(**identity).state["agent"] == compacted
+    assert store.count("s1") == len(public)
+    recall = make_recall_history(
+        history_db_path=str(store.path),
+        session_id="s1",
+        agent_id="ag1",
+        active_turn=False,
+    )
+    for keyword, other in (("one", "two"), ("two", "one")):
+        result = await recall(op="search", query=keyword)
+        text = result.content[0].text
+        assert f"report {keyword}" in text
+        assert f"report {other}" not in text
 
 
 async def test_active_turn_anchor_skips_continuation_stubs(

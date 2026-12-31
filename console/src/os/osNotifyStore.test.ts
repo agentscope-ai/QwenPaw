@@ -26,6 +26,20 @@ beforeEach(() => {
 });
 
 describe("osNotifyStore", () => {
+  it("keeps agent results in history without raising banners", () => {
+    const { ingest } = useOsNotify.getState();
+    ingest([], []);
+    const items = ["subscription", "task", "cron"].map((sourceType, i) => ({
+      ...inboxItem(i),
+      sourceType,
+    }));
+    ingest([], items);
+    const { history, toasts, inboxCount } = useOsNotify.getState();
+    expect(history).toHaveLength(3);
+    expect(inboxCount).toBe(3);
+    expect(toasts).toEqual([items[2]]);
+  });
+
   it("replaces only community account history and silently seeds the new account", () => {
     const old = {
       ...inboxItem(1),

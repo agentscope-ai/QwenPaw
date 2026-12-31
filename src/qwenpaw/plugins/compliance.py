@@ -204,6 +204,7 @@ PUBLIC_API = MappingProxyType(
             "MCPToolPolicy",
         ),
         "qwenpaw.plugins.events": (
+            "EventSpec",
             "JSONValue",
             "JSONData",
             "StreamContent",
@@ -331,6 +332,8 @@ _MEMBER_VERSIONS = {
         ("register_stop", "1.2.0"),
         ("register_shell_backend", "1.2.0"),
         ("register_workflow", "1.2.0"),
+        ("register_event", "1.4.0"),
+        ("publish", "1.4.0"),
     ),
     "qwenpaw.plugins.tools.ToolContext": (
         ("identity", "1.2.0"),
@@ -460,6 +463,7 @@ _EXPORT_VERSIONS = {
     "qwenpaw.plugins.conversations.ConversationMessage": "1.2.0",
     "qwenpaw.plugins.workspace.WorkspaceService": "1.2.0",
     "qwenpaw.plugins.events.JSONData": "1.2.0",
+    "qwenpaw.plugins.events.EventSpec": "1.4.0",
     **{
         f"qwenpaw.plugins.stops.{name}": "1.2.0"
         for name in ("StopContext", "StopSpec", "StopResult")

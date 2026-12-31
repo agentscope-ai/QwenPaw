@@ -58,9 +58,10 @@ async def append_event(
     body: str,
     severity: str = "info",
     payload: dict[str, Any] | None = None,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     event = {
-        "id": str(uuid.uuid4()),
+        "id": event_id or str(uuid.uuid4()),
         "agent_id": agent_id or "default",
         "source_type": source_type,
         "source_id": source_id or "",
@@ -75,6 +76,10 @@ async def append_event(
     }
     async with _LOCK:
         events = await run_sync_io(_load_events)
+        if event_id:
+            for existing in events:
+                if existing.get("id") == event_id:
+                    return existing
         events.insert(0, event)
         del events[_MAX_EVENTS:]
         await run_sync_io(_save_events, events)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Durable console turn status and explicit last-turn regeneration."""
+"""Durable Console answers, turn status and last-turn regeneration."""
 
 from __future__ import annotations
 
@@ -8,12 +8,30 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from ..constant import STEERING_HISTORY
+from ..constant import (
+    QWENPAW_MESSAGE_TAG_KEY,
+    STEERING_HISTORY,
+    TASK_NOTIFICATION_MESSAGE_TAG,
+)
 from .steering_history import authored_corrections
 
 CLIENT_ID = "qwenpaw_client_message_id"
 TURN_STATE = "qwenpaw_turn_state"
 REGENERATE_FROM = "qwenpaw_regenerate_from"
+
+
+def remember_review_answer(data: dict, text: str) -> None:
+    """Append one independently published assistant turn."""
+    from agentscope.message import Msg, TextBlock
+
+    context = data.setdefault("state", {}).setdefault("context", [])
+    reply = Msg(
+        name="assistant",
+        role="assistant",
+        content=[TextBlock(text=text)],
+        metadata={QWENPAW_MESSAGE_TAG_KEY: TASK_NOTIFICATION_MESSAGE_TAG},
+    )
+    context.append(reply.model_dump(mode="json"))
 
 
 def repair_invalid_history_images(data: dict) -> None:

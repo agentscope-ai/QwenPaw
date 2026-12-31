@@ -41,6 +41,7 @@ from acp import (
     update_agent_message,
     update_agent_thought,
     update_tool_call,
+    update_user_message,
 )
 from acp.interfaces import Client
 from acp.schema import (
@@ -98,10 +99,13 @@ from ...plugins.registry import PluginRegistry
 from ...modes.catalog import resolve_loop_mode
 from ...runtime.envelope import REPLY_FINISHED_REASON_METADATA_KEY
 from ...utils.io_utils import run_sync_io
+from .messaging import SessionMessaging
 from .meta import (
     ACP_APPROVAL_EXPIRES_AT_META_KEY,
     ACP_EPHEMERAL_META_KEY,
     ACP_PROJECT_DIR_META_KEY,
+    ACP_SESSION_MESSAGING,
+    ACP_SESSION_METHOD,
 )
 from .runtime_provider import (
     RUNTIME_OPENAI_PROVIDER_ID,
@@ -309,6 +313,14 @@ class _EnvelopeTracker:
             status = getattr(event, "status", None)
             msg_id = getattr(event, "id", None)
 
+            if (
+                status == RunStatus.Completed
+                and getattr(event, "role", None) == "user"
+                and (event.metadata or {}).get("input_kind") == "steer"
+            ):
+                text = _extract_text(event.content)
+                return [update_user_message(text_block(text))]
+
             if msg_type == MessageType.REASONING.value:
                 if msg_id:
                     self._reasoning_msg_ids.add(msg_id)
@@ -414,6 +426,7 @@ class QwenPawACPAgent(Agent):
         self._runtime_provider_session: str | None = None
         self._previous_active_model: ModelSlotConfig | None = None
         self._sessions: dict[str, dict[str, Any]] = {}
+        self._messaging_enabled = False
         self._cancel_events: dict[str, asyncio.Event] = {}
         self._prompt_tasks: dict[str, asyncio.Task[Any]] = {}
         self._hermesh_client = False
@@ -713,6 +726,8 @@ class QwenPawACPAgent(Agent):
 
     async def _shutdown_workspace(self) -> None:
         """Gracefully stop the workspace."""
+        for session in self._sessions.values():
+            self._release_messaging(session)
         if self._stop_gate_workspace is not None:
             PluginRegistry().unregister_stop_workspace(
                 *self._stop_gate_workspace,
@@ -759,6 +774,9 @@ class QwenPawACPAgent(Agent):
         client_info: Implementation | None = None,
         **kwargs: Any,
     ) -> InitializeResponse:
+        meta = client_capabilities.field_meta if client_capabilities else None
+        revision = (meta or {}).get(ACP_SESSION_MESSAGING)
+        self._messaging_enabled = revision == "1"
         self._hermesh_client = (
             client_info is not None and client_info.name == "hermesh"
         )
@@ -770,6 +788,11 @@ class QwenPawACPAgent(Agent):
         return InitializeResponse(
             protocol_version=protocol_version,
             agent_capabilities=AgentCapabilities(
+                field_meta=(
+                    {ACP_SESSION_MESSAGING: "1"}
+                    if self._messaging_enabled
+                    else None
+                ),
                 load_session=True,
                 mcp_capabilities=McpCapabilities(
                     http=True,
@@ -787,6 +810,39 @@ class QwenPawACPAgent(Agent):
                 version=__version__,
             ),
         )
+
+    def _release_messaging(self, session):
+        binding = session.pop(ACP_SESSION_MESSAGING, None)
+        if binding is not None:
+            binding.close(self._workspace)
+
+    def _bind_messaging(self, session_id, previous=None):
+        if previous is not None:
+            self._release_messaging(previous)
+        session = self._sessions[session_id]
+        if self._messaging_enabled and not session.get(ACP_EPHEMERAL_META_KEY):
+            session[ACP_SESSION_MESSAGING] = SessionMessaging(
+                session_id,
+                session["user_id"],
+            )
+
+    async def ext_method(
+        self,
+        method: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Only the connection that registered this session may address it."""
+        if method != ACP_SESSION_METHOD or not self._messaging_enabled:
+            raise RequestError.method_not_found(f"_{method}")
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or session_id not in self._sessions:
+            raise RequestError.invalid_params({"reason": "unknown_session"})
+        binding = self._sessions[session_id].get(ACP_SESSION_MESSAGING)
+        if binding is None:
+            raise RequestError.invalid_params(
+                {"reason": "unsupported_session"},
+            )
+        return await binding.deliver(await self._ensure_workspace(), params)
 
     async def new_session(  # pylint: disable=unused-argument
         self,
@@ -807,6 +863,7 @@ class QwenPawACPAgent(Agent):
             self._sessions.pop(session_id, None)
             await self._remove_session_mcp(session_id)
             raise
+        self._bind_messaging(session_id)
         logger.info(
             "ACP new_session: id=%s cwd=%s",
             session_id,
@@ -843,6 +900,7 @@ class QwenPawACPAgent(Agent):
             else:
                 self._sessions[session_id] = previous_session
             raise
+        self._bind_messaging(session_id, previous_session)
         # A loaded session already had its first message, so the mode
         # prefix must not apply to any subsequent prompt.
         self._agent_mode_started.add(session_id)
@@ -956,9 +1014,16 @@ class QwenPawACPAgent(Agent):
 
                 events_since_yield = 0
                 usage_scope = TurnUsage(request, token_counts=token_counts)
+                binding = session_info.get(ACP_SESSION_MESSAGING)
+                stream_options = {}
+                if (
+                    binding is not None
+                    and workspace.config.backend == "qwenpaw"
+                ):
+                    stream_options["direct_input"] = binding.prompt(request)
                 with usage_scope.bind():
                     async with aclosing(
-                        workspace.stream_query(request),
+                        workspace.stream_query(request, **stream_options),
                     ) as stream:
                         async for event in stream:
                             if getattr(event, f"object", None) == f"response":
@@ -1148,6 +1213,7 @@ class QwenPawACPAgent(Agent):
         **kwargs: Any,
     ) -> CloseSessionResponse | None:
         logger.info("ACP close_session: session=%s", session_id)
+        self._release_messaging(self._sessions.get(session_id, {}))
         await self._cancel_active_prompt(session_id)
         await self._cancel_pending_approvals(session_id)
         await self._remove_session_mcp(session_id)
@@ -1200,6 +1266,7 @@ class QwenPawACPAgent(Agent):
             )
         else:
             candidate_session = dict(previous_session)
+            candidate_session.pop(ACP_SESSION_MESSAGING, None)
             candidate_session["cwd"] = cwd
             project_dir = kwargs.get(ACP_PROJECT_DIR_META_KEY)
             if isinstance(project_dir, str) and project_dir.strip():
@@ -1213,6 +1280,7 @@ class QwenPawACPAgent(Agent):
             else:
                 self._sessions[session_id] = previous_session
             raise
+        self._bind_messaging(session_id, previous_session)
         # A resumed session already had its first message, so the mode
         # prefix must not apply to any subsequent prompt.
         self._agent_mode_started.add(session_id)

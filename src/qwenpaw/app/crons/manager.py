@@ -24,19 +24,13 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from qwenpaw.exceptions import ConfigurationException
 
-from ...config import get_heartbeat_config
 from ...utils.io_utils import run_async_to_completion
 from ..inbox_store import append_event as append_inbox_event
 
 from ..console_push_store import append as push_store_append
 from .contracts import ServiceCronJob
 from .executor import CronExecutor
-from .heartbeat import (
-    is_cron_expression,
-    parse_heartbeat_cron,
-    parse_heartbeat_every,
-    run_heartbeat_once,
-)
+from .heartbeat import HEARTBEAT_JOB_ID, schedule as schedule_heartbeat, tick
 from .models import (
     CronExecutionRecord,
     CronJobSpec,
@@ -45,8 +39,6 @@ from .models import (
 from .repo.base import BaseJobRepository
 from ...api_action import ManagerBase, api_action
 
-HEARTBEAT_JOB_ID = "_heartbeat"
-HEARTBEAT_MISFIRE_GRACE_SECONDS = 60
 SERVICE_JOB_ID_PREFIX = "_service:"
 INTERNAL_JOB_IDS = frozenset({HEARTBEAT_JOB_ID})
 CRON_HISTORY_LIMIT = 50
@@ -109,8 +101,10 @@ class CronManager(ManagerBase):
         timezone: str = "UTC",  # pylint: disable=redefined-outer-name
         agent_id: Optional[str] = None,
         start_paused: bool = False,
+        heartbeat=tick,
     ):
         self._repo = repo
+        self._heartbeat = heartbeat
         self._workspace = workspace
         self._channel_manager = channel_manager
         self._agent_id = agent_id
@@ -147,6 +141,8 @@ class CronManager(ManagerBase):
 
             self._register_scheduler_listeners()
             self._scheduler.start(paused=self._start_paused)
+            # ServiceManager can now stop us even if a provider fails to load.
+            self._started = True
             for job in jobs_file.jobs:
                 try:
                     if self._requires_portability_review(job):
@@ -187,26 +183,9 @@ class CronManager(ManagerBase):
                             job.name,
                         )
 
-            # Heartbeat: scheduled job when enabled in config
-            hb = get_heartbeat_config(self._agent_id)
-            if getattr(hb, "enabled", False):
-                trigger = self._build_heartbeat_trigger(hb.every)
-                self._scheduler.add_job(
-                    self._heartbeat_callback,
-                    trigger=trigger,
-                    id=HEARTBEAT_JOB_ID,
-                    misfire_grace_time=HEARTBEAT_MISFIRE_GRACE_SECONDS,
-                    replace_existing=True,
-                )
-                logger.info(
-                    "Heartbeat job scheduled for agent %s: every=%s",
-                    self._agent_id,
-                    hb.every,
-                )
-
+            self._schedule_heartbeat()
             self._register_memory_jobs()
 
-            self._started = True
             self._keepalive_task = asyncio.create_task(
                 self._keepalive_loop(),
                 name="cron-keepalive",
@@ -700,28 +679,15 @@ class CronManager(ManagerBase):
                 )
                 return
 
-            hb = get_heartbeat_config(self._agent_id)
+            self._schedule_heartbeat()
 
-            # Remove existing heartbeat job if present
-            if self._scheduler.get_job(HEARTBEAT_JOB_ID):
-                self._scheduler.remove_job(HEARTBEAT_JOB_ID)
-
-            # Add heartbeat job if enabled
-            if getattr(hb, "enabled", False):
-                trigger = self._build_heartbeat_trigger(hb.every)
-                self._scheduler.add_job(
-                    self._heartbeat_callback,
-                    trigger=trigger,
-                    id=HEARTBEAT_JOB_ID,
-                    misfire_grace_time=HEARTBEAT_MISFIRE_GRACE_SECONDS,
-                    replace_existing=True,
-                )
-                logger.info(
-                    "heartbeat rescheduled: every=%s",
-                    hb.every,
-                )
-            else:
-                logger.info("heartbeat disabled, job removed")
+    def _schedule_heartbeat(self):
+        if self._heartbeat is not None:
+            schedule_heartbeat(
+                self._scheduler,
+                self._agent_id,
+                self._heartbeat_callback,
+            )
 
     def _register_memory_jobs(self) -> None:
         memory_manager = getattr(self._workspace, "memory_manager", None)
@@ -1103,27 +1069,6 @@ class CronManager(ManagerBase):
             timezone=spec.schedule.timezone,
         )
 
-    def _build_heartbeat_trigger(
-        self,
-        every: str,
-    ) -> Union[CronTrigger, IntervalTrigger]:
-        """Build a trigger from the heartbeat *every* value.
-
-        Returns CronTrigger for cron expressions,
-        IntervalTrigger for interval strings.
-        """
-        if is_cron_expression(every):
-            minute, hour, day, month, day_of_week = parse_heartbeat_cron(every)
-            return CronTrigger(
-                minute=minute,
-                hour=hour,
-                day=day,
-                month=month,
-                day_of_week=day_of_week,
-            )
-        interval_seconds = parse_heartbeat_every(every)
-        return IntervalTrigger(seconds=interval_seconds)
-
     async def _scheduled_callback(self, job_id: str) -> None:
         job = await self._repo.get_job(job_id)
         if not job:
@@ -1163,18 +1108,13 @@ class CronManager(ManagerBase):
 
     async def _heartbeat_callback(self) -> None:
         """Run one heartbeat (HEARTBEAT.md as query, optional dispatch)."""
+        if self._heartbeat is None:
+            return
         try:
-            workspace_dir = getattr(
+            await self._heartbeat(
                 self._workspace,
-                "workspace_dir",
-                None,
-            )
-
-            await run_heartbeat_once(
-                workspace=self._workspace,
-                channel_manager=self._channel_manager,
-                agent_id=self._agent_id,
-                workspace_dir=workspace_dir,
+                self._channel_manager,
+                self._agent_id,
             )
         except asyncio.CancelledError:
             logger.info("heartbeat cancelled")

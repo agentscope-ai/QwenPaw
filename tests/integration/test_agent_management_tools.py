@@ -314,20 +314,20 @@ def test_submit_to_agent_unknown_target(
 
 @pytest.mark.integration
 @pytest.mark.p2
-def test_check_agent_task_unknown_id(
+def test_get_agent_tasks_unknown_id(
     app_server,
     mock_llm,  # pylint: disable=redefined-outer-name
 ):
-    """check_agent_task with an unknown task id returns not-found.
+    """get_agent_tasks with an unknown task id returns not-found.
 
     Test purpose:
       - Cover the task-status lookup path and its missing-task branch.
     """
     srv, mock_url = mock_llm
     srv.force_tool_call = True
-    srv.tool_call_name = "check_agent_task"
+    srv.tool_call_name = "get_agent_tasks"
     srv.tool_call_arguments = json.dumps(
-        {"task_id": "integ-no-such-task-id"},
+        {"task_ids": ["integ-no-such-task-id"]},
     )
     unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
     provider_id = register_mock_provider(app_server, mock_url)

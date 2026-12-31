@@ -124,6 +124,7 @@ import {
 } from "../../utils/clientMessageId";
 import defaultConfig, { getDefaultConfig } from "./OptionsPanel/defaultConfig";
 import { chatApi, type RegenerationInput } from "../../api/modules/chat";
+import SubscriptionList from "./components/SubscriptionList";
 import { ApiError } from "../../api/request";
 import {
   admitHarness,
@@ -1414,6 +1415,11 @@ export default function ChatPage() {
     }),
     [queueKey, selectedAgent],
   );
+  const [subscriptionQuery, setSubscriptionQuery] = useState<{
+    visit: typeof queueVisit;
+    selector: string;
+    revision: number;
+  }>();
   const privateReplyRef = useRef<{
     visit: typeof queueVisit;
     channel: string;
@@ -2120,7 +2126,9 @@ export default function ChatPage() {
   const showDetachedRunStop =
     runningVisit === queueVisit && !isSessionTransition;
   const stoppingDetachedRun = stoppingVisit === queueVisit;
-  const recheckActiveRunRef = useRef<(() => void) | null>(null);
+  const recheckActiveRunRef = useRef<
+    ((refreshHistory?: boolean) => void) | null
+  >(null);
   const pauseConsoleQueue = useCallback((key: string) => {
     const store = useMessageQueueStore.getState();
     store.loadFromStorage(key);
@@ -2433,7 +2441,8 @@ export default function ChatPage() {
       }
     };
 
-    recheckActiveRunRef.current = () => {
+    recheckActiveRunRef.current = (refreshHistory = false) => {
+      if (refreshHistory) refreshIdle = true;
       syncState.executionRevision += 1;
       settleUntil = 0;
       syncState.resumeAttempted = false;
@@ -2514,6 +2523,24 @@ export default function ChatPage() {
     selectedAgent,
     usesQwenPawBackend,
   ]);
+
+  // A background turn can start and finish between two status polls.
+  // Reconcile only after the host reports a newer completion for this chat.
+  const lastFinishedAt = sessionList.find(
+    (session) => (session.realId ?? session.id) === backendChatId,
+  )?.lastFinishedAt;
+  const completedAt = Date.parse(lastFinishedAt ?? "") || 0;
+  const lastCompletion = useRef({ queueVisit, completedAt });
+  useEffect(() => {
+    const previous = lastCompletion.current;
+    if (
+      previous.queueVisit === queueVisit &&
+      completedAt <= previous.completedAt
+    )
+      return;
+    lastCompletion.current = { queueVisit, completedAt };
+    if (previous.queueVisit === queueVisit) recheckActiveRunRef.current?.(true);
+  }, [queueVisit, completedAt]);
 
   useLayoutEffect(() => {
     sessionApi.invalidateSessionCreation();
@@ -6051,6 +6078,11 @@ export default function ChatPage() {
     const nativeCommands: CommandSuggestion[] = usesQwenPawBackend
       ? [
           {
+            command: "/subscribe",
+            value: "subscribe",
+            description: t("events.manage"),
+          },
+          {
             command: "/compact",
             value: "compact",
             description: t("chat.commands.compact.description"),
@@ -6203,15 +6235,27 @@ export default function ChatPage() {
           ? route.id
           : undefined;
       let input: Extract<SessionCommand, { text: string }> | undefined;
+      const rich = Boolean(
+        data.attachments?.length ||
+          data.fileList?.length ||
+          data.images?.length ||
+          data.mentions?.length ||
+          data.quote,
+      );
+      const subscription =
+        usesQwenPawBackend &&
+        !rich &&
+        /^\/subscribe(?:\s+(.+))?$/i.exec(data.query.trim());
+      if (subscription) {
+        setSubscriptionQuery((previous) => ({
+          visit: admissionVisit,
+          selector: subscription[1] ?? "",
+          revision: (previous?.revision ?? 0) + 1,
+        }));
+        return { proceed: false, clear: true };
+      }
       if (sessionCommand) {
         const local = localWaitingIds(queueKey);
-        const rich = Boolean(
-          data.attachments?.length ||
-            data.fileList?.length ||
-            data.images?.length ||
-            data.mentions?.length ||
-            data.quote,
-        );
         let command: SessionCommand | null;
         try {
           command = await chatApi.parseSessionCommand(data.query, rich);
@@ -6851,33 +6895,45 @@ export default function ChatPage() {
           ? { enable: true, getQueueKey: () => "", maxSize: 0 }
           : false,
         allowSpeech: whisperChecked && !whisperEnabled,
-        beforeUI: showSenderBeforeUI ? (
-          <>
-            {preselectionNotice && (
-              <Alert type="info" banner message={preselectionNotice} />
-            )}
-            <ChatSenderTabsPanel
-              bgSessionId={bgBackendSessionId}
-              queueSessionId={queueKey}
-              onWithdraw={restoreWaitingInput}
-              onDelete={(id) => void updateWaitingInput(id, "delete")}
-              onEdit={handleQueueEdit}
-              onUploadDraftFiles={
-                supportsAttachments ? uploadDraftFiles : undefined
-              }
-              onRemoveDraftFile={removeDraftFile}
-              onReorder={handleQueueReorder}
-              onSendInput={sendQueueInput}
-              onClear={handleQueueClear}
-              onStopAll={
-                usesQwenPawBackend
-                  ? () => void clearConsoleQueue(true)
-                  : undefined
-              }
-              onPauseResume={handleQueuePauseResume}
-            />
-          </>
-        ) : undefined,
+        beforeUI:
+          showSenderBeforeUI || subscriptionQuery?.visit === queueVisit ? (
+            <>
+              {preselectionNotice && (
+                <Alert type="info" banner message={preselectionNotice} />
+              )}
+              {showSenderBeforeUI && (
+                <ChatSenderTabsPanel
+                  bgSessionId={bgBackendSessionId}
+                  queueSessionId={queueKey}
+                  onWithdraw={restoreWaitingInput}
+                  onDelete={(id) => void updateWaitingInput(id, "delete")}
+                  onEdit={handleQueueEdit}
+                  onUploadDraftFiles={
+                    supportsAttachments ? uploadDraftFiles : undefined
+                  }
+                  onRemoveDraftFile={removeDraftFile}
+                  onReorder={handleQueueReorder}
+                  onSendInput={sendQueueInput}
+                  onClear={handleQueueClear}
+                  onStopAll={
+                    usesQwenPawBackend
+                      ? () => void clearConsoleQueue(true)
+                      : undefined
+                  }
+                  onPauseResume={handleQueuePauseResume}
+                />
+              )}
+              {subscriptionQuery?.visit === queueVisit && (
+                <SubscriptionList
+                  key={subscriptionQuery.revision}
+                  selector={subscriptionQuery.selector}
+                  chatId={backendChatId}
+                  agentId={selectedAgent}
+                  onClose={() => setSubscriptionQuery(undefined)}
+                />
+              )}
+            </>
+          ) : undefined,
         prefix: (
           <>
             {whisperEnabled ? (
@@ -7662,6 +7718,7 @@ export default function ChatPage() {
     showSenderBeforeUI,
     showModelPicker,
     preselectionNotice,
+    subscriptionQuery,
     showDetachedRunStop,
     stoppingDetachedRun,
     scheduleNextSend,

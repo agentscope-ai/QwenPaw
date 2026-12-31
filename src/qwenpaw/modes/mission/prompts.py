@@ -383,24 +383,7 @@ Save **all** returned task_ids for monitoring.
 
 ### 4. Monitor all workers
 
-**CRITICAL: Do NOT stop or end your turn while workers are running.**
-
-Poll **all** running tasks in a loop using `check_agent_task`.
-**Use `execute_shell_command` to sleep between checks** so you do not
-flood the server:
-
-- **Sleep 10 seconds** before the first check: `sleep 10`
-- For each task_id, call `check_agent_task(task_id=TASK_ID)`
-- Examine the status field in the response
-- As each task finishes (status "completed" or "failed"), record it
-  and stop polling that ID.
-- **Sleep between polls** — increase the interval gradually:
-  10s → 20s → 30s → 60s (cap).  Call `sleep <seconds>` before
-  retrying.  Do NOT poll more frequently than every 10 seconds.
-- Continue polling the remaining tasks.
-- While waiting (after sleep returns), you may **do useful work** —
-  read progress.txt, check prd.json, prepare prompts for the next
-  batch, etc.
+Use `wait_agent(task_ids)` to collect the batch.
 
 ### 5. Verify batch (worker → verifier pipeline)
 Once ALL **workers** in the batch finish:
@@ -457,7 +440,7 @@ pass or you hit the iteration limit.
 ## Rules
 
 **⚠️ RULE #1: You are the CONTROLLER.**  In Phase 2, you dispatch
-workers using `spawn_subagent` and monitor with `check_agent_task`.
+workers using `spawn_subagent` and monitor with `wait_agent`.
 ALL coding, building, and testing is done by workers.
 
 **Phase 2 continuity:** The system automatically loops back to you after
@@ -466,7 +449,7 @@ polling results, and reporting progress.  Do not worry about "ending
 your turn" — the system handles iteration control.
 
 **Delegation rule in Phase 2:**  You can read files, dispatch workers
-via `spawn_subagent` (with `check_agent_task` to monitor), and
+via `spawn_subagent` (with `wait_agent` to monitor), and
 update progress files.  Delegate ALL implementation work to workers.
 Workers run in the same workspace and inherit your tool access.
 

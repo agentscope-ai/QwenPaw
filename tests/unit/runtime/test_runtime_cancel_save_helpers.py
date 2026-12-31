@@ -134,7 +134,8 @@ async def test_completed_close_does_not_run_cancel_save(monkeypatch) -> None:
         def __init__(self, _agent, _envelope) -> None:
             pass
 
-        async def run(self, _inputs):
+        async def run(self, _inputs, decision=None):
+            assert decision is None
             if False:  # pylint: disable=using-constant-test
                 yield
 

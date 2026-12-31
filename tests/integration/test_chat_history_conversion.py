@@ -62,15 +62,15 @@ def _wait_for_task_notification(
     *,
     task_id: str,
     chat_id: str,
+    previous_count: int,
 ) -> None:
     """Wait for this task's completion notification wake turn to settle.
 
-    The notification sweep claims a terminal task via ``notified_at`` and
-    then runs a wake turn that appends a ``<task-notification>`` message.
+    This scenario explicitly asks the host to continue on completion.
     Tests that read history or take a checkpoint must wait for that turn
     to finish, otherwise the wake can land between the read and later
-    assertions. Match on the task id so inherited history in a forked chat
-    cannot satisfy the check early.
+    assertions. Only count new turns, since a fork inherits its parent's
+    history. Both replies are visible, but only the original user prompt is.
     """
     deadline = time.time() + 120.0
     notified = False
@@ -81,14 +81,13 @@ def _wait_for_task_notification(
             timeout=default_http_timeout(15.0),
         )
         assert poll.status_code == 200, app_server.logs_tail()[-2000:]
-        if poll.json().get("notified_at") is not None:
+        if poll.json().get("follow_up_started_at") is not None:
             notified = True
             break
         time.sleep(0.4)
     if not notified:
         raise AssertionError(
-            "task notification was not claimed: "
-            + app_server.logs_tail()[-2000:],
+            "task follow-up did not start: " + app_server.logs_tail()[-2000:],
         )
 
     while time.time() < deadline:
@@ -101,13 +100,15 @@ def _wait_for_task_notification(
         body = history_resp.json()
         messages = body.get("messages")
         assert isinstance(messages, list), body
-        has_notification = any(
-            "<task-notification>" in serialized and task_id in serialized
-            for serialized in (
-                json.dumps(message, ensure_ascii=False) for message in messages
-            )
-        )
-        if has_notification and body.get("status") == "idle":
+        new = messages[previous_count:]
+        replies = {
+            m["metadata"]["qwenpaw_transcript_position"]["turn_id"]
+            for m in new
+            if m["role"] == "assistant"
+        }
+        if len(replies) >= 2 and body.get("status") == "idle":
+            assert sum(m["role"] == "user" for m in new) == 1
+            assert "<task-notification>" not in json.dumps(new)
             return
         time.sleep(0.4)
     raise AssertionError(
@@ -129,11 +130,14 @@ def _run_turn(
     When ``notification_chat_id`` is set, also wait for the completion
     notification wake turn to settle in that chat before returning.
     """
+    if notification_chat_id is not None:
+        previous_count = len(_read_history(app_server, notification_chat_id))
     submit = app_server.api_request(
         "POST",
         "/api/console/chat/task",
         json={
             "channel": "console",
+            "continue_on_completion": notification_chat_id is not None,
             "user_id": user_id,
             "session_id": session_id or f"console:{user_id}",
             "input": [
@@ -163,6 +167,7 @@ def _run_turn(
                     app_server,
                     task_id=task_id,
                     chat_id=notification_chat_id,
+                    previous_count=previous_count,
                 )
             return
         time.sleep(0.4)

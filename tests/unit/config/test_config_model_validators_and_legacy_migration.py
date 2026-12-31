@@ -564,6 +564,32 @@ def test_add_plugin_tool_default_inserts_a_disabled_visible_tool() -> None:
     assert added.icon == "I"
 
 
+@pytest.mark.parametrize("template", ["local", "qa", "default"])
+def test_upgrade_fills_new_tools_from_template_without_overriding_choices(
+    template,
+):
+    profile = cfg_mod.AgentProfileConfig(
+        id="worker",
+        name="worker",
+        template_id=template,
+        workspace_dir="work",
+        tools={
+            "builtin_tools": {
+                "send_message": {
+                    "name": "send_message",
+                    "enabled": True,
+                },
+            },
+        },
+    )
+    tools = profile.tools.builtin_tools
+    assert tools["send_message"].enabled
+    for name in ("get_agent_tasks", "wait_agent"):
+        assert tools[name].enabled == (template in {"local", "default"})
+    for name in ("manage_subscriptions", "cancel_agent_task"):
+        assert tools[name].enabled == (template == "default")
+
+
 class _StubRegistry:
     """Registry double with every manifest shape the merge must cope with."""
 

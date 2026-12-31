@@ -8,6 +8,7 @@ import anthropic
 from agentscope.model import AnthropicChatModel
 
 from .cache_policy import mark_stable_prefix
+from .request_transport import track_response
 from .wire_protocol import anthropic_base_url
 
 
@@ -125,6 +126,7 @@ class AnthropicModel(AnthropicChatModel):
             await previous_client.close()
         return client
 
+    @track_response
     async def _call_api(
         self,
         model_name,

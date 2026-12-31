@@ -17,11 +17,12 @@ logger = logging.getLogger(__name__)
 
 
 def _usage_agent_id() -> str:
-    """ContextVar agent id only; empty when unset."""
+    """Attribute isolated requests to their workspace, then the active turn."""
     try:
         from ..app.agent_context import peek_current_agent_id
+        from ..config.context import current_workspace_id
 
-        return peek_current_agent_id()
+        return current_workspace_id.get() or peek_current_agent_id()
     except Exception:
         logger.warning(
             "token_usage: failed to read agent id",

@@ -17,6 +17,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Dict, Optional
 
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
 from ...agents.utils.file_handling import read_text_file_with_encoding_fallback
 from ...config import (
     get_heartbeat_config,
@@ -56,7 +59,46 @@ _DOW_FIELD_PATTERN = re.compile(
     r"^(?:[\d\*\-/,]+|" + _DOW_NAMED + r"(?:-" + _DOW_NAMED + r")?(/[\d]+)?$)",
     re.IGNORECASE,
 )
-_HEARTBEAT_SOURCE_ID = "_heartbeat"
+HEARTBEAT_JOB_ID = "_heartbeat"
+HEARTBEAT_MISFIRE_GRACE_SECONDS = 60
+
+
+def schedule(scheduler, agent_id, callback):
+    config = get_heartbeat_config(agent_id)
+    if getattr(config, "enabled", False):
+        scheduler.add_job(
+            callback,
+            trigger=build_trigger(config.every),
+            id=HEARTBEAT_JOB_ID,
+            misfire_grace_time=HEARTBEAT_MISFIRE_GRACE_SECONDS,
+            replace_existing=True,
+        )
+    elif scheduler.get_job(HEARTBEAT_JOB_ID):
+        scheduler.remove_job(HEARTBEAT_JOB_ID)
+
+
+def build_trigger(every):
+    if is_cron_expression(every):
+        minute, hour, day, month, day_of_week = parse_heartbeat_cron(every)
+        return CronTrigger(
+            minute=minute,
+            hour=hour,
+            day=day,
+            month=month,
+            day_of_week=day_of_week,
+        )
+    interval_seconds = parse_heartbeat_every(every)
+    return IntervalTrigger(seconds=interval_seconds)
+
+
+async def tick(workspace, channel_manager, agent_id):
+    """Run the workspace heartbeat, including on standalone schedulers."""
+    await run_heartbeat_once(
+        workspace=workspace,
+        channel_manager=channel_manager,
+        agent_id=agent_id,
+        workspace_dir=getattr(workspace, "workspace_dir", None),
+    )
 
 
 def is_cron_expression(every: str) -> bool:
@@ -296,7 +338,7 @@ async def run_heartbeat_once(
             await append_inbox_event(
                 agent_id=agent_id,
                 source_type="heartbeat",
-                source_id=_HEARTBEAT_SOURCE_ID,
+                source_id=HEARTBEAT_JOB_ID,
                 event_type="heartbeat_result",
                 status="success",
                 severity="info",
@@ -322,7 +364,7 @@ async def run_heartbeat_once(
             await append_inbox_event(
                 agent_id=agent_id,
                 source_type="heartbeat",
-                source_id=_HEARTBEAT_SOURCE_ID,
+                source_id=HEARTBEAT_JOB_ID,
                 event_type="heartbeat_timeout",
                 status="error",
                 severity="error",
@@ -348,7 +390,7 @@ async def run_heartbeat_once(
             await append_inbox_event(
                 agent_id=agent_id,
                 source_type="heartbeat",
-                source_id=_HEARTBEAT_SOURCE_ID,
+                source_id=HEARTBEAT_JOB_ID,
                 event_type="heartbeat_error",
                 status="error",
                 severity="error",

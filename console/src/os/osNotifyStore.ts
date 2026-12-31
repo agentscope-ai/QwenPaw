@@ -147,6 +147,11 @@ export const useOsNotify = create<OsNotifyState>((set, get) => ({
     const fresh = incoming.filter((i) => !known.has(i.id));
     fresh.sort((a, b) => b.createdAt - a.createdAt);
 
+    // Subscription and task updates stay in the inbox without an extra banner.
+    const banners = fresh.filter(
+      (item) =>
+        item.sourceType !== "subscription" && item.sourceType !== "task",
+    );
     const nextKnown = new Set(known);
     for (const item of fresh) nextKnown.add(item.id);
     // Forget resolved approvals so a later re-request can toast again.
@@ -161,7 +166,7 @@ export const useOsNotify = create<OsNotifyState>((set, get) => ({
       knownIds: boundedKnown,
       communityScope: nextScope,
       history: prune([...fresh, ...keptHistory]).slice(0, HISTORY_CAP),
-      toasts: prune([...fresh, ...keptToasts]).slice(0, TOAST_CAP),
+      toasts: prune([...banners, ...keptToasts]).slice(0, TOAST_CAP),
     });
   },
 

@@ -82,6 +82,9 @@ class ForegroundChat:
         default_factory=lambda: _DELEGATION_PREFIX + uuid4().hex,
     )
 
+    # A weak reference to the direct caller, valid only inside this host.
+    caller: Any = field(default=None, repr=False)
+
     @staticmethod
     def is_local(message_id: object) -> bool:
         return isinstance(message_id, str) and message_id.startswith(

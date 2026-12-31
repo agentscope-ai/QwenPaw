@@ -15,21 +15,31 @@ import uuid
 from contextlib import aclosing
 from functools import partial
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, Literal, Optional, Union
+from typing import (
+    Annotated,
+    Any,
+    AsyncGenerator,
+    Dict,
+    Literal,
+    NoReturn,
+    Optional,
+    Union,
+)
 
 from fastapi import (
     APIRouter,
     Body,
+    Depends,
     File,
     HTTPException,
     Query,
     Request,
     UploadFile,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response, StreamingResponse
 
-from qwenpaw.constant import _normalize_resolved_path
+from qwenpaw.constant import MAX_TASK_WAIT_SECONDS, _normalize_resolved_path
 from qwenpaw.exceptions import ProviderError
 from qwenpaw.schemas import (
     AgentRequest,
@@ -41,8 +51,14 @@ from qwenpaw.tool_calls import CancelReason
 from qwenpaw.tool_calls._context import ForegroundChat
 from qwenpaw.runtime.console_turn_state import CLIENT_ID
 from qwenpaw.runtime.session_commands import parse_session_command, queue_label
-from qwenpaw.runtime.session_input import InputReceipt, SessionInput
+from qwenpaw.runtime.session_input import (
+    ExternalNotice,
+    InputReceipt,
+    InputSource,
+    SessionInput,
+)
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
+from ..._session_request import is_review_request
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
     decision_model_configured,
@@ -60,7 +76,11 @@ from ..sessions.delivery import (
 )
 from ..sessions.runtime import SessionRuntime, foreground_tool_cancellation
 from ..agent_context import get_agent_for_request
-from ..channels.private_reply import PrivateReply, resolve_private_reply
+from ..channels.private_reply import (
+    PrivateReply,
+    console_operator,
+    resolve_private_reply,
+)
 from ..approvals.display import approval_display_fields
 from ..chats.harness_settings import (
     SessionBackendUpdate,
@@ -84,7 +104,14 @@ from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from ..chats.title_generator import generate_and_update_title
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
-from .. import task_artifacts, task_runtime, task_store
+from .. import task_artifacts, task_execution, task_runtime, task_store
+from ..subscriptions import SubscriptionSpec
+from ..task_messaging import (
+    TaskMessage,
+    agent_source,
+    send_to_child,
+    send_to_parent,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -191,9 +218,57 @@ def _task_title(name: str) -> str:
     return text[:_MAX_TASK_TITLE_CHARS]
 
 
+async def _task_caller(request: Request) -> dict | None:
+    """Resolve a tool's live binding, independent of HTTP routing fields."""
+    key = request.headers.get(task_runtime.CALLER_HEADER)
+    if key is None:
+        return None
+    caller = task_runtime.resolve_caller(key)
+    if not caller:
+        raise HTTPException(403, "Inactive task caller")
+    origin = await request.app.state.multi_agent_manager.get_agent(
+        caller["caller_agent_id"],
+    )
+    original = await origin.chat_manager.get_chat_by_identity(
+        caller["caller_session_id"],
+        caller.get("caller_user_id"),
+        caller.get("caller_channel"),
+    )
+    caller["caller_chat_id"] = None
+    if (
+        original is not None
+        and not original.archived
+        and origin.agent_id == caller["caller_agent_id"]
+    ):
+        active = origin.sessions.active_run(original.id)
+        if (
+            active
+            and active.run_id == caller["caller_run_id"]
+            and not active.stopping
+        ):
+            caller["caller_chat_id"] = original.id
+            caller["trigger_path"] = active.request.trigger_path
+            caller["private_review"] = is_review_request(
+                active.request.payload,
+            )
+            caller["auto_report"] = active.request.is_conversation
+    return caller
+
+
+TaskCaller = Annotated[dict | None, Depends(_task_caller)]
+
+
+def _check_owner(record, session_id, caller):
+    try:
+        task_runtime.check_owner(record, session_id, caller)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
 async def _resolve_task_lineage(
     parent_task_id: Optional[str],
     caller_session_id: str,
+    caller_agent_id: str,
 ) -> tuple[Optional[str], int]:
     """Return ``(root_task_id, depth)`` derived from an owned parent.
 
@@ -208,7 +283,10 @@ async def _resolve_task_lineage(
             status_code=404,
             detail=f"Parent task not found: {parent_task_id}",
         )
-    if parent.get("target_session_id") != caller_session_id:
+    if parent.get("target_session_id") != caller_session_id or (
+        parent.get("target_agent_id")
+        and parent["target_agent_id"] != caller_agent_id
+    ):
         raise HTTPException(
             status_code=403,
             detail="Parent task does not target the calling session",
@@ -226,192 +304,7 @@ async def _resolve_task_lineage(
     return root_task_id, depth
 
 
-async def _finish_background_task(
-    task_id: str,
-    to_state: str,
-    result: Optional[Dict[str, Any]],
-) -> bool:
-    """CAS one task into a terminal state and derive its summary.
-
-    Returns ``True`` only when this call won the compare-and-set. Large
-    results are spilled to an artifact before the record is written, so
-    the JSON store never carries a multi-megabyte payload.
-    """
-    inline_result, artifacts = await task_artifacts.prepare_result(
-        task_id,
-        result,
-    )
-    _, changed = await task_store.transition_task(
-        task_id,
-        to_state=to_state,
-        result=inline_result,
-        artifacts=artifacts,
-        result_summary=task_store.summarize_result(result),
-        error=(result or {}).get("error"),
-    )
-    return changed
-
-
-async def _finalize_background_task(
-    task_id: str,
-    to_state: str,
-    result: Optional[Dict[str, Any]],
-) -> bool:
-    """Write a terminal state, degrading to a minimal record on failure.
-
-    If artifact spilling or the store write raises, the record must still
-    leave ``running``; otherwise it stays stranded until a restart
-    reconciles it. A failed completion degrades to ``failed`` rather than
-    claiming success without its result.
-    """
-    try:
-        return await _finish_background_task(task_id, to_state, result)
-    except Exception as exc:
-        logger.exception(
-            "Failed to persist terminal state for task %s",
-            task_id,
-        )
-        if to_state == task_store.STATE_COMPLETED:
-            fallback_state = task_store.STATE_FAILED
-            fallback_result: Dict[str, Any] = {
-                "status": "failed",
-                "error": {
-                    "message": f"Failed to persist task result: {exc}",
-                },
-            }
-        else:
-            fallback_state = to_state
-            fallback_result = (
-                result
-                if isinstance(result, dict)
-                else {
-                    "status": "failed",
-                    "error": {"message": str(exc)},
-                }
-            )
-        try:
-            _, changed = await task_store.transition_task(
-                task_id,
-                to_state=fallback_state,
-                result=fallback_result,
-                result_summary=task_store.summarize_result(fallback_result),
-                error=fallback_result.get("error"),
-            )
-            return changed
-        except Exception:
-            logger.exception(
-                "Failed to persist fallback terminal state for task %s",
-                task_id,
-            )
-            return False
-
-
-_CANCEL_POLICIES = frozenset({"abandon", "request_cancel", "terminate"})
-_CANCEL_RUNNER_WAIT_SECONDS = 5.0
-
-
-async def _collect_descendant_tasks(
-    task_id: str,
-) -> list[Dict[str, Any]]:
-    """Return every transitive child of ``task_id`` from the store."""
-    descendants: list[Dict[str, Any]] = []
-    frontier = [task_id]
-    while frontier:
-        parent = frontier.pop()
-        cursor: Optional[str] = None
-        while True:
-            page, cursor = await task_store.list_tasks(
-                parent_task_id=parent,
-                limit=task_store.MAX_TASK_PAGE_SIZE,
-                cursor=cursor,
-            )
-            for record in page:
-                descendants.append(record)
-                frontier.append(str(record.get("task_id") or ""))
-            if not cursor:
-                break
-    return [item for item in descendants if item.get("task_id")]
-
-
-def _background_task_cancel_reason(
-    running: Optional[task_runtime.RunningTask],
-    *,
-    timed_out: bool,
-) -> CancelReason:
-    if timed_out:
-        return CancelReason.TASK_TIMEOUT
-    if running is not None and running.cancel_reason:
-        return CancelReason(running.cancel_reason)
-    return CancelReason.USER
-
-
-async def _cancel_task_record(
-    task_id: str,
-    *,
-    reason: str,
-    wait: bool,
-    cancel_reason: CancelReason = CancelReason.USER,
-) -> tuple[Optional[Dict[str, Any]], bool]:
-    """Mark one task cancelled, then stop its in-process runner."""
-    result = {"status": "failed", "error": {"message": reason}}
-    record, changed = await task_store.transition_task(
-        task_id,
-        to_state=task_store.STATE_CANCELLED,
-        result=result,
-        result_summary=task_store.summarize_result(result),
-        error=result["error"],
-        cancel_requested_at=time.time(),
-    )
-    if changed:
-        running = task_runtime.get(task_id)
-        atask = running.asyncio_task if running is not None else None
-        if running is not None:
-            running.cancel_reason = cancel_reason.value
-        if atask is not None and not atask.done():
-            atask.cancel(cancel_reason.value)
-            if wait:
-                done, pending = await asyncio.wait(
-                    {atask},
-                    timeout=_CANCEL_RUNNER_WAIT_SECONDS,
-                )
-                for finished in done:
-                    if not finished.cancelled():
-                        finished.exception()
-                if pending:
-                    logger.warning(
-                        "Task %s did not stop within %.1fs after cancel",
-                        task_id,
-                        _CANCEL_RUNNER_WAIT_SECONDS,
-                    )
-    return record, changed
-
-
-async def _cancel_descendant_tasks(
-    task_id: str,
-    *,
-    reason: str,
-    wait: bool,
-    cancel_reason: CancelReason = CancelReason.USER,
-) -> list[Dict[str, Any]]:
-    """Cancel every transitive child and report what actually changed."""
-    cancelled: list[Dict[str, Any]] = []
-    for child in await _collect_descendant_tasks(task_id):
-        child_id = str(child["task_id"])
-        record, changed = await _cancel_task_record(
-            child_id,
-            reason=reason,
-            wait=wait,
-            cancel_reason=cancel_reason,
-        )
-        if changed and record is not None:
-            cancelled.append(record)
-    return cancelled
-
-
 _WAIT_MODES = frozenset({"all", "any"})
-_WAIT_MAX_TASKS = 100
-_WAIT_MAX_SECONDS = 60.0
-_WAIT_POLL_SECONDS = 0.5
 _TASK_EVENT_POLL_SECONDS = 1.0
 _TASK_EVENT_HEARTBEAT_SECONDS = 15.0
 
@@ -423,70 +316,6 @@ class WaitTasksRequest(BaseModel):
     task_ids: list[str]
     mode: str = "all"
     timeout: float = 30.0
-
-
-async def _owned_task_records(
-    task_ids: list[str],
-    caller_session_id: str,
-) -> list[Dict[str, Any]]:
-    """Return owned records in request order, or raise 404 / 403."""
-    unique_ids: list[str] = []
-    for task_id in task_ids:
-        if task_id not in unique_ids:
-            unique_ids.append(task_id)
-    records = await task_store.get_tasks(unique_ids)
-    ordered: list[Dict[str, Any]] = []
-    for task_id in unique_ids:
-        record = records.get(task_id)
-        if record is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Task not found: {task_id}",
-            )
-        if record.get("caller_session_id") != caller_session_id:
-            raise HTTPException(
-                status_code=403,
-                detail="Task belongs to another session",
-            )
-        ordered.append(record)
-    return ordered
-
-
-def _tasks_satisfied(
-    records: list[Dict[str, Any]],
-    mode: str,
-) -> bool:
-    """Whether the ``all`` / ``any`` terminal condition already holds."""
-    terminal = [
-        record.get("state") in task_store.TERMINAL_STATES for record in records
-    ]
-    return all(terminal) if mode == "all" else any(terminal)
-
-
-async def _wait_for_tasks(
-    task_ids: list[str],
-    *,
-    caller_session_id: str,
-    mode: str,
-    timeout: float,
-) -> Dict[str, Any]:
-    """Poll owned records until all / any are terminal or timeout."""
-    deadline = time.monotonic() + timeout
-    while True:
-        records = await _owned_task_records(task_ids, caller_session_id)
-        satisfied = _tasks_satisfied(records, mode)
-        remaining = deadline - time.monotonic()
-        if satisfied or remaining <= 0:
-            return {
-                "mode": mode,
-                "satisfied": satisfied,
-                "timed_out": not satisfied,
-                "tasks": [
-                    task_store.task_view(record, include_status=False)
-                    for record in records
-                ],
-            }
-        await asyncio.sleep(min(_WAIT_POLL_SECONDS, remaining))
 
 
 def _sse_frame(event: str, payload: Dict[str, Any]) -> str:
@@ -506,20 +335,6 @@ def _resolve_effective_stream_task_timeout(
     so console routes share one parse/default contract with tools.
     """
     return resolve_stream_task_timeout(raw_timeout, field_name="timeout")
-
-
-def _background_task_cancel_error(
-    *,
-    timed_out: bool,
-    timeout_seconds: int,
-) -> Dict[str, Any]:
-    """Build the error payload for a cancelled background chat task."""
-    if timed_out:
-        return {
-            "message": f"Task timed out after {timeout_seconds}s",
-            "code": "timeout",
-        }
-    return {"message": "Task cancelled"}
 
 
 def _safe_filename(name: str) -> str:
@@ -1040,7 +855,7 @@ def _empty_sse_response() -> StreamingResponse:
     )
 
 
-def _raise_chat_start_error(receipt: InputReceipt) -> None:
+def _raise_chat_start_error(receipt: InputReceipt) -> NoReturn:
     if (
         receipt.disposition != "rejected"
         or receipt.reason == "idempotency_conflict"
@@ -1050,6 +865,8 @@ def _raise_chat_start_error(receipt: InputReceipt) -> None:
         raise HTTPException(status_code=404, detail="Chat not found")
     if receipt.reason == "workspace_unavailable":
         raise HTTPException(status_code=503, detail="Workspace unavailable")
+    if receipt.reason in ("authorization_changed", "stale_run", "inbox_full"):
+        raise HTTPException(409, receipt.reason)
     if receipt.reason == "busy":
         raise HTTPException(
             status_code=409,
@@ -1362,6 +1179,7 @@ async def post_console_chat(
             stream=stream,
             start_only=True,
             subscribe=True,
+            caller=delegation.caller if delegation else None,
         )
         if queue is None:
             if receipt.reason == "chat_settings_changed":
@@ -1437,7 +1255,13 @@ async def parse_console_command(
 class ConsoleChatInput(BaseModel):
     chat_id: str
     input: list[Message] = Field(min_length=1)
-    intent: Literal["auto", "steer", "follow_up", "interrupt"] = "auto"
+    intent: Literal[
+        "auto",
+        "steer",
+        "follow_up",
+        "interrupt",
+        "inject",
+    ] = "auto"
     expected_run_id: str | None = None
     submitted_during_run_id: str | None = None
     approval_level: str | None = None
@@ -1476,6 +1300,93 @@ async def _get_console_input_chat(request, chat_id):
     return workspace, chat
 
 
+async def _subscription_owner(request, chat_id):
+    if request.headers.get(task_runtime.CALLER_HEADER) or not console_operator(
+        request,
+    ):
+        raise HTTPException(403, "Console operator required")
+    return await _get_console_input_chat(request, chat_id)
+
+
+@router.get("/chat/{chat_id}/subscriptions")
+async def list_subscriptions(chat_id: str, request: Request):
+    workspace, chat = await _subscription_owner(request, chat_id)
+    events = workspace.app_services.events
+    return {
+        "subscriptions": await events.list_subscriptions(workspace, chat),
+        "sources": events.sources(),
+    }
+
+
+@router.post("/chat/{chat_id}/subscriptions")
+async def subscribe(chat_id: str, body: SubscriptionSpec, request: Request):
+    workspace, chat = await _subscription_owner(request, chat_id)
+    try:
+        return await workspace.app_services.events.subscribe(
+            workspace,
+            chat,
+            body,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.delete("/chat/{chat_id}/subscriptions/{subscription_id}")
+async def unsubscribe(chat_id: str, subscription_id: str, request: Request):
+    workspace, chat = await _subscription_owner(request, chat_id)
+    if not await workspace.app_services.events.unsubscribe(
+        workspace,
+        chat,
+        subscription_id,
+    ):
+        raise HTTPException(404, "Subscription not found")
+    return {"removed": subscription_id}
+
+
+async def _inject_console_context(workspace, chat, body: ConsoleChatInput):
+    """Bind a text reference to this exact, unarchived Console conversation."""
+    if chat.archived:
+        raise HTTPException(404, "Console chat not found")
+    message = body.input[0]
+    if (
+        body.approval_level is not None
+        or body.expected_run_id is not None
+        or body.submitted_during_run_id is not None
+        or len(body.input) != 1
+        or len(message.content) != 1
+        or not isinstance(message.content[0], TextContent)
+        or not message.content[0].text.strip()
+    ):
+        raise HTTPException(
+            422,
+            "Inject requires one text block and no controls",
+        )
+    source = InputSource(
+        channel="console",
+        actor="console",
+        sender="console",
+        account=chat.user_id,
+        conversation=chat.session_id,
+    )
+
+    def authorized(current):
+        return (
+            current.channel == source.channel
+            and current.session_id == source.conversation
+            and current.user_id == source.account
+            and not current.archived
+            and not is_app_owned_chat(current)
+        )
+
+    envelope = SessionInput.for_notice(
+        chat.id,
+        source,
+        ExternalNotice(topic="context", data=message.content[0].text),
+    )
+    envelope.input_id = body.input_id
+    return await workspace.deliver(envelope, context_grant=authorized)
+
+
 @router.post("/chat/input", response_model=InputReceipt)
 async def post_console_chat_input(body: ConsoleChatInput, request: Request):
     """Submit input independently of the client receiving the reply."""
@@ -1495,6 +1406,11 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
             status_code=422,
             detail="Expected authored user input",
         )
+    if body.intent == "inject":
+        receipt = await _inject_console_context(workspace, chat, body)
+        if receipt.reason == "idempotency_conflict":
+            raise HTTPException(409, receipt.reason)
+        return receipt
     if body.intent in ("steer", "interrupt") and not body.expected_run_id:
         raise HTTPException(status_code=422, detail="Expected a target run ID")
     digest = body.submission_digest()
@@ -2265,80 +2181,6 @@ def _parse_sse_payload(line: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def _finalize_background_fork(
-    project_dir: str,
-    branch: str,
-    *,
-    scope_id: str,
-) -> bool:
-    """Finish an in-flight fork commit before publishing a *success* result.
-
-    Cancelling ``asyncio.to_thread`` cannot stop the Git worker. If the
-    parent task is cancelled (timeout or manual cancel), re-raise immediately
-    so the task API can publish a terminal failure. The Git worker keeps
-    running as detached bookkeeping and must not rewrite that failure into
-    ``completed``.
-    """
-    from qwenpaw.agents.fork_project import finalize_fork_worktree_or_fail
-
-    finalizer = asyncio.create_task(
-        asyncio.to_thread(
-            finalize_fork_worktree_or_fail,
-            project_dir,
-            branch,
-            message=f"fork worker {branch}",
-            expected_scope=scope_id or None,
-        ),
-    )
-
-    def _log_detached(task: asyncio.Task) -> None:
-        try:
-            task.result()
-        except Exception:
-            logger.warning(
-                "Detached fork finalize failed for %s",
-                sanitize_log_value(branch),
-                exc_info=True,
-            )
-
-    try:
-        return await asyncio.shield(finalizer)
-    except asyncio.CancelledError:
-        if not finalizer.done():
-            finalizer.add_done_callback(_log_detached)
-        raise
-
-
-async def _mark_background_fork_failed(
-    project_dir: str,
-    branch: str,
-    *,
-    scope_id: str,
-    reason: str,
-    context: str,
-) -> None:
-    """Best-effort fork failure bookkeeping for background tasks."""
-    if not project_dir or not branch:
-        return
-    try:
-        from qwenpaw.agents.fork_project import mark_fork_failed
-
-        await asyncio.to_thread(
-            mark_fork_failed,
-            project_dir,
-            branch,
-            reason=reason,
-            expected_scope=scope_id or None,
-        )
-    except Exception:
-        logger.warning(
-            "mark_fork_failed after %s failed for %s",
-            context,
-            sanitize_log_value(branch),
-            exc_info=True,
-        )
-
-
 @router.post(
     "/chat/task",
     status_code=200,
@@ -2348,6 +2190,7 @@ async def _mark_background_fork_failed(
 async def post_console_chat_task(
     request_data: dict,
     request: Request,
+    caller: TaskCaller = None,
 ) -> dict:
     """Run an agent chat as a background task.
 
@@ -2360,6 +2203,95 @@ async def post_console_chat_task(
     ``GET /console/chat/task/{task_id}``.
     """
     workspace = await get_agent_for_request(request)
+    return await submit_chat_task(
+        request_data,
+        request,
+        workspace,
+        caller=caller,
+    )
+
+
+@router.post("/chat/task/{task_id}/follow-up")
+async def set_console_task_follow_up(
+    request: Request,
+    task_id: str,
+    chat_id: str,
+    enabled: bool,
+    caller: TaskCaller,
+) -> dict:
+    """Let the Console operator opt a direct delegation into one new turn."""
+    if caller:
+        raise HTTPException(403, "User authorization required")
+    workspace, chat = await _get_console_input_chat(request, chat_id)
+    owner = {
+        "caller_agent_id": workspace.agent_id,
+        "caller_chat_id": chat.id,
+        "caller_session_id": chat.session_id,
+        "caller_user_id": chat.user_id,
+        "caller_channel": chat.channel,
+    }
+    if chat.archived or not await task_store.set_task_follow_up(
+        task_id,
+        owner,
+        enabled,
+    ):
+        raise HTTPException(409, "No matching live delegation")
+    return {"task_id": task_id, "continue_on_completion": enabled}
+
+
+@router.post("/chat/task/{task_id}/input")
+async def message_console_task(
+    task_id: str,
+    body: TaskMessage,
+    request: Request,
+    caller: TaskCaller,
+):
+    """Resolve the peer through the authenticated delegation."""
+    if not caller or not caller.get("caller_chat_id"):
+        raise HTTPException(403, "A live local delegation is required")
+    if body.action != "revoke" and not body.text.strip():
+        raise HTTPException(400, "A message is required")
+    manager = request.app.state.multi_agent_manager
+    try:
+        if task_id == "parent":
+            origin = await manager.get_agent(caller["caller_agent_id"])
+            run = origin.sessions.active_run(caller["caller_chat_id"])
+            if (
+                not run
+                or run.stopping
+                or run.run_id != caller["caller_run_id"]
+            ):
+                raise HTTPException(409, "Inactive sender")
+            receipt = await send_to_parent(manager, run, body)
+        else:
+            record = await task_store.get_task(task_id)
+            if not record:
+                raise HTTPException(404, "Unknown task")
+            _check_owner(record, None, caller)
+            if (
+                record.get("source") != "agent"
+                or record.get("caller_chat_id") != caller["caller_chat_id"]
+            ):
+                raise HTTPException(403, "No delegation")
+            if body.action == "revoke":
+                await task_store.update_task(task_id, revoked_at=time.time())
+                task_store.notification_event().set()
+                return {"task_id": task_id, "revoked": True}
+            receipt = await send_to_child(manager, record, body)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if receipt.disposition == "rejected":
+        raise HTTPException(409, receipt.reason)
+    return receipt.model_dump()
+
+
+async def submit_chat_task(
+    request_data: dict,
+    request: Request,
+    workspace,
+    caller=None,
+) -> dict:
+    """Prepare a Console task or a controlled agent delegation."""
     console_channel = await workspace.channel_manager.get_channel("console")
     if console_channel is None:
         raise HTTPException(
@@ -2390,9 +2322,8 @@ async def post_console_chat_task(
         "parent_task_id",
         request_data.get("parent_task_id"),
     )
-    # Ownership defaults to the resolved target session. Internal agent
-    # tools send the current turn's session, so nested submissions are
-    # owned by the direct caller session.
+    # Routing metadata identifies the owner for queries. It cannot grant
+    # permission to notify or control a different conversation.
     caller_session_id = (
         _validate_task_id_field(
             "caller_session_id",
@@ -2425,15 +2356,28 @@ async def post_console_chat_task(
         )
         or native_payload["channel_id"]
     )
+    owner = {
+        "caller_agent_id": caller_agent_id,
+        "caller_session_id": caller_session_id,
+        "caller_user_id": caller_user_id,
+        "caller_channel": caller_channel,
+    }
+    if caller and (
+        not task_store.same_caller(owner, caller)
+        or caller.get("parent_task_id") != parent_task_id
+    ):
+        raise HTTPException(403, "Task caller identity changed")
     root_task_id, depth = await _resolve_task_lineage(
         parent_task_id,
         caller_session_id,
+        caller_agent_id,
     )
 
     if client_request_id:
         existing = await task_store.find_by_client_request(
             caller_session_id=caller_session_id,
             client_request_id=client_request_id,
+            caller=caller or owner,
         )
         if existing is not None:
             return {
@@ -2463,266 +2407,110 @@ async def post_console_chat_task(
         chat,
         native_payload,
     )
-
     # Expose the task id to the turn itself: tools called inside it use it
     # as the parent of any nested background submission.
     run_context = dict(native_payload["meta"].get("request_context") or {})
+    inject = notify = continue_on_completion = auto_report = False
+    caller_chat_id = None
+    if caller:
+        caller_chat_id = caller["caller_chat_id"]
+        inject = bool(caller_chat_id)
+        auto_report = bool(
+            inject
+            and notify_policy == task_store.NOTIFY_POLICY_USER
+            and caller.get("auto_report"),
+        )
+    elif (
+        notify_policy == task_store.NOTIFY_POLICY_USER
+        and caller_agent_id == workspace.agent_id
+        and caller_session_id == session_id
+        and caller_user_id == native_payload["sender_id"]
+        and caller_channel == native_payload["channel_id"] == "console"
+        and not any(
+            run_context.get(key)
+            for key in (
+                "_spawn_subagent",
+                "_background_task_id",
+                "root_agent_id",
+            )
+        )
+    ):
+        caller_chat_id = chat.id
+        continue_on_completion = (
+            request_data.get("continue_on_completion") is True
+        )
+        auto_report = notify = not continue_on_completion
     run_context["_background_task_id"] = task_id
     native_payload["meta"]["request_context"] = run_context
-
-    fork_project_dir = ""
-    fork_worktree_branch = ""
-    fork_scope_id = ""
-    rc = request_data.get("request_context")
-    if isinstance(rc, dict):
-        fork_project_dir = str(rc.get("fork_project_dir") or "")
-        fork_worktree_branch = str(
-            rc.get("fork_worktree_branch") or "",
-        )
-        fork_scope_id = str(rc.get("fork_scope_id") or "")
-
-    # Project directories are resolved exactly once, inside
-    # ContextVarsSetupHook (fork override included); the router no
-    # longer pre-resolves or injects them.
-
-    timed_out = False
-    last_response: Optional[Dict[str, Any]] = None
-    sessions = workspace.sessions
-
-    # Reserve the chat first, but never execute an unrecorded or duplicate task.
-    recorded = asyncio.Event()
-
-    async def _tracked_stream(
-        payload: AgentRequest,
-    ) -> AsyncGenerator[str, None]:
-        """Keep the terminal response for polling, even if usage follows."""
-        nonlocal last_response
-        await recorded.wait()
-        async for sse_line in console_channel.stream_one(payload):
-            parsed = _parse_sse_payload(sse_line)
-            if parsed and run.observe_response(parsed) is not None:
-                last_response = parsed
-            yield sse_line
 
     agent_request = console_channel.build_agent_request_from_native(
         native_payload,
     )
-    receipt, _ = await receive_channel(
+    if not await workspace_accepts_input(workspace):
+        raise HTTPException(503, "Workspace unavailable")
+    envelope = SessionInput.from_request(chat.id, agent_request)
+    work = prepare_channel_run(
         workspace,
         console_channel,
-        SessionInput.from_request(chat.id, agent_request),
+        envelope,
         agent_request,
-        _tracked_stream,
-        start_only=True,
     )
-    if receipt.disposition != "started":
-        _raise_chat_start_error(receipt)
-
-    run = sessions.active_run(chat.id)
-
-    try:
-        stored, created = await task_store.create_task(
-            task_store.new_task_record(
-                task_id=task_id,
-                client_request_id=client_request_id,
-                parent_task_id=parent_task_id,
-                root_task_id=root_task_id,
-                depth=depth,
-                caller_session_id=caller_session_id,
-                caller_agent_id=caller_agent_id,
-                caller_user_id=caller_user_id,
-                caller_channel=caller_channel,
-                target_session_id=session_id,
-                target_chat_id=chat.id,
-                target_agent_id=workspace.agent_id,
-                title=_task_title(name),
-                metadata=metadata,
-                timeout_s=effective_timeout,
-                notify_policy=notify_policy,
-            ),
+    if caller:
+        work.trigger_path = caller.get("trigger_path", ())
+    if inject:
+        work.controller = agent_source(
+            task_id,
+            caller_agent_id,
+            session_id,
+            native_payload["sender_id"],
         )
-    except BaseException:
-        # The run is already attached; without a task record it would be
-        # an untracked orphan, so stop it before surfacing the error.
-        await sessions.request_stop(chat.id, expected_run_id=receipt.run_id)
-        raise
-    if not created:
-        # A concurrent request won the idempotency key after our early
-        # lookup. Stop the run we just attached and return the winner.
-        await sessions.request_stop(chat.id, expected_run_id=receipt.run_id)
-        return {
-            "task_id": stored["task_id"],
-            "timeout": stored.get("timeout_s") or effective_timeout,
-            "deduplicated": True,
-        }
 
-    guard_task: Optional[asyncio.Task] = None
-    running = task_runtime.RunningTask(
+    record = task_store.new_task_record(
         task_id=task_id,
-        caller_session_id=caller_session_id,
+        client_request_id=client_request_id,
+        parent_task_id=parent_task_id,
+        root_task_id=root_task_id,
+        depth=depth,
+        **owner,
+        caller_chat_id=caller_chat_id,
+        inject=inject,
+        notify_policy=notify_policy,
+        notify=notify,
+        follow_up=continue_on_completion,
+        auto_report=auto_report,
+        trigger_path=work.trigger_path,
+        private_review=bool(caller and caller.get("private_review")),
+        source="agent" if caller else "console",
         target_session_id=session_id,
         target_chat_id=chat.id,
+        target_user_id=native_payload["sender_id"],
         target_agent_id=workspace.agent_id,
-        parent_task_id=parent_task_id,
+        title=_task_title(name),
+        metadata=metadata,
+        timeout_s=effective_timeout,
     )
-
-    async def _fail(error: Any) -> None:
-        # Keep the channel's structured error (including backend error codes).
-        if not isinstance(error, dict):
-            error = {"message": str(error or "Background task failed")}
-        await _finalize_background_task(
-            task_id,
-            task_store.STATE_FAILED,
-            {"status": "failed", "error": error},
+    if inject and not run_context.get("fork_worktree_branch"):
+        # Preserve the delegate's tool scope after the original Run exits.
+        record["continuation"] = {
+            key: run_context[key]
+            for key in (
+                "_spawn_subagent",
+                "subagent_allowed_tools",
+                "subagent_skills",
+                "approval_level",
+            )
+            if key in run_context
+        }
+    try:
+        return await task_execution.submit(
+            work,
+            record,
+            decode=_parse_sse_payload,
         )
-        await _mark_background_fork_failed(
-            fork_project_dir,
-            fork_worktree_branch,
-            scope_id=fork_scope_id,
-            reason=error.get("message") or "Background task failed",
-            context="task error",
-        )
-
-    async def _run() -> None:
-        finalize_started = False
-        try:
-            await run.wait()
-            if run.outcome == "cancelled":
-                raise asyncio.CancelledError
-            if run.error is not None:
-                raise run.error
-            if last_response is None:
-                await _fail("Stream ended without a response terminal")
-                return
-            if run.outcome == "failed":
-                await _fail(last_response.get("error"))
-                return
-
-            # Fork subagents: commit dirty worktree so branch tips are
-            # mergeable before exposing a completed task result.
-            if fork_project_dir and fork_worktree_branch:
-                finalize_started = True
-                try:
-                    finalized = await _finalize_background_fork(
-                        fork_project_dir,
-                        fork_worktree_branch,
-                        scope_id=fork_scope_id,
-                    )
-                except Exception:
-                    logger.warning(
-                        "Background fork finalize failed for %s (%s)",
-                        sanitize_log_value(fork_worktree_branch),
-                        sanitize_log_value(fork_project_dir),
-                        exc_info=True,
-                    )
-                    await _mark_background_fork_failed(
-                        fork_project_dir,
-                        fork_worktree_branch,
-                        scope_id=fork_scope_id,
-                        reason="Fork finalization raised an exception",
-                        context="finalize error",
-                    )
-                    finalized = False
-                if not finalized:
-                    await _finalize_background_task(
-                        task_id,
-                        task_store.STATE_FAILED,
-                        {
-                            "status": "failed",
-                            "error": {
-                                "message": "Failed to finalize fork worktree",
-                            },
-                        },
-                    )
-                    return
-
-            # The result is ready; stop the timeout guard so it cannot
-            # cancel the terminal write below.
-            if guard_task is not None and not guard_task.done():
-                guard_task.cancel()
-            result = {"session_id": session_id, **last_response}
-            await _finalize_background_task(
-                task_id,
-                task_store.STATE_COMPLETED,
-                result,
-            )
-        except asyncio.CancelledError:
-            await sessions.request_stop(
-                chat.id,
-                expected_run_id=receipt.run_id,
-                reason=_background_task_cancel_reason(
-                    running,
-                    timed_out=timed_out,
-                ),
-            )
-            cancel_error = _background_task_cancel_error(
-                timed_out=timed_out,
-                timeout_seconds=effective_timeout,
-            )
-            terminal_state = (
-                task_store.STATE_TIMED_OUT
-                if timed_out
-                else task_store.STATE_CANCELLED
-            )
-            changed = await _finalize_background_task(
-                task_id,
-                terminal_state,
-                {
-                    "status": "failed",
-                    "error": cancel_error,
-                },
-            )
-            if timed_out and changed:
-                await _cancel_descendant_tasks(
-                    task_id,
-                    reason="Parent task timed out",
-                    wait=False,
-                    cancel_reason=CancelReason.TASK_TIMEOUT,
-                )
-            # In-flight Git finalize is detached bookkeeping; do not race
-            # it with mark_fork_failed or let it flip this result later.
-            if not finalize_started:
-                await _mark_background_fork_failed(
-                    fork_project_dir,
-                    fork_worktree_branch,
-                    scope_id=fork_scope_id,
-                    reason=str(cancel_error["message"]),
-                    context="cancel",
-                )
-            return
-        except Exception as exc:
-            await _fail(exc)
-
-    atask = asyncio.create_task(_run())
-    running.asyncio_task = atask
-    task_runtime.register(running)
-    recorded.set()
-
-    def _unregister(_task: asyncio.Task) -> None:
-        task_runtime.unregister(task_id)
-
-    atask.add_done_callback(_unregister)
-
-    async def _timeout_guard() -> None:
-        nonlocal timed_out
-        try:
-            await asyncio.sleep(effective_timeout)
-        except asyncio.CancelledError:
-            return
-        if not atask.done():
-            timed_out = True
-            running.cancel_reason = CancelReason.TASK_TIMEOUT.value
-            atask.cancel(CancelReason.TASK_TIMEOUT.value)
-
-    guard_task = asyncio.create_task(_timeout_guard())
-
-    def _stop_timeout_guard(_task: asyncio.Task) -> None:
-        if not guard_task.done():
-            guard_task.cancel()
-
-    atask.add_done_callback(_stop_timeout_guard)
-
-    return {"task_id": task_id, "timeout": effective_timeout}
+    except task_execution.AdmissionRejected as exc:
+        _raise_chat_start_error(exc.receipt)
+    except task_store.InactiveParentError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get(
@@ -2733,6 +2521,7 @@ async def post_console_chat_task(
 async def get_console_chat_task(
     task_id: str,
     caller_session_id: str | None = None,
+    caller: TaskCaller = None,
 ) -> dict:
     """Return the current status of a background chat task.
 
@@ -2745,21 +2534,14 @@ async def get_console_chat_task(
             status_code=404,
             detail=f"Task not found: {task_id}",
         )
-    if (
-        caller_session_id
-        and record.get("caller_session_id") != caller_session_id
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Task belongs to another session",
-        )
-    view = task_store.task_view(record, include_status=True)
-    if (
-        record.get("state") in task_store.TERMINAL_STATES
-        and record.get("result") is not None
-    ):
-        view["result"] = record["result"]
-    return view
+    _check_owner(record, caller_session_id, caller)
+    return task_store.task_view(
+        record,
+        include_result=(
+            record.get("state") in task_store.TERMINAL_STATES
+            and record.get("result") is not None
+        ),
+    )
 
 
 @router.get(
@@ -2771,6 +2553,7 @@ async def stream_console_chat_task_events(
     task_id: str,
     request: Request,
     caller_session_id: str,
+    caller: TaskCaller = None,
 ) -> StreamingResponse:
     """Stream ``state`` snapshots as server-sent events.
 
@@ -2785,11 +2568,7 @@ async def stream_console_chat_task_events(
             status_code=404,
             detail=f"Task not found: {task_id}",
         )
-    if record.get("caller_session_id") != caller_session_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Task belongs to another session",
-        )
+    _check_owner(record, caller_session_id, caller)
 
     async def _events() -> AsyncGenerator[str, None]:
         last_state: Optional[str] = None
@@ -2839,6 +2618,7 @@ async def get_console_chat_task_artifact(
     task_id: str,
     name: str,
     caller_session_id: str | None = None,
+    caller: TaskCaller = None,
 ) -> Response:
     """Download one artifact of a task whose result was spilled.
 
@@ -2852,14 +2632,7 @@ async def get_console_chat_task_artifact(
             status_code=404,
             detail=f"Task not found: {task_id}",
         )
-    if (
-        caller_session_id
-        and record.get("caller_session_id") != caller_session_id
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Task belongs to another session",
-        )
+    _check_owner(record, caller_session_id, caller)
     allowed = {
         item.get("name")
         for item in record.get("artifacts") or []
@@ -2898,8 +2671,11 @@ async def list_console_chat_tasks(
     root_task_id: str | None = None,
     limit: int = 50,
     cursor: str | None = None,
+    caller: TaskCaller = None,
 ) -> dict:
     """List the caller's tasks, newest first, with cursor pagination."""
+    if not caller_session_id:
+        raise HTTPException(400, "Caller session is required")
     if state is not None and state not in task_store.ALL_STATES:
         raise HTTPException(
             status_code=400,
@@ -2915,6 +2691,7 @@ async def list_console_chat_tasks(
         )
     try:
         tasks, next_cursor = await task_store.list_tasks(
+            caller=caller,
             caller_session_id=caller_session_id,
             state=state,
             parent_task_id=parent_task_id,
@@ -2938,7 +2715,10 @@ async def list_console_chat_tasks(
     status_code=200,
     summary="Wait for background chat tasks",
 )
-async def wait_console_chat_tasks(body: WaitTasksRequest) -> dict:
+async def wait_console_chat_tasks(
+    body: WaitTasksRequest,
+    caller: TaskCaller = None,
+) -> dict:
     """Wait until every (``all``) or any (``any``) task is terminal.
 
     ``timed_out`` reports that the wait deadline (at most 60s) expired
@@ -2950,11 +2730,12 @@ async def wait_console_chat_tasks(body: WaitTasksRequest) -> dict:
             status_code=400,
             detail=f"Unknown wait mode: {body.mode}",
         )
-    if not 1 <= len(body.task_ids) <= _WAIT_MAX_TASKS:
+    if not 1 <= len(body.task_ids) <= task_runtime.MAX_WAIT_TASKS:
         raise HTTPException(
             status_code=400,
             detail=(
-                "task_ids must contain between 1 and " f"{_WAIT_MAX_TASKS} ids"
+                "task_ids must contain between 1 and "
+                f"{task_runtime.MAX_WAIT_TASKS} ids"
             ),
         )
     if any(not str(task_id).strip() for task_id in body.task_ids):
@@ -2964,21 +2745,27 @@ async def wait_console_chat_tasks(body: WaitTasksRequest) -> dict:
         )
     if (
         not math.isfinite(body.timeout)
-        or not 0 <= body.timeout <= _WAIT_MAX_SECONDS
+        or not 0 <= body.timeout <= MAX_TASK_WAIT_SECONDS
     ):
         raise HTTPException(
             status_code=400,
             detail=(
                 "timeout must be a number between 0 and "
-                f"{_WAIT_MAX_SECONDS:g} seconds"
+                f"{MAX_TASK_WAIT_SECONDS} seconds"
             ),
         )
-    return await _wait_for_tasks(
-        body.task_ids,
-        caller_session_id=body.caller_session_id,
-        mode=body.mode,
-        timeout=body.timeout,
-    )
+    try:
+        return await task_runtime.wait_for_tasks(
+            body.task_ids,
+            caller_session_id=body.caller_session_id,
+            caller=caller,
+            mode=body.mode,
+            timeout=body.timeout,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
 
 
 @router.post(
@@ -2990,6 +2777,7 @@ async def cancel_console_chat_task(
     task_id: str,
     caller_session_id: str,
     cascade: str = "request_cancel",
+    caller: TaskCaller = None,
 ) -> dict:
     """Cancel a task, optionally cascading to its descendants.
 
@@ -3001,7 +2789,7 @@ async def cancel_console_chat_task(
     every descendant, and ``terminate`` additionally waits for the
     cancelled runners to exit before returning.
     """
-    if cascade not in _CANCEL_POLICIES:
+    if cascade not in {"abandon", "request_cancel", "terminate"}:
         raise HTTPException(
             status_code=400,
             detail=f"Unknown cascade policy: {cascade}",
@@ -3012,36 +2800,6 @@ async def cancel_console_chat_task(
             status_code=404,
             detail=f"Task not found: {task_id}",
         )
-    if record.get("caller_session_id") != caller_session_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Task belongs to another session",
-        )
+    _check_owner(record, caller_session_id, caller)
 
-    wait = cascade == "terminate"
-    current, changed = await _cancel_task_record(
-        task_id,
-        reason="Task cancelled",
-        wait=wait,
-    )
-    descendants: list[Dict[str, Any]] = []
-    if cascade in {"request_cancel", "terminate"}:
-        cancelled_children = await _cancel_descendant_tasks(
-            task_id,
-            reason="Parent task cancelled",
-            wait=wait,
-        )
-        descendants = [
-            {
-                "task_id": item.get("task_id"),
-                "state": item.get("state"),
-            }
-            for item in cancelled_children
-        ]
-    return {
-        "task_id": task_id,
-        "state": (current or record).get("state"),
-        "cancelled": changed,
-        "cascade": cascade,
-        "descendants": descendants,
-    }
+    return await task_execution.cancel(record, cascade)

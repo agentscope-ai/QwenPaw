@@ -3507,9 +3507,13 @@
         "name": "Delegar uma tarefa",
         "description": "Envie uma tarefa em segundo plano a outro agente."
       },
-      "check_agent_task": {
-        "name": "Verificar o progresso da tarefa",
-        "description": "Consulte o estado e o resultado de uma tarefa delegada."
+      "get_agent_tasks": {
+        "name": "Ver tarefas",
+        "description": "Liste as tarefas delegadas ou consulte o estado e os resultados."
+      },
+      "wait_agent": {
+        "name": "Aguardar resposta",
+        "description": "Aguarde a conclusão de uma tarefa ou a chegada de uma mensagem."
       },
       "spawn_subagent": {
         "name": "Iniciar um subagente",
@@ -4883,6 +4887,29 @@
     "runtimeRestartSuccess": "Ambiente reiniciado",
     "runtimeRestartFailed": "Falha ao reiniciar o ambiente"
   },
+  "events": {
+    "followUp": "Após processar os eventos, o agente enviará a resposta final para esta conversa e sua caixa de entrada.",
+    "notifyOnly": "Enviar um aviso para a caixa de entrada quando houver correspondência.",
+    "saveOnly": "Guardar o evento para a próxima inferência do modelo nesta conversa sem enviar aviso.",
+    "fields": "Campos",
+    "lifetime": "Duração",
+    "once": "Termina após aceitar o primeiro evento",
+    "until": "Até {{date}}",
+    "ongoing": "Até cancelar a assinatura",
+    "subscriptions": "Assinaturas",
+    "tasks": "Resumo de tarefas",
+    "manage": "Gerenciar assinaturas desta conversa",
+    "notFound": "Nenhuma assinatura encontrada. Use /subscribe para ver todas.",
+    "empty": "Nenhuma assinatura nesta conversa",
+    "active": "Ativa",
+    "unavailable": "Fonte indisponível",
+    "expired": "Expirada",
+    "unsubscribe": "Cancelar assinatura",
+    "pending": "Correspondência encontrada, aguardando processamento",
+    "failed": "Alguns eventos não foram processados",
+    "matched": "Assinatura acionada",
+    "updateFailed": "Não foi possível atualizar as assinaturas. Tente novamente."
+  },
   "approval": {
     "applicationId": "ID do aplicativo",
     "risk": "Risco",
@@ -5316,9 +5343,6 @@
     "chatWithAgentDefault": "Conversar com agente",
     "submitToAgent": "Enviar para {{agent}}{{task}}",
     "submitToAgentDefault": "Enviar tarefa",
-    "checkAgentTask": "Verificar {{agent}} #{{taskId}}",
-    "checkAgentTaskAgent": "Verificar {{agent}}",
-    "checkAgentTaskDefault": "Verificar tarefa",
     "delegateExternalAgent": "Delegar {{runner}}",
     "delegateExternalAgentDefault": "Delegar agente externo",
     "shell": "Executar {{command}}",

@@ -1,0 +1,13 @@
+{
+  "id": "demo-office",
+  "version": "1.0.0",
+  "entry": {
+    "backend": "office.py"
+  },
+  "sdk": {
+    "version": "1.3",
+    "capabilities": [
+      "tools"
+    ]
+  }
+}

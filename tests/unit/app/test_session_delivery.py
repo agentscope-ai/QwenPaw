@@ -579,6 +579,57 @@ async def test_receipt_window_starts_when_the_session_releases_an_input():
     assert sessions.input_receipt(waiting).status == "withdrawn"
 
 
+@pytest.mark.parametrize("stage", ["reserved", "user_stop", "streaming"])
+async def test_shutdown_releases_only_unstarted_durable_work(stage):
+    sessions = SessionRegistry()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    settled = []
+
+    async def stream(_):
+        entered.set()
+        await finish.wait()
+        yield DONE
+
+    async def submit():
+        envelope = user_input("one", "review", ("event",))
+        envelope.intent = "follow_up"
+        receipt, _ = await sessions.admit(
+            RunRequest(
+                None,
+                stream,
+                owner=sentinel.workspace,
+                envelope=envelope,
+                on_settled=settled.append,
+            ),
+        )
+        return receipt
+
+    async with asyncio.timeout(3):
+        first = await submit()
+        if stage == "streaming":
+            await entered.wait()
+        elif stage == "user_stop":
+            sessions.begin_stop("one").stop(CancelReason.USER)
+        await sessions.stop_owned_runs(
+            sentinel.workspace,
+            CancelReason.SHUTDOWN,
+        )
+        assert entered.is_set() == (stage == "streaming")
+        assert first.status == "cancelled"
+        assert settled == [first]
+
+        finish.set()
+        retry = await submit()
+        assert await sessions.wait_all_done(1)
+        if stage == "reserved":
+            assert first.reason == "workspace_released"
+            assert retry.status == "completed"
+            assert settled == [first, retry]
+        else:
+            assert retry is first
+            assert settled == [first]
+
+
 async def test_workspace_shutdown_joins_cleanup_after_early_cancellation():
     workspace = SimpleNamespace(sessions=SessionRegistry(), _manager=None)
     entered_cleanup, release = asyncio.Event(), asyncio.Event()

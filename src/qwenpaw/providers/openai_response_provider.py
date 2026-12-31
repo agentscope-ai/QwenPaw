@@ -9,6 +9,7 @@ from typing import Any
 
 from agentscope.model import ChatModelBase, OpenAIResponseModel
 
+from .adapters.request_transport import request_scoped, track_response
 from .adapters.usage import UsageStream, cache_usage
 from .capping_formatter import _CappingOpenAIResponseFormatter
 from .openai_provider import OpenAIProvider
@@ -123,6 +124,7 @@ class OpenAIResponseModelCompat(OpenAIResponseModel):
             cache_usage(parsed.usage, captured.usage, captured.headers)
             yield parsed
 
+    @track_response
     async def _call_api(
         self,
         model_name: str,
@@ -427,6 +429,7 @@ class OpenAIResponseProvider(OpenAIProvider):
         finally:
             await self._close_client(client)
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential import OpenAICredential
 

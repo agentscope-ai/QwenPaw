@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from ..._session_request import is_ephemeral_request
+from ..._session_request import is_ephemeral_request, is_review_request
 from ..base import LifecycleHook
 from ..cron.cron_hook import archived_cron_messages, restore_cron_context
 from ...runtime._state_utils import StateProxy
@@ -134,6 +134,13 @@ class SessionSaveHook(LifecycleHook):
     async def run(self, ctx: HookContext) -> HookResult:
         ctx.extras[SESSION_SAVE_SUCCEEDED_KEY] = False
         if _is_ephemeral_request(ctx):
+            return HookResult()
+        if is_review_request(ctx.request):
+            # The transcript commits the public answer after authorization.
+            # Keep the original state, never the review's tool trace.
+            pending = ctx.request.request_context.get(TURN_COMMIT_KEY)
+            if pending is not None:
+                pending["review_base"] = ctx.session_state or {}
             return HookResult()
         if ctx.workspace is None or ctx.agent is None:
             return HookResult()

@@ -306,15 +306,27 @@ describe("useInboxData", () => {
     expect(msg.channelName).toBe("Heartbeat");
   });
 
-  it("strips execution-time text from cron message bodies", async () => {
+  it("strips cron timing metadata but preserves agent results and match receipts", async () => {
+    const body = "API duration=1234ms.";
     mocks.getInboxEvents.mockResolvedValue({
-      events: [event({ id: "c", body: "All good duration=1234ms." })],
+      events: [
+        event({ id: "c", body }),
+        event({
+          id: "s",
+          source_type: "subscription",
+          event_type: "match",
+          body,
+        }),
+        event({ id: "t", source_type: "task", event_type: "review", body }),
+      ],
     });
     const { result } = renderHook(() => useInboxData());
-    await waitFor(() => {
-      expect(result.current.pushMessages.length).toBe(1);
-    });
-    expect(result.current.pushMessages[0].content).toBe("All good");
+    await waitFor(() => expect(result.current.pushMessages).toHaveLength(3));
+    expect(result.current.pushMessages).toMatchObject([
+      { content: "API" },
+      { channelType: "agent", channelName: "events.matched", content: body },
+      { channelType: "agent", channelName: "events.tasks", content: body },
+    ]);
   });
 
   it("marks error severity as high priority and error body text too", async () => {

@@ -31,6 +31,7 @@ import ChatPage from "./index";
 import { TurnForkAction } from "./TurnForkAction";
 import { LongTextPasteInput } from "./LongTextPaste";
 import sessionApi from "./sessionApi";
+import { useSessionListStore } from "../../stores/sessionListStore";
 import { startBackgroundQueue } from "./backgroundQueue";
 import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
@@ -269,6 +270,8 @@ vi.mock("@/api/modules/chat", () => ({
     getHarnessAdmission: mockGetHarnessAdmission,
     getRegenerationInput: vi.fn(),
     authorizeHarnessReplacement: vi.fn(),
+    getSubscriptions: vi.fn(),
+    unsubscribe: vi.fn(),
     submitChatInput: mockSubmitChatInput,
     getChatQueue: vi.fn(async () => []),
     queueLabels: vi.fn(async () => ({})),
@@ -1248,6 +1251,48 @@ describe("ChatPage coverage", () => {
     });
     await act(async () => poll());
     expect(mockRuntimeResume).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes a completed background reply even when both polls saw idle", async () => {
+    const { sessions } = useSessionListStore.getState();
+    const finished = {
+      messages: [],
+      id: "test-session",
+      name: "Chat",
+      lastFinishedAt: "2026-01-01T00:00:00Z",
+    };
+    mockGetChatStatus.mockResolvedValue({ status: "idle" });
+    const page = renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    try {
+      await screen.findByTestId("chat-ui");
+      act(() =>
+        useSessionListStore.setState({
+          sessions: [{ ...finished, id: "other" }],
+        }),
+      );
+      expect(sessionApi.refreshSession).not.toHaveBeenCalled();
+      act(() => useSessionListStore.setState({ sessions: [finished] }));
+      await waitFor(() =>
+        expect(sessionApi.refreshSession).toHaveBeenCalledOnce(),
+      );
+      for (const lastFinishedAt of [
+        "2025-12-31T23:59:59Z",
+        finished.lastFinishedAt,
+      ]) {
+        await act(async () =>
+          useSessionListStore.setState({
+            sessions: [{ ...finished, lastFinishedAt }],
+          }),
+        );
+      }
+      expect(sessionApi.refreshSession).toHaveBeenCalledOnce();
+      expect(mockRuntimeResume).not.toHaveBeenCalled();
+    } finally {
+      page.unmount();
+      useSessionListStore.setState({ sessions });
+    }
   });
 
   it("attaches an externally started run without remounting the chat", async () => {
@@ -4670,10 +4715,10 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("allows a fresh SDK admission after switching sessions", async () => {
-    const sourceChatId = "33322222-2222-4222-8222-222222222224";
-    const targetChatId = "33322222-2222-4222-8222-222222222225";
-
+  async function renderSwitchableChat(
+    sourceChatId: string,
+    targetChatId: string,
+  ) {
     function ChatHarness() {
       const navigate = useNavigate();
       return (
@@ -4691,7 +4736,12 @@ describe("ChatPage coverage", () => {
     });
     await screen.findByTestId("chat-ui");
     await act(async () => {});
+  }
 
+  it("allows a fresh SDK admission after switching sessions", async () => {
+    const sourceChatId = "33322222-2222-4222-8222-222222222224";
+    const targetChatId = "33322222-2222-4222-8222-222222222225";
+    await renderSwitchableChat(sourceChatId, targetChatId);
     const first = await capturedOptions.sender.beforeSubmit({
       query: "abandoned direct send",
     });
@@ -5199,6 +5249,107 @@ describe("ChatPage coverage", () => {
         });
       });
   }
+
+  it("removes inline subscriptions when switching sessions", async () => {
+    renderQueuePanel = true;
+    await renderSwitchableChat(
+      "33322222-2222-4222-8222-222222222226",
+      "33322222-2222-4222-8222-222222222227",
+    );
+    vi.mocked(chatApi.getSubscriptions).mockResolvedValueOnce({
+      subscriptions: [
+        {
+          id: "a",
+          status: "failed",
+          source: "plugin:feed",
+          topic: "build",
+          target: "inbox",
+          mode: null,
+        },
+      ],
+    });
+    await act(async () => {
+      await capturedOptions.sender.beforeSubmit({ query: "/subscribe" });
+    });
+    const row = await screen.findByText("#build");
+    fireEvent.click(screen.getByText("Switch session"));
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    expect(chatApi.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("shows compact subscriptions, resolves labels and cancels only an exact rule", async () => {
+    renderQueuePanel = true;
+    const chatId = "75590000-0000-4000-8000-00000000000d";
+    const submit = await openRunningComposer(chatId);
+    const first = {
+      id: "bb1133224455",
+      source: "plugin:feed",
+      topic: "news",
+      parameters: { subject: "BABA" },
+      status: "active",
+      target: "session",
+      mode: "inject",
+    } as const;
+    const second = {
+      source: first.source,
+      topic: first.topic,
+      id: "bb1133229988",
+      status: "active",
+      parameters: { subject: "DOCS" },
+      target: "session",
+      mode: "follow_up",
+    } as const;
+    const list = { subscriptions: [first, second] };
+    vi.mocked(chatApi.getSubscriptions)
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce({
+        subscriptions: [first, { ...second, parameters: first.parameters }],
+      })
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(list);
+    vi.mocked(chatApi.unsubscribe).mockResolvedValueOnce({
+      removed: second.id,
+    });
+
+    await submit("/subscribe");
+    expect(chatApi.getSubscriptions).toHaveBeenCalledWith(chatId, "default");
+    expect(await screen.findByText("#BABA")).toBeVisible();
+    expect(screen.getByText("#DOCS")).toBeVisible();
+    expect(screen.queryByText("subject = BABA")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await submit("/subscribe #baba");
+    expect(await screen.findByText("subject = BABA")).toBeVisible();
+    expect(screen.queryByText("#DOCS")).toBeNull();
+    await submit("/subscribe #BABA");
+    expect(await screen.findAllByText("#BABA")).toHaveLength(2);
+    expect(screen.queryByText("subject = BABA")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Unsubscribe|取消订阅/ }),
+    ).toBeNull();
+
+    await submit("/subscribe #missing");
+    expect(
+      await screen.findByText(/No matching subscription|没有匹配的订阅/),
+    ).toBeVisible();
+    await submit("/subscribe " + second.id);
+    expect(
+      await screen.findByText(/Until unsubscribed|持续到取消订阅/),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Unsubscribe|取消订阅/ }),
+    );
+    expect(chatApi.unsubscribe).toHaveBeenCalledExactlyOnceWith(
+      chatId,
+      "default",
+      second.id,
+    );
+    await waitFor(() => expect(screen.queryByText("#DOCS")).toBeNull());
+    expect(chatApi.parseSessionCommand).not.toHaveBeenCalled();
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    expect(mockSubmitChatInput).not.toHaveBeenCalled();
+  });
 
   it("uses /queue labels for /cancel and /sendnow even after the rows move", async () => {
     const chatId = "75590000-0000-4000-8000-00000000000d";

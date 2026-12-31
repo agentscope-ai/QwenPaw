@@ -1,0 +1,4 @@
+{
+  "qa": {"passed": 18, "failures": ["支付超时", "支付重试"]},
+  "docs": {"links": ["/setup", "/guide"], "pages": ["/install", "/guide"]}
+}

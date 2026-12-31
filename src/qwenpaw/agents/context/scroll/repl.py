@@ -94,6 +94,7 @@ def make_recall_history_python(
     session_id: str | None,
     agent_id: str | None = None,
     scratch_root: str,
+    active_turn: bool = True,
     timeout_s: int = 300,
     allow_unsandboxed: bool = False,
     on_database_error: Optional[Callable[[BaseException], None]] = None,
@@ -138,6 +139,7 @@ def make_recall_history_python(
             "ms = MemorySpace(\n"
             f"    history_db_path={history_db_path!r},\n"
             f"    session_id={session_id!r},\n"
+            f"    active_turn={active_turn!r},\n"
             f"    agent_id={agent_id!r},\n"
             f"    scratch_db_path={scratch_db!r},\n"
             ")\n"

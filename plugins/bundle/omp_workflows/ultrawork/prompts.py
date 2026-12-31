@@ -56,8 +56,7 @@ Execute:
 {item2},
      ...
    ])
-4. Use check_agent_task to poll each sub-task status
-   (wait >= 30s between polls).
+4. Wait for the batch with wait_agent(task_ids).
 5. Integrate forked worker results:
 {fork_merge_instructions()}
 6. After successful merges, update {loop_dir}/state.json:

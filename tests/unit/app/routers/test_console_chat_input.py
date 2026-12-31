@@ -91,6 +91,41 @@ async def console_chat(
             )
 
 
+@pytest.mark.asyncio
+async def test_console_operator_owns_subscriptions(tmp_path, monkeypatch):
+    from qwenpaw.app.subscriptions import EventService
+    from qwenpaw.plugins.events import EventSpec
+
+    async with console_chat(tmp_path, monkeypatch, None) as (
+        client,
+        workspace,
+        chat,
+    ):
+        service = EventService(tmp_path / "events.db")
+        service.register("plugin:feed", EventSpec("market.alert", {}))
+        workspace.app_services = SimpleNamespace(events=service)
+        path = f"/console/chat/{chat.id}/subscriptions"
+        spec = {
+            "source": "plugin:feed",
+            "topic": "market.alert",
+            "mode": "follow_up",
+        }
+        response = await client.post(
+            path,
+            json=spec,
+            headers={"X-QwenPaw-Task-Caller": "untrusted"},
+        )
+        assert response.status_code == 403
+        created = await client.post(path, json=spec)
+        created.raise_for_status()
+        assert (await client.get(path)).json()["subscriptions"] == [
+            created.json(),
+        ]
+        key = created.json()["id"]
+        assert (await client.delete(f"{path}/{key}")).is_success
+        assert (await client.get(path)).json()["subscriptions"] == []
+
+
 async def submit(client, chat_id, text, input_id, **options):
     response = await client.post(
         "/console/chat/input",
@@ -167,6 +202,70 @@ async def test_console_steering_preserves_run_approval(
         finish.set()
         assert await workspace.sessions.wait_all_done(1)
         assert executed == ["OFF", next_level]
+
+
+async def test_console_inject_waits_for_a_turn_and_rechecks_access(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.app.chats.transcript import TranscriptStore
+
+    release = asyncio.Event()
+
+    async def stream(request):
+        await release.wait()
+        yield DONE
+
+    async with console_chat(tmp_path, monkeypatch, stream) as (
+        client,
+        workspace,
+        chat,
+    ):
+
+        async def inject(text, event="build", **options):
+            return await submit(
+                client,
+                chat.id,
+                text,
+                event,
+                intent="inject",
+                **options,
+            )
+
+        first = await inject("build passed")
+        assert first["status"] == "pending" and first["run_id"] is None
+        assert await inject("build passed") == first
+        assert workspace.sessions.active_run(chat.id) is None
+        assert not (await client.get(f"/console/chat/queue/{chat.id}")).json()
+        with pytest.raises(HTTPStatusError) as changed:
+            await inject("changed")
+        assert changed.value.response.status_code == 409
+        for option in ({"approval_level": "off"}, {"expected_run_id": "x"}):
+            with pytest.raises(HTTPStatusError) as denied:
+                await inject("blocked", **option)
+            assert denied.value.response.status_code == 422
+
+        await submit(client, chat.id, "inspect", "question")
+        run = workspace.sessions.active_run(chat.id)
+        store = TranscriptStore(tmp_path / "chat.db")
+        try:
+            inbox = await start_recording(run, store)
+            inbox.agent.model = SimpleNamespace(context_size=65536)
+            assert await inbox.apply_context()
+            assert len(inbox.agent.state.context) == 1
+            assert "build passed" in str(inbox.agent.state.context)
+            assert not inbox.envelope.response.output
+            await inject("revoked", "late")
+            await workspace.chat_manager.archive_chat(chat.id)
+            assert not await inbox.apply_context()
+            assert "revoked" not in str(inbox.agent.state.context)
+            with pytest.raises(HTTPStatusError) as archived:
+                await inject("another", "archived")
+            assert archived.value.response.status_code == 404
+        finally:
+            release.set()
+            await workspace.sessions.wait_all_done(1)
+            store.close()
 
 
 async def test_console_input_id_retries_require_same_submission(

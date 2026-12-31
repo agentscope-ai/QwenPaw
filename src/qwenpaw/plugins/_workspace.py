@@ -3,12 +3,10 @@
 Resolve SDK workspace identity from host ownership, never directory names.
 """
 
-from contextvars import ContextVar
 from pathlib import Path
 
+from ..config.context import current_workspace_id as workspace_id
 from .errors import SDKError
-
-workspace_id = ContextVar("sdk_workspace_id", default=None)
 
 
 def current_workspace_id():

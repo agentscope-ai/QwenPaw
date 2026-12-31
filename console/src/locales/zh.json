@@ -4199,9 +4199,13 @@
         "name": "委派后台任务",
         "description": "将任务交给其他智能体在后台执行。"
       },
-      "check_agent_task": {
-        "name": "查看任务进度",
-        "description": "查询已委派任务的运行状态与结果。"
+      "get_agent_tasks": {
+        "name": "查看任务",
+        "description": "列出委派的任务，或查看指定任务的状态和结果。"
+      },
+      "wait_agent": {
+        "name": "等待回复",
+        "description": "等待任务完成或收到新消息。"
       },
       "spawn_subagent": {
         "name": "创建子任务",
@@ -5730,6 +5734,29 @@
     "progressDone": "备份完成",
     "localModelsNotice": "备份文件不包含本地模型文件。如需跨设备迁移，请在目标设备上重新下载所需的本地模型。"
   },
+  "events": {
+    "followUp": "将答复发到对话和收件箱。",
+    "notifyOnly": "匹配时在收件箱中提醒你。",
+    "saveOnly": "留到下次处理，不唤醒对话。",
+    "fields": "匹配字段",
+    "lifetime": "有效期",
+    "once": "首次接收事件后结束",
+    "until": "截至 {{date}}",
+    "ongoing": "持续到取消订阅",
+    "subscriptions": "订阅",
+    "tasks": "任务汇总",
+    "manage": "查看和管理本对话的订阅",
+    "notFound": "没有匹配的订阅，输入 /subscribe 查看全部。",
+    "empty": "本对话暂无订阅",
+    "active": "已启用",
+    "unavailable": "来源不可用",
+    "expired": "已到期",
+    "unsubscribe": "取消订阅",
+    "pending": "已匹配，等待处理",
+    "failed": "有事件未处理",
+    "matched": "订阅已匹配",
+    "updateFailed": "无法更新订阅，请重试。"
+  },
   "approval": {
     "applicationId": "应用标识",
     "risk": "风险",
@@ -5777,8 +5804,8 @@
     "source": "来源",
     "builtinSource": "内置",
     "subSession": "子Agent",
-    "approved": "已批准工具调用",
-    "denied": "已拒绝工具调用",
+    "approved": "已批准",
+    "denied": "已拒绝",
     "approveFailed": "批准失败",
     "denyFailed": "拒绝失败",
     "timeoutAutoDenied": "已超时，自动拒绝",
@@ -6068,9 +6095,6 @@
     "chatWithAgentDefault": "对话 代理",
     "submitToAgent": "提交 {{agent}}{{task}}",
     "submitToAgentDefault": "提交 任务",
-    "checkAgentTask": "检查 {{agent}} #{{taskId}}",
-    "checkAgentTaskAgent": "检查 {{agent}}",
-    "checkAgentTaskDefault": "检查 任务",
     "delegateExternalAgent": "委派 {{runner}}",
     "delegateExternalAgentDefault": "委派 外部代理",
     "shell": "执行 {{command}}",

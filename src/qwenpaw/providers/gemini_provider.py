@@ -15,6 +15,7 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import Field
 
+from .adapters.request_transport import request_scoped, track_response
 from qwenpaw.providers.multimodal_prober import (
     ProbeResult,
     _PROBE_IMAGE_B64,
@@ -387,6 +388,7 @@ class GeminiProvider(Provider):
             adapted["max_output_tokens"] = max_tokens
         return adapted
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential import GeminiCredential
         from agentscope.model import GeminiChatModel
@@ -637,6 +639,7 @@ class _GeminiChatModelCompat:
                     tools = sanitized
                 return super()._format_tools(tools, tool_choice)
 
+            @track_response
             async def _call_api(
                 self,
                 model_name,

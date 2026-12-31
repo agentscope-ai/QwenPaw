@@ -4,8 +4,8 @@
 Covers the validation and coercion layer of
 ``agents/tools/agent_management.py`` (``_coerce_bool``,
 ``_coerce_timeout``, ``_normalize_str_list``, ``_normalize_batch``) plus
-the background submission path and the real ``check_agent_task`` poll
-that resolves a task the same turn submitted.
+the background submission path and the ``get_agent_tasks`` lookup
+that resolves a task from the same conversation.
 
 LLMs frequently mis-serialize tool arguments (booleans as strings, lists
 as JSON strings, numbers as text). These tests drive each accepted and
@@ -402,7 +402,7 @@ def test_spawn_rejects_batch_json_object(
 
 @pytest.mark.integration
 @pytest.mark.p1
-def test_spawn_background_then_check_agent_task(
+def test_spawn_background_then_get_agent_tasks(
     app_server,
     mock_llm,  # pylint: disable=redefined-outer-name
 ):
@@ -411,14 +411,14 @@ def test_spawn_background_then_check_agent_task(
     Test purpose:
       - Cover the background submission path
         (submit_agent_chat_task + format_background_submission_text)
-        and then the real check_agent_task lookup for that very id,
-        exercising format_background_status_text with a live task
+        and then the real get_agent_tasks lookup for that very id,
+        exercising _format_task_result with a live task
         rather than an unknown one.
 
     Test flow:
       1. Force spawn_subagent(background=True) and capture the
          [TASK_ID: ...] emitted in the tool output.
-      2. Force check_agent_task with that id in a second turn.
+      2. Force get_agent_tasks with that id in a second turn.
       3. Assert the status text echoes the same id and does not report
          it as unknown.
     """
@@ -435,46 +435,36 @@ def test_spawn_background_then_check_agent_task(
     assert match, f"no task id in output: {body[:2500]}"
     task_id = match.group(1)
 
-    status_body = None
-    for _ in range(10):
-        _force(srv, "check_agent_task", {"task_id": task_id})
-        unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
-        provider_id = register_mock_provider(app_server, mock_url)
-        try:
-            final = _run_tool(
-                app_server,
-                user_id="integ-spawn-bg-check",
-                prompt=f"{_PARENT_MARKER} check the background task",
-            )
-            status_body = _body(final)
-        finally:
-            srv.force_tool_call = False
-            unregister_mock_provider(app_server, provider_id)
-        if task_id in status_body:
-            break
-        time.sleep(1.0)
+    _force(srv, "get_agent_tasks", {"task_ids": [task_id]})
+    unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+    provider_id = register_mock_provider(app_server, mock_url)
+    try:
+        final = _run_tool(
+            app_server,
+            user_id="integ-spawn-bg",
+            prompt=f"{_PARENT_MARKER} check the background task",
+        )
+        status_body = _body(final)
+    finally:
+        srv.force_tool_call = False
+        unregister_mock_provider(app_server, provider_id)
 
-    assert status_body is not None
-    assert task_id in status_body, (
-        f"status text lost the task id; logs="
-        f"{app_server.logs_tail()[-2000:]}"
-    )
-    assert "not found" not in status_body.lower(), status_body[:2500]
+    assert f"[TASK_ID: {task_id}] [STATE:" in status_body, status_body[:2500]
 
 
 @pytest.mark.integration
 @pytest.mark.p2
-def test_check_agent_task_empty_id_rejected(
+def test_get_agent_tasks_empty_id_rejected(
     app_server,
     mock_llm,  # pylint: disable=redefined-outer-name
 ):
     """A blank task_id is rejected before any lookup.
 
     Test purpose:
-      - Cover check_agent_task's normalize_id guard.
+      - Cover get_agent_tasks's blank ID guard.
     """
     srv, mock_url = mock_llm
-    _force(srv, "check_agent_task", {"task_id": "  "})
+    _force(srv, "get_agent_tasks", {"task_ids": ["  "]})
     unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
     provider_id = register_mock_provider(app_server, mock_url)
     try:

@@ -61,7 +61,12 @@ def _is_auto_memory_recall_msg(msg: Any) -> bool:
 
 
 AUTO_MEMORY_TURN_STATE_KEY = "qwenpaw_auto_memory_turn_state"
-_MEMORY_SKIP_SOURCES = ("cron", "heartbeat", "portability_adaptation")
+_MEMORY_SKIP_SOURCES = (
+    "cron",
+    "heartbeat",
+    "portability_adaptation",
+    "task_notification",
+)
 _TOOL_RESULT_METADATA_KEY = "qwenpaw_tool_result_metadata"
 _MANUAL_COMPACT_MEMORY_BY_HANDLER: ContextVar[bool] = ContextVar(
     "manual_compact_memory_by_handler",

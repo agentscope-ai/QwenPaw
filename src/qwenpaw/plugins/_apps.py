@@ -336,12 +336,6 @@ class Services:  # pylint: disable=protected-access
             raise SDKError("Workspace is unavailable")
         return workspace
 
-    def _owns_session(self, chat, namespace):
-        return self.legacy._owns_chat_spec(chat) and (
-            chat.session_id == namespace
-            or chat.session_id.startswith(namespace + ":")
-        )
-
     async def sessions(self):
         self.guard()
         await self.legacy.ensure_chat_session(self.session_id(None))
@@ -352,6 +346,7 @@ class Services:  # pylint: disable=protected-access
             archived=False,
         )
         namespace = self.session_id(None)
+        scope = self.legacy._chat_scope
         return tuple(
             _summary(self.legacy._chat_session_payload(chat))
             for chat in sorted(
@@ -359,7 +354,7 @@ class Services:  # pylint: disable=protected-access
                 key=lambda item: (item.pinned, item.updated_at),
                 reverse=True,
             )
-            if self._owns_session(chat, namespace)
+            if scope.owns(chat, namespace)
         )
 
     async def create_session(self, name):
@@ -388,10 +383,10 @@ class Services:  # pylint: disable=protected-access
         workspace = await self.workspace()
         chat = await workspace.chat_manager.get_chat(chat_id)
         self.guard()
-        if chat is None or not self._owns_session(chat, self.session_id(None)):
+        scope = self.legacy._chat_scope
+        if chat is None or not scope.owns(chat, self.session_id(None)):
             raise SDKAccessError("Session belongs to another app identity")
         dispatcher = self.dispatcher
-        owns = self.legacy._owns_chat_spec
 
         def authorized(current):
             # The app registration outlives the HTTP call that delivered data.
@@ -399,7 +394,7 @@ class Services:  # pylint: disable=protected-access
             return (
                 dispatcher.admitted()
                 and current.session_id == source.conversation
-                and owns(current)
+                and scope.owns(current)
                 and not current.archived
             )
 
@@ -492,7 +487,7 @@ class Services:  # pylint: disable=protected-access
     async def _owned_chat(self, run_id):
         workspace = await self.workspace()
         chat = await workspace.chat_manager.get_chat(run_id)
-        if chat is None or not self.legacy._owns_chat_spec(chat):
+        if chat is None or not self.legacy._chat_scope.owns(chat):
             raise SDKAccessError(
                 "Task/session does not belong to this app scope",
             )
