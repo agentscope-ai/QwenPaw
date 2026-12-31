@@ -393,7 +393,7 @@ QwenPaw 内置五层核心安全防护：
 | -------------------------------------------------------------------- | ------------------------------------------------ |
 | [项目介绍](https://qwenpaw.agentscope.io/docs/intro)                 | QwenPaw 是什么、怎么用                           |
 | [快速开始](https://qwenpaw.agentscope.io/docs/quickstart)            | 安装与运行（本地或魔搭创空间）                   |
-| [控制台](https://qwenpaw.agentscope.io/docs/console)                 | Web 界面：对话与智能体配置                       |
+| [控制台](https://qwenpaw.agentscope.io/docs/console)                 | 对话、配置智能体和预览代码文件                       |
 | [终端界面（TUI）](https://qwenpaw.agentscope.io/docs/tui)            | 终端全屏对话，与控制台共用同一智能体             |
 | [桌面应用](https://qwenpaw.agentscope.io/docs/desktop)               | 桌面应用安装与使用                               |
 | [模型](https://qwenpaw.agentscope.io/docs/models)                    | 配置云端、本地与自定义提供商                     |
