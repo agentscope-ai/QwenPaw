@@ -34,7 +34,7 @@ export { default as MemorySearchCard } from "./MemorySearchCard";
 export { default as ListAgentsCard } from "./ListAgentsCard";
 export { default as ChatWithAgentCard } from "./ChatWithAgentCard";
 export { default as SubmitToAgentCard } from "./SubmitToAgentCard";
-export { default as CheckAgentTaskCard } from "./CheckAgentTaskCard";
+export { default as AgentTasksCard } from "./AgentTasksCard";
 export { default as DelegateExternalAgentCard } from "./DelegateExternalAgentCard";
 export { default as ShellCard } from "./ShellCard";
 export { default as CodeModeCard } from "./CodeModeCard";
@@ -63,7 +63,7 @@ import MemorySearchCard from "./MemorySearchCard";
 import ListAgentsCard from "./ListAgentsCard";
 import ChatWithAgentCard from "./ChatWithAgentCard";
 import SubmitToAgentCard from "./SubmitToAgentCard";
-import CheckAgentTaskCard from "./CheckAgentTaskCard";
+import AgentTasksCard from "./AgentTasksCard";
 import DelegateExternalAgentCard from "./DelegateExternalAgentCard";
 import ShellCard from "./ShellCard";
 import CodeModeCard from "./CodeModeCard";
@@ -118,7 +118,8 @@ export const BUILTIN_CARD_REGISTRY: Record<string, BuiltinCardComponent> = {
   list_agents: ListAgentsCard,
   chat_with_agent: ChatWithAgentCard,
   submit_to_agent: SubmitToAgentCard,
-  check_agent_task: CheckAgentTaskCard,
+  get_agent_tasks: AgentTasksCard,
+  wait_agent: AgentTasksCard,
   delegate_external_agent: DelegateExternalAgentCard,
 
   // Shell

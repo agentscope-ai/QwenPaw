@@ -18,6 +18,7 @@ from agentscope.model._model_response import ChatResponse
 
 from openai import DefaultAsyncHttpxClient
 
+from .adapters.request_transport import track_response
 from .adapters.usage import (
     CACHE_RESPONSE_HEADERS,
     cache_usage,
@@ -843,6 +844,7 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         finally:
             await response.aclose()
 
+    @track_response
     async def _call_api(
         self,
         model_name: str,

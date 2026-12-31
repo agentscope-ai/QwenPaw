@@ -20,7 +20,11 @@ if TYPE_CHECKING:
 
     from ..services.project_directory import ResolvedProjectDir
 
-# Context variable to store the current agent's workspace directory
+# Keep the configured identity separate from a possibly renamed directory.
+current_workspace_id: ContextVar[str | None] = ContextVar(
+    "current_workspace_id",
+    default=None,
+)
 current_workspace_dir: ContextVar[Path | None] = ContextVar(
     "current_workspace_dir",
     default=None,

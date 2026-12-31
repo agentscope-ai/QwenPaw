@@ -33,6 +33,7 @@ from agentscope.event import (
     TextBlockDeltaEvent,
     TextBlockEndEvent,
     TextBlockStartEvent,
+    ToolResultEndEvent,
 )
 from agentscope.message import (
     HintBlock,
@@ -391,6 +392,7 @@ class QwenPawAgent(Agent):
         governor: Any = None,
         harness_handoff: list[tuple[str, str]] | None = None,
         inbox: ReasoningInbox | None = None,
+        archive_context: bool = True,
     ):
         """Initialize QwenPawAgent.
 
@@ -404,6 +406,7 @@ class QwenPawAgent(Agent):
         self._harness_handoff = harness_handoff
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
+        self._artifact_store = offloader
         if any(
             getattr(mw, "emits_injected_exchanges", False)
             for mw in middlewares
@@ -436,7 +439,7 @@ class QwenPawAgent(Agent):
                 inject_runtime_state=False,
             ),
             "middlewares": middlewares,
-            "offloader": offloader,
+            "offloader": offloader if archive_context else None,
         }
         if context_config is not None:
             init_kwargs["context_config"] = context_config
@@ -774,7 +777,7 @@ class QwenPawAgent(Agent):
                         exc_info=True,
                     )
 
-        offloader = getattr(self, "offloader", None)
+        offloader = getattr(self, "_artifact_store", None)
         if offloader is not None and hasattr(
             offloader,
             "cleanup_expired",
@@ -2837,6 +2840,14 @@ class QwenPawAgent(Agent):
                         return
                     finally:
                         await self._flush_context_save()
+                if isinstance(evt, ToolResultEndEvent):
+                    from ..app.task_runtime import finish_task_read
+
+                    await finish_task_read(
+                        evt.tool_call_id,
+                        evt.state == ToolResultState.SUCCESS
+                        and not evt.metadata.get("offloaded"),
+                    )
                 if isinstance(evt, ReplyEndEvent):
                     self._attach_model_completion(evt)
                     # None explicitly clears the last model call's marker.
@@ -2862,7 +2873,9 @@ class QwenPawAgent(Agent):
         if mgr is None:
             return
 
-        from ..tool_calls import COORDINATOR_OWNED_EXEC_TIMEOUT_SECS
+        from ..tool_calls import (
+            COORDINATOR_OWNED_EXEC_TIMEOUT_SECS,
+        )
 
         # Sandbox / A2A HTTP still use a 24h coordinator-owned ceiling; expose
         # the same cap so extend/no_deadline cannot promise more than the
@@ -2882,7 +2895,6 @@ class QwenPawAgent(Agent):
             "spawn_subagent",
             max_internal_timeout_secs=_owned_cap,
         )
-        mgr.hooks.register("check_agent_task", default_timeout_secs=30.0)
         mgr.hooks.register("grep_search", default_timeout_secs=30.0)
         mgr.hooks.register("glob_search", default_timeout_secs=15.0)
         mgr.hooks.register(

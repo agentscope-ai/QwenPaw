@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from copy import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -16,6 +17,7 @@ import pytest
 
 from qwenpaw.agents.context.scroll.manager import ScrollContextManager
 import qwenpaw.providers.openai_provider as openai_provider_module
+from qwenpaw.providers.adapters.request_transport import ModelLease
 from qwenpaw.providers.openai_provider import (
     KiloProvider,
     OpenCodeProvider,
@@ -35,6 +37,28 @@ def _make_provider(is_custom: bool = False) -> OpenAIProvider:
         is_custom=is_custom,
         chat_model="OpenAIChatModel",
     )
+
+
+async def test_request_copy_keeps_endpoint_and_closes_unconsumed_stream(
+    monkeypatch,
+):
+    lease = ModelLease()
+    endpoint = object()
+    stream = SimpleNamespace(aclose=AsyncMock())
+
+    async def respond(self, *_args, **_kwargs):
+        assert self.client is endpoint
+        return stream
+
+    monkeypatch.setattr(OpenAIChatModel, "_call_api", respond)
+    try:
+        model = copy(lease.create(_make_provider(), "local"))
+        model.client = endpoint
+        response = await model([])
+        await response.aclose()
+    finally:
+        await lease.close()
+    stream.aclose.assert_awaited_once()
 
 
 @pytest.mark.parametrize("ipv6_rule", ["[::1]", "[::1]:8008"])

@@ -1760,6 +1760,8 @@ def test_delete_agent_happy_path_calls_stop_and_saves(
     manager_mock,
 ):
     calls = []
+    services = SimpleNamespace(agent_deleted=AsyncMock())
+    client.app.state.app_services = services
     with (
         patch(
             "qwenpaw.app.routers.agents.load_config",
@@ -1775,6 +1777,7 @@ def test_delete_agent_happy_path_calls_stop_and_saves(
     assert response.status_code == 200
     assert response.json() == {"success": True, "agent_id": "bot"}
     manager_mock.stop_agent.assert_awaited_once_with("bot")
+    services.agent_deleted.assert_awaited_once_with("bot")
     assert calls == [fake_config]
     assert "bot" not in fake_config.agents.profiles
 

@@ -18,6 +18,7 @@ from agentscope.model import ChatModelBase
 from openai import APIError
 from pydantic import Field
 
+from .adapters.request_transport import request_scoped
 from qwenpaw.providers.provider import (
     ModelConnectionResult,
     ModelInfo,
@@ -581,6 +582,7 @@ class OpenAIProvider(Provider):
         )
         self._replace_thinking_kwargs(effective, override)
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential._openai import OpenAICredential
         from agentscope.model import OpenAIChatModel
@@ -1033,6 +1035,7 @@ class OpenCodeProvider(_FreeSuffixProviderMixin, OpenAIProvider):
 
         return protocol_provider(self, self.model_protocol(model_id))
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         """Reuse the native AgentScope protocol subclass for each offering."""
         provider = self._protocol_provider(model_id)

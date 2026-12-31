@@ -456,17 +456,7 @@ Repeat for **all** stories in the batch.  Save **all** returned TASK_IDs.
 
 ### 4. Monitor all workers
 
-**CRITICAL: Do NOT stop or end your turn while workers are running.**
-
-Poll **all** running tasks in a loop:
-- Wait 30 seconds before first check
-- For each task_id, call `check_agent_task(task_id=TASK_ID)`
-- As each task finishes (status "completed" or "failed"), record it
-  and stop polling that ID.
-- Continue polling the remaining tasks.
-- Increase interval for long tasks (30s → 60s → 120s).
-- While waiting, you may **do useful work** — read progress.txt,
-  check prd.json, prepare prompts for the next batch, etc.
+Wait for the batch with `wait_agent(task_ids)`.
 
 ### 5. Verify batch (worker → verifier pipeline)
 Once ALL **workers** in the batch finish:
@@ -620,7 +610,7 @@ polling results, and reporting progress.  Do not worry about "ending
 your turn" — the system handles iteration control.
 
 **Delegation rule in Phase 2:** You can read files, dispatch workers
-via `submit_to_agent` and `check_agent_task`, use `delegate_external_agent`
+via `submit_to_agent` and `wait_agent`, use `delegate_external_agent`
 for cloud resources (paired with `view_task` / `wait_task` / `cancel_task`),
 and update progress files.  Delegate ALL implementation to workers.
 

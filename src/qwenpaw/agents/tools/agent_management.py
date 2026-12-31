@@ -6,7 +6,9 @@ import json
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, Optional
+from contextlib import contextmanager
+from contextvars import Context
+from typing import Any, Callable, Dict, Literal, Optional
 from uuid import uuid4
 
 import httpx
@@ -21,7 +23,10 @@ from ...constant import (
     QWENPAW_CLIENT_MESSAGE_ID_KEY,
     DEFAULT_SPAWN_FOREGROUND_TIMEOUT_SECONDS,
     DEFAULT_STREAM_TASK_TIMEOUT_SECONDS,
+    MAX_TASK_WAIT_SECONDS,
+    TASK_WAIT_HTTP_TIMEOUT_SECONDS,
 )
+from ...runtime.session_input import agent_request_text
 from ...runtime.tool_registry import tool_descriptor
 from ...tool_calls._context import CancelReason, ForegroundChat
 from ...utils.runtime_api import (
@@ -129,19 +134,17 @@ def _cooperative_cancel_response(tool_name: str) -> ToolChunk | None:
     )
 
 
-def _json_text(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2)
-
-
 def _format_task_metadata(metadata: Any) -> str:
-    """Render task metadata compactly for tool output."""
-    if not isinstance(metadata, dict) or not metadata:
+    """Expose short correlation IDs without replaying the stored payload."""
+    if not isinstance(metadata, dict):
         return ""
-    return json.dumps(
-        metadata,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
+    return " ".join(
+        f"{key}={value}"
+        for key, value in sorted(metadata.items())
+        if (key == "id" or key.endswith("_id"))
+        and isinstance(value, (str, int))
+        and not isinstance(value, bool)
+        and re.fullmatch(r"[^\s=\[\]]{1,128}", str(value))
     )
 
 
@@ -195,23 +198,6 @@ def resolve_agent_session_id(
     if not session_id:
         return generate_unique_session_id(caller_agent_id, to_agent)
     return session_id
-
-
-def ensure_agent_identity_prefix(
-    text: str,
-    from_agent: Optional[str] = None,
-) -> str:
-    """Prefix inter-agent prompts so the target knows the message source."""
-    caller_agent_id = resolve_calling_agent_id(from_agent)
-    patterns = [
-        r"^\[Agent\s+\w+",
-        r"^\[来自智能体\s+\w+",
-    ]
-    stripped = text.strip()
-    for pattern in patterns:
-        if re.match(pattern, stripped):
-            return text
-    return f"[Agent {caller_agent_id} requesting] {text}"
 
 
 def parse_agent_sse_line(line: str) -> Optional[Dict[str, Any]]:
@@ -279,6 +265,36 @@ def agent_exists(
     return to_agent in extract_agent_ids(list_agents_data(base_url))
 
 
+def _delegation_limits(
+    to_agent: str,
+    allowed_tools: list[str] | None = None,
+    skills: list[str] | None = None,
+) -> dict[str, list[str]]:
+    """Narrow the current run's limits only within its own workspace."""
+    from ...app.sessions.runtime import current_tool_run
+
+    run = current_tool_run()
+    parent = {}
+    if run and run.request.owner.agent_id == to_agent:
+        parent = getattr(run.request.payload, "request_context", None) or {}
+
+    limits = {}
+    for key, requested in (
+        ("subagent_allowed_tools", allowed_tools),
+        ("subagent_skills", skills),
+    ):
+        inherited = parent.get(key)
+        if isinstance(inherited, list):
+            if requested is None:
+                requested = inherited
+            else:
+                allowed = set(inherited)
+                requested = [name for name in requested if name in allowed]
+        if requested is not None:
+            limits[key] = list(requested)
+    return limits
+
+
 def build_agent_chat_request(
     to_agent: str,
     text: str,
@@ -304,7 +320,7 @@ def build_agent_chat_request(
         to_agent,
         session_id,
     )
-    final_text = ensure_agent_identity_prefix(text, caller_agent_id)
+    final_text = agent_request_text(caller_agent_id, text)
     request_payload: Dict[str, Any] = {
         "session_id": final_session_id,
         "user_id": caller_agent_id,
@@ -316,6 +332,7 @@ def build_agent_chat_request(
         ],
         "request_context": {
             "root_agent_id": caller_agent_id,
+            **_delegation_limits(to_agent),
         },
     }
 
@@ -362,10 +379,8 @@ def _task_ownership_fields() -> Dict[str, Any]:
 
     Reads the running turn's ContextVars instead of asking the model, so a
     tool can only attach to the task that is actually executing it. The
-    caller session is the session of the current turn; root_session_id is
-    only for cross-session approval routing. The user/channel pair is the
-    owner identity of the chat in the current workspace; for a cross-agent
-    call that owner is the calling agent.
+    user/channel pair is the owner identity of the chat in the current
+    workspace; for a cross-agent call that owner is the calling agent.
     """
     from ...app.agent_context import (
         get_current_channel,
@@ -392,6 +407,24 @@ def _task_ownership_fields() -> Dict[str, Any]:
     if parent_task_id:
         fields["parent_task_id"] = parent_task_id
     return fields
+
+
+@contextmanager
+def _task_client(base_url):
+    """Bind local tool requests to the host's direct caller identity."""
+    from ...app import task_runtime
+    from ...tool_calls import get_call_context
+
+    with create_agent_api_client(base_url) as client:
+        call = get_call_context()
+        identity = _task_ownership_fields()
+        # Standalone ACP sessions have no address in the HTTP host.
+        if call is None or not identity.get("caller_channel"):
+            yield client
+            return
+        with task_runtime.bind_caller(identity, call) as key:
+            client.headers[task_runtime.CALLER_HEADER] = key
+            yield client
 
 
 def stream_agent_chat(
@@ -589,7 +622,7 @@ def submit_agent_chat_task(
     payload = dict(request_payload)
     if task_timeout is not None:
         payload["timeout"] = task_timeout
-    with create_agent_api_client(base_url) as client:
+    with _task_client(base_url) as client:
         response = client.post(
             "/console/chat/task",
             json=payload,
@@ -613,16 +646,15 @@ def get_agent_chat_task_status(
     task_id: str,
     to_agent: Optional[str] = None,
     timeout: int = 10,
-    caller_session_id: Optional[str] = None,
+    caller_session_id: str | None = None,
 ) -> Dict[str, Any]:
     """Get the current status for a background inter-agent chat task."""
-    params: Dict[str, Any] = {}
-    if caller_session_id:
-        params["caller_session_id"] = caller_session_id
-    with create_agent_api_client(base_url) as client:
+    with _task_client(base_url) as client:
         response = client.get(
             f"/console/chat/task/{task_id}",
-            params=params,
+            params={"caller_session_id": caller_session_id}
+            if caller_session_id
+            else {},
             headers=_request_headers(to_agent),
             timeout=timeout,
         )
@@ -655,7 +687,7 @@ def list_agent_chat_tasks(
     ):
         if value:
             params[key] = value
-    with create_agent_api_client(base_url) as client:
+    with _task_client(base_url) as client:
         response = client.get(
             "/console/chat/tasks",
             params=params,
@@ -674,10 +706,10 @@ def wait_agent_chat_tasks(
     mode: str = "all",
     timeout: float = 30.0,
     to_agent: Optional[str] = None,
-    request_timeout: float = 70.0,
+    request_timeout: float = TASK_WAIT_HTTP_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
     """Wait for background tasks with one server-side long poll."""
-    with create_agent_api_client(base_url) as client:
+    with _task_client(base_url) as client:
         response = client.post(
             "/console/chat/tasks/wait",
             json={
@@ -703,7 +735,7 @@ def cancel_agent_chat_task(
     timeout: int = 10,
 ) -> Dict[str, Any]:
     """Cancel a background task and, by default, its descendants."""
-    with create_agent_api_client(base_url) as client:
+    with _task_client(base_url) as client:
         response = client.post(
             f"/console/chat/task/{task_id}/cancel",
             params={
@@ -723,16 +755,15 @@ def get_agent_chat_task_artifact(
     name: str,
     to_agent: Optional[str] = None,
     timeout: int = 10,
-    caller_session_id: Optional[str] = None,
+    caller_session_id: str | None = None,
 ) -> str:
     """Download one artifact of a background task as text."""
-    params: Dict[str, Any] = {}
-    if caller_session_id:
-        params["caller_session_id"] = caller_session_id
-    with create_agent_api_client(base_url) as client:
+    with _task_client(base_url) as client:
         response = client.get(
             f"/console/chat/task/{task_id}/artifacts/{name}",
-            params=params,
+            params={"caller_session_id": caller_session_id}
+            if caller_session_id
+            else {},
             headers=_request_headers(to_agent),
             timeout=timeout,
         )
@@ -743,7 +774,7 @@ def get_agent_chat_task_artifact(
 def _load_task_artifact_result(
     task_id: str,
     status: Dict[str, Any],
-    caller_session_id: Optional[str] = None,
+    caller_session_id: str,
 ) -> Optional[Dict[str, Any]]:
     """Fetch the spilled full result for a finished task, if any."""
     for item in status.get("artifacts") or []:
@@ -805,69 +836,29 @@ def format_background_submission_text(
     timeout = task_result.get("timeout")
     if timeout is not None:
         lines.append(f"[TIMEOUT: {timeout}s]")
-    lines.extend(
-        [
-            "",
-            "Task submitted successfully.",
-            "The subagent is working autonomously"
-            " \u2014 do NOT poll immediately.",
-            "Wait at least 30 seconds, then check with:",
-            f"  check_agent_task(task_id='{task_id}')",
-        ],
-    )
     return "\n".join(lines)
 
 
-def format_background_status_text(
-    task_id: str,
-    result: Dict[str, Any],
-) -> str:
-    """Format background task status as plain text."""
-    status = result.get("status", "unknown")
-    parts = [f"[TASK_ID: {task_id}]", f"[STATUS: {status}]"]
-    metadata_text = _format_task_metadata(result.get("metadata"))
-    if metadata_text:
-        parts.append(f"[METADATA: {metadata_text}]")
-    parts.append("")
-
-    if status == "finished":
-        task_result = result.get("result", {})
-        task_status = task_result.get("status")
-        if task_status == "completed":
-            parts.append("Task completed.")
-            parts.append("")
-            parts.append(
-                format_agent_chat_text(
-                    task_result,
-                    session_id=task_result.get("session_id"),
-                ),
-            )
-        elif task_status == "failed":
-            error_info = task_result.get("error", {})
-            error_msg = error_info.get("message", "Unknown error")
-            parts.append("Task failed.")
-            parts.append("")
-            parts.append(f"Error: {error_msg}")
-        else:
-            parts.append(_json_text(result))
-        return "\n".join(parts)
-
-    if status == "running":
-        started_at = result.get("started_at", "N/A")
-        parts.append("Task is still running...")
-        parts.append(f"Started at: {started_at}")
-        parts.append("")
-        parts.append(
-            "Do NOT poll again immediately."
-            " Wait at least 30 seconds before next check.",
-        )
-    elif status == "pending":
-        parts.append("Task is pending in queue...")
-    elif status == "submitted":
-        parts.append("Task submitted, waiting to start...")
-    else:
-        parts.append(_json_text(result))
-    return "\n".join(parts)
+def _format_task_result(item: Dict[str, Any]) -> tuple[str, bool]:
+    """Return text and whether it contains a result beyond task status."""
+    result = item.get("result") or {}
+    state = item.get("state") or result.get("status") or item.get("status")
+    parts = [f"[TASK_ID: {item['task_id']}]", f"[STATE: {state}]"]
+    if session_id := result.get("session_id"):
+        parts.append(f"[SESSION: {session_id}]")
+    if metadata := _format_task_metadata(item.get("metadata")):
+        parts.append(metadata)
+    text = extract_agent_text_content(result)
+    error = result.get("error") or item.get("error")
+    if error:
+        text = error.get("message") if isinstance(error, dict) else error
+    if text:
+        return " ".join(parts) + "\n" + str(text), True
+    if summary := item.get("result_summary"):
+        parts.append(f"[SUMMARY: {summary}]")
+    for artifact in item.get("artifacts") or []:
+        parts.append(f"[ARTIFACT: {artifact['name']}]")
+    return " ".join(parts), bool(summary)
 
 
 def format_task_list_text(result: Dict[str, Any]) -> str:
@@ -887,37 +878,11 @@ def format_task_list_text(result: Dict[str, Any]) -> str:
             parts.append(f"[PARENT: {item.get('parent_task_id')}]")
         if item.get("result_summary"):
             parts.append(f"[SUMMARY: {item.get('result_summary')}]")
-        metadata_text = _format_task_metadata(item.get("metadata"))
-        if metadata_text:
-            parts.append(f"[METADATA: {metadata_text}]")
+        if metadata := _format_task_metadata(item.get("metadata")):
+            parts.append(metadata)
         lines.append(" ".join(parts))
-    if not tasks:
-        lines.append("No background tasks.")
     if result.get("next_cursor"):
         lines.append(f"[NEXT_CURSOR: {result['next_cursor']}]")
-    return "\n".join(lines)
-
-
-def format_wait_text(result: Dict[str, Any]) -> str:
-    """Format one batch-wait response for tool consumption."""
-    lines = [
-        f"[SATISFIED: {'yes' if result.get('satisfied') else 'no'}]",
-        f"[WAIT_TIMED_OUT: {'yes' if result.get('timed_out') else 'no'}]",
-        f"[MODE: {result.get('mode', 'all')}]",
-    ]
-    for item in result.get("tasks") or []:
-        if not isinstance(item, dict):
-            continue
-        parts = [
-            f"[TASK_ID: {item.get('task_id')}]",
-            f"[STATE: {item.get('state')}]",
-        ]
-        if item.get("result_summary"):
-            parts.append(f"[SUMMARY: {item.get('result_summary')}]")
-        metadata_text = _format_task_metadata(item.get("metadata"))
-        if metadata_text:
-            parts.append(f"[METADATA: {metadata_text}]")
-        lines.append(" ".join(parts))
     return "\n".join(lines)
 
 
@@ -945,18 +910,27 @@ def format_cancel_text(result: Dict[str, Any]) -> str:
     ui_description="List configured agents from the local API",
     ui_icon="🤖",
 )
-async def list_agents(
-    base_url: Optional[str] = None,
-) -> ToolChunk:
-    """List all configured agents from the QwenPaw service.
-
-    Returns:
-        `ToolChunk`:
-            A tool response containing the agent list as json text. Each agent
-            has its id, name, description and workspace directory.
-    """
-    result = await asyncio.to_thread(list_agents_data, base_url)
-    return _tool_text_response(_json_text(result))
+async def list_agents() -> ToolChunk:
+    """List configured agents and their IDs."""
+    roster = await asyncio.to_thread(list_agents_data)
+    lines = []
+    for item in roster["agents"]:
+        agent_id = item["id"]
+        label = agent_id
+        if not item.get("enabled", True) or not item.get(
+            "available_in_chat",
+            True,
+        ):
+            label += " [unavailable]"
+        fields = [
+            " ".join((item.get(key) or "").split())
+            for key in ("name", "description")
+        ]
+        details = dict.fromkeys(
+            value for value in fields if value and value != agent_id
+        )
+        lines.append(" — ".join([label, *details]))
+    return _tool_text_response("\n".join(lines) or "(no agents)")
 
 
 @tool_descriptor(
@@ -976,42 +950,13 @@ async def chat_with_agent(
     session_id: Optional[str] = None,
     timeout: int = 300,
 ) -> ToolChunk:
-    """Send a foreground message to another configured agent.
-
-    This tool waits for the target agent to finish and returns the final text
-    response in a single tool result. It is intended for direct inter-agent
-    consultation where the caller expects an immediate reply rather than a
-    background task handle.
-
-    Cancellation semantics: when this call is cancelled (timeout, user stop,
-    or shutdown), the target agent's session is explicitly stopped as well,
-    cascading to the target's own in-flight sub-calls (its
-    ``chat_with_agent`` / ``spawn_subagent`` foreground children). A whole
-    call chain therefore ends within the same second, and the cancelled
-    target keeps only its persisted partial turn. This is intentional so a
-    given-up consultation does not leave orphaned downstream work.
+    """Ask a configured agent and return its reply and session ID.
 
     Args:
-        to_agent (`str`):
-            The target agent ID to send the message to. This must be an agent
-            ID returned by ``list_agents``.
-        text (`str`):
-            The message text to send to the target agent.
-        session_id (`str`, optional):
-            Existing session ID to continue a previous conversation. If not
-            provided, a new session ID is generated automatically.
-        timeout (`int`, optional):
-            Foreground wait timeout in seconds (default 300). When it
-            expires the target session is stopped (see above), so callers
-            should estimate how long the target agent may need. For
-            long-running work prefer ``submit_to_agent`` (background, no
-            foreground cap) or pass a larger explicit timeout.
-
-    Returns:
-        `ToolChunk`:
-            A text response containing the final agent reply. Successful
-            responses include a ``[SESSION: ...]`` header followed by the reply
-            text so the caller can reuse the same session in later turns.
+        to_agent: Agent ID.
+        text: Message.
+        session_id: Continue an existing conversation.
+        timeout: Seconds before stopping the consultation.
     """
     normalized_to_agent = normalize_id(to_agent)
     normalized_session_id = normalize_id(session_id)
@@ -1085,40 +1030,15 @@ async def submit_to_agent(
     metadata: Optional[Dict[str, Any]] = None,
     client_request_id: Optional[str] = None,
 ) -> ToolChunk:
-    """Submit a background message to another configured agent.
-
-    This tool is the background-task counterpart to ``chat_with_agent``. It
-    submits the request and returns immediately with task metadata instead of
-    waiting for the target agent to finish.
+    """Start a background task. Uncollected results normally wake this chat.
 
     Args:
-        to_agent (`str`):
-            The target agent ID to send the message to. This must be an agent
-            ID returned by ``list_agents``.
-        text (`str`):
-            The message text to execute as a background task.
-        session_id (`str`, optional):
-            Existing session ID to continue a previous conversation in the
-            background. If not provided, a new session ID is generated.
-        task_timeout (`float | int | str`, optional):
-            Task execution timeout in seconds. Numeric strings (e.g.
-            ``"1800"``) are accepted for LLM mis-serialization. When
-            omitted, the backend ``POST /console/chat/task`` applies
-            ``DEFAULT_STREAM_TASK_TIMEOUT_SECONDS`` (3600). Must be a
-            positive value when provided; pass a larger explicit value for
-            long-running tasks.
-        metadata (`dict`, optional):
-            JSON metadata stored on the task record (for example a batch
-            or run identifier). Maximum 16 KiB, 64 keys, depth 3.
-        client_request_id (`str`, optional):
-            Idempotency key. Repeating the same value from the same caller
-            session returns the original task instead of submitting again.
-
-    Returns:
-        `ToolChunk`:
-            A text response containing ``[TASK_ID: ...]`` and
-            ``[SESSION: ...]`` headers. The returned task ID can be passed to
-            ``check_agent_task`` to inspect progress or fetch the final result.
+        to_agent: Agent ID.
+        text: Work to perform.
+        session_id: Continue an existing conversation.
+        task_timeout: Execution limit in seconds.
+        metadata: Task labels (up to 16 KiB).
+        client_request_id: Reuse this ID to retry without duplicating work.
     """
     normalized_to_agent = normalize_id(to_agent)
     normalized_session_id = normalize_id(session_id)
@@ -1192,153 +1112,92 @@ async def submit_to_agent(
     )
 
 
-@tool_descriptor(
-    async_execution=True,
-    tool_type="internal",
-    target_param="task_id",
-    policy_name="CheckAgentTask",
-    ui_description="Check the status of a background agent task",
-    ui_icon="⏳",
-)
-async def check_agent_task(
-    task_id: str,
-) -> ToolChunk:
-    """Check the status of a background inter-agent task.
-
-    This tool queries a previously submitted background task by its task ID.
-    If the task is still in progress, it returns the current lifecycle state.
-    If the task has finished, it returns either the final agent response or a
-    failure message. The task's metadata is included when it is non-empty.
-
-    Args:
-        task_id (`str`):
-            The background task ID returned by ``submit_to_agent``.
-
-    Returns:
-        `ToolChunk`:
-            A text response containing a ``[TASK_ID: ...]`` header, current
-            task status, and ``[METADATA: ...]`` when the task carries
-            metadata. Completed tasks also include the resolved session ID
-            and final agent text when available.
-    """
-    from ...app.agent_context import get_current_session_id
-
-    normalized_task_id = normalize_id(task_id)
-    if not normalized_task_id:
-        return _tool_text_response(
-            "ERROR: 'task_id' is required to check task status",
-        )
-    caller_session_id = get_current_session_id() or ""
-    if not caller_session_id:
-        return _tool_text_response(
-            "ERROR: unable to resolve the caller session",
-        )
-
+async def _finalize_background_fork(task_id: str, task_result: dict) -> None:
+    """An explicit read can complete a fork before its watcher polls."""
     try:
-        result = await asyncio.to_thread(
-            get_agent_chat_task_status,
-            None,
-            normalized_task_id,
-            to_agent=None,
-            timeout=10,
-            caller_session_id=caller_session_id,
+        from ..fork_project import (
+            finalize_fork_for_task,
+            mark_fork_failed_for_task,
         )
-    except httpx.HTTPStatusError as exc:
-        return _tool_text_response(
-            f"ERROR: check failed with HTTP {exc.response.status_code}",
-        )
-    except httpx.HTTPError as exc:
-        return _tool_text_response(f"ERROR: check failed: {exc}")
-    # A large result is spilled to an artifact; fetch it so the tool still
-    # returns the final text instead of only the inline status.
-    if isinstance(result, dict) and result.get("status") == "finished":
-        spilled = await asyncio.to_thread(
-            _load_task_artifact_result,
-            normalized_task_id,
-            result,
-            caller_session_id,
-        )
-        if spilled is not None:
-            result = {**result, "result": spilled}
-    # Background fork workers: commit on success, mark failed otherwise.
-    if isinstance(result, dict) and result.get("status") == "finished":
-        task_result = result.get("result")
-        if isinstance(task_result, dict):
-            try:
-                from ..fork_project import (
-                    finalize_fork_for_task,
-                    mark_fork_failed_for_task,
-                )
-                from ...config.context import get_current_workspace_dir
+        from ...config.context import get_current_workspace_dir
 
-                ws = get_current_workspace_dir()
-                if task_result.get("status") == "completed":
-                    await asyncio.to_thread(
-                        finalize_fork_for_task,
-                        normalized_task_id,
-                        workspace_dir=ws,
-                    )
-                else:
-                    err = task_result.get("error") or {}
-                    reason = (
-                        err.get("message", "background task failed")
-                        if isinstance(err, dict)
-                        else "background task failed"
-                    )
-                    await asyncio.to_thread(
-                        mark_fork_failed_for_task,
-                        normalized_task_id,
-                        workspace_dir=ws,
-                        reason=str(reason),
-                    )
-            except Exception:  # noqa: BLE001
-                logger.warning(
-                    "Fork finalize/fail on check_agent_task failed for %s",
-                    normalized_task_id,
-                    exc_info=True,
-                )
-    return _tool_text_response(
-        format_background_status_text(normalized_task_id, result),
+        ws = get_current_workspace_dir()
+        if task_result.get("status") == "completed":
+            await asyncio.to_thread(
+                finalize_fork_for_task,
+                task_id,
+                workspace_dir=ws,
+            )
+        else:
+            err = task_result.get("error") or {}
+            reason = (
+                err.get("message", "background task failed")
+                if isinstance(err, dict)
+                else "background task failed"
+            )
+            await asyncio.to_thread(
+                mark_fork_failed_for_task,
+                task_id,
+                workspace_dir=ws,
+                reason=str(reason),
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "Fork finalization on result retrieval failed for %s",
+            task_id,
+            exc_info=True,
+        )
+
+
+async def _read_task_result(task_id: str, caller_session_id: str) -> dict:
+    item = await asyncio.to_thread(
+        get_agent_chat_task_status,
+        None,
+        task_id,
+        caller_session_id=caller_session_id,
     )
+    if item.get("status") == "finished":
+        if item.get("artifacts"):
+            spilled = await asyncio.to_thread(
+                _load_task_artifact_result,
+                task_id,
+                item,
+                caller_session_id,
+            )
+            if spilled is not None:
+                item["result"] = spilled
+        if isinstance(item.get("result"), dict):
+            await _finalize_background_fork(task_id, item["result"])
+    return {**item, "task_id": task_id}
 
 
 @tool_descriptor(
     async_execution=True,
     tool_type="internal",
-    policy_name="ListAgentTasks",
-    ui_description="List background agent tasks for this conversation",
+    policy_name="GetAgentTasks",
+    ui_description="List tasks or read their results",
     ui_icon="📋",
 )
-async def list_agent_tasks(
+async def get_agent_tasks(
+    task_ids: Optional[list[str]] = None,
     state: Optional[str] = None,
     parent_task_id: Optional[str] = None,
     limit: int = 20,
     cursor: Optional[str] = None,
 ) -> ToolChunk:
-    """List the background tasks owned by the current conversation.
-
-    Use this before submitting more work to see what is still running, or
-    after a restart to recover task IDs that were not saved. Task lines
-    include ``[METADATA: ...]`` when the task carries metadata.
+    """List tasks in this conversation or read results immediately.
 
     Args:
-        state (`str`, optional):
-            Only return tasks in this lifecycle state: ``running``,
-            ``completed``, ``failed``, ``cancelled`` or ``timed_out``.
-        parent_task_id (`str`, optional):
-            Only return direct children of this task.
-        limit (`int`, optional):
-            Page size between 1 and 200. Defaults to 20.
-        cursor (`str`, optional):
-            ``next_cursor`` returned by the previous page.
-
-    Returns:
-        `ToolChunk`:
-            A text response with one ``[TASK_ID: ...] [STATE: ...]`` line
-            per task (including ``[METADATA: ...]`` when present), plus
-            ``[NEXT_CURSOR: ...]`` when more pages exist.
+        task_ids: One ID for full text, several for summaries. Omit to list.
+        state: running, completed, failed, cancelled or timed_out.
+        parent_task_id: Only direct children of this task.
+        limit: Page size (1–200).
+        cursor: Continue from NEXT_CURSOR.
     """
     from ...app.agent_context import get_current_session_id
+
+    if task_ids is not None:
+        return await _task_results(task_ids, "all", 0)
 
     caller_session_id = get_current_session_id() or ""
     if not caller_session_id:
@@ -1375,87 +1234,145 @@ async def list_agent_tasks(
     return _tool_text_response(format_task_list_text(result))
 
 
-@tool_descriptor(
-    async_execution=True,
-    tool_type="internal",
-    policy_name="WaitAgentTasks",
-    ui_description="Wait for background agent tasks to finish",
-    ui_icon="⏱️",
-)
-async def wait_agent_tasks(
-    task_ids: str,
-    mode: str = "all",
-    timeout: float | int | str = 30,
-) -> ToolChunk:
-    """Wait until the given background tasks finish, then report them.
+async def _wait_task_results(ids, session_id, mode, seconds, after=None):
+    """Observe this run directly, or renew bounded polls for a remote host."""
+    from ...app import task_runtime
+    from ...app.sessions.runtime import current_tool_run, require_tool_run
 
-    This is the batch counterpart to ``check_agent_task``: one server-side
-    long poll instead of repeated polling. Prefer calling it with
-    ``mode="all"`` after submitting several tasks. Task lines include
-    ``[METADATA: ...]`` when the task carries metadata.
-
-    Args:
-        task_ids (`str`):
-            JSON array of task IDs, for example ``["task-a", "task-b"]``.
-        mode (`str`, optional):
-            ``all`` waits until every task is terminal; ``any`` waits until
-            at least one is. Defaults to ``all``.
-        timeout (`float | int | str`, optional):
-            Maximum wait in seconds, between 1 and 60. Defaults to 30.
-
-    Returns:
-        `ToolChunk`:
-            A text response with ``[SATISFIED: ...]``. When satisfied,
-            each task line is terminal; otherwise the lines are the
-            current states. Task lines include ``[METADATA: ...]`` when
-            present.
-    """
-    from ...app.agent_context import get_current_session_id
-
-    caller_session_id = get_current_session_id() or ""
-    if not caller_session_id:
-        return _tool_text_response(
-            "ERROR: unable to resolve the caller session",
+    if current_tool_run() is not None:
+        run = require_tool_run()
+        owner = _task_ownership_fields()
+        owner["caller_chat_id"] = run.request.envelope.session_id
+        return await task_runtime.wait_for_tasks(
+            ids,
+            caller_session_id=session_id,
+            caller=owner,
+            mode=mode,
+            timeout=seconds,
+            inbox=run.inbox if seconds != 0 else None,
+            after=after,
         )
-    try:
-        normalized_ids = _normalize_str_list(task_ids, "task_ids") or []
-    except ValueError as exc:
-        return _tool_text_response(f"ERROR: {exc}")
-    normalized_ids = [item for item in normalized_ids if item.strip()]
-    if not normalized_ids:
-        return _tool_text_response(
-            "ERROR: 'task_ids' must contain at least one task ID",
-        )
-    normalized_mode = normalize_id(mode) or "all"
-    if normalized_mode not in {"all", "any"}:
-        return _tool_text_response("ERROR: 'mode' must be 'all' or 'any'")
-    try:
-        parsed_timeout = _parse_positive_timeout_seconds(
-            timeout,
-            field_name="timeout",
-        )
-    except ValueError as exc:
-        return _tool_text_response(f"ERROR: {exc}")
-    if parsed_timeout > 60:
-        return _tool_text_response("ERROR: 'timeout' must be at most 60s")
 
-    try:
+    if ids is None or after is not None:
+        raise ValueError(
+            "Waiting for messages requires an active conversation",
+        )
+    deadline = None if seconds is None else time.monotonic() + seconds
+    while True:
+        window = MAX_TASK_WAIT_SECONDS
+        if deadline is not None:
+            window = min(window, max(0, deadline - time.monotonic()))
         result = await asyncio.to_thread(
             wait_agent_chat_tasks,
             None,
-            caller_session_id=caller_session_id,
-            task_ids=normalized_ids,
-            mode=normalized_mode,
-            timeout=float(parsed_timeout),
+            caller_session_id=session_id,
+            task_ids=ids,
+            mode=mode,
+            timeout=window,
         )
+        if not result.get("timed_out") or (
+            deadline is not None and time.monotonic() >= deadline
+        ):
+            return result
+
+
+@tool_descriptor(
+    async_execution=True,
+    tool_type="internal",
+    policy_name="WaitAgent",
+    ui_description="Wait for agent messages or task completion",
+    ui_icon="⏳",
+)
+async def wait_agent(
+    task_ids: Optional[list[str]] = None,
+    mode: Literal["any", "all"] = "all",
+    timeout: Optional[int] = None,
+) -> ToolChunk:
+    """Wait for a peer message or task completion.
+
+    Args:
+        task_ids: If given, wait only for these tasks to finish.
+        mode: Wait for all or any of the specified tasks.
+        timeout: Optional seconds. Defaults to waiting until interrupted or ready.
+    """
+    if mode not in ("any", "all"):
+        return _tool_text_response("ERROR: 'mode' must be any or all")
+    if timeout is not None:
+        try:
+            timeout = _parse_positive_timeout_seconds(
+                timeout,
+                field_name="timeout",
+            )
+        except ValueError as exc:
+            return _tool_text_response(f"ERROR: {exc}")
+    return await _task_results(task_ids, mode, timeout)
+
+
+async def _task_results(task_ids, mode, seconds, after=None):
+    """A zero-second read and a wait share the same result delivery contract."""
+    from ...app.agent_context import get_current_session_id
+    from ...app.task_runtime import MAX_WAIT_TASKS, track_task_read
+    from ...tool_calls import cancellable_wait
+
+    caller = get_current_session_id()
+    if not caller:
+        return _tool_text_response(
+            "ERROR: unable to resolve the caller session",
+        )
+    interrupted = None
+    try:
+        ids = _normalize_str_list(task_ids, "task_ids")
+        if ids is not None:
+            if not ids or any(not value.strip() for value in ids):
+                raise ValueError(
+                    "'task_ids' requires at least one non-empty ID",
+                )
+            ids = list(dict.fromkeys(value.strip() for value in ids))
+            if len(ids) > MAX_WAIT_TASKS:
+                raise ValueError(f"Expected at most {MAX_WAIT_TASKS} task IDs")
+
+        if seconds == 0 and len(ids) == 1:
+            tasks = [await _read_task_result(ids[0], caller)]
+            timed_out = False
+        else:
+            pending = asyncio.create_task(
+                _wait_task_results(ids, caller, mode, seconds, after),
+            )
+            try:
+                result = await cancellable_wait(pending)
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+            if result.get("activity") == "message":
+                return _tool_text_response("Message received.")
+            if result.get("activity") == "follow_up":
+                return _tool_text_response("Agent follow-up queued.")
+            tasks = result["tasks"]
+            timed_out = seconds != 0 and result.get("timed_out")
+            interrupted = result.get("interrupted")
+    except (LookupError, PermissionError, ValueError) as exc:
+        return _tool_text_response(f"ERROR: {exc}")
     except httpx.HTTPStatusError as exc:
         return _tool_text_response(
-            f"ERROR: wait failed with HTTP {exc.response.status_code}",
+            f"ERROR: task lookup failed with HTTP {exc.response.status_code}",
         )
     except httpx.HTTPError as exc:
-        return _tool_text_response(f"ERROR: wait failed: {exc}")
+        return _tool_text_response(f"ERROR: task lookup failed: {exc}")
 
-    return _tool_text_response(format_wait_text(result))
+    lines, received = [], []
+    for task in tasks:
+        line, has_result = _format_task_result(task)
+        lines.append(line)
+        if has_result:
+            received.append(task)
+    if interrupted:
+        lines.append(f"[WAIT_INTERRUPTED: {interrupted}]")
+    elif timed_out:
+        lines.append("[WAIT_TIMED_OUT: yes]")
+    response = _tool_text_response("\n".join(lines))
+    track_task_read(received)
+    return response
 
 
 @tool_descriptor(
@@ -1469,24 +1386,12 @@ async def cancel_agent_task(
     task_id: str,
     cascade: str = "request_cancel",
 ) -> ToolChunk:
-    """Cancel a background task and, by default, every task it spawned.
-
-    The task is marked cancelled first, so a late completion cannot
-    overwrite it. Cancelling an already terminal task is a no-op.
+    """Stop a background task.
 
     Args:
-        task_id (`str`):
-            The background task ID to cancel.
-        cascade (`str`, optional):
-            ``abandon`` cancels only this task and leaves its
-            descendants running; ``request_cancel`` (default) also
-            cancels every descendant; ``terminate`` also waits for the
-            cancelled runners to exit.
-
-    Returns:
-        `ToolChunk`:
-            A text response with the final state, whether this call
-            cancelled it, and the cancelled descendants.
+        task_id: Task to stop.
+        cascade: request_cancel also stops descendants, terminate waits
+            for them to exit, abandon leaves them running.
     """
     from ...app.agent_context import get_current_session_id
 
@@ -1520,6 +1425,85 @@ async def cancel_agent_task(
         return _tool_text_response(f"ERROR: cancel failed: {exc}")
 
     return _tool_text_response(format_cancel_text(result))
+
+
+@tool_descriptor(
+    async_execution=True,
+    tool_type="internal",
+    policy_name="SendMessage",
+    ui_description="Send a message to another agent",
+    ui_icon="💬",
+)
+async def send_message(
+    target: str,
+    message: str,
+    mode: Literal["inject", "steer", "follow_up"] = "inject",
+    wait: bool = False,
+) -> ToolChunk:
+    """Send a message to another agent.
+
+    Args:
+        target: Task ID or "parent".
+        message: Message text.
+        mode: inject adds context without waking, steer redirects a running
+            child, follow_up requests a turn.
+        wait: With steer or inject, wait for the running child's next message or completion.
+    """
+    if target != "parent" and not re.fullmatch(r"task-[a-f0-9]{12}", target):
+        return _tool_text_response("ERROR: invalid target")
+    if mode not in ("inject", "steer", "follow_up"):
+        return _tool_text_response("ERROR: invalid message mode")
+
+    def send(require_running):
+        with _task_client(None) as client:
+            response = client.post(
+                f"/console/chat/task/{target}/input",
+                json={
+                    "action": mode,
+                    "require_running": require_running,
+                    "text": message,
+                    "event_id": uuid4().hex,
+                },
+                timeout=DEFAULT_AGENT_API_TIMEOUT,
+            )
+            response.raise_for_status()
+            return response.json()["disposition"]
+
+    try:
+        after = None
+        if _coerce_bool(wait, field_name="wait"):
+            from ...app.sessions.runtime import require_tool_run
+
+            if target == "parent" or mode == "follow_up":
+                raise ValueError(
+                    "Wait requires steer or inject to a running child",
+                )
+            run = require_tool_run()
+            if not run.inbox:
+                raise ValueError("Waiting requires a live inbox")
+            # Capture the caller's position before posting. A fast child can
+            # reply before the HTTP acknowledgement reaches the sender.
+            previous = run.inbox.agent_input(target)
+            after = (previous.sequence or 0) if previous else 0
+        disposition = await asyncio.to_thread(send, after is not None)
+        if after is not None:
+            return await _task_results([target], "all", None, after)
+        return _tool_text_response(disposition)
+    except ValueError as exc:
+        return _tool_text_response(f"ERROR: {exc}")
+    except httpx.HTTPStatusError as exc:
+        try:
+            detail = exc.response.json().get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        reason = (
+            detail if isinstance(detail, str) else exc.response.reason_phrase
+        )
+        return _tool_text_response(
+            f"ERROR: message rejected ({exc.response.status_code}): {reason}",
+        )
+    except httpx.HTTPError as exc:
+        return _tool_text_response(f"ERROR: message failed: {exc}")
 
 
 def _generate_subagent_session_id() -> str:
@@ -1713,7 +1697,13 @@ async def _collect_foreground_agent_chat(
     ctx = get_call_context()
     delegation = None
     if ctx is not None and ctx.run_id is not None:
+        from ...app.sessions.runtime import tool_run
+
+        owner = tool_run.get()
+        parent = owner() if owner else None
         delegation = ForegroundChat(to_agent, session_id)
+        if parent and parent.run_id == ctx.run_id:
+            delegation.caller = owner
         ctx.foreground_chats[delegation.client_message_id] = delegation
         message = request_payload["input"][0]
         message.setdefault("metadata", {})[
@@ -1815,10 +1805,7 @@ async def _build_subagent_request_context(
         pass
     if extra:
         rc.update(extra)
-    if allowed_tools is not None:
-        rc["subagent_allowed_tools"] = list(allowed_tools)
-    if skills is not None:
-        rc["subagent_skills"] = list(skills)
+    rc.update(_delegation_limits(current_agent_id, allowed_tools, skills))
     return rc
 
 
@@ -1838,80 +1825,17 @@ async def spawn_subagent(  # pylint: disable=too-many-return-statements
     skills: Optional[list[str] | str] = None,
     batch: Optional[list[Dict[str, Any]] | str] = None,
 ) -> ToolChunk:
-    """Spawn an ephemeral subagent within the CURRENT workspace.
-
-    The subagent starts a **fresh conversation context** — it does NOT
-    inherit the parent agent's dialogue history, accumulated state, or
-    in-progress tool calls.  It shares the same agent identity,
-    workspace, and (by default) the full set of available tools and
-    skills.  Use ``allowed_tools`` / ``skills`` to restrict what a
-    subagent can access.
-
-    Unlike ``chat_with_agent`` (which targets a *different* configured
-    agent), this tool creates a disposable one-shot worker under the
-    current agent's identity.
+    """Run a temporary worker in this workspace.
 
     Args:
-        task: Description of the sub-task.  This becomes the sole user
-            message in the subagent's conversation.  Always required by
-            the signature; pass an empty string when using ``batch``.
-        fork: Controls two independent features:
-            1. **Session state inheritance** — the subagent receives a
-               copy of the parent's persisted session state.
-            2. **Git worktree isolation** — if the project directory is
-               a git repository, the subagent works in a dedicated
-               worktree so its file changes cannot conflict with the
-               parent or other subagents.
-            When False (default), the subagent starts with an empty
-            session and works in the original project directory.
-            A JSON/string boolean (e.g. ``"false"``) is also accepted
-            for LLM mis-serialization; ambiguous values return ERROR.
-        background: If True, submit as a background task and return
-            immediately with a task_id.  The subagent typically runs for
-            **minutes, not seconds** — do NOT poll immediately.  Wait at
-            least 30 seconds before the first ``check_agent_task`` call,
-            and use 30-60 second intervals between subsequent polls.
-            Prefer ``background=False`` (foreground) when only spawning
-            a single subagent — it blocks until completion, eliminating
-            the need to poll entirely.  String booleans are accepted
-            like ``fork``; ambiguous values return ERROR.
-        timeout: Time budget in seconds.  Numeric strings (e.g.
-            ``"1800"``) are accepted for LLM mis-serialization; invalid
-            values return ERROR.  Foreground: parent HTTP wait on
-            ``/console/chat``; omit uses
-            ``DEFAULT_SPAWN_FOREGROUND_TIMEOUT_SECONDS`` (600).
-            Background: task execution budget on ``/console/chat/task``;
-            omit leaves the field unset so the server applies
-            ``DEFAULT_STREAM_TASK_TIMEOUT_SECONDS`` (3600).  An explicit
-            positive value applies in both modes.  Ignored entirely in
-            batch mode (use per-item ``timeout``).
-        allowed_tools: Tool-name whitelist.  Only the listed tools are
-            available to the subagent.  ``None`` (default) inherits the
-            parent's full tool set.  An empty list denies all tools.
-            A JSON array string is also accepted (LLM mis-serialization).
-            Ignored in batch mode (use per-item ``allowed_tools``).
-        skills: Skill-name whitelist.  Only the listed SKILL.md files
-            are loaded for the subagent.  ``None`` (default) inherits
-            all skills resolved for this workspace.  A JSON array
-            string is also accepted.  Ignored in batch mode (use
-            per-item ``skills``).
-        batch: List of task specs for batch mode.  When provided,
-            ``task`` must be an empty string.  Each dict must contain a
-            ``task`` key; optional keys: ``fork``, ``timeout``,
-            ``allowed_tools``, ``skills`` (top-level ``fork`` /
-            ``timeout`` / ``allowed_tools`` / ``skills`` /
-            ``background`` are ignored in batch mode).
-            A JSON array string is also accepted so schema validation
-            does not reject common LLM stringification.  All subagents
-            run as background tasks.  Maximum length is
-            ``MAX_SPAWN_BATCH_SIZE`` (10); concurrent dispatches are
-            capped at ``MAX_SPAWN_BATCH_CONCURRENCY`` (3).
-
-    Returns:
-        Foreground (single): subagent result text with [SESSION: <id>].
-        Background (single): [TASK_ID: <id>] + [SESSION: <id>].
-        Fork foreground: also [FORK_BRANCH: <branch>] if changes.
-        Batch: per-subagent [TASK_ID: ...] + [SESSION: ...].
+        task: Task for a fresh conversation, or empty for batch.
+        fork: Copy saved session state and isolate Git changes in a worktree.
+        background: Return a task ID immediately.
+        timeout: Seconds. Default 600 foreground, 3600 background.
+        allowed_tools: Narrow inherited tools. [] excludes workspace tools.
+        skills: Restrict workspace skills. [] excludes them.
+        batch: Up to 10 background tasks. Each item takes task and optional
+            fork, timeout, allowed_tools and skills.
     """
     try:
         batch = _normalize_batch(batch)
@@ -2211,6 +2135,7 @@ async def _spawn_forked_subagent(
         get_current_session_id,
         get_current_user_id,
         get_current_channel,
+        set_current_agent_id,
     )
 
     parent_session_id = get_current_session_id() or ""
@@ -2244,7 +2169,10 @@ async def _spawn_forked_subagent(
         mark_fork_failed,
         register_fork,
     )
-    from ...config.context import get_current_workspace_dir
+    from ...config.context import (
+        get_current_workspace_dir,
+        set_current_workspace_dir,
+    )
 
     # Workers must commit; inject protocol even when the caller forgot.
     worker_task = task
@@ -2319,9 +2247,11 @@ async def _spawn_forked_subagent(
                 str(task_id),
                 expected_scope=fork_scope_id or None,
             )
-            # Poller fallback if the console completion hook is unavailable.
-            # finalize_fork_worktree is claim/idempotent so overlapping
-            # console-hook / check_agent_task paths are safe.
+            # Maintenance polls belong to the workspace. Inheriting the
+            # caller's tool identity would acknowledge an unread result.
+            context = Context()
+            context.run(set_current_agent_id, current_agent_id)
+            context.run(set_current_workspace_dir, workspace_dir)
             asyncio.create_task(
                 _watch_background_fork_finalize(
                     str(task_id),
@@ -2330,6 +2260,7 @@ async def _spawn_forked_subagent(
                     timeout=_watchdog_timeout_from_submit_result(result),
                     expected_scope=fork_scope_id or None,
                 ),
+                context=context,
             )
         submission_text = format_background_submission_text(
             result,

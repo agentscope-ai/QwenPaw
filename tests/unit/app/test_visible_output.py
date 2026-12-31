@@ -1,8 +1,62 @@
 # -*- coding: utf-8 -*-
 """Visible output must agree across live deltas, snapshots and replay."""
 
-from qwenpaw.app.visible_output import VisibleOutput
-from qwenpaw.schemas import AgentResponse, Message, TextContent, TextSegment
+from unittest.mock import AsyncMock
+
+import pytest
+
+from qwenpaw.app.channels.console.channel import ConsoleChannel
+from qwenpaw.app.visible_output import VisibleOutput, review_output
+from qwenpaw.exceptions import ModelQuotaExceededException
+from qwenpaw.plugins.errors import SDKError
+from qwenpaw.schemas import (
+    AgentRequest,
+    AgentResponse,
+    Message,
+    TextContent,
+    TextSegment,
+)
+
+
+@pytest.mark.parametrize("failure", [SDKError, ModelQuotaExceededException])
+async def test_review_hides_error_details_in_response_and_console(failure):
+    async def failing():
+        yield AgentResponse(
+            object="response",
+            status="failed",
+            error={"code": "failed_review", "message": "private event"},
+        )
+        raise failure("private exception")
+
+    def process(request):
+        if request._publish_answer:
+            return review_output(failing(), request._publish_answer)
+        return failing()
+
+    channel = ConsoleChannel(process, enabled=True, bot_prefix="")
+    channel._get_free_model_alternatives = lambda: []
+    request = AgentRequest(session_id="test")
+    ordinary = "".join([s async for s in channel.stream_one(request)])
+    assert "private event" in ordinary and "private exception" in ordinary
+    request._publish_answer = AsyncMock(return_value=False)
+    private = "".join([s async for s in channel.stream_one(request)])
+    assert "failed_review" in private and "private" not in private
+
+
+async def test_empty_review_is_valid_only_when_nothing_was_promised():
+    async def empty():
+        answer = Message(
+            role="assistant",
+            content=[TextContent(text="⟦ first ⟧\n〚 second 〛")],
+        ).completed()
+        answer._segment = TextSegment()
+        yield AgentResponse(object="response", output=[answer])
+
+    for requested in (False, True):
+        publish = AsyncMock(return_value=requested)
+        [response] = [item async for item in review_output(empty(), publish)]
+        assert response.status == ("failed" if requested else "completed")
+        assert not response.output
 
 
 def test_interleaved_blocks_keep_independent_headlines_and_literal_text():

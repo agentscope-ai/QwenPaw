@@ -1,0 +1,13 @@
+{
+  "id": "demo-model",
+  "version": "1.0.0",
+  "entry": {
+    "backend": "provider.py"
+  },
+  "sdk": {
+    "version": "1.3",
+    "capabilities": [
+      "providers"
+    ]
+  }
+}

@@ -303,6 +303,7 @@ class ProviderBinding:
 
 
 def register_native(context, spec):
+    from ..providers.adapters.request_transport import request_scoped
     from ..providers.openai_provider import OpenAIProvider
     from ..providers.openai_chat_model_compat import OpenAIChatModelCompat
     from ..providers.model_info import ModelInfo
@@ -359,6 +360,7 @@ def register_native(context, spec):
         def get_default_models(cls):
             return [ModelInfo(**model_values(item)) for item in spec.models]
 
+        @request_scoped
         def get_chat_model_instance(self, model_id):
             binding.guard()
             return super().get_chat_model_instance(model_id)
@@ -677,6 +679,7 @@ def register(context, spec):
             )
 
     class Adapter(Provider):
+        owns_request_transport: ClassVar[bool] = True
         _sdk_binding: ClassVar[ProviderBinding] = binding
         connection_check_requires_activation: ClassVar[bool] = True
 

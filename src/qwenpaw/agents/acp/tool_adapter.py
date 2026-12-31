@@ -139,14 +139,7 @@ def render_event_text(event: dict[str, Any]) -> Optional[str]:
 
 def format_stream_snapshot_response(
     snapshot_items: list[str],
-    *,
-    runner_name: str,
-    execution_cwd: Path,
-    include_header: bool = False,
 ) -> Optional[ToolChunk]:
-    del runner_name
-    del execution_cwd
-    del include_header
     blocks: list[TextBlock] = []
     for text in snapshot_items:
         cleaned = (text or "").strip()
@@ -231,8 +224,7 @@ def format_permission_suspended_response(
     intro = (
         "🔐 **External Agent Permission Request**\n\n"
         "Do not make permission decisions on the user's behalf. "
-        "Clearly present the permission details and available options, "
-        "then ask the user for confirmation.\n\n"
+        "Ask the user to choose an option.\n\n"
     )
     reply_hint = (
         "\n\nReply with one exact option id using "

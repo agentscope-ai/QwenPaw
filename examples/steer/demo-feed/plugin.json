@@ -1,0 +1,13 @@
+{
+  "id": "demo-feed",
+  "version": "1.0.0",
+  "entry": {
+    "backend": "feed.py"
+  },
+  "sdk": {
+    "version": "1.4",
+    "capabilities": [
+      "events"
+    ]
+  }
+}

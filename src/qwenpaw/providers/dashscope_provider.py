@@ -20,6 +20,7 @@ import httpx
 from agentscope.model import ChatModelBase
 from pydantic import Field
 
+from .adapters.request_transport import request_scoped, track_response
 from .provider import ModelInfo
 from .dashscope_discovery import directory_url, fetch_directory
 from .capping_formatter import MAX_INLINE_MEDIA_BYTES
@@ -204,6 +205,7 @@ class DashScopeProvider(OpenAIProvider):
 
         return effective
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential import DashScopeCredential
         from agentscope.model import DashScopeChatModel
@@ -317,6 +319,7 @@ class _DashScopeChatModelCompat:
                     tools = _sanitize_nullable_tool_schemas(tools)
                 return super()._format_tools(tools, tool_choice)
 
+            @track_response
             async def _call_api(
                 self,
                 model_name,

@@ -36,7 +36,7 @@ _AGENT_REQUEST = {
 def cron_workspace(tmp_path, monkeypatch):
     """Build real cron services with external model/channel seams replaced."""
     monkeypatch.setattr(
-        "qwenpaw.app.crons.manager.get_heartbeat_config",
+        "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
         lambda _agent: SimpleNamespace(enabled=False),
     )
     for name in (
@@ -92,6 +92,7 @@ def cron_workspace(tmp_path, monkeypatch):
                 channel_manager=channels,
                 agent_id="agent-1",
                 start_paused=workspace.cron_start_paused,
+                heartbeat=workspace.automation.heartbeat,
             )
             workspace._service_manager.services["cron_manager"] = cron
             await cron.start()
@@ -658,7 +659,7 @@ async def test_manual_heartbeat_survives_reload(
         completed.append(workspace)
 
     monkeypatch.setattr(
-        "qwenpaw.app.crons.manager.run_heartbeat_once",
+        "qwenpaw.app.crons.heartbeat.run_heartbeat_once",
         heartbeat,
     )
     monkeypatch.setattr(
@@ -830,7 +831,7 @@ async def test_scheduler_limits_survive_repeated_handoffs(
         await blocked(workspaces.index(kwargs["workspace"]))
 
     monkeypatch.setattr(
-        "qwenpaw.app.crons.manager.run_heartbeat_once",
+        "qwenpaw.app.crons.heartbeat.run_heartbeat_once",
         heartbeat,
     )
     job = CronJobSpec(

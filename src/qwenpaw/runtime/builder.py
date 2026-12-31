@@ -22,8 +22,10 @@ from .backends.history_reader import (
     chat_record_tool,
 )
 from .steer import RunInbox
+from .turn_context import model_step
 
-from .._session_request import is_ephemeral_request
+from .._session_request import is_ephemeral_request, is_review_request
+from .._session_signals import TURN_COMMIT_KEY
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
 from ..providers.model_selection import (
     request_model_override,
@@ -182,12 +184,7 @@ class AgentBuilder:
             tools = []
 
         if extra_tools:
-            tools.extend(
-                self._filter_extra_tools_for_subagent(
-                    extra_tools,
-                    request_context,
-                ),
-            )
+            tools.extend(extra_tools)
 
         if memory_tools:
             from ..governance import PolicyGuardedTool
@@ -291,18 +288,6 @@ class AgentBuilder:
             return []
         allow = set(whitelist)
         return [t for t in items if cls._tool_name(t) in allow]
-
-    @classmethod
-    def _filter_extra_tools_for_subagent(
-        cls,
-        extra_tools: Iterable[Any],
-        request_context: dict[str, Any] | None,
-    ) -> list[Any]:
-        """Apply ``subagent_allowed_tools`` to post-list_tools extras."""
-        return cls.apply_subagent_tool_whitelist(
-            extra_tools,
-            request_context,
-        )
 
     @staticmethod
     def _resolve_skill_loader_dirs(
@@ -437,14 +422,10 @@ class AgentBuilder:
                 resolve_effective_skills,
                 skills_workspace,
                 channel_name,
+                request_context.get("subagent_skills"),
             )
         except Exception:
             effective_skills = []
-
-        subagent_skills = request_context.get("subagent_skills")
-        if isinstance(subagent_skills, list):
-            parent_set = set(effective_skills)
-            effective_skills = [s for s in subagent_skills if s in parent_set]
 
         # Compute active modes.
         active_modes: set[str] = set()
@@ -558,8 +539,9 @@ class AgentBuilder:
             None,
         )
 
-        # Built once and shared: the agent's native offloader, and (when
-        # ``offload_dialog`` is on) scroll's optional dialog archive.
+        # Pruned tool files have their own retention policy. Only public
+        # execution may also archive evicted dialogue.
+        review = is_review_request(ctx.request)
         offloader = self._build_offloader(ctx, agent_config)
 
         # Optional scroll context strategy (None unless strategy="scroll").
@@ -567,7 +549,7 @@ class AgentBuilder:
             ctx,
             agent_config,
             model,
-            offloader=offloader,
+            offloader=None if review else offloader,
             read_chat_record=read_chat_record,
         )
         # Eviction and recall must live or die together. The structured
@@ -664,6 +646,7 @@ class AgentBuilder:
             # Filter bridge copies even after the last external reply was
             # replaced. Only an active external history needs a reader.
             harness_handoff=None if incoming is None else incoming.parts,
+            archive_context=not review,
             context_config=self._build_context_config(agent_config),
             context_manager=(
                 scroll.context_manager if scroll is not None else None
@@ -681,9 +664,12 @@ class AgentBuilder:
                 agent._acting
             )
 
-        # Load session state if SessionLoadHook populated it.
+        # Runtime owns cleanup even if restoring or compacting history fails.
+        ctx.agent = agent
         if ctx.session_state:
             agent.load_state_dict(ctx.session_state)
+        if review:
+            await self._prepare_review_history(ctx, scroll)
 
         _logger.info(
             "builder: built agent for session=%s agent=%s"
@@ -695,6 +681,25 @@ class AgentBuilder:
             len(agent.toolkit.tool_groups[0].tools),
         )
         return agent
+
+    @staticmethod
+    async def _prepare_review_history(ctx, scroll):
+        """Checkpoint public history before processing private input."""
+        if ctx.session_state:
+            agent = ctx.agent
+            if scroll is not None:
+                scroll.context_manager.turn_scope = "history"
+            before = list(agent.state.context)
+            with model_step(ctx):
+                await agent.compress_context()
+            ctx.session_state.pop("memory", None)
+            ctx.session_state.update(agent.state_dict())
+            if before != agent.state.context:
+                pending = ctx.request.request_context.get(TURN_COMMIT_KEY)
+                if pending is not None:
+                    pending["review_compacted"] = True
+        if scroll is not None:
+            scroll.context_manager.turn_scope = "review"
 
     def build_prompt(self, ctx: Any, agent_config: Any = None) -> str:
         """Build the system prompt via the per-workspace
@@ -1248,6 +1253,7 @@ class AgentBuilder:
                 channel=channel,
                 context_generation=context_generation,
                 ephemeral=is_ephemeral_request(request),
+                active_turn=not is_review_request(request),
                 agent_id=agent_id,
                 offloader=offloader,
                 read_chat_record=read_chat_record,

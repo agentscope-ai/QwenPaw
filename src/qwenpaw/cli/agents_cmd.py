@@ -771,6 +771,11 @@ def delete_cmd(
     ),
 )
 @click.option(
+    "--continue-on-completion",
+    is_flag=True,
+    help="When a new background task finishes, continue analysis under the agent's approval settings.",
+)
+@click.option(
     "--timeout",
     type=int,
     default=300,
@@ -808,6 +813,7 @@ def chat_cmd(
     mode: str,
     background: bool,
     task_id: Optional[str],
+    continue_on_completion: bool,
     timeout: int,
     task_timeout: Optional[float],
     json_output: bool,
@@ -898,6 +904,10 @@ def chat_cmd(
     resolved_base_url = resolve_api_endpoint(ctx, base_url)
 
     # Validate parameters
+    if continue_on_completion and (not background or task_id):
+        raise click.UsageError(
+            "--continue-on-completion requires a new background task",
+        )
     _validate_chat_parameters(
         ctx,
         background,
@@ -927,6 +937,8 @@ def chat_cmd(
     # Background tasks bypass tool guard (cannot respond to /approve prompts)
     if background:
         request_payload["request_context"] = {"_headless_tool_guard": "false"}
+        if continue_on_completion:
+            request_payload["continue_on_completion"] = True
 
     click.echo(f"INFO: Using session_id: {final_session_id}", err=True)
 

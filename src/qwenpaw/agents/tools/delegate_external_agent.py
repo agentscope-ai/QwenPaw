@@ -7,7 +7,7 @@ Uses the ACP protocol.
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Optional, cast
 
@@ -39,11 +39,11 @@ class _RunnerState:
     status: str
     created_at: float
     updated_at: float
-    content: list[TextBlock] = field(default_factory=list)
+    content: str = ""
     error: Optional[str] = None
-    pending_permission: Any = None
 
 
+_STATUS_LIMIT = 12000
 _runner_state_lock = asyncio.Lock()
 _runner_states: dict[tuple[str, str, str], _RunnerState] = {}
 
@@ -196,7 +196,10 @@ async def _append_runner_state_content(
     if not blocks:
         return
     async with _runner_state_lock:
-        state.content.extend(blocks)
+        text = _copy_content_text(blocks)
+        if text:
+            combined = f"{state.content}\n\n{text}" if state.content else text
+            state.content = combined[-_STATUS_LIMIT:]
         state.updated_at = time.time()
 
 
@@ -205,16 +208,19 @@ async def _set_runner_state_status(
     status: str,
     *,
     error: Optional[str] = None,
-    pending_permission: Any = None,
 ) -> None:
     async with _runner_state_lock:
         state.status = status
         state.error = error
-        state.pending_permission = pending_permission
+        if status == "permission_required":
+            state.content = ""
         state.updated_at = time.time()
 
 
-def _copy_content_text(blocks: list[TextBlock], limit: int = 12000) -> str:
+def _copy_content_text(
+    blocks: list[TextBlock],
+    limit: int = _STATUS_LIMIT,
+) -> str:
     parts = [
         str(
             (
@@ -260,9 +266,8 @@ def _format_task_state_text(
         )
         if state.error:
             lines.append(f"error: {state.error}")
-        response_text_value = _copy_content_text(state.content)
-        if response_text_value:
-            lines.extend(["", "Last response:", response_text_value])
+        if state.content and pending_permission is None:
+            lines.extend(["", "Last response:", state.content])
     return "\n".join(lines)
 
 
@@ -535,7 +540,6 @@ async def _stream_action_responses(
     seen_stream_items: set[str] = set()
     text_buffer: list[str] = []
     streamed_text: list[str] = []
-    header_sent = False
     flush_task: Optional[asyncio.Task[None]] = None
     final_text_event: Optional[dict[str, Any]] = None
     final_fallback_event: Optional[dict[str, Any]] = None
@@ -559,25 +563,13 @@ async def _stream_action_responses(
         pending_items.append(rendered)
 
     async def flush_snapshot() -> None:
-        nonlocal header_sent
         drain_text_buffer()
         if not pending_items:
             return
-        snapshot = [
-            item.strip() for item in pending_items if item and item.strip()
-        ]
+        response = format_stream_snapshot_response(pending_items)
         pending_items.clear()
-        if not snapshot:
-            return
-        response = format_stream_snapshot_response(
-            snapshot,
-            runner_name=runner_name,
-            execution_cwd=execution_cwd,
-            include_header=not header_sent,
-        )
         if response is None:
             return
-        header_sent = True
         await response_queue.put(response)
 
     async def schedule_flush() -> None:
@@ -808,6 +800,9 @@ async def _handle_immediate_action(
             chat_id=chat_id,
             agent=runner_name,
         )
+        key = _task_key(_current_agent_id(), chat_id, runner_name)
+        async with _runner_state_lock:
+            _runner_states.pop(key, None)
         return format_close_response(
             runner_name=runner_name,
             closed=existing is not None,
@@ -830,7 +825,6 @@ async def _finalize_runner_state(
         await _set_runner_state_status(
             state,
             "permission_required",
-            pending_permission=pending_permission,
         )
         return
     await _set_runner_state_status(state, "completed")

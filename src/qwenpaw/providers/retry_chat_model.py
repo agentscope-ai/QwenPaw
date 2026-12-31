@@ -33,6 +33,10 @@ from typing import Any, AsyncGenerator, AsyncIterator
 
 from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
+from .adapters.request_transport import (
+    current_model_lease,
+    track_stream_cleanup,
+)
 from qwenpaw.exceptions import (
     RateLimitExceededException,
 )
@@ -63,33 +67,11 @@ _STREAM_CLEANUP_QUARANTINE_TIMEOUT = 60.0
 _ACQUIRE_WARNING_DELAY = 10.0
 _STREAM_FIRST_CONTENT_TIMEOUT_ENV = "QWENPAW_LLM_STREAM_FIRST_CONTENT_TIMEOUT"
 _STREAM_IDLE_TIMEOUT_ENV = "QWENPAW_LLM_STREAM_IDLE_TIMEOUT"
-_pending_stream_cleanup_tasks: set[asyncio.Future[Any]] = set()
 _pending_provider_cleanup_tasks_by_model: dict[
     str,
     set[asyncio.Future[Any]],
 ] = {}
 _pending_provider_cleanup_deadlines_by_model: dict[str, float] = {}
-
-
-def _track_stream_cleanup(
-    task: asyncio.Future[Any],
-    description: str,
-) -> None:
-    """Retain deferred cleanup work and report eventual failures."""
-    _pending_stream_cleanup_tasks.add(task)
-
-    def _on_done(completed: asyncio.Future[Any]) -> None:
-        _pending_stream_cleanup_tasks.discard(completed)
-        if completed.cancelled():
-            return
-        try:
-            exc = completed.exception()
-        except asyncio.CancelledError:
-            return
-        if exc is not None:
-            logger.warning(f"Deferred {description} failed: {exc}")
-
-    task.add_done_callback(_on_done)
 
 
 @dataclass(slots=True)
@@ -420,6 +402,9 @@ class RetryChatModel(ChatModelBase):
             stream_first_content_timeout
         )
         self._pending_provider_cleanup_tasks: set[asyncio.Future[Any]] = set()
+        lease = current_model_lease.get()
+        if lease is not None:
+            lease.cleanup_groups.append(self._pending_provider_cleanup_tasks)
 
     @property
     def formatter(self) -> Any:
@@ -480,7 +465,7 @@ class RetryChatModel(ChatModelBase):
                     )
 
         task.add_done_callback(_clear_quarantine)
-        _track_stream_cleanup(task, description)
+        track_stream_cleanup(task, description)
 
     def _ensure_provider_available(self) -> None:
         """Reject calls briefly while deferred cleanup can finish."""

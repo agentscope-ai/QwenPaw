@@ -583,7 +583,7 @@ def test_task_cli_disabled_model_override_raises_without_fallback(
     )
     monkeypatch.setattr(
         f"qwenpaw.agents.skill_system.resolve_effective_skills",
-        lambda _ws, _ch: [],
+        lambda *_args: [],
     )
     monkeypatch.setattr(
         AgentBuilder,
@@ -648,7 +648,7 @@ def test_task_cli_allows_unlisted_model_on_enabled_openai_provider(
     )
     monkeypatch.setattr(
         f"qwenpaw.agents.skill_system.resolve_effective_skills",
-        lambda _ws, _ch: [],
+        lambda *_args: [],
     )
     monkeypatch.setattr(
         AgentBuilder,

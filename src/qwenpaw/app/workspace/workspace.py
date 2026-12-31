@@ -13,6 +13,7 @@ Request processing is handled by ``Runtime`` (see ``stream_query``).
 
 import asyncio
 import logging
+import weakref
 from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import (
@@ -25,7 +26,6 @@ from typing import (
 )
 
 from ..._session_request import is_ephemeral_request
-from ...config.timezone import normalize_tz
 from ..._session_signals import TURN_COMMIT_KEY
 from ...schemas import AgentRequest, AgentResponse, RunStatus
 from ...tool_calls import CancelReason
@@ -34,8 +34,8 @@ from ...runtime.backends.session import (
     own_console_chat,
     resolve_chat_harness,
 )
+from ...runtime.session_input import SessionInput
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
-from ...config.utils import load_config
 from ...constant import WORKING_DIR
 from ...token_usage.turn_usage import (
     add_session_cache_usage,
@@ -44,6 +44,7 @@ from ...token_usage.turn_usage import (
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 
 from .service_manager import ServiceDescriptor, ServiceManager
+from ..automation import DEFAULT, Automation, providers
 from .workspace_plugins import WorkspacePlugins
 from .service_factories import (
     create_driver_service,
@@ -53,10 +54,14 @@ from .service_factories import (
     create_mail_monitor_service,
 )
 from .local_workspace import QwenPawLocalWorkspace
-from ..visible_output import VisibleOutput
+from ..visible_output import VisibleOutput, review_output
 from ..sessions import SessionRegistry
 from ..sessions.registry import RunUnavailableError
-from ..sessions.runtime import current_run, foreground_tool_cancellation
+from ..sessions.runtime import (
+    current_run,
+    foreground_tool_cancellation,
+    tool_run,
+)
 from ..chats.harness_selection import require_usable, resolve_selection
 from ..chats.session import DatabaseSession
 from ..chats.transcript_catalog import TranscriptCatalog
@@ -66,8 +71,6 @@ from ..chats.transcript_recorder import (
     TranscriptRecorder,
 )
 from ..chats.utils import session_state_to_messages
-from ..crons.manager import CronManager
-from ..crons.repo.json_repo import JsonJobRepository
 from ...config.config import (
     agent_backend_settings,
     load_agent_config,
@@ -186,6 +189,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         workspace_dir: str,
         *,
         mode_config_overrides: dict[str, dict[str, Any]] | None = None,
+        automation: Automation = DEFAULT,
     ):
         """Initialize agent instance.
 
@@ -193,7 +197,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
             agent_id: Unique agent identifier
             workspace_dir: Path to agent's workspace directory
             mode_config_overrides: Process-local mode settings, never saved.
+            automation: Trusted automation providers shared with app services.
         """
+        self.automation = automation
         self.mode_config_overrides = {
             name: dict(values)
             for name, values in (mode_config_overrides or {}).items()
@@ -291,11 +297,23 @@ class Workspace:  # pylint: disable=too-many-public-methods
         """Get the execution owners and output streams for this agent."""
         return self._sessions
 
-    async def deliver(self, envelope, native_request=None, context_grant=None):
+    async def deliver(
+        self,
+        envelope,
+        native_request=None,
+        context_grant=None,
+        on_settled=None,
+    ):
         """Deliver authenticated input, optionally with a context-only grant."""
         from ..sessions.delivery import deliver
 
-        return await deliver(self, envelope, native_request, context_grant)
+        return await deliver(
+            self,
+            envelope,
+            native_request,
+            context_grant,
+            on_settled,
+        )
 
     def set_sessions(self, sessions: SessionRegistry) -> None:
         """Retain existing sessions across a workspace replacement."""
@@ -533,10 +551,12 @@ class Workspace:  # pylint: disable=too-many-public-methods
     async def stream_query(
         self,
         request: Any,
+        direct_input: SessionInput | None = None,
     ) -> AsyncGenerator[Any, None]:
         """Process a request through the Runtime pipeline.
 
-        Drop-in replacement for the old ``Runner.stream_query()``.
+        A host adapter can supply an authenticated, connection-local input
+        without changing the request's persisted conversation identity.
         """
         await self.wait_execution_ready()
 
@@ -556,6 +576,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     self,
                     request.session_id,
                 ),
+                direct_input=direct_input,
             )
         else:
             stream = self._stream_as_writer(request)
@@ -591,6 +612,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 owner.background_results if owner else None
             )
         token = current_run.set(None)
+        tool_token = tool_run.set(weakref.ref(owner) if owner else None)
         try:
             writer = (
                 self.sessions.state_writer(identity)
@@ -618,6 +640,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             if isinstance(request, AgentRequest):
                 request._run_id = None
                 request._background_tool_results = None
+            tool_run.reset(tool_token)
             current_run.reset(token)
 
     @_sdk_observe_stream
@@ -676,6 +699,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
             request_context.pop("backend_controls", None)
             request.request_context = request_context
         if backend != "qwenpaw":
+            if getattr(request, "_notice", None) is not None:
+                raise RunUnavailableError("unsupported_backend")
             if request_context.get("source") == "portability_adaptation":
                 raise PermissionError(
                     "PawPort compatibility workers require the qwenpaw "
@@ -890,7 +915,16 @@ class Workspace:  # pylint: disable=too-many-public-methods
             if inbox is not None:
                 inbox.recorder = recorder
             output = VisibleOutput()
-            async for item in stream:
+            publish = getattr(request, "_publish_answer", None)
+            public_stream = (
+                review_output(
+                    stream,
+                    publish,
+                )
+                if publish
+                else stream
+            )
+            async for item in public_stream:
                 terminal = isinstance(item, AgentResponse) and item.status in (
                     RunStatus.Completed,
                     RunStatus.Cancelled,
@@ -1231,32 +1265,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             ),
         )
 
-        # Priority 40: Cron manager
-        sm.register(
-            ServiceDescriptor(
-                name="cron_manager",
-                service_class=CronManager,
-                init_args=lambda ws: {
-                    "repo": JsonJobRepository(
-                        str(ws.workspace_dir / "jobs.json"),
-                    ),
-                    "workspace": ws,
-                    "channel_manager": ws._service_manager.services.get(
-                        "channel_manager",
-                    ),
-                    "timezone": normalize_tz(
-                        load_config().user_timezone or "UTC",
-                    )
-                    or "UTC",
-                    "agent_id": ws.agent_id,
-                    "start_paused": ws.cron_start_paused,
-                },
-                start_method="start",
-                stop_method="stop",
-                priority=40,
-                concurrent_init=False,
-            ),
-        )
+        self.automation.configure(sm)
 
         # Priority 45: Mail push monitor (conditional: mail.push enabled)
         sm.register(
@@ -1546,6 +1555,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         )
 
         await stop_workspace_monitors(self)
+        await providers(self).release(self)
         if final:
             # Keep services available until request persistence and cleanup
             # complete. Reloads drain naturally and must not cancel requests.

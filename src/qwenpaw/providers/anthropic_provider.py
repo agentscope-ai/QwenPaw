@@ -12,6 +12,7 @@ from agentscope.model import ChatModelBase
 import anthropic
 from pydantic import Field
 
+from .adapters.request_transport import request_scoped
 from .model_info import release_date
 from ..utils.io_utils import run_sync_io
 from .adapters.request_context import with_session_header
@@ -317,6 +318,7 @@ class AnthropicProvider(Provider):
         finally:
             await self._close_client(client)
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential import AnthropicCredential
 

@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-"""
-Immutable observations; subscribers never participate in business decisions.
-"""
+"""Plugin event declarations and immutable host observations."""
 
 from dataclasses import dataclass, field
-from typing import Callable, Mapping, Union, Awaitable
+from typing import Any, Callable, Literal, Mapping, Union, Awaitable
 from .tools import ToolContext
 
 JSONValue = Union[
@@ -27,6 +25,27 @@ JSONData = Union[
     list["JSONData"],
     dict[str, "JSONData"],
 ]
+
+
+@dataclass(frozen=True)
+class EventSpec:
+    """Declare a topic and optionally supply an on-demand producer.
+
+    The host runs one watch per workspace and parameter set. Publish from
+    that coroutine with the registered topic. A string field named "text"
+    supplies the message for the agent. Other fields remain available for
+    matching. Without text, the agent sees the structured event fields.
+    Release resources in finally when the last subscriber or plugin leaves.
+    New subscriptions inherit mode at creation. Inject waits for a normal
+    turn. Follow_up requests a turn in the receiving conversation.
+    """
+
+    name: str
+    schema: dict[str, Any]
+    description: str = ""
+    parameters_schema: dict[str, Any] | None = None
+    watch: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+    mode: Literal["inject", "follow_up"] = "inject"
 
 
 @dataclass(frozen=True)

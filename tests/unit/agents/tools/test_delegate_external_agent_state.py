@@ -165,7 +165,7 @@ class TestRunnerStateStore:
             state,
             [{"text": "output"}],
         )
-        assert state.content == [{"text": "output"}]
+        assert state.content == "output"
         assert state.updated_at >= before
 
     @pytest.mark.asyncio
@@ -173,7 +173,7 @@ class TestRunnerStateStore:
         state = _make_state()
         await dea._set_runner_state(state)
         await dea._append_runner_state_content(state, [])
-        assert state.content == []
+        assert state.content == ""
 
     @pytest.mark.asyncio
     async def test_set_status_with_error(self):
@@ -186,19 +186,6 @@ class TestRunnerStateStore:
         )
         assert state.status == "failed"
         assert state.error == "boom"
-        assert state.pending_permission is None
-
-    @pytest.mark.asyncio
-    async def test_set_status_with_permission(self):
-        state = _make_state()
-        await dea._set_runner_state(state)
-        await dea._set_runner_state_status(
-            state,
-            "awaiting_permission",
-            pending_permission={"id": "perm-1"},
-        )
-        assert state.status == "awaiting_permission"
-        assert state.pending_permission == {"id": "perm-1"}
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +238,7 @@ class TestFormatTaskStateText:
 
     def test_content_appended_as_last_response(self):
         state = _make_state(status="completed")
-        state.content = [{"text": "final answer"}]
+        state.content = "final answer"
         text = _format_task_state_text(
             runner_name="runner-a",
             session_state="connected",

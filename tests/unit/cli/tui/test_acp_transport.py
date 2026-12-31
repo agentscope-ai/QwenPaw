@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import sys
 import time
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -74,6 +77,8 @@ async def test_start_and_basic_turn():
         assert connected.session_id == "sess-1"
         assert connected.qwenpaw_version == "0.0.1"
         assert connected.warming is True
+        with pytest.raises(RuntimeError, match="does not support"):
+            await transport.session_message("inject", "do not prompt")
 
         await transport.send("hi there")
         events = await _collect_turn(transport)
@@ -102,6 +107,131 @@ async def test_start_and_basic_turn():
     )
     assert not any(isinstance(e, TransportError) for e in events)
     assert isinstance(events[-1], TurnEnded)
+
+
+@pytest.mark.asyncio
+async def test_session_messaging_over_acp(tmp_path, monkeypatch):
+    """Use real ACP JSON-RPC, run admission, inbox and transcript storage."""
+    from acp import RequestError, connect_to_agent, run_agent
+    from agentscope.agent import Agent
+
+    from qwenpaw.agents.acp.meta import ACP_SESSION_METHOD
+    from qwenpaw.agents.acp.server import QwenPawACPAgent
+    from qwenpaw.app.chats.transcript import TranscriptStore
+    from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
+    from qwenpaw.app.sessions import SessionRegistry
+    from qwenpaw.app.sessions.delivery import notice_budget
+    from qwenpaw.app.workspace.workspace import Workspace
+    from qwenpaw.cli.tui.transport import acp
+    from qwenpaw.runtime.envelope import Envelope
+    from qwenpaw.schemas import Event, RunStatus
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    store = TranscriptStore(tmp_path / "transcript.db")
+    observed = []
+
+    class TestWorkspace:
+        sessions = SessionRegistry()
+        config = SimpleNamespace(backend="qwenpaw")
+        wait_execution_ready = AsyncMock()
+        stream_query = Workspace.stream_query
+
+        async def _stream_as_writer(self, request):
+            assert not getattr(request, "channel", "")
+            inbox = request._run_inbox
+            recorder = TranscriptRecorder(store=store, request=request)
+            await recorder.start()
+            inbox.recorder = recorder
+            model = SimpleNamespace(context_size=65536)
+            inbox.agent = Agent("test", "help", model)
+            inbox.envelope = Envelope(request.session_id)
+            inbox.envelope.bind_turn(recorder.turn_id, request.input[0].id)
+            entered.set()
+            await release.wait()
+            await inbox.apply_context()
+            for event in await inbox.consume_steer():
+                async for message in inbox.envelope.translate_event(event):
+                    yield message
+            observed.append(str(inbox.agent.state.context))
+            await recorder.finish("completed")
+            yield Event(object="response", status=RunStatus.Completed)
+
+    server = QwenPawACPAgent(agent_id="test")
+    server._workspace = TestWorkspace()
+    server._workspace_ready = True
+    for name in (
+        "_require_mcp",
+        "_sync_session_mcp",
+        "_advertise_commands",
+        "_build_model_state",
+    ):
+        monkeypatch.setattr(server, name, AsyncMock(return_value=None))
+
+    @asynccontextmanager
+    async def connect(client, *_args, **_kwargs):
+        left, right = socket.socketpair()
+        reader, writer = await asyncio.open_connection(sock=left)
+        peer, sender = await asyncio.open_connection(sock=right)
+        task = asyncio.create_task(
+            run_agent(server, sender, peer, use_unstable_protocol=True),
+        )
+        try:
+            async with connect_to_agent(client, writer, reader) as conn:
+                yield conn, None
+        finally:
+            writer.close()
+            sender.close()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    monkeypatch.setattr(acp, "spawn_agent_process", connect)
+    monkeypatch.setenv("PAW_DISABLE_BACKEND_WARMUP", "1")
+    transport = _transport()
+    initial = notice_budget.count
+    try:
+        async with asyncio.timeout(5):
+            session = await transport.start()
+            idle = await transport.session_message("inject", "build passed")
+            assert idle["status"] == "pending" and idle["runId"] is None
+            assert (await transport.session_message("run"))["runId"] is None
+            await transport.send("investigate")
+            await entered.wait()
+            current = await transport.session_message("run")
+            assert current["runId"]
+            params = dict(
+                sessionId=session.session_id,
+                action="steer",
+                expectedRunId="previous",
+                text="late",
+                eventId="ev",
+            )
+            call = transport._conn.ext_method
+            stale = await call(ACP_SESSION_METHOD, params)
+            assert stale["reason"] == "stale_run"
+            with pytest.raises(RequestError):
+                await call(ACP_SESSION_METHOD, dict(params, sessionId="other"))
+            steer = await transport.session_message("steer", "use green")
+            assert steer["runId"] == current["runId"]
+            assert steer["disposition"] == "steer_accepted"
+            release.set()
+            events = await _collect_turn(transport)
+            assert not any(isinstance(e, TransportError) for e in events)
+            assert [e.text for e in events if isinstance(e, UserTurn)] == [
+                "use green",
+            ]
+            assert len(observed) == 1
+            assert "build passed" in observed[0] and "use green" in observed[0]
+            assert "late" not in observed[0]
+            await transport.session_message("inject", "before reload")
+            await transport.load_session(session.session_id)
+            assert notice_budget.count == initial
+            await transport.session_message("inject", "pending")
+            assert notice_budget.count == initial + 1
+    finally:
+        release.set()
+        await transport.close()
+        store.close()
+    assert notice_budget.count == initial
 
 
 @pytest.mark.asyncio

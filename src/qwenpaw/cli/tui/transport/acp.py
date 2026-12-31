@@ -25,6 +25,7 @@ from typing import Any, AsyncIterator, cast
 
 from acp import (
     PROTOCOL_VERSION,
+    RequestError,
     spawn_agent_process,
     text_block,
 )
@@ -40,6 +41,8 @@ from ....agents.acp.meta import (
     ACP_APPROVAL_EXPIRES_AT_META_KEY,
     ACP_PROJECT_DIR_META_KEY,
     ACP_EPHEMERAL_META_KEY,
+    ACP_SESSION_MESSAGING,
+    ACP_SESSION_METHOD,
 )
 from ..__version__ import __version__
 from ..events import (
@@ -387,6 +390,7 @@ class AcpTransport:
         self._client = _TuiClient(self._queue)
         self._stack: AsyncExitStack | None = None
         self._conn: Any = None
+        self._messaging_enabled = False
         self._process: Any = None
         self._session_id: str | None = None
         self._prompt_task: asyncio.Task[Any] | None = None
@@ -423,8 +427,15 @@ class AcpTransport:
         )
         initialized = await self._conn.initialize(
             protocol_version=PROTOCOL_VERSION,
-            client_capabilities=ClientCapabilities(),
+            client_capabilities=ClientCapabilities(
+                field_meta={ACP_SESSION_MESSAGING: "1"},
+            ),
             client_info=Implementation(name="paw", version=__version__),
+        )
+        capabilities = initialized.agent_capabilities.field_meta or {}
+        self._messaging_enabled = (
+            initialized.protocol_version == PROTOCOL_VERSION
+            and capabilities.get(ACP_SESSION_MESSAGING) == "1"
         )
         if initialized.protocol_version != PROTOCOL_VERSION:
             logger.warning(
@@ -514,6 +525,40 @@ class AcpTransport:
                         "failed to close warmup session",
                         exc_info=True,
                     )
+
+    async def session_message(self, action: str, text: str = "") -> dict:
+        """Use negotiated controls only. Never turn a failed control into a prompt."""
+        if not self._messaging_enabled:
+            raise RuntimeError("Agent does not support session messaging")
+        session_id = self._session_id
+        if self._closed or self._conn is None or session_id is None:
+            raise RuntimeError("ACP session is unavailable")
+        params = {"sessionId": session_id, "action": action}
+        try:
+            if action == "steer":
+                target = self._prompt_task
+                current = await self._conn.ext_method(
+                    ACP_SESSION_METHOD,
+                    {"sessionId": session_id, "action": "run"},
+                )
+                if (
+                    not current.get("runId")
+                    or target is None
+                    or target.done()
+                    or target is not self._prompt_task
+                    or session_id != self._session_id
+                ):
+                    raise RuntimeError("No active turn to steer")
+                params["expectedRunId"] = current["runId"]
+            if action != "run":
+                params.update(eventId=uuid.uuid4().hex, text=text)
+            receipt = await self._conn.ext_method(ACP_SESSION_METHOD, params)
+        except RequestError as exc:
+            data = exc.data if isinstance(exc.data, dict) else {}
+            raise RuntimeError(data.get("reason") or str(exc)) from exc
+        if receipt.get("disposition") == "rejected":
+            raise RuntimeError(receipt.get("reason") or "Input rejected")
+        return receipt
 
     async def send(self, text: str) -> None:
         if self._conn is None or self._session_id is None:

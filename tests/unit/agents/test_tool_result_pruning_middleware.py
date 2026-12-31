@@ -78,7 +78,7 @@ async def test_scroll_artifact_retention_uses_tool_result_setting():
     agent.__dict__.update(
         _governor=None,
         _context_manager=None,
-        offloader=offloader,
+        _artifact_store=offloader,
         _agent_config=types.SimpleNamespace(
             running=types.SimpleNamespace(light_context_config=lcc),
         ),
@@ -117,7 +117,7 @@ async def test_compactor_close_keeps_history_and_artifact_cleanup(
     agent.__dict__.update(
         _decision_compactor=compactor,
         _context_manager=context_manager,
-        offloader=offloader,
+        _artifact_store=offloader,
         _agent_config=types.SimpleNamespace(
             running=types.SimpleNamespace(
                 light_context_config=LightContextConfig(),
@@ -681,8 +681,8 @@ def test_builder_places_pruning_outside_tool_coordinator(tmp_path):
     )
 
 
-def test_spawn_subagent_hook_exposes_internal_timeout_cap():
-    coordinator = ToolCoordinator()
+def test_task_hooks_keep_waits_foreground_until_explicit_timeout():
+    coordinator = ToolCoordinator(offload_on_deadline=True)
     agent = types.SimpleNamespace(
         _request_context={"agent_id": "agent-1"},
         _agent_config=types.SimpleNamespace(tools=None),
@@ -692,6 +692,10 @@ def test_spawn_subagent_hook_exposes_internal_timeout_cap():
 
     QwenPawAgent._register_tool_call_hooks(agent)
 
+    assert coordinator._resolve_timeout("agent-1", "wait_agent", None) is None
+    coordinator.set_agent_tool_timeout("agent-1", "wait_agent", 45)
+    assert coordinator._resolve_timeout("agent-1", "wait_agent", None) == 45
+    assert coordinator._resolve_timeout("agent-1", "wait_agent", 90) == 90
     hook = coordinator.hooks.get("spawn_subagent")
     assert hook.default_timeout_secs is None
     assert hook.max_internal_timeout_secs == float(

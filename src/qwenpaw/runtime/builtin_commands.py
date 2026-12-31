@@ -822,11 +822,13 @@ async def _skill_fallback_handler(
 
     request = getattr(ctx, "request", None)
     channel = (getattr(request, "channel", "") if request else "") or "console"
+    request_context = getattr(request, "request_context", None) or {}
 
     try:
         effective_skills = resolve_effective_skills(
             Path(workspace_dir),
             channel,
+            request_context.get("subagent_skills"),
         )
     except Exception:
         return None

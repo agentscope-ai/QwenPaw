@@ -29,6 +29,7 @@ from pydantic import (
     PrivateAttr,
     field_validator,
     model_validator,
+    ValidationInfo,
 )
 import shortuuid
 from qwenpaw.exceptions import (
@@ -2663,6 +2664,28 @@ class AgentProfileConfig(BaseModel):
         default=None,
         description="Tools configuration for this agent",
     )
+
+    @field_validator("tools", mode="before")
+    @classmethod
+    def _template_tool_defaults(cls, value, info: ValidationInfo):
+        """Fill missing entries from the saved profile's original preset."""
+        if not isinstance(value, dict) or not isinstance(
+            value.get("builtin_tools"),
+            dict,
+        ):
+            return value
+        preset = {
+            "local": build_local_agent_tools_config,
+            "qa": build_qa_agent_tools_config,
+        }.get(info.data.get("template_id"))
+        if not preset:
+            return value
+        tools = preset().builtin_tools
+        saved = value["builtin_tools"]
+        if "browser_use" in saved:
+            tools.pop("browser", None)
+        return {**value, "builtin_tools": {**tools, **saved}}
+
     security: Optional["SecurityConfig"] = Field(
         default=None,
         description="Security configuration for this agent",
@@ -3159,7 +3182,9 @@ def build_local_agent_tools_config() -> ToolsConfig:
             "list_agents",
             "chat_with_agent",
             "submit_to_agent",
-            "check_agent_task",
+            "send_message",
+            "get_agent_tasks",
+            "wait_agent",
             "execute_shell_command",
             "read_file",
             "write_file",

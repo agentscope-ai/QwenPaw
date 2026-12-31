@@ -16,7 +16,6 @@ import hashlib
 import logging
 import os
 import re
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import List, Sequence, Tuple, Type, Any, Union, Optional
 from urllib.parse import urlparse
@@ -79,6 +78,7 @@ from ..providers.typesafe_provider import (
     resolve_decision_model,
 )
 from ..utils.tool_call_extra import tool_call_extras_for_provider
+from ..providers.adapters.request_transport import current_model_lease
 from ..providers.retry_chat_model import (
     RetryChatModel,
     RetryConfig,
@@ -101,22 +101,15 @@ from ..utils.media_paths import (
 )
 from ..utils.outbound_media import resolve_history_media
 
-# Only SDK single-request consumers opt into construction-time ownership.
-# Normal agent construction retains its existing provider lifecycle.
-_model_creation_observer = ContextVar("model_creation_observer", default=None)
-
 
 def _create_provider_model(provider, model_id, *, explicit=False):
     if explicit:
         provider.validate_chat_model_override(model_id)
     provider.validate_chat_model(model_id)
-    observer = _model_creation_observer.get()
-    if observer is not None:
-        observer.before_create(provider)
-    model = provider.get_chat_model_instance(model_id)
-    if observer is not None:
-        observer.capture(model)
-    return model
+    lease = current_model_lease.get()
+    if lease is not None:
+        return lease.create(provider, model_id)
+    return provider.get_chat_model_instance(model_id)
 
 
 # TODO(AgentScope compatibility): This is a temporary workaround for

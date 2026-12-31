@@ -198,11 +198,22 @@ class TestServiceRegistry:
     def test_close_unknown_is_noop(self):
         acp_service.close_acp_service("ghost")  # must not raise
 
-    def test_shutdown_clears_registry(self):
-        acp_service.init_acp_service("a1", ACPConfig())
-        acp_service.init_acp_service("a2", ACPConfig())
+    def test_shutdown_clears_registry(self, monkeypatch):
+        closed = set()
+
+        async def close(service):
+            closed.add(service)
+
+        monkeypatch.setattr(
+            acp_service.ACPService,
+            "close_all_sessions",
+            close,
+        )
+        first = acp_service.init_acp_service("a1", ACPConfig())
+        second = acp_service.init_acp_service("a2", ACPConfig())
         acp_service._shutdown_acp_services()
         assert acp_service._acp_services == {}
+        assert closed == {first, second}
 
     def test_shutdown_empty_registry_ok(self):
         acp_service._shutdown_acp_services()  # must not raise

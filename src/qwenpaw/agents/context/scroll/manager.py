@@ -26,7 +26,7 @@ import time
 import uuid
 import weakref
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from agentscope.message import Msg, SystemMsg, TextBlock, UserMsg
 from agentscope.model import FinishedReason
@@ -34,7 +34,9 @@ from agentscope.model import FinishedReason
 from ....constant import (
     QWENPAW_MESSAGE_TAG_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
+    SESSION_NOTICE_SOURCE,
     SYNTHETIC_USER_MESSAGE_TAGS,
+    TASK_NOTIFICATION_MESSAGE_TAG,
 )
 from ....utils.io_utils import run_sync_io
 from .. import _as_internals as as_internals
@@ -116,6 +118,7 @@ class ScrollContextManager:
         owns_history: bool = True,
         summary_timeout_seconds: float = 300.0,
     ) -> None:
+        self.turn_scope: Literal["chat", "history", "review"] = "chat"
         self._history = history
         self._owns_history = owns_history
         self._closed = False
@@ -369,7 +372,7 @@ class ScrollContextManager:
         # Teardown race: a stop/cancel can close the store while a final
         # ``on_save`` is still in flight. The connection was retired on
         # purpose, so skip the write quietly instead of degrading durability.
-        if self._closed or self._history.closed:
+        if self.turn_scope == "review" or self._closed or self._history.closed:
             return True
         try:
             self._persist_new(agent)
@@ -2037,26 +2040,26 @@ class ScrollContextManager:
         return tag in SYNTHETIC_USER_MESSAGE_TAGS
 
     def _active_turn_tail(self, agent: Any) -> list[Msg]:
-        """Return the current user turn and its in-progress assistant tail.
+        """Protect the opening request or wakeup and all work that follows.
 
-        AgentScope's token-based split may evict the latest user request when
-        a long tool-running turn exceeds the reserve budget. Under scroll that
-        is unsafe: the model then only sees the eviction index and may answer
-        an older visible message instead of the active task. Keep the latest
-        real user message and everything after it live until the turn
-        finishes. Continuation stubs the runtime injects mid-turn are skipped
-        when anchoring — the extended turn stays anchored on the real request
-        that started it.
+        Loop continuations and passive notices belong to the active turn.
+        Only a wakeup can start a turn without a new user request.
         """
+        if self.turn_scope == "history":
+            # Between turns even the last user request is complete.
+            return []
         context = list(getattr(agent.state, "context", []) or [])
         for idx in range(len(context) - 1, -1, -1):
             msg = context[idx]
             mid = getattr(msg, "id", None)
             if mid in self._synthetic_ids:
                 continue
-            if getattr(msg, "role", None) != "user":
-                continue
-            if self._is_continuation_stub(msg):
+            metadata = getattr(msg, "metadata", None) or {}
+            tag = metadata.get(QWENPAW_MESSAGE_TAG_KEY)
+            if tag != SESSION_NOTICE_SOURCE and (
+                getattr(msg, "role", None) != "user"
+                or self._is_continuation_stub(msg)
+            ):
                 continue
             return [
                 m
@@ -2108,13 +2111,19 @@ class ScrollContextManager:
         """
         if not middle or not tail:
             return middle, tail
-        if getattr(middle[-1], "role", None) != "user":
+        tag = (middle[-1].metadata or {}).get(QWENPAW_MESSAGE_TAG_KEY)
+        if middle[-1].role != "user" and tag != SESSION_NOTICE_SOURCE:
             return middle, tail
 
         move_count = 0
         for msg in tail:
             mid = _message_key(msg)
-            if mid in active_ids or getattr(msg, "role", None) == "user":
+            if (
+                mid in active_ids
+                or msg.role == "user"
+                or (msg.metadata or {}).get(QWENPAW_MESSAGE_TAG_KEY)
+                in (TASK_NOTIFICATION_MESSAGE_TAG, SESSION_NOTICE_SOURCE)
+            ):
                 break
             move_count += 1
         if not move_count:

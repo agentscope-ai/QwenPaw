@@ -92,7 +92,8 @@ async def test_runtime_keeps_old_history_on_disk(
         def __init__(self, agent, _envelope):
             self.agent = agent
 
-        async def run(self, inputs):
+        async def run(self, inputs, decision=None):
+            assert decision is None
             # Isolation must still prevent the model from seeing old turns.
             assert not self.agent.state.context
             self.agent.state.context.extend(inputs)

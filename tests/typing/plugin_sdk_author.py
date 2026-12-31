@@ -132,6 +132,18 @@ async def channel_worker_contract() -> None:
     assert_type(policy.configured_prefix, bool)
 
 
+async def event_source_contract(plugin: PluginContext) -> None:
+    from qwenpaw.plugins.events import EventSpec, JSONData
+    from qwenpaw.plugins.resources import Registration
+
+    spec = EventSpec("build", {"type": "object"})
+    async with assert_type(plugin.register_event(spec), Registration):
+        assert_type(
+            await plugin.publish("build", {"ok": True}, "42", "dev"),
+            dict[str, JSONData],
+        )
+
+
 def workflow_contract(plugin: PluginContext) -> None:
     from typing import Mapping
     from qwenpaw.plugins.events import JSONValue

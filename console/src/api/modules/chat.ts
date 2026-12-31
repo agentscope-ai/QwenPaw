@@ -22,6 +22,19 @@ export interface ChatUploadResponse {
   stored_name?: string;
 }
 
+export interface ChatSubscription extends Record<string, unknown> {
+  id: string;
+  source: string;
+  topic: string;
+  target: "session" | "inbox";
+  mode: "inject" | "follow_up" | null;
+  parameters?: Record<string, unknown>;
+  match?: Record<string, unknown>;
+  once?: boolean;
+  expires_at?: number;
+  status: "active" | "pending" | "failed" | "unavailable" | "expired";
+}
+
 export type SessionCommand =
   | { action: "stop" | "stop_all" | "cancel_all" | "list" | "invalid" }
   | { action: "cancel" | "promote"; label: string }
@@ -248,6 +261,21 @@ export const chatApi = {
       },
     );
   },
+
+  getSubscriptions: (chatId: string, agentId: string) =>
+    request<{
+      subscriptions: ChatSubscription[];
+    }>(`/console/chat/${encodeURIComponent(chatId)}/subscriptions`, {
+      headers: { "X-Agent-Id": agentId },
+    }),
+
+  unsubscribe: (chatId: string, agentId: string, id: string) =>
+    request<{ removed: string }>(
+      `/console/chat/${encodeURIComponent(
+        chatId,
+      )}/subscriptions/${encodeURIComponent(id)}`,
+      { method: "DELETE", headers: { "X-Agent-Id": agentId } },
+    ),
 
   getChatStatus: (
     chatId: string,

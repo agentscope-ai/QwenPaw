@@ -84,33 +84,33 @@ class QwenPawLocalWorkspace(AgentScopeLocalWorkspace):
         from ...config.context import is_mail_wake
         from ...governance import PolicyGuardedTool
 
-        if agent_config is not None:
-            allowed, denied = self._resolve_config_gates(agent_config)
-        else:
-            allowed, denied = None, set()
-
+        allowed, denied = self._resolve_config_gates(agent_config)
         subagent_whitelist = (request_context or {}).get(
             "subagent_allowed_tools",
         )
         if isinstance(subagent_whitelist, list):
-            # Empty list means deny-all workspace tools (unlike
-            # ToolRegistry.filter, where empty allowed == unrestricted).
-            if not subagent_whitelist:
-                return []
-            sa_set = set(subagent_whitelist)
-            allowed = (allowed & sa_set) if allowed is not None else sa_set
+            # A child can narrow enabled tools, never opt a plugin in.
+            requested = set(subagent_whitelist)
             # Private migration tools also enforce an in-memory capability.
             self_authorizing = {
                 name
-                for name in sa_set
+                for name in requested
                 if _is_builtin_self_authorizing_tool(
                     name,
                     self._tool_registry.get(name),
                 )
             }
+            allowed = (allowed & requested) | self_authorizing
+            if not allowed:  # An empty registry filter would allow defaults.
+                return []
             denied -= self_authorizing
 
+        from ..sessions.runtime import current_tool_run
+
         features = set(enabled_features)
+        run = current_tool_run()
+        if run:
+            features.update(run.tool_features())
         features.discard("mail_triage")
         ctx = request_context or {}
         if ctx.get("source") == "mail_monitor" and is_mail_wake(
@@ -140,11 +140,8 @@ class QwenPawLocalWorkspace(AgentScopeLocalWorkspace):
     def _resolve_config_gates(
         self,
         agent_config: Any,
-    ) -> tuple[set[str] | None, set[str]]:
-        """Translate ``agent_config.tools.builtin_tools`` to (allowed, denied).
-
-        Migrated verbatim from ``AgentBuilder._resolve_config_gates``.
-        """
+    ) -> tuple[set[str], set[str]]:
+        """Resolve enabled defaults, workspace opt-ins and explicit denials."""
         cfg = (
             getattr(
                 getattr(agent_config, "tools", None),
@@ -160,11 +157,10 @@ class QwenPawLocalWorkspace(AgentScopeLocalWorkspace):
             n for n, c in cfg.items() if getattr(c, "enabled", True)
         }
 
-        defaults = self._tool_registry.default_enabled_names()
-        plugin_opt_ins = explicit_enabled - defaults
-        if plugin_opt_ins:
-            return defaults | explicit_enabled, denied
-        return None, denied
+        return (
+            self._tool_registry.default_enabled_names() | explicit_enabled,
+            denied,
+        )
 
 
 __all__ = ["QwenPawLocalWorkspace"]

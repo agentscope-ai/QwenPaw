@@ -19,7 +19,7 @@ from weakref import WeakValueDictionary
 
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...tool_calls._context import CancelReason
-from ..._session_request import session_storage_identity
+from ..._session_request import is_review_request, session_storage_identity
 from ...runtime.backends.session import session_harness
 from ...runtime.session_input import InputReceipt, InputSource, SessionInput
 from .events import DEFAULT_SUBSCRIBER_QUEUE_MAX, RunEventStream
@@ -248,25 +248,36 @@ class SessionRegistry:
         execute,
         wait_ready,
         cancel_tools=None,
+        direct_input: SessionInput | None = None,
     ):
-        """Register a direct caller with its existing chat and preserve typed output."""
+        """Stream typed output for a chat or a host-bound direct session."""
         channel = getattr(request, "channel", "") or ""
-        while True:
-            key, chat_id = await self.resolve_direct_target(
-                workspace,
-                request.session_id,
-                request.user_id,
-                channel,
-                wait_ready,
-            )
-            steerable = chat_id is not None and channel == "console"
+        if direct_input is None:
+            while True:
+                key, chat_id = await self.resolve_direct_target(
+                    workspace,
+                    request.session_id,
+                    request.user_id,
+                    channel,
+                    wait_ready,
+                )
+                steerable = chat_id is not None and channel == "console"
+                if steerable:
+                    # A chat a user opened in the Console runs the Harness it
+                    # chose. Another run may have started during the lookup.
+                    harness = await session_harness(workspace, chat_id)
+                    steerable = harness == "qwenpaw"
+                if self.active_run(key) is None:
+                    break
             if steerable:
-                # A chat a user opened in the Console runs the Harness it
-                # chose. Another run may have started during the lookup.
-                harness = await session_harness(workspace, chat_id)
-                steerable = harness == "qwenpaw"
-            if self.active_run(key) is None:
-                break
+                direct_input = SessionInput.from_request(chat_id, request)
+        else:
+            # The adapter owns this address and rejects overlapping prompts.
+            # It has no Console chat or reconnectable Console output.
+            key, chat_id = direct_input.session_id, None
+            channel = direct_input.source.channel
+            if workspace.config.backend != "qwenpaw":
+                raise RunUnavailableError("unsupported_backend")
         run = self.start_if_idle(
             key,
             RunRequest(
@@ -274,16 +285,14 @@ class SessionRegistry:
                 execute,
                 workspace,
                 channel,
-                envelope=(
-                    SessionInput.from_request(chat_id, request)
-                    if steerable
-                    else None
-                ),
-                steering=steerable,
+                envelope=direct_input,
+                steering=direct_input is not None,
                 replayable=chat_id is not None,
                 cancel_tools=cancel_tools,
             ),
         )
+        if run is None:
+            raise RunUnavailableError("conversation already active")
         events = run.events
         reader = events.reader = asyncio.Queue(maxsize=1)
         try:
@@ -380,10 +389,14 @@ class SessionRegistry:
                 self._subscriber_queue_max,
                 replayable=work.replayable,
             ),
-            background_results=session.background_results,
             predecessor_id=predecessor.run_id if predecessor else None,
             predecessor_start=predecessor.started_at if predecessor else None,
         )
+
+        # Reviews own their offloaded calls. Only ordinary turns may consume
+        # unfinished work from another turn in the chat.
+        if not is_review_request(work.payload):
+            run.background_results = session.background_results
 
         async def supervise():
             outcome = await run.execute(session.chat_id, delayed)
@@ -399,6 +412,7 @@ class SessionRegistry:
         self._publish_run(session, run)
         if run.inbox:
             run.inbox.has_follow_up = session.has_user_follow_up
+            run.inbox.agent_input = session.pending_agent_input
         session.offer_waiting_inputs(run)
         if delayed:
             work.receipt.status = "claimed"
@@ -460,10 +474,12 @@ class SessionRegistry:
         if run.stopping:
             outcome = run.outcome or "cancelled"
         run.close(outcome)
+        if run.background_results is not session.background_results:
+            run.background_results.clear()
         if run.used_route and session.chat_id not in self._closing_chats:
             self._retain_replay(session.chat_id, run)
         if run.request.receipt is not None:
-            self._archive_receipt(run.request.envelope)
+            self._archive_receipt(run.request.envelope, run.request.on_settled)
         work, run.successor = run.successor, None
         predecessor = run if work else None
         if work is None:
@@ -616,7 +632,6 @@ class SessionRegistry:
         resolve_chat=None,
         authorize=None,
         numbered=False,
-        preempt_notification=False,
     ):
         """Admit once. Producers can request short numbers for waiting inputs."""
         envelope = work.envelope
@@ -631,25 +646,24 @@ class SessionRegistry:
             if reason:
                 return InputReceipt.for_input(envelope, reason), None
             active = self.active_run(envelope.session_id)
+            if not active or self.input_receipt(envelope):
+                break
             if (
-                preempt_notification
-                and active is not None
+                start_only
                 and active.request.preemptible
-                and active.request.owner is work.owner
-                and not self.input_receipt(envelope)
+                and work.is_conversation
+                and envelope.intent in ("auto", "follow_up")
+                and not envelope.expected_run_id
+                and active.request.same_principal(work)
             ):
-                # Once a reply is visible, wait for cleanup without replaying it.
+                # A foreground request needs the execution slot immediately.
+                # Once the response is visible, only wait for cleanup.
                 if not (active.stopping or active.settling or active.outcome):
                     active.preempted = True
                     active.stop_work(CancelReason.USER)
                 await active.wait()
                 continue
-            if (
-                number is not None
-                or not numbered
-                or not self.active_run(envelope.session_id)
-                or self.input_receipt(envelope)
-            ):
+            if number is not None or not numbered:
                 break
             # Revalidate the address and permissions after the durable write.
             try:
@@ -1152,11 +1166,25 @@ class SessionRegistry:
             receipt.sequence = next(self._order)
         self._receipts.update((key, receipt) for key in envelope.delivery_keys)
 
-    def _archive_receipt(self, envelope):
-        """Start the retry window once the session releases this input."""
+    def _archive_receipt(self, envelope, on_settled=None):
+        """Retain completed receipts and allow retry of released work."""
+        keys = envelope.delivery_keys
+        if on_settled and (receipt := self._receipts.get(keys[0])):
+            released = receipt.reason in (
+                "workspace_released",
+                "producer_released",
+            )
+            if released:
+                for key in keys:
+                    self._receipts.pop(key, None)
+            try:
+                on_settled(receipt)
+            except Exception:
+                logger.exception("Input settlement callback failed")
+            if released:
+                return
         if self.receipt_limit is None:
             return
-        keys = envelope.delivery_keys
         self._settled_batches.append(keys)
         self._settled_key_count += len(keys)
         while self._settled_key_count > self.receipt_limit:
@@ -1397,6 +1425,24 @@ class SessionRegistry:
             run = session.active
             if run.task in tasks:
                 tasks.remove(run.task)
+                # Return unstarted work to its durable sender before stopping.
+                current = run.request
+                if (
+                    reason == CancelReason.SHUTDOWN
+                    and not run.stopping
+                    and not run.settling
+                    and not run.used_route
+                    and current.on_settled
+                    and current.receipt is not None
+                ):
+                    current.receipt.reason = "workspace_released"
+                for work in list(session.pending):
+                    if work.on_settled:
+                        self.release_output(
+                            owner,
+                            work.envelope.source,
+                            work.receipt,
+                        )
                 self._cancel_reserved_input(session, run)
                 run.stop(reason)
                 barriers.add(session.idle)
@@ -1412,6 +1458,13 @@ class SessionRegistry:
             asyncio.gather(*barriers, return_exceptions=True),
         )
         self.discard_owned_notices(owner)
+
+    def release_output(self, owner, source, receipt):
+        """Withdraw this producer's unconsumed reference or queued trigger."""
+        session = self._sessions.get(receipt.session_id)
+        if session:
+            session.discard_notices(owner, source.channel_principal, receipt)
+            self._release_idle(session.chat_id)
 
     def discard_owned_notices(self, owner, producer=None):
         """Release unconsumed inputs whose workspace and policy are retiring."""

@@ -20,13 +20,12 @@ import uuid
 from contextlib import aclosing
 from typing import Any, AsyncGenerator
 
-from .._session_request import is_ephemeral_request
+from .._session_request import is_ephemeral_request, is_review_request
 from .._session_signals import (
     TRANSCRIPT_RECORDING_READY_KEY,
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
     TURN_COMMIT_KEY,
 )
-from ..constant import EXTERNAL_USER_QUERY_MESSAGE_TAG
 from ..exceptions import ConfigurationException
 from ..utils.daily_telemetry import record_agent_activity
 from ..utils.io_utils import run_async_to_completion
@@ -38,6 +37,7 @@ from .hooks import HookAction, HookContext
 from .message_convert import _get_last_user_text, _request_input_to_msgs
 from .phases import Phase
 from .provider_turn import ProviderTurn
+from .turn_context import model_step
 
 logger = logging.getLogger(__name__)
 
@@ -186,10 +186,15 @@ class Runtime:
                 skip_agent = True
 
             # --- [fixed 1] slash command dispatch ---
-            text = _get_last_user_text(ctx.input_msgs)
-            cmd_registry = self.workspace.plugins.slash_command_registry
             cmd_msg = None
-            if not getattr(request, "_channel_command_parsed", False):
+            # External notices cannot invoke slash commands.
+            if getattr(request, "_notice", None) is None and not getattr(
+                request,
+                "_channel_command_parsed",
+                False,
+            ):
+                text = _get_last_user_text(ctx.input_msgs)
+                cmd_registry = self.workspace.plugins.slash_command_registry
                 cmd_msg = await cmd_registry.dispatch(text or "", ctx)
             if cmd_msg is not None:
                 async for ev in reply_without_agent(cmd_msg):
@@ -251,24 +256,15 @@ class Runtime:
                     or "(empty)",
                 )
                 await record_agent_activity()
-                from ..providers.model_selection import runtime_model_context
-                from ..plugins._identity import from_runtime, request_identity
 
                 exhausted = object()
-                async with aclosing(executor.run(ctx.input_msgs)) as events:
+                stream = executor.run(ctx.input_msgs)
+                async with aclosing(stream) as events:
                     while True:
                         # Reset before yielding: consumers and finalizers may
                         # resume/close this generator in a different task.
-                        with runtime_model_context(
-                            getattr(ctx.agent, "model", None),
-                        ):
-                            identity_token = request_identity.set(
-                                from_runtime(ctx),
-                            )
-                            try:
-                                ev = await anext(events, exhausted)
-                            finally:
-                                request_identity.reset(identity_token)
+                        with model_step(ctx):
+                            ev = await anext(events, exhausted)
                         if ev is exhausted:
                             break
                         yield ev
@@ -421,7 +417,7 @@ class Runtime:
         """
         request = getattr(ctx, "request", None)
         request_context = getattr(request, "request_context", None)
-        if is_ephemeral_request(request):
+        if is_ephemeral_request(request) or is_review_request(request):
             return
 
         agent = getattr(ctx, "agent", None)
@@ -738,12 +734,14 @@ class Runtime:
         session_id = request.session_id
         root_session_id = getattr(request, "root_session_id", "") or session_id
         root_agent_id = getattr(request, "root_agent_id", "") or agent_id
-        # Only in-process callers can set a trusted message tag (currently the
-        # background-task notifier). The request validator strips the private
-        # attribute from any client-supplied body, so a remote caller cannot
-        # make its own message render as a synthetic one.
-        trusted_tag = getattr(request, "_trusted_tag", None)
-
+        notice = getattr(request, "_notice", None)
+        messages = (
+            [notice]
+            if notice is not None
+            else _request_input_to_msgs(
+                request.input,
+            )
+        )
         return HookContext(
             request=request,
             session_id=session_id,
@@ -753,10 +751,7 @@ class Runtime:
             workspace_dir=workspace_dir,
             workspace=self.workspace,
             app_services=self.app_services,
-            input_msgs=_request_input_to_msgs(
-                request.input,
-                default_tag=(trusted_tag or EXTERNAL_USER_QUERY_MESSAGE_TAG),
-            ),
+            input_msgs=messages,
         )
 
     @staticmethod

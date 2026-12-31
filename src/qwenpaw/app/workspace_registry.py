@@ -48,7 +48,13 @@ class WorkspaceRegistry(MultiAgentManager):
         """Override to run bootstrap_plugins after creation."""
         from .workspace import Workspace
 
-        workspace = Workspace(agent_id=agent_id, workspace_dir=workspace_dir)
+        from .automation import providers
+
+        workspace = Workspace(
+            agent_id=agent_id,
+            workspace_dir=workspace_dir,
+            automation=providers(self.app_services),
+        )
         if self._bootstrap_kwargs:
             workspace.bootstrap_plugins(**self._bootstrap_kwargs)
         if self.app_services is not None:

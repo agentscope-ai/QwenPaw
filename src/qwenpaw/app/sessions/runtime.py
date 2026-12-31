@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
-from time import monotonic_ns
+from time import monotonic_ns, time
 from typing import Any, AsyncIterator, Awaitable, Callable
 from uuid import uuid4
 
@@ -21,12 +21,13 @@ from ...exceptions import ReplyDeliveryError
 from ...runtime.session_input import (
     ExternalNotice,
     InputReceipt,
+    InputSource,
     SessionInput,
     UserInput,
 )
 from ...runtime.steer import RunInbox
 from ...runtime.turn_context import turn_usage_for
-from ...schemas import AgentRequest, AgentResponse, Message
+from ...schemas import AgentRequest
 from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...tool_calls._hint import BackgroundToolResults
 from ..replay_persistence import replay_receipt
@@ -34,6 +35,36 @@ from .events import RunEventStream
 
 logger = logging.getLogger(__name__)
 current_run = ContextVar("qwenpaw_session_run", default=None)
+# Tool calls may outlive their writer. Keep only a weak handle to its owner.
+tool_run: ContextVar[Callable[[], AgentRun | None] | None] = ContextVar(
+    "qwenpaw_tool_run",
+    default=None,
+)
+
+
+def current_tool_run() -> AgentRun | None:
+    owner = tool_run.get()
+    return owner() if owner else None
+
+
+def require_tool_run() -> AgentRun:
+    """Check the foreground tool identity against the still-active run."""
+    from ...tool_calls import get_call_context
+
+    run = current_tool_run()
+    call = get_call_context()
+    if not run or run.stopping or not call or call.is_cancelled:
+        raise ValueError("A live host conversation is required")
+    work = run.request
+    if (
+        not work.envelope
+        or not work.payload
+        or (call.run_id, call.agent_id, call.session_id)
+        != (run.run_id, work.owner.agent_id, work.payload.session_id)
+        or work.owner.sessions.active_run(work.envelope.session_id) is not run
+    ):
+        raise ValueError("A live host conversation is required")
+    return run
 
 
 def foreground_tool_cancellation(services, workspace, session_id):
@@ -127,6 +158,8 @@ class RunRequest:
     steering: bool = False
     cancel_if_returned: bool = False
     reauthorize: Callable[[], Awaitable[bool]] | None = None
+    # A durable sender owns retries. Wake it synchronously on settlement.
+    on_settled: Callable[[InputReceipt], None] | None = None
     discard: Callable[
         [str, InputReceipt | None],
         Awaitable[None],
@@ -142,8 +175,26 @@ class RunRequest:
     stop_user: str | None = None
     # App tasks can receive data without opening an authored control surface.
     notices_only: bool = False
-    # A background notification yields the chat to an incoming user turn.
+    # Additional principal permitted to steer this exact execution only.
+    controller: InputSource | None = None
+    # Inherit the trigger path from the delegating run.
+    trigger_path: tuple[str, ...] = ()
+    caller: Callable[[], AgentRun | None] | None = None
     preemptible: bool = False
+
+    @property
+    def is_conversation(self) -> bool:
+        """Include event wakeups in their original Console chat."""
+        context = getattr(self.payload, "request_context", None) or {}
+        return bool(
+            self.channel_id == "console"
+            and self.envelope
+            and self.payload
+            and not self.caller
+            and not self.controller
+            and not context.get("_background_task_id")
+            and context.get("source") != "task_notification",
+        )
 
     @property
     def passive(self) -> bool:
@@ -159,7 +210,15 @@ class RunRequest:
         return ToolExecutionLevel.from_config(value) if value else None
 
     def accepts_control_from(self, work):
-        """Bind execution control to the original principal, reply address and policy."""
+        """Control of an existing turn must keep its approval policy."""
+        return self.same_principal(work) and (
+            self.envelope is None
+            or work.stream is None
+            or self.approval_override == work.approval_override
+        )
+
+    def same_principal(self, work):
+        """Match the session owner, authenticated author and reply route."""
         original = self.envelope
         incoming = work.envelope
         if (
@@ -180,6 +239,16 @@ class RunRequest:
                 and self.stop_user in (source.actor, source.sender)
             )
         same_conversation = original.source.conversation == source.conversation
+        if (
+            self.controller is not None
+            and incoming.intent == "steer"
+            and incoming.expected_run_id
+            and work.stream is None
+            and work.reauthorize is not None
+            and same_conversation
+            and self.controller.channel_principal == source.channel_principal
+        ):
+            return True
         return (
             isinstance(original.payload, UserInput)
             and original.source.channel_principal == source.channel_principal
@@ -190,11 +259,6 @@ class RunRequest:
                     same_conversation
                     and original.route.scope == incoming.route.scope
                 )
-            )
-            # Queue controls do not submit work or change its approval level.
-            and (
-                work.stream is None
-                or self.approval_override == work.approval_override
             )
         )
 
@@ -276,26 +340,36 @@ class AgentRun:
     predecessor_id: str | None = None
     predecessor_start: int | None = None
     started_at: int = field(default_factory=monotonic_ns, init=False)
+    # Compare journal timestamps against this run, including after a restart.
+    created_at: float = field(default_factory=time, init=False)
     tool_cleanup: asyncio.Task | None = None
     settling: bool = False
     preempted: bool = False
-    final_answer: Message | None = None
     background_results: BackgroundToolResults = field(
         default_factory=BackgroundToolResults,
     )
+    # Explicit reads replace automatic reports only once saved in context.
+    task_reads: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.request.steering or self.request.notices_only:
             self.inbox = RunInbox()
             self.request.payload._run_inbox = self.inbox
 
+    def tool_features(self):
+        """Session capabilities offered only during this run."""
+        features = set()
+        if self.stopping:
+            return features
+        if self.request.is_conversation:
+            features.add("session.subscriptions")
+        return features
+
     def observe_response(self, event):
         """Record a terminal response and return its outcome, ignoring progress."""
         outcome = stream_outcome(event)
         if outcome is not None:
             self.outcome = outcome
-            if isinstance(event, AgentResponse):
-                self.final_answer = event.final_answer
         return outcome
 
     def record_delivery_error(self, error):
@@ -740,7 +814,29 @@ class SessionRuntime:
         work.leave_backlog()
         if not work.discard:
             work.release_input()
-        self._archive_receipt(work.envelope)
+        self._archive_receipt(work.envelope, work.on_settled)
+
+    def pending_agent_input(
+        self,
+        task_id: str | None = None,
+    ) -> InputReceipt | None:
+        """Observe the next peer input or the latest input from one task."""
+        items = reversed(self.pending) if task_id is not None else self.pending
+        for work in items:
+            if work.receipt.status != "pending":
+                continue
+            source = work.envelope.source
+            if task_id is not None:
+                if source.channel != "agent" or source.account != task_id:
+                    continue
+            elif source.channel != "agent" and not (
+                source.channel == "subscription"
+                and source.actor == "system:jobs"
+            ):
+                continue
+            if work.passive or work.receipt.disposition == "followup_queued":
+                return work.receipt
+        return None
 
     def has_user_follow_up(self) -> bool:
         """Yield automatic continuations only to independently queued user work."""
@@ -772,11 +868,11 @@ class SessionRuntime:
                 return True
         return False
 
-    def discard_notices(self, owner=None, producer=None):
+    def discard_notices(self, owner=None, producer=None, receipt=None):
         waiting = deque()
         for work in self.pending:
             if (
-                work.passive
+                (work.passive if receipt is None else receipt is work.receipt)
                 and (owner is None or work.owner is owner)
                 and (
                     producer is None

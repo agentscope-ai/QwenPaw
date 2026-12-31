@@ -1318,16 +1318,20 @@ def skill_dependency_environment(
 def resolve_effective_skills(
     workspace_dir: Path,
     channel_name: str,
+    allowed: list[str] | None = None,
 ) -> list[str]:
     """Resolve enabled skills whose declared prerequisites are satisfied.
 
+    An explicit allowlist narrows candidates in caller order, including [].
     Unavailable skills keep their enabled state and are reconsidered on
     the next resolution.
     """
-    manifest = read_skill_manifest(workspace_dir)
+    entries = read_skill_manifest(workspace_dir).get("skills", {})
     skills_dir = get_workspace_skills_dir(workspace_dir)
     resolved = []
-    for skill_name, entry in sorted(manifest.get("skills", {}).items()):
+    candidates = allowed if isinstance(allowed, list) else sorted(entries)
+    for skill_name in candidates:
+        entry = entries.get(skill_name, {})
         if not entry.get("enabled", False):
             continue
         channels = entry.get("channels") or ["all"]

@@ -14,6 +14,7 @@ from agentscope.tool import ToolChoice
 from openai import AsyncOpenAI
 
 from .adapters.chatgpt import ChatGPTStream
+from .adapters.request_transport import request_scoped, track_response
 from .oauth.chatgpt import RESOURCE, chatgpt_accounts
 from .openai_response_provider import OpenAIResponseModelCompat
 from .provider import ModelInfo, Provider, ProviderInfo
@@ -38,6 +39,7 @@ class ChatGPTModel(OpenAIResponseModelCompat):
             extra_generate_kwargs=extra_generate_kwargs,
         )
 
+    @track_response
     async def _call_api(
         self,
         model_name: str,
@@ -313,6 +315,7 @@ class ChatGPTProvider(Provider):
         except (ValueError, httpx.HTTPError):
             return False, f"Check ChatGPT sign-in and plan permissions."
 
+    @request_scoped
     def get_chat_model_instance(self, model_id: str) -> ChatGPTModel:
         model = self.resolve_model_info(model_id)
         return ChatGPTModel(

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from functools import partial
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -19,7 +21,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
+from qwenpaw.app.sessions.delivery import deliver
 from qwenpaw.app import task_artifacts, task_runtime, task_store
+from qwenpaw.app import task_execution
 from qwenpaw.app.routers import console as console_mod
 from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
@@ -40,8 +44,10 @@ def app(manager_mock, console_workspace) -> FastAPI:
 
 
 @pytest.fixture
-def client(app: FastAPI) -> TestClient:
-    return TestClient(app)
+def client(app: FastAPI):
+    # Keep the server loop alive between task submission and inspection.
+    with TestClient(app) as http:
+        yield http
 
 
 async def _seed_async(
@@ -84,13 +90,25 @@ def _seed(
     )
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {
+            "caller_session_id": "console:default",
+            "continue_on_completion": False,
+        },
+        {"caller_user_id": None, "continue_on_completion": None},
+    ],
+)
 def test_submit_persists_owner_target_and_metadata(
     client: TestClient,
     console_workspace,
+    options,
 ):
     response = client.post(
         "/api/console/chat/task",
-        json=chat_task_body(metadata={"batch": {"id": "b-1"}}),
+        json=chat_task_body(metadata={"batch": {"id": "b-1"}}, **options),
     )
     assert response.status_code == 200, response.text
     task_id = response.json()["task_id"]
@@ -101,6 +119,9 @@ def test_submit_persists_owner_target_and_metadata(
     assert record["caller_user_id"] == "default"
     assert record["caller_channel"] == "console"
     assert record["caller_agent_id"] == "default"
+    assert (
+        record["notify"] and record["auto_report"] and not record["follow_up"]
+    )
     assert record["target_session_id"] == "console:default"
     assert record["target_chat_id"] == "chat-1"
     assert record["target_agent_id"] == "default"
@@ -135,6 +156,7 @@ def test_submit_persists_explicit_caller_identity(
     assert record is not None
     assert record["caller_session_id"] == "console:real"
     assert record["caller_agent_id"] == "agent-real"
+    assert not any(record[key] for key in ("notify", "follow_up", "inject"))
     assert record["caller_user_id"] == "user-real"
     assert record["caller_channel"] == "web"
     assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
@@ -718,13 +740,13 @@ async def test_cancel_wait_is_bounded_when_runner_swallows_cancel(
         ),
     )
     monkeypatch.setattr(
-        console_mod,
+        task_execution,
         "_CANCEL_RUNNER_WAIT_SECONDS",
         0.05,
     )
     try:
         cancel = asyncio.create_task(
-            console_mod._cancel_task_record(
+            task_execution._cancel_task_record(
                 "task-stuck",
                 reason="Task cancelled",
                 wait=True,
@@ -821,6 +843,106 @@ def test_wait_tasks_returns_owned_views(client: TestClient):
     assert all("status" not in item for item in body["tasks"])
 
 
+@pytest.mark.parametrize("tool_name", ["get_agent_tasks", "wait_agent"])
+async def test_only_committed_task_results_replace_default_reports(
+    monkeypatch,
+    tool_name,
+):
+    from qwenpaw import tool_calls
+    from qwenpaw.agents.tools import agent_management
+    from qwenpaw.app import agent_context
+    from qwenpaw.app.sessions import runtime
+
+    owner = {"caller_chat_id": "chat", "caller_session_id": "console:default"}
+    for task_id, summary in [("state-only", None), ("with-text", "report")]:
+        await _seed_async(
+            task_id,
+            **owner,
+            state=task_store.STATE_COMPLETED,
+            inject=True,
+            result_summary=summary,
+            result={"status": "completed"},
+        )
+    ids = ["state-only", "with-text"]
+    snapshot = await task_runtime.wait_for_tasks(
+        ids,
+        caller_session_id=owner["caller_session_id"],
+        caller=owner,
+        mode="all",
+        timeout=0,
+    )
+    detail = await console_mod.get_console_chat_task(
+        "state-only",
+        caller=owner,
+    )
+    assert not (await task_store.get_task("with-text"))["collected_at"]
+    assert not (await task_store.get_task("state-only"))["collected_at"]
+
+    run = SimpleNamespace(
+        run_id="r",
+        stopping=False,
+        task_reads={},
+        inbox=None,
+        request=SimpleNamespace(envelope=SimpleNamespace(session_id="chat")),
+    )
+    call = SimpleNamespace(
+        run_id="r",
+        tool_name="get_agent_tasks",
+        tool_call_id="read",
+        cancel_event=asyncio.Event(),
+        is_cancelled=False,
+        offload_reason=None,
+    )
+    monkeypatch.setattr(runtime, "current_tool_run", lambda: run)
+    monkeypatch.setattr(tool_calls, "get_call_context", lambda: call)
+    monkeypatch.setattr(
+        agent_context,
+        "get_current_session_id",
+        lambda: owner["caller_session_id"],
+    )
+    monkeypatch.setattr(runtime, "require_tool_run", lambda: run)
+    monkeypatch.setattr(
+        agent_management,
+        "_task_ownership_fields",
+        lambda: dict(owner),
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "_read_task_result",
+        AsyncMock(return_value=detail),
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "list_agent_chat_tasks",
+        lambda *a, **kw: snapshot,
+    )
+    listing = await agent_management.get_agent_tasks()
+    assert "[SUMMARY: report]" in listing.content[0].text
+    await task_runtime.finish_task_read("read", success=True)
+    assert not (await task_store.get_task("with-text"))["collected_at"]
+
+    call.tool_name = tool_name
+    read = getattr(agent_management, tool_name)
+    run.request.envelope.session_id = "other-chat"
+    denied = await read(ids)
+    assert "another session" in denied.content[0].text
+    assert not run.task_reads
+    run.request.envelope.session_id = owner["caller_chat_id"]
+
+    await read(ids)
+    await task_runtime.finish_task_read("read", success=False)
+    assert not (await task_store.get_task("with-text"))["collected_at"]
+
+    await read(ids)
+    assert not (await task_store.get_task("with-text"))["collected_at"]
+    await task_runtime.finish_task_read("read", success=True)
+    assert (await task_store.get_task("with-text"))["collected_at"]
+    call.tool_name = "get_agent_tasks"
+    await agent_management.get_agent_tasks(["state-only"])
+    await task_runtime.finish_task_read("read", success=True)
+    assert not (await task_store.get_task("state-only"))["collected_at"]
+
+
 def test_wait_tasks_all_mode_reports_deadline(client: TestClient):
     _seed("task-running")
     response = client.post(
@@ -880,7 +1002,7 @@ async def test_wait_tasks_blocks_until_terminal(
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(console_mod, "_WAIT_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(task_runtime, "_WAIT_POLL_SECONDS", 0.02)
     await _seed_async("task-later")
 
     transport = ASGITransport(app=app)
@@ -1152,7 +1274,8 @@ async def test_nested_submission_derives_lineage_from_caller_scope(
 ):
     parent = await _seed_async(
         "task-root",
-        caller_session_id="root-session",
+        caller_session_id="grandparent",
+        target_session_id="root-session",
         state=task_store.STATE_RUNNING,
     )
     transport = ASGITransport(app=app)
@@ -1262,3 +1385,427 @@ async def test_nested_submission_rejects_foreign_parent_callers(
         )
 
     assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_live_delegation_control(
+    app,
+    console_workspace,
+    manager_mock,
+    revoke,
+):
+    """A can steer B and continue its session. C cannot borrow A's session."""
+    workspace = console_workspace
+    workspace.config.backend = "qwenpaw"
+    target = workspace.chat_manager.get_chat.return_value
+    target.session_id = "console:default"
+    target.user_id = "agent-a"
+    target.archived = False
+    target.channel = "console"
+    workspace.deliver = partial(deliver, workspace)
+    source = SimpleNamespace(
+        id="origin",
+        meta={},
+        session_id="s",
+        channel="console",
+        user_id="u",
+        archived=False,
+    )
+    origin = SimpleNamespace(
+        agent_id="agent-a",
+        deliver=AsyncMock(),
+        chat_manager=SimpleNamespace(
+            get_chat_by_identity=AsyncMock(return_value=source),
+            get_chat=AsyncMock(return_value=source),
+        ),
+        sessions=SimpleNamespace(
+            active_run=lambda _: SimpleNamespace(
+                run_id="r",
+                stopping=False,
+                request=SimpleNamespace(
+                    payload=AgentRequest(session_id="s"),
+                    trigger_path=(),
+                    is_conversation=True,
+                ),
+            ),
+        ),
+    )
+    other_origin = SimpleNamespace(**{**vars(origin), "agent_id": "agent-c"})
+    manager_mock.get_agent.side_effect = lambda agent: {
+        "agent-a": origin,
+        "agent-c": other_origin,
+    }.get(agent, workspace)
+    owner = dict(
+        caller_agent_id="agent-a",
+        caller_session_id="s",
+        caller_user_id="u",
+        caller_channel="console",
+    )
+    call = SimpleNamespace(
+        is_cancelled=False,
+        agent_id="agent-a",
+        session_id="s",
+        run_id="r",
+    )
+    release = asyncio.Event()
+    requests = []
+
+    async def stream(payload, on_completion=None):
+        requests.append(payload)
+        await release.wait()
+        yield COMPLETED_SSE
+        if on_completion:
+            await on_completion(SimpleNamespace(text_content="done"))
+
+    workspace.console_channel.stream_one = stream
+    url = "/api/console/chat/task"
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        with task_runtime.bind_caller(owner, call) as token:
+            headers = {task_runtime.CALLER_HEADER: token}
+            submitted = await client.post(
+                url,
+                json=chat_task_body(
+                    **owner,
+                    user_id="agent-a",
+                    request_context={"subagent_allowed_tools": []},
+                ),
+                headers=headers,
+            )
+            assert submitted.status_code == 200, submitted.text
+            task_id = submitted.json()["task_id"]
+            task = task_runtime.get(task_id)
+            run = workspace.sessions.active_run(target.id)
+            endpoint = f"{url}/{task_id}/input"
+            data = dict(text="test only", event_id="one", action="steer")
+
+            try:
+                assert (
+                    await client.post(endpoint, json=data)
+                ).status_code == 403
+                other = {**owner, "caller_agent_id": "agent-c"}
+                with task_runtime.bind_caller(
+                    other,
+                    SimpleNamespace(**{**vars(call), "agent_id": "agent-c"}),
+                ) as key:
+                    wrong = {task_runtime.CALLER_HEADER: key}
+                    assert (
+                        await client.get(f"{url}/{task_id}", headers=wrong)
+                    ).status_code == 403
+                    assert (
+                        await client.post(endpoint, json=data, headers=wrong)
+                    ).status_code == 403
+                control = await client.post(
+                    endpoint,
+                    json=data,
+                    headers=headers,
+                )
+                assert control.status_code == 200, control.text
+                assert control.json()["run_id"] == run.run_id
+                retry = await client.post(endpoint, json=data, headers=headers)
+                assert retry.json() == control.json()
+                assert len(run.inbox.pending) == 1
+                entry = next(iter(run.inbox.pending.values()))
+                assert entry.messages[0].metadata["sender_id"] == "agent-a"
+                injected = await client.post(
+                    endpoint,
+                    json={**data, "action": "inject"},
+                    headers=headers,
+                )
+                assert (
+                    injected.json()["disposition"] == "accepted_pending"
+                ), injected.text
+                follow_up = {**data, "action": "follow_up"}
+                queued, repeated = await asyncio.gather(
+                    client.post(endpoint, json=follow_up, headers=headers),
+                    client.post(endpoint, json=follow_up, headers=headers),
+                )
+                assert queued.status_code == 200, queued.text
+                assert "task_id" not in queued.json()
+                assert queued.json()["disposition"] == "followup_queued"
+                assert repeated.json()["input_id"] == queued.json()["input_id"]
+                conflict = await client.post(
+                    endpoint,
+                    json={**follow_up, "text": "changed"},
+                    headers=headers,
+                )
+                assert conflict.status_code == 409
+                assert len(requests) == 1
+                if revoke:
+                    result = await client.post(
+                        endpoint,
+                        json={"action": "revoke", "event_id": "two"},
+                        headers=headers,
+                    )
+                    assert result.json()["revoked"]
+                assert await entry.authorize() is not revoke
+            finally:
+                release.set()
+                await asyncio.wait_for(task.asyncio_task, timeout=2)
+            assert await workspace.sessions.wait_all_done(timeout=2)
+            assert (await task_store.get_task(task_id))["state"] == "completed"
+            assert len(requests) == (1 if revoke else 2)
+            if not revoke:
+                assert (
+                    requests[1].request_context["subagent_allowed_tools"] == []
+                )
+                assert "_background_task_id" not in requests[1].request_context
+                assert requests[1].session_id == requests[0].session_id
+                assert requests[1]._notice is not None
+                assert origin.deliver.await_args.args[0].payload.data == "done"
+            retry = await client.post(
+                endpoint,
+                json=follow_up,
+                headers=headers,
+            )
+            if revoke:
+                assert retry.status_code == 409
+            else:
+                assert retry.json()["input_id"] == queued.json()["input_id"]
+                stale = await client.post(
+                    endpoint,
+                    json={
+                        **data,
+                        "action": "inject",
+                        "require_running": True,
+                        "event_id": "ask",
+                    },
+                    headers=headers,
+                )
+                assert stale.status_code == 409
+                resumed = await client.post(
+                    endpoint,
+                    json={**follow_up, "event_id": "new"},
+                    headers=headers,
+                )
+                assert resumed.json()["disposition"] == "started"
+                assert await workspace.sessions.wait_all_done(timeout=2)
+                assert len(requests) == 3
+            assert len((await task_store.list_tasks())[0]) == 1
+            assert (
+                await client.post(
+                    endpoint,
+                    json={**data, "event_id": "stale"},
+                    headers=headers,
+                )
+            ).status_code == 409
+        assert (
+            await client.get(f"{url}/{task_id}", headers=headers)
+        ).status_code == 403
+    workspace.sessions.discard_owned_notices(workspace)
+
+
+@pytest.mark.asyncio
+async def test_child_messages_to_idle_parent(
+    app,
+    console_workspace,
+    manager_mock,
+):
+    """Passive progress waits. The child's explicit follow-up wakes the parent."""
+    parent = console_workspace
+    parent.config.backend = "qwenpaw"
+    parent.deliver = partial(deliver, parent)
+    chat = parent.chat_manager.get_chat.return_value
+    chat.session_id, chat.user_id, chat.channel = "s", "u", "console"
+    chat.archived = False
+    task_id = "task-worker"
+    child = SimpleNamespace(agent_id="worker")
+    target = SimpleNamespace(
+        id="child",
+        session_id="child-session",
+        user_id="default",
+        archived=False,
+    )
+    child.chat_manager = SimpleNamespace(
+        get_chat_by_identity=AsyncMock(return_value=target),
+    )
+    run = SimpleNamespace(
+        run_id="child-run",
+        stopping=False,
+        request=SimpleNamespace(
+            owner=child,
+            caller=None,
+            controller=SimpleNamespace(account=task_id),
+            envelope=SimpleNamespace(session_id=target.id),
+            payload=AgentRequest(
+                session_id=target.session_id,
+                user_id=target.user_id,
+            ),
+            trigger_path=(),
+            is_conversation=False,
+        ),
+    )
+    child.sessions = SimpleNamespace(active_run=lambda _: run)
+    manager_mock.get_agent.side_effect = lambda agent: {
+        "worker": child,
+        "default": parent,
+    }[agent]
+    await _seed_async(
+        task_id,
+        source="agent",
+        inject=True,
+        caller_agent_id="default",
+        caller_session_id=chat.session_id,
+        caller_channel=chat.channel,
+        caller_user_id=chat.user_id,
+        caller_chat_id=chat.id,
+        target_agent_id=child.agent_id,
+        target_chat_id=target.id,
+        target_session_id=target.session_id,
+        target_user_id=target.user_id,
+    )
+    sender = dict(
+        caller_agent_id=child.agent_id,
+        caller_session_id=target.session_id,
+        caller_channel="console",
+        caller_user_id=target.user_id,
+    )
+    call = SimpleNamespace(
+        agent_id=child.agent_id,
+        session_id=target.session_id,
+        run_id=run.run_id,
+        is_cancelled=False,
+    )
+    turns = []
+
+    async def stream(payload):
+        turns.append(parent.sessions.active_run(chat.id).request)
+        yield COMPLETED_SSE
+
+    parent.console_channel.stream_one = stream
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+
+        async def send(action):
+            with task_runtime.bind_caller(sender, call) as token:
+                return await client.post(
+                    "/api/console/chat/task/parent/input",
+                    json=dict(action=action, text="news", event_id=action),
+                    headers={task_runtime.CALLER_HEADER: token},
+                )
+
+        assert (await send("steer")).status_code == 409
+        assert (await send("inject")).json()[
+            "disposition"
+        ] == "accepted_pending"
+        assert not turns and not parent.sessions.active_run(chat.id)
+        assert (await send("follow_up")).json()["disposition"] == "started"
+        assert await parent.sessions.wait_all_done(timeout=2)
+        assert len(turns) == 1 and turns[0].is_conversation
+        assert turns[0].payload.request_context == {"source": "agent_message"}
+        assert not turns[0].payload.input
+        assert turns[0].envelope.source.actor == child.agent_id
+        assert len((await task_store.list_tasks())[0]) == 1
+        await task_store.update_task(task_id, private_review=True)
+        assert (await send("follow_up")).status_code == 409
+        assert (await send("inject")).status_code == 409
+        await task_store.transition_task(
+            task_id,
+            private_review=False,
+            to_state="completed",
+            finished_at=1,
+        )
+        assert (await send("follow_up")).status_code == 409
+    parent.sessions.discard_owned_notices(parent)
+
+
+@pytest.mark.asyncio
+async def test_foreground_peer_uses_live_parent_without_a_task(
+    console_workspace,
+    manager_mock,
+):
+    from qwenpaw.app.task_messaging import TaskMessage, send_to_parent
+    from qwenpaw.app.sessions.delivery import prepare_channel_run
+    from qwenpaw.runtime.session_input import SessionInput
+
+    parent = console_workspace
+    chat = parent.chat_manager.get_chat.return_value
+    parent.config.backend = "qwenpaw"
+    parent.deliver = partial(deliver, parent)
+    chat.session_id, chat.user_id, chat.channel = "s", "u", "console"
+    chat.archived = False
+    payload = AgentRequest(session_id="s", user_id="u", channel="console")
+    gate = asyncio.Event()
+
+    async def stream(_):
+        await gate.wait()
+        yield COMPLETED_SSE
+
+    work = prepare_channel_run(
+        parent,
+        parent.console_channel,
+        SessionInput.from_request(chat.id, payload),
+        payload,
+        stream,
+    )
+    parent.transcript_store = None
+    receipt, _ = await parent.sessions.admit(work)
+    assert receipt.disposition == "started"
+    run = parent.sessions.active_run(chat.id)
+    child = SimpleNamespace(
+        run_id="foreground",
+        request=SimpleNamespace(
+            owner=SimpleNamespace(agent_id="peer"),
+            caller=lambda: run,
+        ),
+    )
+    message = TaskMessage(action="inject", text="news", event_id="1")
+    try:
+        injected = await send_to_parent(manager_mock, child, message)
+        assert injected.disposition == "accepted_pending"
+        assert not (await task_store.list_tasks())[0]
+    finally:
+        gate.set()
+        assert await parent.sessions.wait_all_done(timeout=2)
+        parent.sessions.discard_owned_notices(parent)
+    with pytest.raises(ValueError, match="ended"):
+        await send_to_parent(manager_mock, child, message)
+
+
+@pytest.mark.asyncio
+async def test_operator_can_switch_a_live_delegation_to_one_follow_up(
+    app,
+    console_workspace,
+):
+    chat = console_workspace.chat_manager.get_chat.return_value
+    chat.channel = "console"
+    chat.user_id = "default"
+    chat.session_id = "console:default"
+    chat.archived = False
+    record = await _seed_async(
+        "task-child",
+        caller_agent_id="default",
+        caller_user_id=chat.user_id,
+        caller_channel=chat.channel,
+        caller_chat_id=chat.id,
+        target_agent_id="worker",
+        inject=True,
+        source="agent",
+    )
+    url = "/api/console/chat/task/task-child/follow-up"
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        params = {"chat_id": chat.id, "enabled": "true"}
+        chat.archived = True
+        assert (await client.post(url, params=params)).status_code == 409
+        chat.archived = False
+        for enabled in (True, False, True):
+            params["enabled"] = str(enabled)
+            result = await client.post(url, params=params)
+            assert result.status_code == 200, result.text
+            assert result.json()["continue_on_completion"] is enabled
+        await task_store.transition_task(
+            record["task_id"],
+            to_state="completed",
+        )
+        assert (await client.post(url, params=params)).status_code == 409
+    pending = await task_store.list_notifiable()
+    assert [item["follow_up"] for item in pending] == [True]
+    assert not await task_store.can_apply_result(pending[0])

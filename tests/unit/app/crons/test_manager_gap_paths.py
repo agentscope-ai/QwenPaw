@@ -29,10 +29,8 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from qwenpaw.app.crons.contracts import ServiceCronJob
-from qwenpaw.app.crons.manager import (
-    HEARTBEAT_JOB_ID,
-    CronManager,
-)
+from qwenpaw.app.crons.heartbeat import HEARTBEAT_JOB_ID, build_trigger
+from qwenpaw.app.crons.manager import CronManager
 from qwenpaw.app.crons.models import ScheduleSpec
 from qwenpaw.exceptions import ConfigurationException
 from tests.unit.app.conftest import (
@@ -221,13 +219,32 @@ class TestBuildTrigger:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+async def test_stop_releases_scheduler_after_heartbeat_setup_fails(
+    manager,
+    monkeypatch,
+):
+    def invalid(_agent):
+        raise ValueError("invalid heartbeat config")
+
+    monkeypatch.setattr(
+        "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
+        invalid,
+    )
+    with pytest.raises(ValueError, match="invalid heartbeat"):
+        await manager.start()
+    await manager.stop()
+    await asyncio.sleep(0)
+    assert not manager._scheduler.running
+
+
 class TestBuildHeartbeatTrigger:
     def test_interval_string_builds_interval_trigger(self, manager):
-        trigger = manager._build_heartbeat_trigger("30m")
+        trigger = build_trigger("30m")
         assert isinstance(trigger, IntervalTrigger)
 
     def test_cron_string_builds_cron_trigger(self, manager):
-        trigger = manager._build_heartbeat_trigger("0 9 * * *")
+        trigger = build_trigger("0 9 * * *")
         assert isinstance(trigger, CronTrigger)
 
 
@@ -481,7 +498,7 @@ class TestHeartbeatCallback:
     ):
         runner = AsyncMock()
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.run_heartbeat_once",
+            "qwenpaw.app.crons.heartbeat.run_heartbeat_once",
             runner,
         )
         await manager._heartbeat_callback()
@@ -494,7 +511,7 @@ class TestHeartbeatCallback:
     async def test_exception_is_swallowed(self, manager, monkeypatch):
         runner = AsyncMock(side_effect=RuntimeError("hb failed"))
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.run_heartbeat_once",
+            "qwenpaw.app.crons.heartbeat.run_heartbeat_once",
             runner,
         )
         # Must not raise.
@@ -503,7 +520,7 @@ class TestHeartbeatCallback:
     async def test_cancellation_is_propagated(self, manager, monkeypatch):
         runner = AsyncMock(side_effect=asyncio.CancelledError)
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.run_heartbeat_once",
+            "qwenpaw.app.crons.heartbeat.run_heartbeat_once",
             runner,
         )
         with pytest.raises(asyncio.CancelledError):
@@ -654,7 +671,7 @@ class TestRescheduleHeartbeat:
     async def test_not_started_is_noop(self, manager, monkeypatch):
         config = SimpleNamespace(enabled=True, every="30m")
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.get_heartbeat_config",
+            "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
             lambda agent_id: config,
         )
         await manager.reschedule_heartbeat()
@@ -664,7 +681,7 @@ class TestRescheduleHeartbeat:
         manager._started = True
         config = SimpleNamespace(enabled=True, every="30m")
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.get_heartbeat_config",
+            "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
             lambda agent_id: config,
         )
         await manager.reschedule_heartbeat()
@@ -680,7 +697,7 @@ class TestRescheduleHeartbeat:
         manager._started = True
         enabled = SimpleNamespace(enabled=True, every="30m")
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.get_heartbeat_config",
+            "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
             lambda agent_id: enabled,
         )
         await manager.reschedule_heartbeat()
@@ -688,7 +705,7 @@ class TestRescheduleHeartbeat:
 
         disabled = SimpleNamespace(enabled=False, every="30m")
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.get_heartbeat_config",
+            "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
             lambda agent_id: disabled,
         )
         await manager.reschedule_heartbeat()
@@ -702,7 +719,7 @@ class TestRescheduleHeartbeat:
         manager._started = True
         config = SimpleNamespace(enabled=True, every="0 9 * * *")
         monkeypatch.setattr(
-            "qwenpaw.app.crons.manager.get_heartbeat_config",
+            "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
             lambda agent_id: config,
         )
         await manager.reschedule_heartbeat()

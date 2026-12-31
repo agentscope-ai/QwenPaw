@@ -6,6 +6,11 @@ from typing import Any
 from .agents.acp.meta import ACP_EPHEMERAL_META_KEY
 
 
+def is_review_request(request: Any) -> bool:
+    """A host-authorized review reads the chat but commits only its answer."""
+    return getattr(request, "_publish_answer", None) is not None
+
+
 def is_ephemeral_request(request: Any) -> bool:
     """Use the same temporary-request policy before and inside Runtime."""
     context = getattr(request, "request_context", None)

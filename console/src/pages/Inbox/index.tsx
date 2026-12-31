@@ -79,6 +79,8 @@ const SOURCE_TYPE_LABEL_KEYS: Record<string, string> = {
   mail: "inbox.sourceTypeMail",
   skill_autoupdate: "communityInbox.skillAutomation",
   community: "communityFeedback.community",
+  subscription: "events.subscriptions",
+  task: "events.tasks",
 };
 
 const resolveInitialTab = (): TabKey => {

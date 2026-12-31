@@ -15,7 +15,11 @@ from ..._session_signals import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
     TURN_COMMIT_KEY,
 )
-from ...runtime.console_turn_state import REGENERATE_FROM, drop_handoff
+from ...runtime.console_turn_state import (
+    REGENERATE_FROM,
+    drop_handoff,
+    remember_review_answer,
+)
 from ...runtime.steer import RunInbox
 from ...schemas import (
     AgentResponse,
@@ -24,6 +28,7 @@ from ...schemas import (
 )
 from .transcript import TranscriptStore, TurnStatus
 from ..replay_persistence import ReplayReceipt, replay_receipt
+from ..visible_output import error_summary
 
 if TYPE_CHECKING:
     from .transcript_catalog import TranscriptCatalog
@@ -261,9 +266,7 @@ class TranscriptRecorder:
             await self.finish(
                 terminal,
                 messages=messages,
-                error=self._normalized_error(
-                    getattr(value, "error", None),
-                ),
+                error=error_summary(getattr(value, "error", None)),
                 finished_at=value.completed_at,
             )
             if not self._degraded:
@@ -322,6 +325,14 @@ class TranscriptRecorder:
             # by whichever path the turn staged its context.
             staged = (pending.get("runtime") or {}).get("state") or {}
             drop_handoff(staged.get("agent") or {}, pending["handoff"])
+        base = pending.pop("review_base", None)
+        if base is not None and status == "completed":
+            # Compaction belongs to public history even on a silent review.
+            text = messages[-1][0].text_content.strip() if messages else ""
+            if text:
+                remember_review_answer(base, text)
+            if text or pending.get("review_compacted"):
+                pending["runtime"] = {"state": {"agent": base}}
         await self._write(
             self._store.commit_turn,
             session_id=self._session_id,
@@ -453,17 +464,6 @@ class TranscriptRecorder:
                 target_id = regeneration_target
             return f"regenerate:{client_id or target_id or 'turn'}:{uuid.uuid4().hex}"
         return f"turn:{uuid.uuid4().hex}"
-
-    @staticmethod
-    def _normalized_error(value: Any) -> dict[str, Any] | None:
-        if not value:
-            return None
-        if isinstance(value, dict):
-            return {
-                "code": str(value.get("code") or "error"),
-                "message": "",
-            }
-        return {"code": type(value).__name__, "message": ""}
 
 
 __all__ = [

@@ -136,13 +136,7 @@ class ModelService:
         options: Mapping[str, JSONValue] | None = None,
         timeout: float | None = None,
     ) -> AsyncGenerator[ModelChunk, None]:
-        from ._models import json_mapping, model_context, stream_model
-        from ..config.utils import load_config
-        from pathlib import Path
-        from ..agents.model_factory import (
-            create_model_and_formatter,
-            _model_creation_observer,
-        )
+        from ._models import json_mapping, stream_model
         from ..config.config import ModelSlotConfig
         from ..utils.io_utils import run_sync_io
         import math
@@ -215,35 +209,15 @@ class ModelService:
                     "Required tool choice needs at least one declared tool",
                 )
 
-        def build():
-            reference = load_config().agents.profiles.get(context.workspace_id)
-            if reference is None or not reference.enabled:
-                raise SDKError(
-                    "The calling workspace is not configured and enabled",
-                )
-            workspace = Path(reference.workspace_dir).expanduser()
-            token = _model_creation_observer.set(lease)
-            try:
-                with model_context(
-                    workspace,
-                    context.session_id,
-                    context.workspace_id,
-                ):
-                    lease.model = create_model_and_formatter(
-                        agent_id=context.workspace_id,
-                        model_slot_override=override,
-                    )[0]
-            finally:
-                _model_creation_observer.reset(token)
-            lease.capture()
-            return lease.model, workspace
-
         async def produce():
-            from ._models import ModelLease, model_deadline, model_workspace_id
+            from ..agents.model_request import ModelLease, build_model
+            from ..config.context import (
+                current_workspace_id as model_workspace_id,
+            )
+            from ._models import model_deadline
             from ..runtime.turn_context import current_run_streams
             from .sdk import _RunStreams
 
-            nonlocal lease
             self._guard()
             async with plugin._invocation(
                 workspace_id=context.workspace_id,
@@ -258,7 +232,13 @@ class ModelService:
                 deadline_token = model_deadline.set(deadline)
                 workspace_token = model_workspace_id.set(context.workspace_id)
                 try:
-                    model, workspace = await run_sync_io(build)
+                    model, workspace = await run_sync_io(
+                        build_model,
+                        lease,
+                        context.workspace_id,
+                        context.session_id,
+                        override,
+                    )
                     source = stream_model(
                         model,
                         workspace,
@@ -288,7 +268,6 @@ class ModelService:
                     if await owned.close():
                         raise asyncio.CancelledError
 
-        lease = None
         stream = plugin._managed_stream(
             produce,
             "configured model request",

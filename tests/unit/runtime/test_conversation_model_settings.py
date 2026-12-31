@@ -486,7 +486,7 @@ async def test_builder_fallback_prompt_uses_effective_model_capabilities(
     )
     monkeypatch.setattr(
         f"qwenpaw.agents.skill_system.resolve_effective_skills",
-        lambda _ws, _ch: [],
+        lambda *_args: [],
     )
     builder = AgentBuilder()
     monkeypatch.setattr(builder, f"_init_governor", lambda *_a, **_kw: None)
@@ -650,7 +650,7 @@ async def test_builder_hub_fallback_reuses_model_info_with_single_fetch(
     )
     monkeypatch.setattr(
         f"qwenpaw.agents.skill_system.resolve_effective_skills",
-        lambda _ws, _ch: [],
+        lambda *_args: [],
     )
     builder = AgentBuilder()
     monkeypatch.setattr(builder, f"_init_governor", lambda *_a, **_kw: None)

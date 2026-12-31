@@ -2370,9 +2370,13 @@
         "name": "Delegasikan tugas",
         "description": "Kirim tugas latar belakang ke agen lain."
       },
-      "check_agent_task": {
-        "name": "Periksa kemajuan tugas",
-        "description": "Periksa status dan hasil tugas yang didelegasikan."
+      "get_agent_tasks": {
+        "name": "Lihat tugas",
+        "description": "Tampilkan daftar tugas yang didelegasikan atau periksa status dan hasilnya."
+      },
+      "wait_agent": {
+        "name": "Tunggu balasan",
+        "description": "Tunggu hingga tugas selesai atau pesan baru diterima."
       },
       "spawn_subagent": {
         "name": "Jalankan subagen",
@@ -3734,6 +3738,29 @@
     "noData": "Tidak ada data statistik pada periode yang dipilih",
     "retry": "Coba Lagi"
   },
+  "events": {
+    "followUp": "Setelah memproses peristiwa, agen akan mengirim jawaban akhir ke obrolan ini dan kotak masuk Anda.",
+    "notifyOnly": "Kirim pemberitahuan ke kotak masuk jika cocok.",
+    "saveOnly": "Simpan peristiwa untuk inferensi model berikutnya di obrolan ini tanpa notifikasi.",
+    "fields": "Bidang",
+    "lifetime": "Durasi",
+    "once": "Berakhir setelah peristiwa pertama diterima",
+    "until": "Hingga {{date}}",
+    "ongoing": "Hingga berhenti berlangganan",
+    "subscriptions": "Langganan",
+    "tasks": "Ringkasan tugas",
+    "manage": "Kelola langganan obrolan ini",
+    "notFound": "Langganan tidak ditemukan. Ketik /subscribe untuk melihat semuanya.",
+    "empty": "Belum ada langganan di obrolan ini",
+    "active": "Aktif",
+    "unavailable": "Sumber tidak tersedia",
+    "expired": "Kedaluwarsa",
+    "unsubscribe": "Berhenti berlangganan",
+    "pending": "Cocok, menunggu diproses",
+    "failed": "Ada peristiwa yang gagal diproses",
+    "matched": "Langganan cocok",
+    "updateFailed": "Gagal memperbarui langganan. Coba lagi."
+  },
   "approval": {
     "applicationId": "ID aplikasi",
     "risk": "Risiko",
@@ -3919,9 +3946,6 @@
     "chatWithAgentDefault": "Chat dengan agen",
     "submitToAgent": "Kirim ke {{agent}}{{task}}",
     "submitToAgentDefault": "Kirim tugas",
-    "checkAgentTask": "Periksa {{agent}} #{{taskId}}",
-    "checkAgentTaskAgent": "Periksa {{agent}}",
-    "checkAgentTaskDefault": "Periksa tugas",
     "delegateExternalAgent": "Delegasikan {{runner}}",
     "delegateExternalAgentDefault": "Delegasikan ke agen eksternal",
     "shell": "Jalankan {{command}}",

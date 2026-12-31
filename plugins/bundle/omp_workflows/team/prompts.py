@@ -136,7 +136,7 @@ Execute:
 {item},
      ...repeat for each worker...
    ])
-3. Poll each worker with check_agent_task (wait >= 30s between polls).
+3. Wait for the batch with wait_agent(task_ids).
 4. Integrate forked worker results:
 {fork_merge_instructions()}
 5. After successful merges, update {ctx.loop_dir}/state.json:

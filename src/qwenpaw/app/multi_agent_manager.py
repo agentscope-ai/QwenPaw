@@ -24,6 +24,7 @@ from qwenpaw.exceptions import (
 from .agent_startup import (
     AgentStartupStatus,
 )
+from .automation import providers
 from .channels.config_apply import (
     agent_config_digest,
     canonicalize_channels_map,
@@ -630,9 +631,7 @@ class MultiAgentManager:
             or id(workspace) in self._agent_stop_tasks
         ):
             return False
-        cron_manager = getattr(workspace, "cron_manager", None)
-        if cron_manager is not None:
-            cron_manager.resume_scheduling()
+        providers(workspace).ready(workspace)
         from ..agents.memory.proactive.proactive_trigger import (
             rebind_proactive_workspace,
         )
@@ -1794,12 +1793,7 @@ class MultiAgentManager:
                     if prepared_driver is not None:
                         prepared_driver.check_reload()
                     old_instance = self.agents[agent_id]
-                    cron_manager = getattr(new_instance, "cron_manager", None)
-                    if cron_manager is not None:
-                        cron_manager.handoff_from(
-                            getattr(old_instance, "cron_manager", None),
-                            resume=False,
-                        )
+                    providers(new_instance).handoff(old_instance, new_instance)
                     self._draining_instances[id(old_instance)] = old_instance
                     self.agents[agent_id] = new_instance
                     self._record_applied_workspace_config(

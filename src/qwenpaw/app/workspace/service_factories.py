@@ -8,6 +8,7 @@ improve testability and code organization.
 
 import asyncio
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
 
 from ...utils.io_utils import run_sync_io
@@ -90,8 +91,16 @@ async def create_chat_service(
     else:
         chats_path = str(ws.workspace_dir / "chats.json")
         chat_repo = JsonChatRepository(chats_path)
+        changed = getattr(
+            getattr(ws, "app_services", None),
+            "chats_changed",
+            None,
+        )
         cm = ChatManager(
             repo=chat_repo,
+            on_availability_changed=partial(changed, ws.agent_id)
+            if changed
+            else None,
             on_session_closed=close_browser_session,
             shell_workspace_id=ws.agent_id,
         )

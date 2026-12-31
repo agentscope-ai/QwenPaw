@@ -21,6 +21,7 @@ export interface PushMessage {
     | "telegram"
     | "discord"
     | "email"
+    | "agent"
     | "memory"
     | "heartbeat"
     | "skill"

@@ -4373,9 +4373,13 @@
         "name": "Delegate a task",
         "description": "Submit a background task to another agent."
       },
-      "check_agent_task": {
-        "name": "Check task progress",
-        "description": "Check the status and result of a delegated task."
+      "get_agent_tasks": {
+        "name": "View tasks",
+        "description": "List delegated tasks or check their status and results."
+      },
+      "wait_agent": {
+        "name": "Wait for a reply",
+        "description": "Wait for a task to finish or a message to arrive."
       },
       "spawn_subagent": {
         "name": "Spawn a subagent",
@@ -5715,6 +5719,29 @@
     "runtimeDisabledTitle": "Your runtime is disabled",
     "runtimeDisabledDescription": "An administrator has blocked this runtime from starting. Contact an administrator to restore access."
   },
+  "events": {
+    "followUp": "After processing the events, the agent will send its final reply to this chat and your inbox.",
+    "notifyOnly": "Send a notice to your inbox when the event matches.",
+    "saveOnly": "Save the event for the next model call in this chat without sending a notification.",
+    "fields": "Fields",
+    "lifetime": "Duration",
+    "once": "Ends after the first accepted event",
+    "until": "Until {{date}}",
+    "ongoing": "Until unsubscribed",
+    "subscriptions": "Subscriptions",
+    "tasks": "Task reviews",
+    "manage": "View and manage subscriptions for this chat",
+    "notFound": "No matching subscription. Use /subscribe to see all.",
+    "empty": "No subscriptions in this chat",
+    "active": "Enabled",
+    "unavailable": "Source unavailable",
+    "expired": "Expired",
+    "unsubscribe": "Unsubscribe",
+    "pending": "Matched, awaiting processing",
+    "failed": "Some events could not be processed",
+    "matched": "Subscription matched",
+    "updateFailed": "Could not update subscriptions. Try again."
+  },
   "approval": {
     "applicationId": "Application ID",
     "risk": "Risk",
@@ -5762,7 +5789,7 @@
     "source": "Source",
     "builtinSource": "Built-in",
     "subSession": "Sub-Agent",
-    "approved": "Tool call approved",
+    "approved": "Approved",
     "denied": "Tool call denied",
     "approveFailed": "Failed to approve",
     "denyFailed": "Failed to deny",
@@ -6053,9 +6080,6 @@
     "chatWithAgentDefault": "Chat agent",
     "submitToAgent": "Submit {{agent}}{{task}}",
     "submitToAgentDefault": "Submit task",
-    "checkAgentTask": "Check {{agent}} #{{taskId}}",
-    "checkAgentTaskAgent": "Check {{agent}}",
-    "checkAgentTaskDefault": "Check task",
     "delegateExternalAgent": "Delegate {{runner}}",
     "delegateExternalAgentDefault": "Delegate external agent",
     "shell": "Run {{command}}",

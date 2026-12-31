@@ -2223,9 +2223,13 @@
         "name": "Giao nhiệm vụ",
         "description": "Gửi nhiệm vụ chạy nền cho tác tử khác."
       },
-      "check_agent_task": {
-        "name": "Kiểm tra tiến độ",
-        "description": "Kiểm tra trạng thái và kết quả nhiệm vụ đã giao."
+      "get_agent_tasks": {
+        "name": "Xem nhiệm vụ",
+        "description": "Liệt kê nhiệm vụ đã giao hoặc xem trạng thái và kết quả."
+      },
+      "wait_agent": {
+        "name": "Chờ phản hồi",
+        "description": "Chờ nhiệm vụ hoàn tất hoặc tin nhắn mới."
       },
       "spawn_subagent": {
         "name": "Khởi chạy tác tử phụ",
@@ -2483,6 +2487,29 @@
     "period": "Khoảng thời gian",
     "byDate": "Theo ngày",
     "byModel": "Theo mô hình"
+  },
+  "events": {
+    "followUp": "Sau khi xử lý các sự kiện, tác tử sẽ gửi câu trả lời cuối cùng vào cuộc trò chuyện này và hộp thư đến của bạn.",
+    "notifyOnly": "Gửi thông báo vào hộp thư đến khi khớp.",
+    "saveOnly": "Lưu sự kiện cho lần suy luận tiếp theo trong cuộc trò chuyện này mà không thông báo.",
+    "fields": "Các trường",
+    "lifetime": "Thời hạn",
+    "once": "Kết thúc sau khi tiếp nhận sự kiện đầu tiên",
+    "until": "Đến {{date}}",
+    "ongoing": "Đến khi hủy đăng ký",
+    "subscriptions": "Đăng ký",
+    "tasks": "Tổng hợp tác vụ",
+    "manage": "Quản lý đăng ký của cuộc trò chuyện này",
+    "notFound": "Không có đăng ký phù hợp. Nhập /subscribe để xem tất cả.",
+    "empty": "Chưa có đăng ký nào",
+    "active": "Đang hoạt động",
+    "unavailable": "Nguồn không khả dụng",
+    "expired": "Đã hết hạn",
+    "unsubscribe": "Hủy đăng ký",
+    "pending": "Đã khớp, đang chờ xử lý",
+    "failed": "Có sự kiện chưa được xử lý",
+    "matched": "Đã khớp đăng ký",
+    "updateFailed": "Không thể cập nhật đăng ký. Vui lòng thử lại."
   },
   "approval": {
     "applicationId": "ID ứng dụng",

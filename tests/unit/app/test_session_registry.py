@@ -336,6 +336,37 @@ async def test_unaddressed_direct_stream_preserves_chat_replay(monkeypatch):
     serialize.assert_not_called()
 
 
+async def test_review_cannot_consume_or_leave_background_tool_results():
+    from agentscope.message import Msg, TextBlock
+
+    registry = SessionRegistry()
+    terminal = Event(object="response", status=RunStatus.Completed)
+    stream = _make_stream([terminal])
+    chat = RunRequest(None, stream, owner=object())
+    first = registry.start_if_idle("chat", chat)
+    unread = first.background_results.start(first.run_id, "one", "tool")
+    assert await registry.wait_all_done(1)
+    hint = Msg(
+        name="system",
+        role="assistant",
+        content=[TextBlock(text="one")],
+    )
+    first.background_results.complete(unread, hint)
+
+    payload = SimpleNamespace(_publish_answer=AsyncMock())
+    review = RunRequest(payload, stream, chat.owner)
+    run = registry.start_if_idle("chat", review)
+    late = run.background_results.start(run.run_id, "two", "tool")
+    visible = run.background_results.pop_hints(run.run_id)
+    assert await registry.wait_all_done(1)
+    run.background_results.complete(late, hint)
+    assert not visible and not run.background_results
+
+    next_run = registry.start_if_idle("chat", chat)
+    assert next_run.background_results.pop_hints(next_run.run_id) == [hint]
+    assert await registry.wait_all_done(1)
+
+
 @pytest.mark.parametrize("outcome", ["failed", "cancelled", "completed"])
 async def test_unread_background_results_expire_and_release_idle_chat(
     monkeypatch,

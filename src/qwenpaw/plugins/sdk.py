@@ -10,7 +10,7 @@ import uuid
 from dataclasses import fields, replace
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from typing import Protocol, Callable, Awaitable, TYPE_CHECKING, TypeVar
+from typing import Any, Protocol, Callable, Awaitable, TYPE_CHECKING, TypeVar
 
 from ..runtime.turn_context import current_run_streams
 from .errors import SDKError, StaleContextError, ToolInputError, ResourceError
@@ -27,7 +27,7 @@ from .markets import MarketSpec
 from .providers import ProviderSpec, ProviderHandle
 from .transcription import TranscriptionSpec
 from .memory import MemorySpec
-from .events import EventSubscription
+from .events import EventSpec, EventSubscription, JSONData
 from .apps import PawApp
 from .stops import StopSpec
 from .shell import ShellBackendSpec
@@ -166,6 +166,7 @@ class PluginContext:  # pylint: disable=protected-access
         self.generation = self._instance.generation
         self._activating = False
         self._tools = {}
+        self._event_sources = {}
         self.config = PluginConfig(api.config, api.manifest.get("sdk") or {})
         self.storage = PluginStorage(
             WORKING_DIR / "plugin-data" / self.plugin_id,
@@ -1642,6 +1643,33 @@ class PluginContext:  # pylint: disable=protected-access
         from ._harnesses import register
 
         return register(self, spec)
+
+    def register_event(self, spec: EventSpec) -> Registration:
+        """Declare a topic owned by this plugin generation."""
+        from ._events import register_source
+
+        return register_source(self, spec)
+
+    async def publish(
+        self,
+        topic: str,
+        data: dict[str, Any],
+        event_id: str,
+        workspace_id: str,
+    ) -> dict[str, JSONData]:
+        """Publish to host-managed subscriptions in one workspace.
+
+        During a request, use its workspace ID. Retry the same data with
+        the same event ID. The receipt counts candidate subscriptions after
+        structural filtering. Semantic decisions and delivery can follow later.
+        If deferred is nonzero, retry with the same ID and payload. Only
+        destinations with an outstanding gap can receive the replay.
+        A failed destination (e.g. an oversized notice or a failed review)
+        is not retried when another destination needs a replay.
+        """
+        from ._events import publish_event
+
+        return await publish_event(self, topic, data, event_id, workspace_id)
 
     def subscribe_events(self, spec: EventSubscription) -> Registration:
         """Subscribe on activation; overflow reports a gap or disconnect."""

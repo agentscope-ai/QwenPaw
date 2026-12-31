@@ -222,6 +222,7 @@ async def test_turns_started_by_another_agent_do_not_publish(
         status=RunStatus.Completed,
         type=f"response",
         output=[],
+        final_answer="done",
     )
 
     async def process(_request):
@@ -247,3 +248,14 @@ async def test_turns_started_by_another_agent_do_not_publish(
     )
     _ = [item async for item in channel.stream_one(request)]
     assert len(notification_store.snapshot()) == expected
+    if not expected:
+        completed = AsyncMock()
+        _ = [
+            item
+            async for item in channel.stream_one(
+                request,
+                on_completion=completed,
+            )
+        ]
+        completed.assert_awaited_once_with("done")
+        assert not notification_store.snapshot()

@@ -8,6 +8,7 @@ from typing import ClassVar
 
 import httpx
 
+from .adapters.request_transport import request_scoped
 from ..config.config import ModelSlotConfig
 from ..exceptions import ProviderError
 from .openai_provider import OpenAIProvider
@@ -85,6 +86,7 @@ class ManagedProvider(OpenAIProvider):
         """Let the Hub translate the level using trusted upstream metadata."""
         effective.setdefault("extra_body", {})["hub_thinking_level"] = level
 
+    @request_scoped
     def get_chat_model_instance(self, model_id):
         """Disable SDK retries so each admission is one upstream attempt."""
         if not self.has_model(model_id):

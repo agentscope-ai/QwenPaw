@@ -932,3 +932,48 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.subscriptions {
+  max-height: min(36vh, 320px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+  padding: 4px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  font-size: 13px;
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  code {
+    font-size: 12px;
+    color: var(--app-text-secondary);
+  }
+
+  > div > button[aria-expanded] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    border: 0;
+    border-top: 1px solid var(--app-border);
+    cursor: pointer;
+
+    span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+}

@@ -8,11 +8,18 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 
 from ..schemas import AgentRequest, Message
 
 MAX_NOTICE_BYTES = 4096
+
+
+def agent_request_text(actor: str, text: str) -> str:
+    """Label an authored request with the caller identified by the host."""
+    prefix = f"[Agent {actor} requesting] "
+    return prefix + text.removeprefix(prefix)
 
 
 def reply_scope(metadata):
@@ -134,6 +141,25 @@ class ExternalNotice(BaseModel):
     kind: Literal["notice"] = "notice"
     topic: str
     data: JsonValue
+
+    def render(self, source: InputSource) -> str:
+        """Present the notice to the model without its routing envelope."""
+        origin = source.actor
+        if source.sender and source.sender not in (source.actor, self.topic):
+            origin = f"{source.sender} via {origin}"
+        body = self.data
+        if isinstance(body, dict) and isinstance(body.get("text"), str):
+            body = body["text"]
+        if not isinstance(body, str):
+            body = yaml.safe_dump(
+                body,
+                allow_unicode=True,
+                sort_keys=False,
+            ).rstrip()
+        if source.channel == "subscription" and source.account:
+            origin += f" · subscription {source.account}"
+        heading = f"[{self.topic} from {origin}]"
+        return f"{heading}\n{body}"
 
 
 class SessionInput(BaseModel):

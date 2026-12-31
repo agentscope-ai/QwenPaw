@@ -776,7 +776,6 @@ spawn_subagent(
 )
 → 返回: [TASK_ID: task-cd34]
          [SESSION: sub-ef56]
-         任务已提交，用 check_agent_task(task_id="task-cd34") 查询进度
 ```
 
 #### fork=True + git 仓库 — 继承历史，隔离 worktree
@@ -809,10 +808,14 @@ spawn_subagent(
 
 ### 后台任务生命周期
 
-每个 `background=True` 提交都会成为一条任务记录，持久化在
-`WORKING_DIR/background_tasks.json`（最新在前，最多 2000 条；终态记录
-7 天后过期）。记录在重启后仍然存在；进程停止时仍在运行的任务会在下次
-启动时标记为 `failed`（`process restarted`），因为已经没有进程在持有它。
+后台提交的任务保存在 `WORKING_DIR/background_tasks.sqlite3`。
+查询按创建时间倒序返回。记录超过 2,000 条时，优先清理最早创建的终态任务和附件。
+运行中的任务会保留，即使总量暂时超过上限。重启后，失去执行进程的任务会标为
+`failed`（`process restarted`）。
+
+首次打开时，宿主会导入旧的 `background_tasks.json`。只有数据库事务提交成功后
+才会移除已导入的文件。旧记录保留结果、状态和原有的汇报权限。
+计划回退到只读 JSON 的旧版本时，请在升级前备份工作目录。旧版本无法读取升级后产生的任务。
 
 **状态。** 任务在恰好一个终态写入之前一直是 `running`，终态为
 `completed` / `failed` / `cancelled` / `timed_out` 之一。先写入者获胜，
@@ -831,18 +834,17 @@ spawn_subagent(
 
 **通过工具管理任务。**
 
-- `list_agent_tasks()` 按最新在前列出调用方会话的任务，支持游标分页；
-  参数为 `state`、`parent_task_id`、`limit`、`cursor`。
-- `wait_agent_tasks(task_ids, mode="all", timeout=30)` 等待给定任务全部
-  （或任意一个）进入终态，最长 60 秒。
+- `get_agent_tasks()` 按时间倒序列出当前会话的任务，支持 `state`、`parent_task_id`、`limit` 和 `cursor`。列表查询不会领取结果。
+- `get_agent_tasks([task_id])` 立即读取单项正文，多个 ID 返回摘要。
+- `wait_agent(task_ids)` 等指定任务全部结束，`mode="any"` 等其中任一项结束。普通消息不会打断指定任务的等待。
+- `wait_agent()` 在当前会话等 Agent 来信或委派结果。消息正文由会话投递，排队的后续回合仍单独执行。
+  等待默认持续到条件满足或被打断。可选的 `timeout` 单位为秒。超时或停止等待后，后台任务继续。
+  指定任务的等待返回摘要和仍在运行的任务。定向读取或等待取得的结果进入前台工具上下文后视为已领取，仅查询 HTTP 状态不会关闭默认汇报。
 - `cancel_agent_task(task_id, cascade="request_cancel")` 取消一个任务，
   策略为：
   - `abandon` —— 只取消该任务，其子孙任务继续运行。
   - `request_cancel`（默认）—— 取消任务及其所有子孙任务。
   - `terminate` —— 取消任务及其子孙任务，并等待执行器退出。
-
-`check_agent_task` 仍然用于查询单个任务；结果被转存为附件时，它会自动
-读取并返回完整结果。
 
 **HTTP。** 控制台 API 提供 `GET /api/console/chat/tasks`（按归属过滤、
 游标分页的列表）、`GET /api/console/chat/task/{task_id}`（详情）、
@@ -855,11 +857,25 @@ spawn_subagent(
 `WORKING_DIR/task_artifacts/<task_id>/result.json`，记录中只保留简短摘要；
 提供 `caller_session_id` 时，附件只对任务所有者开放。
 
-**完成通知。** 任务进入终态且提交方聊天空闲时，会向该聊天注入一轮
-`<task-notification>` 消息，列出每个已完成任务的 id、标题、终态和结果
-摘要；同时完成的任务合并为一轮。这一轮由服务端生成（请求体无法伪造），
-并以关闭审批提示的级别运行。如果聊天正忙，通知会在后续扫描中重试；
-结果始终可以通过 `check_agent_task` 和列表接口查询。
+**传话、交付和订阅**
+
+- 用 `chat_with_agent` 当场取得答复。用 `submit_to_agent` 创建能单独等待或取消的任务。
+  原生 Console 主聊天空闲时会汇报未读取的委派结果。主动接管同一结果的 `system:jobs` 订阅会替代这次汇报，未匹配和被动关注保留默认汇报。
+  私有任务的中间过程不公开。直接从 Console 提交的后台工作在原聊天答复，收件箱收到摘要。
+- 用 `send_message(task_id, message)` 补充资料，子 Agent 可用 `"parent"` 联系直接委派方。
+  默认 `inject` 等目标下次推理。用 `mode="steer"` 调整正在运行的子任务，用 `mode="follow_up"` 请求目标会话继续一轮。
+  默认返回投递回执。子会话续轮的答复作为资料返回，空闲的主会话不会被动唤醒。
+- 用 `send_message(task_id, question, mode="steer", wait=True)` 等这个子任务的新消息或终态。其他任务的消息和结果不会打断等待。用户可随时更正或停止。
+  `wait=True` 仅用于运行中子任务的 `steer` 或 `inject`。后者仍等对方下次推理。同一任务的主动消息也能结束等待。
+- 在 Console 原聊天用 `manage_subscriptions(action="sources", topic="market")` 按关键词查找来源，省略 `topic` 可查看全部。插件负责筛选和汇总，订阅建立时继承流的模式。
+  `inject` 等下次推理，`follow_up` 唤醒原会话并正常答复。模式可在原会话修改。`target="inbox"` 只发送收件箱回执。
+- 例如调用 `manage_subscriptions(action="subscribe", source="plugin:demo-feed", topic="market.news", parameters={"symbol": "BABA"})`。
+  用创建回执、事件标题或 `action="list"` 中的订阅 ID，再传 `action="update"` 和 `subscription_id` 修改这条规则，或用 `action="unsubscribe"` 停止接收。
+  在原聊天输入 `/subscribe` 可直接查看和退订。`/subscribe #BABA` 按名称筛选，`/subscribe <ID>` 支持短 ID。
+- `lifetime={"once": true}` 只收一次，`expires_at` 用 Unix 秒指定截止时间。
+  首条匹配事件入队时会占用这次机会。编辑仍保留 `once` 的订阅会重新开放一次接收，已入队的事件保留原设置。
+  如果要按分析结果决定何时停止，Agent 可以在答复前自行退订。退订只影响后续新事件。
+  已接收的事件仍按原方式处理，可能再次提醒。启用 Scroll 后可用 `recall_history` 检索已保存的会话资料。
 
 **保留策略。** 超过 7 天的终态记录会连同其附件一起清理。存储对多进程
 安全，但实时任务控制（取消、运行态）在进程内；服务端以单 worker 运行。

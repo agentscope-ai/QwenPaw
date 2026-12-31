@@ -251,6 +251,13 @@ async def test_get_or_create_chat_creates_when_missing(
     )
     assert again.id == spec.id
 
+    lookup = manager.get_chat_by_identity
+    assert (await lookup("console:new", "new-user", "console")).id == spec.id
+    assert await lookup("console:new", "another", "console") is None
+    assert await lookup("console:new", "new-user", "web") is None
+    assert await lookup("gone", "new-user", "console") is None
+    assert await manager.count_chats() == 1
+
 
 @pytest.mark.asyncio
 async def test_get_or_create_chat_invalid_source_falls_back_to_chat(

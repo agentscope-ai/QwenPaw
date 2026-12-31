@@ -87,6 +87,8 @@ describe("useOsNotifyPoller", () => {
         "skill_autoupdate",
         "mail",
         "community",
+        "subscription",
+        "task",
       ],
       exclude_acl_pending: true,
     });

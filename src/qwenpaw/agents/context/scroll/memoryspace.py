@@ -367,6 +367,7 @@ class MemorySpace:
         history_db_path: str | Path | None = None,
         session_id: str | None = None,
         agent_id: str | None = None,
+        active_turn: bool = True,
         row_cap: int = _DEFAULT_ROW_CAP,
         scratch_db_path: str | Path | None = None,
         saved_tool_scan_max_bytes: int = _SAVED_TOOL_SCAN_MAX_BYTES,
@@ -404,7 +405,8 @@ class MemorySpace:
         # A separate flag distinguishes "not computed yet" from a real
         # ``None`` result (no session / no active user turn).
         self._floor_cache: int | None = None
-        self._floor_computed: bool = False
+        # Private executions have no in-progress rows in this history.
+        self._floor_computed = not active_turn
         if history_db_path is not None:
             abs_path = Path(history_db_path).expanduser().resolve()
             self._history_root = abs_path.parent
@@ -707,22 +709,15 @@ class MemorySpace:
         return self._floor_cache
 
     def _compute_active_turn_floor(self) -> int | None:
-        """Uncached MAX(seq) scan behind :meth:`_active_turn_floor`.
-
-        Anchors on the latest REAL user request: runtime continuation stubs
-        (tagged user-role rows) extend a turn rather than starting one, so
-        they never move the floor.
-        """
+        """Exclude the current request, including turns opened by a notice."""
         if not self._session_id:
             return None
-        where = ["session_id = ?", "kind = 'context_msg'", "role = 'user'"]
-        params: list = [self._session_id]
+        boundary, tags = self._turn_boundary(active=True)
+        where = ["session_id = ?", boundary]
+        params: list = [self._session_id, *tags]
         if self._agent_id:
             where.append("agent_id = ?")
             params.append(self._agent_id)
-        for tag in _SYNTHETIC_USER_TAGS:
-            where.append("(metadata IS NULL OR metadata NOT LIKE ?)")
-            params.append(f'%"{tag}"%')
         try:
             row = self._conn.execute(
                 "SELECT MAX(seq) AS s FROM hist.conversation_history "
@@ -911,8 +906,7 @@ class MemorySpace:
         SQLite lacks FTS5, the query has no word tokens, or the query contains
         CJK text that SQLite's ``unicode61`` tokenizer cannot segment.
 
-        The agent's current ACTIVE TURN (the latest user request of this
-        session and everything after it) never appears in the hits — it is
+        The agent's current ACTIVE TURN, when persisted, is excluded. It is
         already in the live window, and matching it would only echo the
         previous recall round back. Earlier evicted turns of this session
         remain searchable.
@@ -1185,8 +1179,11 @@ class MemorySpace:
             raise _FtsQueryError from exc
 
     @staticmethod
-    def _real_user_conditions(prefix: str = "") -> tuple[list[str], list]:
-        """SQL conditions identifying a kind-agnostic user boundary.
+    def _turn_boundary(
+        prefix: str = "",
+        active: bool = False,
+    ) -> tuple[str, list]:
+        """Identify a real user request or a standalone assistant report.
 
         Native Scroll rows use ``kind='context_msg'`` while imported history
         can use source-specific kinds such as ``beam_chat_turn``. The role is
@@ -1200,7 +1197,21 @@ class MemorySpace:
                 f"({prefix}metadata IS NULL OR {prefix}metadata NOT LIKE ?)",
             )
             params.append(f'%"{tag}"%')
-        return conditions, params
+        user = " AND ".join(conditions)
+        if active:
+            user = f"{prefix}kind = 'context_msg' AND {user}"
+        # A report has no stored user prompt. Expanding its search hit as
+        # part of the preceding request would replay unrelated reports.
+        tags = ["qwenpaw_session_notice"]
+        if not active:
+            tags.append("task_notification")
+        slots = ",".join("?" for _ in tags)
+        report = (
+            f"{prefix}role = 'assistant' AND "
+            f"CASE WHEN json_valid({prefix}metadata) THEN "
+            f"json_extract({prefix}metadata, '$.qwenpaw_tag') END IN ({slots})"
+        )
+        return f"(({user}) OR ({report}))", [*params, *tags]
 
     def _turn_start_seqs(
         self,
@@ -1216,7 +1227,7 @@ class MemorySpace:
             ),
         )
         starts: dict[int, int | None] = {}
-        user_conditions, user_params = self._real_user_conditions("b.")
+        boundary, params = self._turn_boundary("b.")
         for offset in range(0, len(hit_seqs), _TURN_BOUNDARY_BATCH_SIZE):
             budget.ensure_time()
             batch = hit_seqs[offset : offset + _TURN_BOUNDARY_BATCH_SIZE]
@@ -1225,15 +1236,13 @@ class MemorySpace:
                 "SELECT hit.seq AS hit_seq, "
                 "(SELECT MAX(b.seq) FROM hist.conversation_history b WHERE "
                 "b.session_id = hit.session_id AND b.agent_id IS hit.agent_id "
-                "AND "
-                + " AND ".join(user_conditions)
-                + " AND b.seq <= hit.seq) AS start_seq "
+                "AND " + boundary + " AND b.seq <= hit.seq) AS start_seq "
                 "FROM hist.conversation_history hit "
                 f"WHERE hit.seq IN ({placeholders})"
             )
             for row in self._conn.execute(
                 sql,
-                (*user_params, *batch),
+                (*params, *batch),
             ):
                 starts[int(row["hit_seq"])] = (
                     int(row["start_seq"])
@@ -1273,25 +1282,25 @@ class MemorySpace:
             effective_start = hit_seq
             actual_end = hit_seq
         else:
-            user_conditions, user_params = self._real_user_conditions()
+            boundary, params = self._turn_boundary()
             next_row = self._conn.execute(
                 "SELECT MIN(seq) AS seq "
                 "FROM hist.conversation_history WHERE "
                 + " AND ".join(
-                    [*lineage, *user_conditions, "seq > ?"],
+                    [*lineage, boundary, "seq > ?"],
                 ),
                 (
                     *lineage_params,
-                    *user_params,
+                    *params,
                     int(start_seq),
                 ),
             ).fetchone()
-            next_user_seq = next_row["seq"] if next_row else None
+            next_turn_seq = next_row["seq"] if next_row else None
             span_conditions = [*lineage, "seq >= ?"]
             span_params: list = [*lineage_params, int(start_seq)]
-            if next_user_seq is not None:
+            if next_turn_seq is not None:
                 span_conditions.append("seq < ?")
-                span_params.append(int(next_user_seq))
+                span_params.append(int(next_turn_seq))
             end_row = self._conn.execute(
                 "SELECT MAX(seq) AS seq "
                 "FROM hist.conversation_history WHERE "

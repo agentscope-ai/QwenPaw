@@ -144,6 +144,9 @@ const getChannelType = (sourceType: string): PushMessage["channelType"] => {
       return "skill";
     case "community":
       return "community";
+    case "subscription":
+    case "task":
+      return "agent";
     default:
       return "email";
   }
@@ -161,6 +164,14 @@ const getChannelName = (event: InboxEvent, t: TFunction): string => {
       return isBuiltinAutoUpdateEvent(event)
         ? t("skillPool.builtinAutoUpdate")
         : t("skillPool.autoSync");
+    case "subscription":
+      return t(
+        event.event_type === "match"
+          ? "events.matched"
+          : "events.subscriptions",
+      );
+    case "task":
+      return t("events.tasks");
     case "mail":
       return "Mail";
     case "community":
@@ -185,8 +196,10 @@ export const mapEventToPushMessage = (
   const isSkillAutomation = event.source_type === "skill_autoupdate";
   const isBuiltinUpdate = isSkillAutomation && isBuiltinAutoUpdateEvent(event);
   let title = event.title;
-  let content = isCommunity ? event.body : stripExecutionTimeText(event.body);
-  if (event.source_type === "heartbeat") {
+  let content = event.body;
+  if (event.source_type === "cron") {
+    content = stripExecutionTimeText(event.body);
+  } else if (event.source_type === "heartbeat") {
     content = getHeartbeatSummary(event.status, t);
   } else if (isBuiltinUpdate) {
     title = t("inbox.skillBuiltinAutoUpdateTitle");

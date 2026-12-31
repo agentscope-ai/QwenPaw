@@ -195,6 +195,38 @@ class TestSkillFallbackHandlerGuards:
         )
         assert await _skill_fallback_handler("/ghost", ctx) is None
 
+    async def test_subagent_limits_skill_commands(self, tmp_path):
+        from qwenpaw.runtime.commands.control.skills_handler import (
+            SkillsCommandHandler,
+        )
+
+        query = "/[Deploy] run"
+        ctx = _workspace_ctx(
+            tmp_path,
+            content=[{"type": "text", "text": query}],
+        )
+        _install_skill(
+            ctx.workspace.workspace_dir,
+            "deploy",
+            {"name": "deploy"},
+            "body",
+        )
+        listing = SimpleNamespace(
+            workspace=ctx.workspace,
+            channel=ctx.request,
+            payload=ctx.request,
+        )
+        ctx.request.request_context = {"subagent_skills": []}
+        assert "deploy" not in await SkillsCommandHandler().handle(listing)
+        assert await _skill_fallback_handler("/deploy", ctx) is None
+        assert await _skill_fallback_handler(query, ctx) is None
+        assert ctx.input_msgs[0].content == [{"type": "text", "text": query}]
+
+        ctx.request.request_context["subagent_skills"] = ["deploy"]
+        assert "deploy" in await SkillsCommandHandler().handle(listing)
+        await _skill_fallback_handler(query, ctx)
+        assert "body" in ctx.input_msgs[0].content[0].text
+
     async def test_disabled_skill_not_resolved(self, tmp_path):
         ctx = _workspace_ctx(tmp_path)
         workspace_dir = ctx.workspace.workspace_dir

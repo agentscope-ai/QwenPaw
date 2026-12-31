@@ -3224,9 +3224,13 @@
         "name": "タスクを委任",
         "description": "別のエージェントにバックグラウンドタスクを依頼します。"
       },
-      "check_agent_task": {
-        "name": "タスクの進捗を確認",
-        "description": "委任したタスクの状態と結果を確認します。"
+      "get_agent_tasks": {
+        "name": "タスクを確認",
+        "description": "委任したタスクの一覧や指定したタスクの状態と結果を確認します。"
+      },
+      "wait_agent": {
+        "name": "応答を待つ",
+        "description": "タスクの完了または新しいメッセージを待ちます。"
       },
       "spawn_subagent": {
         "name": "サブエージェントを起動",
@@ -4831,6 +4835,29 @@
     "progressDone": "バックアップ完了",
     "localModelsNotice": "バックアップファイルにはローカルモデルファイルは含まれません。デバイス間の移行の場合は、対象デバイスで必要なローカルモデルを再ダウンロードしてください。"
   },
+  "events": {
+    "followUp": "イベントの処理後、エージェントは最終回答をこの会話と受信トレイに送ります。",
+    "notifyOnly": "条件を満たすと受信トレイに通知します。",
+    "saveOnly": "通知せず、この会話での次の推論用にイベントを保存します。",
+    "fields": "対象項目",
+    "lifetime": "期間",
+    "once": "最初のイベント受理後に終了",
+    "until": "{{date}} まで",
+    "ongoing": "購読解除まで",
+    "subscriptions": "購読",
+    "tasks": "タスクのまとめ",
+    "manage": "この会話の購読を確認・管理",
+    "notFound": "一致する購読がありません。/subscribe で一覧を表示できます。",
+    "empty": "この会話に購読はありません",
+    "active": "有効",
+    "unavailable": "配信元が利用できません",
+    "expired": "期限切れ",
+    "unsubscribe": "購読解除",
+    "pending": "条件に一致、処理待ち",
+    "failed": "処理できなかったイベントがあります",
+    "matched": "登録条件に一致",
+    "updateFailed": "購読を更新できません。もう一度お試しください。"
+  },
   "approval": {
     "applicationId": "アプリID",
     "risk": "リスク",
@@ -5264,9 +5291,6 @@
     "chatWithAgentDefault": "エージェントとチャット",
     "submitToAgent": "{{agent}}{{task}} に送信",
     "submitToAgentDefault": "タスクを送信",
-    "checkAgentTask": "{{agent}} #{{taskId}} を確認",
-    "checkAgentTaskAgent": "{{agent}} を確認",
-    "checkAgentTaskDefault": "タスクを確認",
     "delegateExternalAgent": "{{runner}} に委任",
     "delegateExternalAgentDefault": "外部エージェントに委任",
     "shell": "{{command}} を実行",

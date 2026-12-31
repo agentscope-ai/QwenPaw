@@ -949,7 +949,7 @@ class TestRunnerLifecycleHelpers:
             runner_name="codex",
         )
         assert state.status == "permission_required"
-        assert state.pending_permission is suspended
+        assert not state.content
 
     async def test_failed_state_records_error(self):
         state = _runner_state()
@@ -1373,7 +1373,7 @@ class TestRunStreamingAgentAction:
         )
         assert state is not None
         assert state.status == "completed"
-        assert [block.text for block in state.content] == ["first", "second"]
+        assert state.content == "first\n\nsecond"
 
     async def test_invalid_start_is_reported_without_streaming(self, env):
         svc = _service(get_session=AsyncMock(return_value=_session(None)))

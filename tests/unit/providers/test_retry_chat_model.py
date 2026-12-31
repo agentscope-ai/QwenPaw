@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.agent import Agent, InjectionConfig
@@ -20,6 +21,7 @@ from agentscope.model._model_response import ChatResponse
 from agentscope.tool import Toolkit
 
 from qwenpaw.agents import model_factory
+from qwenpaw.providers.adapters.request_transport import ModelLease
 from qwenpaw.providers.capping_formatter import _CappingOpenAIFormatter
 from qwenpaw.providers.model_capability_cache import get_capability_cache
 from qwenpaw.providers.model_error_policy import RETRYABLE_STATUS_CODES
@@ -840,6 +842,21 @@ async def test_slow_stream_close_continues_in_background(
     assert provider_stream.cancelled is False
     assert provider_stream.completed.is_set() is True
     assert model._pending_provider_cleanup_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_lease_retries_only_failed_cleanup():
+    lease = ModelLease()
+    stream = SimpleNamespace(aclose=AsyncMock(side_effect=[OSError(), None]))
+    client = SimpleNamespace(aclose=AsyncMock())
+    lease.streams.append(stream)
+    lease.clients.append(client)
+    with pytest.raises(OSError):
+        await lease.close()
+    client.aclose.assert_awaited_once()
+    await lease.close()
+    assert stream.aclose.await_count == 2
+    client.aclose.assert_awaited_once()
 
 
 @pytest.mark.asyncio

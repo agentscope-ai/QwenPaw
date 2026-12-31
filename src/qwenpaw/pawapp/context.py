@@ -192,6 +192,35 @@ class AppSettings:
 # ─── Main Context Class ─────────────────────────────────────────────
 
 
+def _in_namespace(session_id: str, namespace: str) -> bool:
+    return session_id == namespace or session_id.startswith(f"{namespace}:")
+
+
+@dataclass(frozen=True)
+class _ChatScope:
+    """Chat identity that can outlive the request and its services."""
+
+    app_id: str
+    agent_id: str
+    user_id: str
+    channel: str
+
+    def owns(self, chat: Any, namespace: str = "") -> bool:
+        """Return whether a ChatSpec belongs to this app/agent/user scope."""
+        meta = getattr(chat, "meta", None)
+        owner = meta.get("pawapp") if isinstance(meta, dict) else None
+        sid = getattr(chat, "session_id", "")
+        return (
+            isinstance(owner, dict)
+            and owner.get("app_id") == self.app_id
+            and owner.get("agent_id") == self.agent_id
+            and getattr(chat, "user_id", None) == self.user_id
+            and getattr(chat, "channel", None) == self.channel
+            and _in_namespace(sid, f"pawapp:{self.app_id}")
+            and (not namespace or _in_namespace(sid, namespace))
+        )
+
+
 @dataclass
 class PawAppContext:
     """The ``ctx`` object — PawApp developer's gateway to QwenPaw.
@@ -388,22 +417,15 @@ class PawAppContext:
 
     def is_app_session_id(self, session_id: str) -> bool:
         """Return whether a session key is namespaced to this PawApp."""
-        namespace = self._session_namespace()
-        return session_id == namespace or session_id.startswith(
-            f"{namespace}:",
-        )
+        return _in_namespace(session_id, self._session_namespace())
 
-    def _owns_chat_spec(self, chat: Any) -> bool:
-        """Return whether a ChatSpec belongs to this app/agent/user scope."""
-        meta = getattr(chat, "meta", None)
-        owner = meta.get("pawapp") if isinstance(meta, dict) else None
-        return (
-            isinstance(owner, dict)
-            and owner.get("app_id") == self.app_id
-            and owner.get("agent_id") == self.agent_id
-            and getattr(chat, "user_id", None) == self.user_id
-            and getattr(chat, "channel", None) == self.channel
-            and self.is_app_session_id(getattr(chat, "session_id", ""))
+    @property
+    def _chat_scope(self) -> _ChatScope:
+        return _ChatScope(
+            self.app_id,
+            self.agent_id,
+            self.user_id,
+            self.channel,
         )
 
     def _chat_owner_metadata(self) -> Dict[str, Any]:
@@ -474,7 +496,7 @@ class PawAppContext:
                 meta=self._chat_owner_metadata(),
             )
             existing = await manager.create_chat(existing)
-        elif not self._owns_chat_spec(existing):
+        elif not self._chat_scope.owns(existing):
             # Adopt only records already constrained to this app namespace.
             # This is what makes the pre-catalog ``pawapp:{app_id}`` transcript
             # show up as the app's legacy dialogue without copying its state.
@@ -495,7 +517,8 @@ class PawAppContext:
             channel=self.channel,
             archived=False,
         )
-        owned = [chat for chat in chats if self._owns_chat_spec(chat)]
+        scope = self._chat_scope
+        owned = [chat for chat in chats if scope.owns(chat)]
         owned.sort(
             key=lambda chat: (chat.pinned, chat.updated_at),
             reverse=True,
@@ -527,7 +550,7 @@ class PawAppContext:
         if workspace is None:
             return None
         chat = await workspace.chat_manager.get_chat(chat_id)
-        if chat is None or not self._owns_chat_spec(chat):
+        if chat is None or not self._chat_scope.owns(chat):
             return None
         resolved_name = name.strip()
         if not resolved_name:
@@ -547,7 +570,7 @@ class PawAppContext:
         if workspace is None:
             return None
         chat = await workspace.chat_manager.get_chat(chat_id)
-        if chat is None or not self._owns_chat_spec(chat):
+        if chat is None or not self._chat_scope.owns(chat):
             return None
         archived = await workspace.chat_manager.archive_chat(chat_id)
         return self._chat_session_payload(archived) if archived else None
@@ -565,7 +588,7 @@ class PawAppContext:
         if workspace is None:
             return None
         chat = await workspace.chat_manager.get_chat(chat_id)
-        if chat is None or not self._owns_chat_spec(chat):
+        if chat is None or not self._chat_scope.owns(chat):
             return None
         updated = await workspace.chat_manager.patch_chat(
             chat_id,
@@ -579,7 +602,7 @@ class PawAppContext:
         if workspace is None:
             return False
         chat = await workspace.chat_manager.get_chat(chat_id)
-        if chat is None or not self._owns_chat_spec(chat):
+        if chat is None or not self._chat_scope.owns(chat):
             return False
         async with workspace.sessions.close_chats([chat_id]):
             return await workspace.chat_manager.delete_chats([chat_id])

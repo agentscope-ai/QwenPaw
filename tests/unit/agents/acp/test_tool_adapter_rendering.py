@@ -410,8 +410,6 @@ class TestFormatStreamSnapshotResponse:
     def test_items_become_separate_blocks(self):
         chunk = ta.format_stream_snapshot_response(
             ["first", "second"],
-            runner_name="codex",
-            execution_cwd=Path("/tmp"),
         )
 
         assert chunk is not None
@@ -422,8 +420,6 @@ class TestFormatStreamSnapshotResponse:
     def test_blank_items_are_dropped(self):
         chunk = ta.format_stream_snapshot_response(
             ["", "   ", None, "kept"],
-            runner_name="codex",
-            execution_cwd=Path("/tmp"),
         )
 
         assert _blocks_text(chunk) == ["kept"]
@@ -431,8 +427,6 @@ class TestFormatStreamSnapshotResponse:
     def test_items_are_stripped(self):
         chunk = ta.format_stream_snapshot_response(
             ["  padded  "],
-            runner_name="codex",
-            execution_cwd=Path("/tmp"),
         )
 
         assert _blocks_text(chunk) == ["padded"]
@@ -441,8 +435,6 @@ class TestFormatStreamSnapshotResponse:
         assert (
             ta.format_stream_snapshot_response(
                 [],
-                runner_name="codex",
-                execution_cwd=Path("/tmp"),
             )
             is None
         )
@@ -451,33 +443,8 @@ class TestFormatStreamSnapshotResponse:
         assert (
             ta.format_stream_snapshot_response(
                 ["", "  ", None],
-                runner_name="codex",
-                execution_cwd=Path("/tmp"),
             )
             is None
-        )
-
-    def test_arguments_are_ignored(self):
-        """Header injection is deliberately disabled for snapshots."""
-        with_header = ta.format_stream_snapshot_response(
-            ["body"],
-            runner_name="codex",
-            execution_cwd=Path("/work"),
-            include_header=True,
-        )
-        without_header = ta.format_stream_snapshot_response(
-            ["body"],
-            runner_name="other",
-            execution_cwd=Path("/elsewhere"),
-            include_header=False,
-        )
-
-        assert (
-            _blocks_text(with_header)
-            == _blocks_text(without_header)
-            == [
-                "body",
-            ]
         )
 
 
