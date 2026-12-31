@@ -1,0 +1,176 @@
+{
+  "api_urls": [
+    "https://api.aiapi.network/v1"
+  ],
+  "remote_id": null,
+  "template_owner": false,
+  "default_model_ids": [
+    "deepseek-v4.1-flash",
+    "glm-5.3-flash",
+    "gpt-6.1-terra"
+  ],
+  "models": [
+    {
+      "id": "deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1048576,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 384000,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/deepseek-v4.1-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/deepseek-v4.1-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/deepseek-v4.1-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/deepseek-v4.1-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/deepseek-v4.1-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/deepseek-v4.1-flash.md",
+          "updated_at": "2026-12-31"
+        }
+      }
+    },
+    {
+      "id": "glm-5.3-flash",
+      "name": "GLM 5.3 Flash",
+      "supports_image": true,
+      "supports_video": true,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1048576,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/glm-5.3-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/glm-5.3-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/glm-5.3-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/glm-5.3-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/glm-5.3-flash.md",
+          "updated_at": "2026-12-31"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/glm-5.3-flash.md",
+          "updated_at": "2026-12-31"
+        }
+      }
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1050000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/gpt-6.1-terra.md",
+          "updated_at": "2026-12-31"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/gpt-6.1-terra.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/gpt-6.1-terra.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/gpt-6.1-terra.md",
+          "updated_at": "2026-12-31"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/gpt-6.1-terra.md",
+          "updated_at": "2026-12-31"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aiapi.network/models/gpt-6.1-terra.md",
+          "updated_at": "2026-12-31"
+        }
+      }
+    }
+  ]
+}

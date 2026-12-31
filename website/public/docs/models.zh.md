@@ -150,6 +150,7 @@ QwenPaw 当前支持的云提供商包括：
 - Anthropic
 - Google Gemini
 - DeepSeek
+- AI API (aiapi.network)
 - Kimi
 - MiniMax
 - Zhipu

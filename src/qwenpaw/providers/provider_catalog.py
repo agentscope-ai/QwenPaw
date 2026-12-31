@@ -385,6 +385,17 @@ PROVIDER_DEEPSEEK = DeepSeekProvider(
     freeze_url=True,
 )
 
+PROVIDER_AIAPI_NETWORK = OpenAIProvider(
+    id="aiapi-network",
+    name="AI API (aiapi.network)",
+    base_url="https://api.aiapi.network/v1",
+    api_key_prefix="",
+    models=_models("aiapi-network"),
+    support_model_discovery=True,
+    freeze_url=True,
+    meta={"api_key_url": "https://aiapi.network/keys"},
+)
+
 PROVIDER_ANTHROPIC = AnthropicProvider(
     id="anthropic",
     name="Anthropic",
@@ -558,6 +569,7 @@ BUILTIN_PROVIDERS: tuple[Provider, ...] = (
     PROVIDER_ANTHROPIC,
     PROVIDER_GEMINI,
     PROVIDER_DEEPSEEK,
+    PROVIDER_AIAPI_NETWORK,
     PROVIDER_KIMI_CN,
     PROVIDER_KIMI_INTL,
     PROVIDER_KIMI_CODINGPLAN,
@@ -610,6 +622,7 @@ __all__ = [
     "PROVIDER_ALIYUN_CODINGPLAN_INTL",
     "PROVIDER_ALIYUN_TOKENPLAN",
     "PROVIDER_ALIYUN_TOKENPLAN_INTL",
+    "PROVIDER_AIAPI_NETWORK",
     "PROVIDER_ANTHROPIC",
     "PROVIDER_AZURE_OPENAI",
     "PROVIDER_DASHSCOPE",
