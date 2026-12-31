@@ -71,7 +71,8 @@ export type ChatListField = (typeof ChatList)[keyof typeof ChatList];
  * `CORE` shipped with the first slice and needs no declaration. `EXTENDED`
  * arrived later, so a plugin that uses one has to declare the `themeTokens`
  * SDK capability (`src/qwenpaw/plugins/sdk_version.py`), which requires
- * `sdk.version >= 1.2.0`.
+ * `sdk.version >= 1.2.0`. The shape / depth / focus slice needs
+ * `themeShapeTokens` (SDK >= 1.3.0) and is validated by role kind.
  */
 export const CORE_THEME_TOKENS = {
   bg: "bg",
@@ -116,9 +117,54 @@ export const EXTENDED_THEME_TOKENS = {
   infoText: "info-text",
 } as const;
 
+/**
+ * Shape, depth and focus roles, grouped by the value kind they accept.
+ *
+ * A plugin that uses one of these has to declare the `themeShapeTokens`
+ * capability, which requires `sdk.version >= 1.3.0`. Each role is validated
+ * against its kind (see `themeTokenValidation.ts`), so a colour role never
+ * takes a length, shadow or length `var()` reference.
+ */
+export const SHAPE_COLOUR_THEME_TOKENS = {
+  focusRing: "focus-ring",
+  scrollbarThumb: "scrollbar-thumb",
+  scrollbarThumbHover: "scrollbar-thumb-hover",
+  fill: "fill",
+  fillSubtle: "fill-subtle",
+  fillFaint: "fill-faint",
+  fillStrong: "fill-strong",
+} as const;
+
+export const SHAPE_LENGTH_THEME_TOKENS = {
+  radius: "radius",
+  radiusCard: "radius-card",
+  radiusPanel: "radius-panel",
+  focusRingWidth: "focus-ring-width",
+  focusRingOffset: "focus-ring-offset",
+} as const;
+
+export const SHAPE_SHADOW_THEME_TOKENS = {
+  shadowSm: "shadow-sm",
+  shadowMd: "shadow-md",
+  shadowPanel: "shadow-panel",
+} as const;
+
+export const SHAPE_THEME_TOKENS = {
+  ...SHAPE_COLOUR_THEME_TOKENS,
+  ...SHAPE_LENGTH_THEME_TOKENS,
+  ...SHAPE_SHADOW_THEME_TOKENS,
+} as const;
+
+export const COLOUR_THEME_TOKENS = {
+  ...CORE_THEME_TOKENS,
+  ...EXTENDED_THEME_TOKENS,
+  ...SHAPE_COLOUR_THEME_TOKENS,
+} as const;
+
 export const ThemeTokens = {
   ...CORE_THEME_TOKENS,
   ...EXTENDED_THEME_TOKENS,
+  ...SHAPE_THEME_TOKENS,
 } as const;
 
 export type ThemeTokenKey = (typeof ThemeTokens)[keyof typeof ThemeTokens];

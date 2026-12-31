@@ -554,6 +554,25 @@ class ChatExtensionsRegistry {
     return this.themeTokenSnapshot;
   }
 
+  /**
+   * Every registered theme-token override value at every stack layer (not
+   * just the effective winner).  Reference validation reads this union: a
+   * value currently shadowed by a higher layer still counts, because
+   * disposing that layer would expose it.
+   */
+  getThemeTokenOverrideEntries(): Array<{
+    token: ThemeTokenKey;
+    value: ThemeTokenValue;
+  }> {
+    const entries: Array<{ token: ThemeTokenKey; value: ThemeTokenValue }> = [];
+    for (const [token, stack] of this.themeTokenStacks) {
+      for (const entry of stack) {
+        entries.push({ token, value: entry.value });
+      }
+    }
+    return entries;
+  }
+
   getListSnapshot(): ChatListSnapshot {
     return this.listSnapshot;
   }

@@ -6,7 +6,11 @@ import { join } from "node:path";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { chatExtensions } from "./registry/chatExtensions";
 import { auditStore } from "./registry/audit";
-import { EXTENDED_THEME_TOKENS, ThemeTokens } from "./registry/slotKeys";
+import {
+  EXTENDED_THEME_TOKENS,
+  SHAPE_THEME_TOKENS,
+  ThemeTokens,
+} from "./registry/slotKeys";
 import {
   THEME_TOKEN_STYLE_ID,
   installThemeTokenSync,
@@ -43,6 +47,28 @@ describe("renderThemeTokensCss", () => {
       expect(css).toContain(`--app-${role}:`);
     }
     expect(Object.values(EXTENDED_THEME_TOKENS)).toHaveLength(31);
+    expect(Object.values(SHAPE_THEME_TOKENS)).toHaveLength(15);
+  });
+
+  it("declares every theme role in the public host.d.ts contract", () => {
+    const hostDts = readFileSync(
+      join(
+        process.cwd(),
+        "..",
+        "src",
+        "qwenpaw",
+        "plugins",
+        "frontend",
+        "host.d.ts",
+      ),
+      "utf8",
+    );
+    const union = /export type ThemeTokenKey =([\s\S]*?);/.exec(hostDts);
+    expect(union).not.toBeNull();
+    const declared = Array.from(union![1].matchAll(/"([^"]+)"/g)).map(
+      (match) => match[1],
+    );
+    expect(new Set(declared)).toEqual(new Set(Object.values(ThemeTokens)));
   });
 
   it("returns an empty string when nothing is registered", () => {

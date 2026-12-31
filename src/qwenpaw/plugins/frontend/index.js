@@ -1,4 +1,4 @@
-export const SDK_VERSION = "1.2.0";
+export const SDK_VERSION = "1.3.0";
 // Library features only. Query capabilities(appId) for the running backend.
 export const SDK_CAPABILITIES = Object.freeze(["host", "chat", "routes", "paw", "tasks", "harnesses", "checkpoints"]);
 export function getHost() {
