@@ -84,18 +84,24 @@ def _seed(
     )
 
 
-def test_submit_persists_owner_target_and_metadata(
-    client: TestClient,
+@pytest.mark.asyncio
+async def test_submit_persists_owner_target_and_metadata(
+    app: FastAPI,
     console_workspace,
 ):
-    response = client.post(
-        "/api/console/chat/task",
-        json=chat_task_body(metadata={"batch": {"id": "b-1"}}),
-    )
-    assert response.status_code == 200, response.text
-    task_id = response.json()["task_id"]
+    # Keep the submission loop alive while inspecting the background task.
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/api/console/chat/task",
+            json=chat_task_body(metadata={"batch": {"id": "b-1"}}),
+        )
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+        record = await task_store.get_task(task_id)
 
-    record = asyncio.run(task_store.get_task(task_id))
     assert record is not None
     assert record["caller_session_id"] == "console:default"
     assert record["caller_user_id"] == "default"

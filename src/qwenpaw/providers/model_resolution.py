@@ -26,6 +26,15 @@ def resolve_model_info(
 ) -> ModelInfo:
     """Enrich a copy; automatic values never become persisted overrides."""
     result = ModelInfo.model_validate(model.model_dump())
+    if (
+        result.model_type == "decision"
+        and result.availability_status == "available"
+        and (
+            not provider.supports_decision
+            or result.availability_verification != "live"
+        )
+    ):
+        result.reset_availability()
     local = provider.is_local or not provider._context_catalog_enabled()
     matches = (
         []

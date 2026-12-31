@@ -61,6 +61,19 @@ export function modelSlotLabel(
   return `${provider?.name ?? slot.provider_id} / ${model?.name ?? slot.model}`;
 }
 
+function supportsModelType(provider: ProviderInfo, type: ModelType) {
+  if (provider.enabled === false) return false;
+  if (type === "chat") {
+    return (
+      provider.decision_protocol !== "systemone" || provider.chat_model !== ""
+    );
+  }
+  return (
+    provider.decision_protocol === "systemone" &&
+    (provider.require_api_key === false || Boolean(provider.api_key))
+  );
+}
+
 export function buildEligibleProviders(
   providers: ProviderInfo[],
   modelType: ModelType = "chat",
@@ -75,7 +88,7 @@ export function buildEligibleProviders(
       has_api_key: Boolean(provider.api_key),
     }))
     .filter((provider) => {
-      if (provider.enabled === false) return false;
+      if (!supportsModelType(provider, modelType)) return false;
       if (!provider.models.length && provider.chat_model === "") return false;
       if (
         modelType === "chat" &&
@@ -105,7 +118,7 @@ export function buildDiscoveryCandidates(
     ),
   );
   return providers
-    .filter((provider) => provider.enabled !== false)
+    .filter((provider) => supportsModelType(provider, modelType))
     .flatMap((provider) =>
       (provider.discovered_models ?? [])
         .filter(
@@ -123,7 +136,7 @@ export function buildHiddenCandidates(
   modelType: ModelType = "chat",
 ): CandidateModel[] {
   return providers
-    .filter((provider) => provider.enabled !== false)
+    .filter((provider) => supportsModelType(provider, modelType))
     .flatMap((provider) => {
       const hidden = new Set(provider.hidden_model_ids ?? []);
       return (provider.discovered_models ?? [])

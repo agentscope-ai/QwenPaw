@@ -1693,6 +1693,7 @@ describe("ModelSelector", () => {
     vi.mocked(providerApi.listProviders).mockResolvedValue([
       {
         ...mockProvider,
+        decision_protocol: "systemone",
         models: [...mockProvider.models, decisionModel],
       },
     ]);

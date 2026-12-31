@@ -57,6 +57,10 @@ class _FakeProvider(SimpleNamespace):
     """Provider stub with no additional catalog metadata to resolve."""
 
     require_api_key = False
+    chat_model = "OpenAIChatModel"
+    supports_decision = False
+    supports_model_type = provider_module.Provider.supports_model_type
+    validate_model_type = provider_module.Provider.validate_model_type
     validate_chat_model = provider_module.Provider.validate_chat_model
     validate_chat_model_override = (
         provider_module.Provider.validate_chat_model_override

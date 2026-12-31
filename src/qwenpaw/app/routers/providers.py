@@ -51,6 +51,7 @@ from ...providers.provider_discovery_policy import (
 )
 from ...config.config import ActiveModelsInfo
 from ...providers.provider_manager import ProviderManager
+from ...providers.provider_manager_persistence import InvalidSystemOneURL
 from ...providers.model_metadata import list_model_templates
 from ...providers.model_resolution import resolve_model_info
 from ...providers.hub_managed import (
@@ -243,6 +244,7 @@ class CreateCustomProviderRequest(BaseModel):
     api_key: str = Field(default="")
     api_key_prefix: str = Field(default="")
     chat_model: CustomChatModelName = Field(default="OpenAIChatModel")
+    decision_protocol: Literal["systemone"] | None = None
     models: List[ModelInfo] = Field(default_factory=list)
     auto_discover: bool = True
 
@@ -371,6 +373,7 @@ def _setup_provider_info(info: ProviderInfo) -> ProviderInfo:
         is_local=info.is_local,
         enabled=info.enabled,
         chat_model=info.chat_model,
+        decision_protocol=info.decision_protocol,
         models=info.models,
         extra_models=info.extra_models,
         removed_model_ids=info.removed_model_ids,
@@ -516,7 +519,11 @@ async def configure_provider(
         )
         if saved is not None:
             return saved.model_copy(update={"api_key": saved.masked_api_key()})
-    if not await manager.update_provider_async(provider_id, config):
+    try:
+        updated = await manager.update_provider_async(provider_id, config)
+    except InvalidSystemOneURL as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not updated:
         raise HTTPException(
             status_code=404,
             detail=f"Provider '{provider_id}' not found",
@@ -563,6 +570,7 @@ async def create_custom_provider_endpoint(
                 api_key=body.api_key,
                 api_key_prefix=body.api_key_prefix,
                 chat_model=body.chat_model,
+                decision_protocol=body.decision_protocol,
                 extra_models=body.models,
             ),
         )

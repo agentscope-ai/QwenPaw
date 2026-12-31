@@ -281,6 +281,7 @@ interface ProviderConfigModalProps {
     is_custom: boolean;
     freeze_url: boolean;
     chat_model: string;
+    decision_protocol?: "systemone" | null;
     support_connection_check: boolean;
     generate_kwargs: Record<string, unknown>;
     custom_headers?: Record<string, string>;
@@ -323,8 +324,11 @@ export function ProviderConfigModal({
   );
   const selectedChatModel = Form.useWatch("chat_model", form);
   const canEditBaseUrl = !provider.freeze_url;
+  const decisionOnly =
+    provider.decision_protocol === "systemone" && !provider.chat_model;
   const defaultChatModel =
-    provider.chat_model || (provider.is_custom ? "OpenAIChatModel" : undefined);
+    provider.chat_model ||
+    (provider.is_custom && !decisionOnly ? "OpenAIChatModel" : undefined);
 
   const baseUrlOptions = useMemo<BaseUrlOption[]>(() => {
     const raw = provider.meta?.base_url_options;
@@ -726,7 +730,8 @@ export function ProviderConfigModal({
           </Form.Item>
         )}
 
-        {provider.is_custom && (
+        {decisionOnly && <p>{t("models.systemOneHint")}</p>}
+        {provider.is_custom && !decisionOnly && (
           <Form.Item
             name="chat_model"
             label={t("models.protocol")}

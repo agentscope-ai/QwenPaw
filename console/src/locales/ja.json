@@ -2040,6 +2040,8 @@
     "searchCandidates": "Search candidate models..."
   },
   "models": {
+    "systemOneHint": "決定サービスのベース URL に /v1/systemone が追加されます。保存後に判定モデルを手動で追加してテストしてください。",
+    "systemOneRequired": "このプロバイダーは判定モデルに対応していません。SystemOne プロバイダーを作成してください。",
     "primaryModel": "メインモデル",
     "disableBtn": "無効化",
     "modelType": "モデルタイプ",

@@ -12,6 +12,8 @@ from copy import copy, deepcopy
 from dataclasses import asdict, fields, replace
 from typing import ClassVar
 
+from pydantic import PrivateAttr
+
 from ..runtime.turn_context import current_provider_turn
 from .errors import SDKError, StaleContextError
 from .providers import (
@@ -351,6 +353,7 @@ def register_native(context, spec):
 
     class Adapter(OpenAIProvider):
         _sdk_binding: ClassVar[ProviderBinding] = binding
+        _uses_prepared_endpoint: bool = PrivateAttr(default=False)
         connection_check_requires_activation: ClassVar[bool] = (
             spec.connect is not None or spec.check_connection is not None
         )
@@ -384,6 +387,7 @@ def register_native(context, spec):
                 ):
                     provider = self.configuration_snapshot()
                     provider.base_url = endpoint
+                    provider._uses_prepared_endpoint = True
                     deadline = budget.when()
                     remaining = None
                     if deadline is not None:
@@ -483,9 +487,11 @@ def register_native(context, spec):
     ):
         # Only the managed llama.cpp runtime implements native SystemOne.
         class ManagedLocalAdapter(LocalDecisionProviderMixin, Adapter):
-            @staticmethod
-            def _create_decision_model(**kwargs):
+            def _create_decision_model(self, **kwargs):
                 binding.guard()
+                if self._uses_prepared_endpoint:
+                    # A check lease must not start or restart the runtime.
+                    return LocalDecisionModel(**kwargs)
                 return DecisionModel(**kwargs)
 
         provider_class = ManagedLocalAdapter

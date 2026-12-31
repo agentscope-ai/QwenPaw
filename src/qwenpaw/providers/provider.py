@@ -145,6 +145,7 @@ class ProviderInfo(BaseModel):
     name: str = Field(..., description="Human-readable provider name")
     base_url: str = Field(default="", description="API base URL")
     api_key: str = Field(default="", description="API key for authentication")
+    decision_protocol: Literal["systemone"] | None = None
     chat_model: str = Field(
         default="OpenAIChatModel",
         description="AgentScope ChatModel name (e.g., 'OpenAIChatModel')",
@@ -395,6 +396,26 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         description=f"Whether this provider exists only in memory.",
     )
 
+    @property
+    def supports_decision(self) -> bool:
+        return self.decision_model_protocol == "systemone" and callable(
+            getattr(self, "evaluate", None),
+        )
+
+    def supports_model_type(self, model_type: str) -> bool:
+        if model_type == "decision":
+            return self.supports_decision
+        if model_type == "chat":
+            return bool(self.chat_model) or not self.supports_decision
+        return True
+
+    def validate_model_type(self, model_type: str) -> None:
+        if self.supports_model_type(model_type):
+            return
+        if model_type == "decision":
+            raise ValueError("Decision models require a SystemOne provider")
+        raise ValueError("This provider only supports decision models")
+
     def configuration_snapshot(self) -> Provider:
         """Copy validated configuration without live clients or locks."""
         snapshot = type(self).model_validate(self.model_dump())
@@ -423,6 +444,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             raise ProviderError(
                 message=f"Model '{model_id}' is not a {model_type} model",
             )
+        if model_type == "chat":
+            try:
+                self.validate_model_type(model_type)
+            except ValueError as exc:
+                raise ProviderError(message=str(exc)) from exc
         if model.availability_status in {
             "permission_denied",
             "model_not_found",
@@ -768,6 +794,13 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             by_id[model_id]
             for model_id in ordered_ids
             if model_id not in removed
+        ]
+
+    def selectable_discovery_candidates(self) -> List[ModelInfo]:
+        return [
+            model
+            for model in self.discovery_candidates()
+            if self.supports_model_type(getattr(model, "model_type", "chat"))
         ]
 
     def discovery_candidates(self) -> List[ModelInfo]:
@@ -1242,6 +1275,8 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
                     value = config["model_type"]
                     if value not in ("chat", "decision"):
                         raise ValueError("model_type must be chat or decision")
+                    if model.model_type != value:
+                        model.reset_availability()
                     model.model_type = value
                     changed_fields.append("model_type")
                 for field in (
@@ -1634,7 +1669,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
                 for model in self.discovered_models
             )
         )
-        candidates = self.discovery_candidates() if include_candidates else []
+        candidates = (
+            self.selectable_discovery_candidates()
+            if include_candidates
+            else []
+        )
         pool = candidates if include_candidates else self._resolved_pool
         pool_ids = (
             {model.id for model in pool + self.configured_models()}
@@ -1649,6 +1688,7 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             base_url=self.base_url,
             api_key=api_key,
             chat_model=self.chat_model,
+            decision_protocol="systemone" if self.supports_decision else None,
             # Discovery is a separate catalog used by the add-model form.
             # Do not expose it as configured models to selectors or lists.
             models=[
@@ -1683,7 +1723,8 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             support_model_discovery=self.support_model_discovery,
             merge_with_catalog=self.merge_with_catalog,
             support_connection_check=self.support_connection_check
-            and not self.is_custom,
+            and not self.is_custom
+            and not (self.supports_decision and not self.chat_model),
             freeze_url=self.freeze_url,
             require_api_key=self.require_api_key,
             generate_kwargs=self.generate_kwargs,

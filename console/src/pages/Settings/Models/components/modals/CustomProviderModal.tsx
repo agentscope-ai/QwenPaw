@@ -20,6 +20,7 @@ export function CustomProviderModal({
   const { message } = useAppMessage();
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
+  const systemOne = Form.useWatch("chat_model", form) === "systemone";
 
   useEffect(() => {
     if (!open) return;
@@ -37,7 +38,9 @@ export function CustomProviderModal({
         name: providerName,
         default_base_url: values.default_base_url.trim(),
         api_key: values.api_key?.trim() || "",
-        chat_model: values.chat_model || "OpenAIChatModel",
+        ...(values.chat_model === "systemone"
+          ? { decision_protocol: "systemone" as const }
+          : { chat_model: values.chat_model || "OpenAIChatModel" }),
       });
       await onSaved();
       message.success(t("models.configurationSaved", { name: providerName }));
@@ -146,7 +149,7 @@ export function CustomProviderModal({
               message: t("models.selectProtocol"),
             },
           ]}
-          extra={t("models.protocolHint")}
+          extra={t(systemOne ? "models.systemOneHint" : "models.protocolHint")}
         >
           <Select
             options={[
@@ -162,6 +165,7 @@ export function CustomProviderModal({
                 value: "AnthropicChatModel",
                 label: t("models.protocolAnthropic"),
               },
+              { value: "systemone", label: "SystemOne" },
             ]}
           />
         </Form.Item>

@@ -2042,6 +2042,8 @@
     "searchCandidates": "Search candidate models..."
   },
   "models": {
+    "systemOneHint": "К базовому URL добавляется /v1/systemone. После сохранения вручную добавьте и проверьте модель решений.",
+    "systemOneRequired": "Этот провайдер не поддерживает модели решений. Создайте провайдера SystemOne.",
     "primaryModel": "Основная модель",
     "disableBtn": "Отключить",
     "modelType": "Тип модели",

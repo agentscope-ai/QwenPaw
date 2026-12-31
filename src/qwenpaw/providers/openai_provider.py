@@ -30,6 +30,7 @@ from ..utils.io_utils import run_sync_io
 from .model_catalog import catalog_documents
 from .multimodal_prober import evaluate_video_probe_answer
 from .thinking import model_default_thinking
+from .typesafe_provider import check_systemone_model
 from ..utils.logging import sanitize_log_value
 from .capping_formatter import MAX_INLINE_MEDIA_BYTES, _CappingOpenAIFormatter
 
@@ -318,11 +319,16 @@ class OpenAIProvider(Provider):
         if model is None:
             model = self.get_discovered_model_info(model_id)
         if model is not None and model.model_type == "decision":
-            success, message = await self.check_connection(timeout=timeout)
+            if self.supports_decision:
+                return await check_systemone_model(
+                    getattr(self, "evaluate"),
+                    model_id,
+                    timeout,
+                )
             return ModelConnectionResult(
-                success=success,
-                message=message or "Only provider connectivity was checked",
-                verification="provider_only",
+                success=False,
+                message="Decision models require a SystemOne provider",
+                verification="unverified",
             )
         if _is_non_chat_model(model_id):
             return await self._check_non_chat_model_connection(

@@ -2301,6 +2301,8 @@
     "retry": "Tentar novamente"
   },
   "models": {
+    "systemOneHint": "O cliente acrescenta /v1/systemone à URL base. Após salvar, adicione e teste o modelo de decisão manualmente.",
+    "systemOneRequired": "Este provedor não aceita modelos de decisão. Crie um provedor SystemOne.",
     "primaryModel": "Modelo principal",
     "disableBtn": "Desativar",
     "discoveryOriginApi": "Detectado via API",

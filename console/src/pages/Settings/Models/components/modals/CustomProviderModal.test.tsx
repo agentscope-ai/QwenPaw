@@ -90,6 +90,25 @@ describe("CustomProviderModal", () => {
     apiMocks.createCustomProvider.mockResolvedValue({ id: "team-api" });
   });
 
+  it("creates a dedicated SystemOne provider without a chat protocol", async () => {
+    const user = userEvent.setup();
+    renderModal();
+    await fillConnectionForm(user);
+    await user.click(screen.getByRole("combobox"));
+    await user.click(await screen.findByText("SystemOne"));
+    expect(screen.getByText("models.systemOneHint")).toBeInTheDocument();
+    await user.click(screen.getByText("models.save"));
+    await waitFor(() =>
+      expect(apiMocks.createCustomProvider).toHaveBeenCalledWith({
+        id: "team-api",
+        name: "Team API",
+        default_base_url: "https://api.example.com/v1",
+        api_key: "sk-secret",
+        decision_protocol: "systemone",
+      }),
+    );
+  });
+
   it("creates a provider with its connection configuration", async () => {
     const user = userEvent.setup();
     const { onClose, onSaved } = renderModal();

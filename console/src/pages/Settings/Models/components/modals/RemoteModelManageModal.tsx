@@ -66,6 +66,8 @@ export function RemoteModelManageModal({
   const [form] = Form.useForm();
   const enteredModelId = Form.useWatch("id", form);
   const enteredModelType = Form.useWatch("model_type", form) ?? "chat";
+  const supportsDecision = current.decision_protocol === "systemone";
+  const decisionOnly = supportsDecision && !current.chat_model;
   const seen = useRef(new Set(provider.seen_model_ids ?? []));
   const [seenIds, setSeenIds] = useState(seen.current);
   const hoverTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -308,10 +310,14 @@ export function RemoteModelManageModal({
         okText={t("models.pool.enableAll")}
       />
       <div style={{ display: configId ? "none" : "contents" }}>
-        {!current.support_model_discovery &&
+        {decisionOnly ? (
+          <p className={styles.hint}>{t("models.systemOneHint")}</p>
+        ) : (
+          !current.support_model_discovery &&
           current.discovery_support_reason && (
             <p className={styles.hint}>{current.discovery_support_reason}</p>
-          )}
+          )
+        )}
         <ModelPoolFilters
           actions={
             <>
@@ -637,6 +643,7 @@ export function RemoteModelManageModal({
               }}
               onClose={() => setConfigId(null)}
               chatModel={current.chat_model}
+              supportsDecision={supportsDecision}
               thinkingParamStyle={
                 configuredModel.thinking_param_style ??
                 current.thinking_param_style
@@ -666,7 +673,7 @@ export function RemoteModelManageModal({
           form={form}
           layout="vertical"
           initialValues={{
-            model_type: current.chat_model ? "chat" : "decision",
+            model_type: decisionOnly ? "decision" : "chat",
           }}
         >
           <ModelIdentityFields
@@ -678,20 +685,39 @@ export function RemoteModelManageModal({
               const model = rows.find((row) => row.id === id);
               if (model)
                 form.setFieldsValue({
-                  model_type: model.model_type ?? "chat",
+                  model_type:
+                    decisionOnly ||
+                    (supportsDecision && model.model_type === "decision")
+                      ? "decision"
+                      : "chat",
                 });
             }}
           />
           <Form.Item name="model_type" label={t("models.modelType")}>
             <Select
+              disabled={decisionOnly || !supportsDecision}
               options={[
-                { value: "chat", label: t("models.modelTypeChat") },
-                { value: "decision", label: t("models.modelTypeDecision") },
+                {
+                  value: "chat",
+                  label: t("models.modelTypeChat"),
+                  disabled: decisionOnly,
+                },
+                {
+                  value: "decision",
+                  label: t("models.modelTypeDecision"),
+                  disabled: !supportsDecision,
+                },
               ]}
             />
           </Form.Item>
           {enteredModelType === "decision" ? (
-            <p>{t("models.decisionModelHint")}</p>
+            <p>
+              {t(
+                decisionOnly
+                  ? "models.systemOneHint"
+                  : "models.decisionModelHint",
+              )}
+            </p>
           ) : (
             <ModelInfoPreview
               providerId={current.id}
