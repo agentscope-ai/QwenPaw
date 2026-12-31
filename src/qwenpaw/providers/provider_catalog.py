@@ -26,6 +26,7 @@ from .services.deepseek import DeepSeekProvider
 from .services.kimi import KimiProvider
 from .services.zhipu import ZhipuProvider
 from .services.siliconflow import SiliconFlowProvider
+from .services.voight import VoightProvider
 from .services.volcengine import VolcengineProvider
 from .services.aliyun import AliyunPlanProvider, AliyunTokenPlanProvider
 from .services.minimax import MiniMaxProvider
@@ -429,6 +430,17 @@ PROVIDER_OPENROUTER = OpenRouterProvider(
     },
 )
 
+PROVIDER_VOIGHT = VoightProvider(
+    id="voight",
+    name="Voight",
+    base_url="https://gateway.voight.xyz/v1",
+    api_key_prefix="vk_",
+    models=_models("voight"),
+    freeze_url=True,
+    support_model_discovery=True,
+    meta={"api_key_url": "https://dashboard.voight.xyz/keys"},
+)
+
 PROVIDER_LMSTUDIO = LMStudioProvider(
     id="lmstudio",
     name="LM Studio",
@@ -574,6 +586,7 @@ BUILTIN_PROVIDERS: tuple[Provider, ...] = (
     PROVIDER_VOLCENGINE_CN_AGENTPLAN,
     PROVIDER_MIMO_TOKENPLAN,
     PROVIDER_MIMO,
+    PROVIDER_VOIGHT,
 )
 
 BUILTIN_PROVIDER_CATALOG_KEYS = {
@@ -633,6 +646,7 @@ __all__ = [
     "PROVIDER_OPENROUTER",
     "PROVIDER_SILICONFLOW_CN",
     "PROVIDER_SILICONFLOW_INTL",
+    "PROVIDER_VOIGHT",
     "PROVIDER_VOLCENGINE_CN",
     "PROVIDER_VOLCENGINE_CN_AGENTPLAN",
     "PROVIDER_VOLCENGINE_CN_CODINGPLAN",

@@ -20,6 +20,11 @@ describe("providerIcon", () => {
     );
   });
 
+  it("returns the bundled logo for Voight", () => {
+    expect(providerIcon("voight")).toMatch(/svg/);
+    expect(providerIcon("voight")).not.toBe(FALLBACK);
+  });
+
   it("returns the fallback url for an unknown provider", () => {
     expect(providerIcon("unknown-provider")).toBe(FALLBACK);
     expect(providerIcon("")).toBe(FALLBACK);
