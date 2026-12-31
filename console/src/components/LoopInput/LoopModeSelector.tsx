@@ -18,11 +18,11 @@ import { useNavigate } from "react-router-dom";
 
 import {
   DEFAULT_LOOP_MODE,
+  fetchActiveLoopMode,
   fetchAvailableLoopModes,
   type LoopModeInfo,
   useLoopStore,
 } from "../../stores/loopStore";
-import { advisorModeApi } from "../../api/modules/advisorMode";
 import { chatApi } from "../../api/modules/chat";
 import { ADVISOR_LOOP_MODE_ID } from "../../constants/loopMode";
 import { useIsMobile } from "../../hooks/useIsMobile";
@@ -45,6 +45,7 @@ function ModeIcon({ mode, size = 14 }: { mode: LoopModeInfo; size?: number }) {
 }
 
 interface LoopModeSelectorProps {
+  busy?: boolean;
   className?: string;
   compact?: boolean;
   chatId?: string | null;
@@ -58,6 +59,7 @@ interface SelectorScope {
 }
 
 export function LoopModeSelector({
+  busy = false,
   className,
   compact = false,
   chatId,
@@ -97,12 +99,16 @@ export function LoopModeSelector({
   const activeMode = useLoopStore((state) => state.activeMode);
   const catalogLoading = useLoopStore((state) => state.catalogLoading);
   const catalogError = useLoopStore((state) => state.catalogError);
-  const canSwitchAdvisor =
-    sessionState === "awaiting_user" &&
-    activeMode?.id === ADVISOR_LOOP_MODE_ID &&
-    Boolean(chatId);
+  const canSwitchActive =
+    sessionState === "awaiting_user" && activeMode !== null && Boolean(chatId);
+  const locked =
+    busy || sessionState === "starting" || sessionState === "running";
+  useEffect(() => {
+    if (locked) setOpen(false);
+  }, [locked]);
 
   const selectMode = async (mode: LoopModeInfo) => {
+    if (locked || switching) return;
     const store = useLoopStore.getState();
     if (!chatId) {
       store.setSelectedMode(mode.id);
@@ -111,13 +117,23 @@ export function LoopModeSelector({
       setSwitchingScope(scope);
       setSwitchErrorScope(null);
       const saved = await store.saveSelectedMode(mode.id, async () => {
-        if (canSwitchAdvisor && mode.id !== activeMode?.id) {
-          await advisorModeApi.exitSession(chatId);
-          if (!isCurrentScope(scope)) return false;
+        try {
+          await chatApi.switchLoopMode(chatId, mode.id, activeMode?.id);
+        } catch (error) {
+          // A different tab may have changed the active loop.
+          if (
+            (error as { status?: number })?.status === 409 &&
+            isCurrentScope(scope)
+          ) {
+            await fetchActiveLoopMode({ chatId });
+          }
+          return false;
+        }
+        if (!isCurrentScope(scope)) return false;
+        if (canSwitchActive && mode.id !== activeMode.id) {
           store.clearActiveMode();
         }
-        await chatApi.updateChat(chatId, { loop_mode_id: mode.id });
-        return isCurrentScope(scope);
+        return true;
       });
       if (!isCurrentScope(scope)) return;
       setSwitchingScope(null);
@@ -130,7 +146,7 @@ export function LoopModeSelector({
     if (mode.id === ADVISOR_LOOP_MODE_ID) setAdvisorSetupOpen(true);
   };
 
-  const selectedMode = canSwitchAdvisor
+  const selectedMode = canSwitchActive
     ? activeMode
     : availableModes.find((mode) => mode.id === selectedModeId) ??
       DEFAULT_LOOP_MODE;
@@ -143,14 +159,12 @@ export function LoopModeSelector({
     [availableModes],
   );
 
-  if (sessionState !== "idle" && activeMode && !canSwitchAdvisor) {
+  if (sessionState !== "idle" && activeMode && !canSwitchActive) {
     const modeName = resolveLoopModeName(activeMode, t, lang);
-    const tooltip =
-      activeMode.source === "custom"
-        ? t("loop.activeCustomDescription")
-        : t("loop.activePersistentDescription");
     return (
-      <Tooltip title={tooltip}>
+      <Tooltip
+        title={locked ? t("loop.stopBeforeSwitch") : t("loop.awaiting_user")}
+      >
         <div
           className={[styles.activeMode, className].filter(Boolean).join(" ")}
           aria-label={`${modeName} ${t(`loop.${sessionState}`)}`}
@@ -194,7 +208,7 @@ export function LoopModeSelector({
                 selected ? styles.selected : ""
               }`}
               key={mode.id}
-              disabled={switching}
+              disabled={locked || switching}
               onClick={() => void selectMode(mode)}
               role="option"
               type="button"
@@ -286,8 +300,16 @@ export function LoopModeSelector({
       aria-haspopup="listbox"
       aria-label={t("loop.selectorAria")}
       className={[styles.modeTrigger, className].filter(Boolean).join(" ")}
-      disabled={switching || (catalogLoading && availableModes.length === 0)}
-      title={compact ? resolveLoopModeName(selectedMode, t, lang) : undefined}
+      disabled={
+        locked || switching || (catalogLoading && availableModes.length === 0)
+      }
+      title={
+        locked
+          ? t("loop.stopBeforeSwitch")
+          : compact
+          ? resolveLoopModeName(selectedMode, t, lang)
+          : undefined
+      }
       onClick={isMobile ? () => setOpen((current) => !current) : undefined}
       type="button"
     >
@@ -301,7 +323,7 @@ export function LoopModeSelector({
           <span data-composer-collapse-content>
             {resolveLoopModeName(selectedMode, t, lang)}
           </span>
-          {canSwitchAdvisor && (
+          {canSwitchActive && (
             <span className={styles.activeState} data-composer-collapse-content>
               {t("loop.awaiting_user")}
             </span>
@@ -327,7 +349,7 @@ export function LoopModeSelector({
         {advisorSetup}
         <OsDrawer
           aria-label={t("loop.selectorTitle")}
-          open={open}
+          open={open && !locked}
           placement="bottom"
           height="auto"
           closable={false}
@@ -355,7 +377,7 @@ export function LoopModeSelector({
         arrow={false}
         content={content}
         onOpenChange={setOpen}
-        open={open}
+        open={open && !locked}
         classNames={{ root: styles.modePopover }}
         placement="topLeft"
         trigger="click"

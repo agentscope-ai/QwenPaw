@@ -341,7 +341,9 @@ class TaskTracker:
             channel_handoff_safe or _CHANNEL_HANDOFF_SAFE.get(),
         )
         async with self._lock:
-            if identity in self._blocked_sessions or not await can_start():
+            if identity in self._blocked_sessions:
+                raise RunUnavailableError("conversation is busy")
+            if not await can_start():
                 raise RunUnavailableError("conversation deletion is pending")
             self._session_tasks.setdefault(identity, {})[task] = owner
             if handoff_safe and task is not None:
@@ -365,6 +367,28 @@ class TaskTracker:
                         self._handoff_safe_session_counts.pop(task, None)
                     else:
                         self._handoff_safe_session_counts[task] = remaining
+
+    @asynccontextmanager
+    async def reserve_idle_session(self, run_key: str, identity):
+        """Exclude new runs and writers without interrupting existing work."""
+        identity = session_storage_identity(*identity)
+        async with self._lock:
+            state = self._runs.get(run_key)
+            if (
+                run_key in self._blocked_runs
+                or (state is not None and self._is_running(state))
+                or identity in self._blocked_sessions
+                or self._session_tasks.get(identity)
+            ):
+                raise RunUnavailableError("conversation is busy")
+            self._blocked_runs.add(run_key)
+            self._blocked_sessions.add(identity)
+        try:
+            yield
+        finally:
+            async with self._lock:
+                self._blocked_runs.remove(run_key)
+                self._blocked_sessions.remove(identity)
 
     @asynccontextmanager
     async def stop_session_writers(self, identities):
@@ -402,6 +426,8 @@ class TaskTracker:
         Registration is synchronous so admission cannot race an idle check.
         The caller must keep the task alive until its resources settle.
         """
+        if run_key in self._blocked_runs:
+            raise RunUnavailableError("conversation is busy")
         state = self._runs.get(run_key)
         if state is not None and not state.task.done():
             raise ValueError(f"Task is already tracked: {run_key}")
@@ -728,9 +754,9 @@ class TaskTracker:
             cancel_task: asyncio.Future | None = None
             wait_task: asyncio.Future | None = None
             async with self._lock:
-                if run_key in self._blocked_runs or (
-                    can_start is not None and not await can_start()
-                ):
+                if run_key in self._blocked_runs:
+                    raise RunUnavailableError("conversation is busy")
+                if can_start is not None and not await can_start():
                     raise RunUnavailableError(
                         "Conversation was deleted or deletion needs retry",
                     )

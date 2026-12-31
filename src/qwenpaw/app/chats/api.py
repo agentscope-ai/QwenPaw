@@ -28,6 +28,7 @@ from .provider_migration import (
     recover_qoder_boundaries,
 )
 from .manager import ChatManager, MAX_BATCH_SIZE
+from .loop_mode import switch_chat_loop
 from .models import (
     session_storage_identity,
     BatchArchiveResult,
@@ -2475,14 +2476,16 @@ async def get_chat(
 async def update_chat(
     chat_id: str,
     spec: ChatUpdate,
-    mgr: ChatManager = Depends(get_chat_manager),
+    workspace=Depends(get_workspace),
+    expected_active_mode_id: str | None = None,
 ):
     """Update an existing chat.
 
     Args:
         chat_id: Chat UUID
         spec: Partial chat update payload
-        mgr: Chat manager dependency
+        workspace: Agent owning the loop and session
+        expected_active_mode_id: Active loop seen by the client, or idle
 
     Returns:
         Updated chat spec
@@ -2491,7 +2494,14 @@ async def update_chat(
         HTTPException: If chat not found (404)
     """
     try:
-        updated = await mgr.patch_chat(chat_id, spec)
+        if spec.loop_mode_id is not None:
+            return await switch_chat_loop(
+                workspace,
+                chat_id,
+                spec,
+                expected_active_mode_id,
+            )
+        updated = await workspace.chat_manager.patch_chat(chat_id, spec)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if updated is None:

@@ -6205,8 +6205,7 @@
     "starting": "正在启动",
     "running": "运行中",
     "awaiting_user": "等待你的回复",
-    "activePersistentDescription": "该模式会在当前会话中持续生效，直到任务结束或重新开始会话。",
-    "activeCustomDescription": "该自定义模式会持续生效，直到使用 /mode off、/clear 或 /new。",
+    "stopBeforeSwitch": "如需切换模式，请先停止当前运行。",
     "loadError": "部分 Loop 模式加载失败。",
     "retry": "重试",
     "modes": {

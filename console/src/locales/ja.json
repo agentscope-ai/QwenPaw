@@ -5316,8 +5316,7 @@
     "starting": "開始中",
     "running": "実行中",
     "awaiting_user": "返信待ち",
-    "activePersistentDescription": "このモードは完了するか会話をリセットするまで有効です。",
-    "activeCustomDescription": "このカスタムモードは /mode off、/clear、/new のいずれかを使用するまで有効です。",
+    "stopBeforeSwitch": "モードを切り替えるには、先に現在の実行を停止してください。",
     "loadError": "一部の Loop モードを読み込めませんでした。",
     "retry": "再試行",
     "modes": {

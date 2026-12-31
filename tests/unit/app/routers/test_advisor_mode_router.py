@@ -3,6 +3,7 @@
 """Unit tests for ``/api/advisor-mode``."""
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 from types import SimpleNamespace
 
@@ -12,6 +13,8 @@ from fastapi.testclient import TestClient
 
 import qwenpaw.app.routers.advisor_mode as advisor_router_module
 from qwenpaw.app.routers.advisor_mode import router as advisor_router
+from qwenpaw.app.chats.models import ChatSpec
+from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 
 
@@ -235,13 +238,12 @@ def test_exit_session_keeps_chat_and_ends_advisor_mode(
     stored_config.advisor_mode.enabled = True
     ctx = SimpleNamespace(session_id="session-1", agent_config=stored_config)
     assert mode.is_active(ctx)
-    chat = SimpleNamespace(id="chat-1", session_id="session-1")
+    chat = ChatSpec(id="chat-1", session_id="session-1", user_id="user-1")
     workspace = SimpleNamespace(
         agent_id="agent-1",
+        config=stored_config,
         chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
-        task_tracker=SimpleNamespace(
-            get_status=AsyncMock(return_value="idle"),
-        ),
+        task_tracker=TaskTracker(),
         plugins=SimpleNamespace(modes=[mode]),
     )
 
@@ -259,21 +261,19 @@ def test_exit_session_keeps_chat_and_ends_advisor_mode(
     )
     assert response.status_code == 204
     assert not mode.is_active(ctx)
-    workspace.chat_manager.get_chat.assert_awaited_once_with("chat-1")
+    workspace.chat_manager.get_chat.assert_awaited_with("chat-1")
 
 
-def test_exit_session_rejects_a_running_chat(client, monkeypatch):
+async def test_exit_session_rejects_a_running_chat(client, monkeypatch):
     from qwenpaw.modes.advisor import AdvisorMode
 
     mode = AdvisorMode()
     mode.session_state("session-1").override = True
-    chat = SimpleNamespace(id="chat-1", session_id="session-1")
+    chat = ChatSpec(id="chat-1", session_id="session-1", user_id="user-1")
     workspace = SimpleNamespace(
         agent_id="agent-1",
         chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
-        task_tracker=SimpleNamespace(
-            get_status=AsyncMock(return_value="running"),
-        ),
+        task_tracker=TaskTracker(),
         plugins=SimpleNamespace(modes=[mode]),
     )
 
@@ -285,11 +285,20 @@ def test_exit_session_rejects_a_running_chat(client, monkeypatch):
         "get_agent_for_request",
         get_workspace,
     )
-    response = client.post(
-        "/api/advisor-mode/session/exit",
-        json={"chat_id": "chat-1"},
+    done = asyncio.Event()
+    task = workspace.task_tracker.start_background_task(
+        chat.id,
+        lambda: asyncio.create_task(done.wait()),
     )
-    assert response.status_code == 409
+    try:
+        response = client.post(
+            "/api/advisor-mode/session/exit",
+            json={"chat_id": "chat-1"},
+        )
+        assert response.status_code == 409
+    finally:
+        done.set()
+        await task
     assert mode.session_state("session-1").override is True
 
 

@@ -5638,6 +5638,7 @@ export default function ChatPage() {
                   compact={false}
                   chatId={backendChatId}
                   agentId={selectedAgent}
+                  busy={Boolean(chatLoading) || showDetachedRunStop}
                 />
               </ComposerResponsiveItem>
             )}

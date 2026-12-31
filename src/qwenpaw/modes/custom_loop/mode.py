@@ -128,6 +128,12 @@ class DeclarativeLoopMode(AgentMode):
         """Clear this mode's current-session state."""
         self._handler.reset_session()
 
+    async def on_loop_exit(self, ctx: HookContext) -> None:
+        """Release only this loop's activation and gates."""
+        if self.is_active(ctx):
+            await self.on_conversation_reset(ctx)
+            self._activation_store.deactivate(ctx.session_id)
+
     def _is_current_session_active(self) -> bool:
         session_id = get_current_session_id() or "default"
         return self._activation_store.current(session_id) == self.config.id

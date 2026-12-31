@@ -28,7 +28,12 @@
     color 160ms ease;
 }
 
-.modeTrigger:hover,
+.modeTrigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.modeTrigger:enabled:hover,
 .modeTrigger[aria-expanded="true"] {
   border-color: color-mix(in srgb, var(--app-accent) 42%, transparent);
   background: color-mix(in srgb, var(--app-accent-soft) 64%, transparent);

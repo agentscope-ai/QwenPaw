@@ -106,7 +106,6 @@ export interface ChatResolution {
 }
 
 export interface ChatUpdateRequest {
-  loop_mode_id?: string;
   name?: string;
   pinned?: boolean;
   group_id?: string;

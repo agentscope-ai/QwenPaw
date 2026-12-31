@@ -14,6 +14,14 @@ vi.mock("../authHeaders", () => ({
 import { request } from "../request";
 import { getApiToken } from "../config";
 
+it("saves a mode and identifies the loop to exit in one request", async () => {
+  await chatApi.switchLoopMode("chat/id", "goal", "plugin:review");
+  expect(request).toHaveBeenCalledWith(
+    "/chats/chat%2Fid?expected_active_mode_id=plugin%3Areview",
+    { method: "PUT", body: JSON.stringify({ loop_mode_id: "goal" }) },
+  );
+});
+
 it("resolves a deep link with an explicit alias scope and abort signal", async () => {
   const controller = new AbortController();
   await chatApi.resolveChat("chat/id", {

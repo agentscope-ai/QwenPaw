@@ -5085,8 +5085,7 @@
     "starting": "Memulai",
     "running": "Sedang berjalan",
     "awaiting_user": "Menunggu balasan Anda",
-    "activePersistentDescription": "Mode ini tetap aktif dalam percakapan hingga selesai atau percakapan diatur ulang.",
-    "activeCustomDescription": "Mode kustom ini tetap aktif hingga Anda menggunakan /mode off, /clear, atau /new.",
+    "stopBeforeSwitch": "Hentikan proses yang sedang berjalan sebelum beralih mode.",
     "loadError": "Beberapa mode Loop tidak dapat dimuat.",
     "retry": "Coba lagi",
     "modes": {

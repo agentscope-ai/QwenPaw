@@ -13,7 +13,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..agent_context import get_agent_for_request
+from ..agent_context import get_agent_for_request, scoped_session_id
+from ..chats.loop_mode import idle_loop_chat, loop_context
 from ...config.config import AdvisorThinkingLevel
 from ...modes.advisor.models import (
     default_advisor_slot,
@@ -121,15 +122,13 @@ async def exit_advisor_session(
     from ...modes.advisor import AdvisorMode
 
     workspace = await get_agent_for_request(request)
-    chat = await workspace.chat_manager.get_chat(body.chat_id)
-    if chat is None:
-        raise HTTPException(status_code=404, detail="Chat not found")
-    if await workspace.task_tracker.get_status(chat.id) == "running":
-        raise HTTPException(status_code=409, detail="Chat is still running")
-    for mode in getattr(workspace.plugins, "modes", []):
-        if isinstance(mode, AdvisorMode):
-            mode.end_session(chat.session_id)
-            return
+    async with idle_loop_chat(workspace, body.chat_id) as chat:
+        for mode in workspace.plugins.modes:
+            if isinstance(mode, AdvisorMode):
+                ctx = loop_context(workspace, chat.session_id, None, chat)
+                with scoped_session_id(chat.session_id):
+                    await mode.on_loop_exit(ctx)
+                return
     raise HTTPException(status_code=404, detail="Advisor Mode unavailable")
 
 
