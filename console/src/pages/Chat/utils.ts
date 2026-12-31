@@ -2,6 +2,7 @@
 // Types
 // ---------------------------------------------------------------------------
 import { chatApi } from "../../api/modules/chat";
+import { encodedPreviewPath } from "../../utils/filePreview";
 export type CopyableContent = {
   type?: string;
   text?: string;
@@ -32,6 +33,14 @@ export type RuntimeLoadingBridgeApi = {
 // ---------------------------------------------------------------------------
 // Text extraction utilities
 // ---------------------------------------------------------------------------
+
+export function formatBlockquote(text: string) {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+}
 
 /** Extract copyable text from assistant response. */
 export function extractCopyableText(response: CopyableResponse): string {
@@ -173,23 +182,11 @@ function decodeUriPathSegments(path: string): string {
 
 /** Convert file URL to stored path for backend: keep full path after `/files/preview/`. */
 export function toStoredName(v: string): string {
-  const marker = "/files/preview/";
-  const idx = v.indexOf(marker);
-  if (idx !== -1) {
-    let rest = v.slice(idx + marker.length);
-    const q = rest.indexOf("?");
-    if (q !== -1) rest = rest.slice(0, q);
-    const h = rest.indexOf("#");
-    if (h !== -1) rest = rest.slice(0, h);
-    if (rest) {
-      const decoded = decodeUriPathSegments(rest);
-      // Windows absolute path: C:\... or C:/...
-      const isWindowsAbsolute = /^[a-zA-Z]:[\\/]/.test(decoded);
-      if (isWindowsAbsolute) return decoded;
-      return decoded.startsWith("/") ? decoded : `/${decoded}`;
-    }
-  }
-  return v;
+  const path = encodedPreviewPath(v);
+  if (!path) return v;
+  const decoded = decodeUriPathSegments(path);
+  if (/^[a-zA-Z]:[\\/]/.test(decoded)) return decoded;
+  return decoded.startsWith("/") ? decoded : `/${decoded}`;
 }
 
 /** Convert content part URLs to stored name format. */
@@ -265,20 +262,22 @@ export function contentToRequestParts(
 // DOM utilities
 // ---------------------------------------------------------------------------
 
+const composerTextareaSelector = "textarea:not([data-queue-editor])";
+
 /** Return the sender textarea belonging to the focused sender surface. */
 export function getActiveSenderTextarea(): HTMLTextAreaElement | null {
   const focused =
     document.activeElement instanceof HTMLElement
       ? document.activeElement.closest('[class*="sender"]')
       : null;
-  const focusedTextarea = focused?.querySelector("textarea");
+  const focusedTextarea = focused?.querySelector(composerTextareaSelector);
   if (focusedTextarea instanceof HTMLTextAreaElement) {
     return focusedTextarea;
   }
 
   const candidates = Array.from(
     document.querySelectorAll<HTMLTextAreaElement>(
-      '[class*="sender"] textarea',
+      `[class*="sender"] ${composerTextareaSelector}`,
     ),
   );
   return (
@@ -298,14 +297,14 @@ export function getSenderTextareaFromTarget(
   if (!sender) return null;
 
   if (target instanceof HTMLTextAreaElement) {
-    return target;
+    return target.matches(composerTextareaSelector) ? target : null;
   }
 
   const isRichEditor =
     target.isContentEditable ||
     target.getAttribute("contenteditable") === "true";
   if (!isRichEditor) return null;
-  const textarea = sender.querySelector("textarea");
+  const textarea = sender.querySelector(composerTextareaSelector);
   return textarea instanceof HTMLTextAreaElement ? textarea : null;
 }
 

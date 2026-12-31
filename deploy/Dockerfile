@@ -10,6 +10,7 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS console-builder
 WORKDIR /app
 COPY console /app/console
 COPY src/qwenpaw/plugins/frontend /app/src/qwenpaw/plugins/frontend
+COPY plugins/bundle/computer-use/frontend/src/locale.ts /app/plugins/bundle/computer-use/frontend/src/locale.ts
 RUN cd /app/console && npm ci --include=dev && NODE_OPTIONS=--max-old-space-size=6144 npm run build
 
 # Alias for uv binary so COPY --from can reference a build-arg image.
@@ -50,6 +51,8 @@ ENV QWENPAW_ENABLED_CHANNELS=${QWENPAW_ENABLED_CHANNELS}
 
 ARG DEBIAN_FRONTEND=noninteractive
 
+# ffmpeg/ffprobe serve Creator's cutting, probing and replica pipeline;
+# libgeos-dev backs geopandas/GEOS for GIS inputs (same list as the plugin image).
 RUN apt-get update && apt-get install -y --fix-missing \
     ca-certificates \
     curl  \
@@ -67,6 +70,8 @@ RUN apt-get update && apt-get install -y --fix-missing \
     dbus-x11 \
     fonts-wqy-zenhei \
     fonts-wqy-microhei \
+    ffmpeg \
+    libgeos-dev \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && apt-get clean

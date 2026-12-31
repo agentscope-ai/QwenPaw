@@ -1188,6 +1188,7 @@ class ProjectRuntimeSessionStore:
         initial_creation: bool = False,
         hard_stop: bool = False,
         admission_guard: Callable[[], bool] | None = None,
+        supersede_active: bool = True,
     ) -> RequestAdmissionResult:
         """Persist a user request and decide review admission under one lock.
 
@@ -1292,7 +1293,8 @@ class ProjectRuntimeSessionStore:
                 # still generating when the first output is accepted. Keep
                 # its durable user-message envelope and legacy replay hash.
                 requires_review = (
-                    source != "review_approval_resume"
+                    supersede_active
+                    and source != "review_approval_resume"
                     and self._requires_review(
                         session,
                         channel=resolved_channel,

@@ -9,7 +9,11 @@ import {
   DownloadCancelledError,
   downloadFileFromUrl,
 } from "./downloadFileFromUrl";
-import { openExternalLink } from "./openExternalLink";
+import {
+  openExternalAuthorization,
+  openExternalLink,
+  reserveExternalPopup,
+} from "./openExternalLink";
 
 describe("openExternalLink", () => {
   const windowOpen = vi.fn();
@@ -43,6 +47,89 @@ describe("openExternalLink", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("opens platform authorization natively in Tauri without a popup", async () => {
+    isTauri.mockReturnValue(true);
+
+    const popup = reserveExternalPopup(
+      "qwenpaw-platform",
+      "popup,width=760,height=760",
+    );
+    await openExternalAuthorization(
+      "https://platform.agentscope.io/cli/login",
+      popup,
+    );
+
+    expect(popup).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("open_external_link", {
+      url: "https://platform.agentscope.io/cli/login",
+    });
+    expect(windowOpen).not.toHaveBeenCalled();
+  });
+
+  it("opens platform authorization through pywebview without a popup", async () => {
+    const openExternal = vi.fn();
+    window.pywebview = {
+      api: { open_external_link: openExternal },
+    } as typeof window.pywebview;
+
+    const popup = reserveExternalPopup(
+      "qwenpaw-platform",
+      "popup,width=760,height=760",
+    );
+    await openExternalAuthorization(
+      "https://platform.agentscope.io/cli/login",
+      popup,
+    );
+
+    expect(popup).toBeNull();
+    expect(openExternal).toHaveBeenCalledWith(
+      "https://platform.agentscope.io/cli/login",
+    );
+    expect(windowOpen).not.toHaveBeenCalled();
+  });
+
+  it("reserves a browser popup before opening platform authorization", async () => {
+    const popup = {
+      opener: {},
+      closed: false,
+      location: { replace: vi.fn() },
+    } as unknown as Window;
+    windowOpen.mockReturnValue(popup);
+
+    const reserved = reserveExternalPopup(
+      "qwenpaw-platform",
+      "popup,width=760,height=760",
+    );
+    await openExternalAuthorization(
+      "https://platform.agentscope.io/cli/login",
+      reserved,
+    );
+
+    expect(windowOpen).toHaveBeenCalledWith(
+      "about:blank",
+      "qwenpaw-platform",
+      "popup,width=760,height=760",
+    );
+    expect(popup.opener).toBeNull();
+    expect(popup.location.replace).toHaveBeenCalledWith(
+      "https://platform.agentscope.io/cli/login",
+    );
+  });
+
+  it("rejects non-HTTP authorization URLs", async () => {
+    await expect(
+      openExternalAuthorization("javascript:alert(1)", null),
+    ).rejects.toThrow("invalid_authorization_url");
+    expect(invoke).not.toHaveBeenCalled();
+    expect(windowOpen).not.toHaveBeenCalled();
+  });
+
+  it("reports browser popup blocking before starting authorization", () => {
+    expect(() =>
+      reserveExternalPopup("qwenpaw-platform", "popup,width=760,height=760"),
+    ).toThrow("popup_blocked");
   });
 
   it("uses the pywebview bridge for the legacy desktop app", () => {

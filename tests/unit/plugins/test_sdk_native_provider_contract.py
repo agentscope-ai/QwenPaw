@@ -780,13 +780,22 @@ async def test_plugin_model_publication_preserves_user_overrides(tmp_path):
         assert "supports_image" in model.config_overrides
 
 
-async def test_unsupported_decision_selection_preserves_default(tmp_path):
+@pytest.mark.parametrize("provider_id", ["native-test", "qwenpaw-local"])
+async def test_unsupported_decision_selection_preserves_default(
+    tmp_path,
+    provider_id,
+):
     from qwenpaw.config.config import ModelSlotConfig
 
     source = SOURCE.replace(
         "supports_multimodal=False",
         'model_type="decision"',
-    )
+    ).replace("native-test", provider_id)
+    if provider_id == "qwenpaw-local":
+        source = source.replace(
+            "require_api_key=False,",
+            "require_api_key=False, is_local=True,",
+        )
     async with PluginTestHost(tmp_path / "host") as host:
         await host.load(make_plugin(tmp_path, source, ["providers"]))
         handle = host._loader.get_loaded_plugin(
@@ -797,7 +806,7 @@ async def test_unsupported_decision_selection_preserves_default(tmp_path):
         await manager.save_active_model_async(original, model_type="decision")
         with pytest.raises(
             SDKError,
-            match="Decision model provider is unsupported",
+            match=f"Decision model provider '{provider_id}' is unsupported",
         ):
             await handle.select("model-A", model_type="decision")
         assert manager.default_models["decision"] == original
@@ -933,6 +942,10 @@ async def test_native_decision_calls_retain_transport_and_turn_ownership(
         "supports_multimodal=False)",
         'supports_multimodal=False, model_type="decision")',
     ).replace("https://prepared.test/v1", f"https://{endpoint}.test/v1")
+    source = source.replace("native-test", "qwenpaw-local").replace(
+        "require_api_key=False,",
+        "require_api_key=False, is_local=True,",
+    )
     clients = []
     requests = []
 
@@ -967,10 +980,24 @@ async def test_native_decision_calls_retain_transport_and_turn_ownership(
         client,
     )
     async with PluginTestHost(tmp_path / "host") as host:
+        plugin_id = "local-llamacpp"
         await host.load(
-            make_plugin(tmp_path, source, ["providers", "resources"]),
+            make_plugin(
+                tmp_path,
+                source,
+                ["providers", "resources"],
+                plugin_id=plugin_id,
+            ),
         )
-        provider = ProviderManager.get_instance().get_provider("native-test")
+        handle = host._loader.get_loaded_plugin(plugin_id).instance.provider
+        await handle.select("model-A", model_type="decision")
+        manager = ProviderManager.get_instance()
+        selected = manager.load_active_model(model_type="decision")
+        assert (selected.provider_id, selected.model) == (
+            "qwenpaw-local",
+            "model-A",
+        )
+        provider = manager.get_provider("qwenpaw-local")
         model = await provider.as_decision_model_async(
             "model-A",
             max_retries=0,
@@ -995,10 +1022,10 @@ async def test_native_decision_calls_retain_transport_and_turn_ownership(
                     with pytest.raises(expected):
                         await call
                 with pytest.raises(PluginBusyError):
-                    await host.unload("extension-contract")
+                    await host.unload(plugin_id)
             finally:
                 await model.client.aclose()
                 await turn.close()
         assert len(requests) == 1
         assert all(c._http_client.is_closed for c in clients)
-        assert (await host.unload("extension-contract")).quiescent
+        assert (await host.unload(plugin_id)).quiescent

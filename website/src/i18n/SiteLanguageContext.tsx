@@ -8,15 +8,30 @@ import {
 } from "react";
 import { i18n, LANG_KEY, type Lang } from "@/i18n";
 
-function getInitialLang(): Lang {
-  const params = new URLSearchParams(window.location.search);
-  const urlLang = params.get("lang");
+/**
+ * The visitor's preferred language, from `?lang=` or localStorage. A pure
+ * read, so a component can tell whether the prerendered English content is
+ * about to be replaced by Chinese.
+ */
+export function getPreferredLang(): Lang {
+  const urlLang = new URLSearchParams(window.location.search).get("lang");
   if (urlLang === "en" || urlLang === "zh") {
-    localStorage.setItem(LANG_KEY, urlLang);
     return urlLang;
   }
-  const v = localStorage.getItem(LANG_KEY);
-  return v === "zh" ? "zh" : "en";
+  return localStorage.getItem(LANG_KEY) === "zh" ? "zh" : "en";
+}
+
+/**
+ * Read the visitor's preferred language from `?lang=` or localStorage.
+ * Only ever called inside an effect (client), never during render, so static
+ * export can prerender a deterministic English first paint.
+ */
+function readStoredLang(): Lang {
+  const urlLang = new URLSearchParams(window.location.search).get("lang");
+  if (urlLang === "en" || urlLang === "zh") {
+    localStorage.setItem(LANG_KEY, urlLang);
+  }
+  return getPreferredLang();
 }
 
 export type SiteLanguageContextValue = {
@@ -29,7 +44,13 @@ const SiteLanguageContext = createContext<SiteLanguageContextValue | null>(
 );
 
 export function SiteLanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLang] = useState<Lang>(getInitialLang);
+  // Prerendered as English (canonical). The real language is resolved after
+  // mount so `window`/`localStorage` are never touched during SSG.
+  const [lang, setLang] = useState<Lang>("en");
+
+  useEffect(() => {
+    setLang(readStoredLang());
+  }, []);
 
   useEffect(() => {
     void i18n.changeLanguage(lang);

@@ -12,6 +12,14 @@ import {
 import i18n from "@/i18n";
 
 const actionRetryIds = new Map<string, string>();
+// Approvals outlive their card: the batch guard must still see an in-flight
+// single-card decision after filtering unmounts that card.
+const decisionsInFlight = new Set<string>();
+
+/** True while any approve/decline request is awaiting the backend. */
+export function authorizationDecisionInFlight(): boolean {
+  return decisionsInFlight.size > 0;
+}
 
 interface ExecutionAuthorizationState {
   projectId: string | null;
@@ -99,20 +107,25 @@ export const useExecutionAuthorizationStore =
         const clientRequestId =
           actionRetryIds.get(signature) ?? newClientId("authorization-approve");
         actionRetryIds.set(signature, clientRequestId);
-        const updated = await approveFileExecutionAuthorization(
-          projectId,
-          authorizationId,
-          request,
-          clientRequestId,
-        );
-        actionRetryIds.delete(signature);
-        if (get().projectId !== projectId) return;
-        requestId += 1;
-        set((state) => ({
-          items: state.items.map((item) =>
-            item.id === authorizationId ? updated : item,
-          ),
-        }));
+        decisionsInFlight.add(authorizationId);
+        try {
+          const updated = await approveFileExecutionAuthorization(
+            projectId,
+            authorizationId,
+            request,
+            clientRequestId,
+          );
+          actionRetryIds.delete(signature);
+          if (get().projectId !== projectId) return;
+          requestId += 1;
+          set((state) => ({
+            items: state.items.map((item) =>
+              item.id === authorizationId ? updated : item,
+            ),
+          }));
+        } finally {
+          decisionsInFlight.delete(authorizationId);
+        }
       },
       decline: async (authorizationId, authorizationToken) => {
         const { projectId } = get();
@@ -127,20 +140,25 @@ export const useExecutionAuthorizationStore =
         const clientRequestId =
           actionRetryIds.get(signature) ?? newClientId("authorization-decline");
         actionRetryIds.set(signature, clientRequestId);
-        const updated = await declineFileExecutionAuthorization(
-          projectId,
-          authorizationId,
-          request,
-          clientRequestId,
-        );
-        actionRetryIds.delete(signature);
-        if (get().projectId !== projectId) return;
-        requestId += 1;
-        set((state) => ({
-          items: state.items.map((item) =>
-            item.id === authorizationId ? updated : item,
-          ),
-        }));
+        decisionsInFlight.add(authorizationId);
+        try {
+          const updated = await declineFileExecutionAuthorization(
+            projectId,
+            authorizationId,
+            request,
+            clientRequestId,
+          );
+          actionRetryIds.delete(signature);
+          if (get().projectId !== projectId) return;
+          requestId += 1;
+          set((state) => ({
+            items: state.items.map((item) =>
+              item.id === authorizationId ? updated : item,
+            ),
+          }));
+        } finally {
+          decisionsInFlight.delete(authorizationId);
+        }
       },
       reset: () => {
         epoch += 1;

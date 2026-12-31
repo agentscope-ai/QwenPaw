@@ -5,6 +5,25 @@ from domain.errors import ConflictError
 from .json_pointer import escape_pointer_token
 
 
+def _variant_id_at_index(entity, raw_index):
+    """Mirror image_execution._variant_for() promptIndex semantics.
+
+    Returns None for every selector the execution path would reject
+    (bools, unparseable values, out-of-range indexes) so the approval
+    fails closed instead of binding a target execution cannot use.
+    """
+    if isinstance(raw_index, bool):
+        return None
+    try:
+        index = int(raw_index)
+    except (TypeError, ValueError):
+        return None
+    order = entity.variants.order
+    if index < 0 or index >= len(order):
+        return None
+    return order[index]
+
+
 def saved_authorization_prompt(project, authorization):
     if len(authorization.target_scope) != 1:
         raise ConflictError("此授权没有唯一的提示词目标")
@@ -33,8 +52,16 @@ def saved_authorization_prompt(project, authorization):
         entity_id = target.removeprefix("asset:")
         entity = project.visual.entities.items.get(entity_id)
         variant_id = parameters.get("variantId")
-        if entity and not variant_id and len(entity.variants.order) == 1:
-            variant_id = entity.variants.order[0]
+        raw_index = parameters.get("promptIndex")
+        if entity is not None:
+            if variant_id and raw_index is not None:
+                # _variant_for() rejects both selectors at execution time;
+                # the approval must fail closed on the same request.
+                variant_id = None
+            elif not variant_id and raw_index is not None:
+                variant_id = _variant_id_at_index(entity, raw_index)
+            elif not variant_id and len(entity.variants.order) == 1:
+                variant_id = entity.variants.order[0]
         if entity and variant_id in entity.variants.items:
             prompt = entity.variants.items[variant_id].prompt
             pointer = (

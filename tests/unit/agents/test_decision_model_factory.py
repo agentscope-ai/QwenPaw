@@ -20,6 +20,7 @@ def configured_provider(monkeypatch):
     result = TypeSafeProvider(
         id="typesafe",
         name="TypeSafe",
+        api_key="test-key",
         models=[
             {
                 "id": "global-decision",

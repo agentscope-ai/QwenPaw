@@ -1335,6 +1335,18 @@ class FileSpecialistToolRegistry:
                     "Specialist tool arguments 必须是 object",
                 )
 
+        if name in {"r2v_generation", "s2v_generation", "video_edit"}:
+            # Replica production exclusivity: the pipeline owns paid video
+            # generation while it runs; specialists must not race it.
+            from services.media_files.video_replica import (
+                replica_pipeline_active,
+            )
+
+            if replica_pipeline_active(project_id):
+                raise ValidationError(
+                    "复刻生成进行中，视频生产通道由其独占；" "请先停止复刻或等待完成后再提交生成。",
+                )
+
         if name in {
             "transcribe_source_audio",
             "commit_source_intelligence",

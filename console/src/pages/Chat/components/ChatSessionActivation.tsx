@@ -1,9 +1,18 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useSyncExternalStore, type RefObject } from "react";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../../../stores/sessionSwitchStore";
+import sessionApi from "../sessionApi";
+
 import {
   useChatAnywhereSessionsState,
   type IAgentScopeRuntimeWebUIRef,
 } from "@agentscope-ai/chat";
 import type { createSdkSessionAdapter } from "../sdkSessionAdapter";
+
+const noSubscription = () => () => {};
+const emptySnapshot = () => 0;
 
 /** Activate cached messages only after the SDK has adopted the route. */
 export function ChatSessionActivation({
@@ -16,6 +25,23 @@ export function ChatSessionActivation({
   adapter?: ReturnType<typeof createSdkSessionAdapter>;
 }) {
   const { currentSessionId } = useChatAnywhereSessionsState();
+  const intent = useSessionSwitchStore((state) => state.intent);
+  const revision = useSyncExternalStore(
+    adapter?.subscribe ?? noSubscription,
+    adapter?.getSnapshot ?? emptySnapshot,
+  );
+  useEffect(() => {
+    if (
+      intent?.phase === "handoff" &&
+      sessionId &&
+      currentSessionId &&
+      sessionApi.isActiveOwner(intent.owner) &&
+      sessionApi.getEffectiveSessionId(sessionId) === intent.targetId &&
+      sessionApi.getEffectiveSessionId(currentSessionId) === intent.targetId &&
+      adapter?.isReady(sessionId)
+    )
+      sessionSwitch.complete(intent.requestId);
+  }, [intent, sessionId, currentSessionId, adapter, revision]);
   useEffect(() => {
     if (sessionId && sessionId !== "new" && currentSessionId === sessionId) {
       const messages = sdkRef.current?.messages;

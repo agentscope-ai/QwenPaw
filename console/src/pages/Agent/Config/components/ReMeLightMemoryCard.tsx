@@ -14,6 +14,7 @@ import {
   ListTodo,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { isMemoryReindexConflict } from "@/utils/error";
 import { agentsApi } from "@/api";
 import type { ReMeLightMemoryConfig } from "@/api/types/agent";
 import { useAppMessage } from "@/hooks/useAppMessage";
@@ -21,6 +22,7 @@ import { useAgentStore } from "@/stores/agentStore";
 import styles from "../index.module.less";
 import { useMemoryMaintenance } from "../memoryMaintenanceContext";
 import { ReMeStatusModal } from "./ReMeStatusModal";
+import { MemoryModelChoice } from "./MemoryModelChoice";
 
 const AUTO_FIN_MAX_WINDOW_HOURS = 168;
 
@@ -139,10 +141,15 @@ export function ReMeLightMemoryCard() {
           );
           message.success(t("agentConfig.rebuildBm25IndexSuccess"));
         } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          message.error(
-            t("agentConfig.rebuildMemoryIndexFailed", { error: detail }),
-          );
+          if (isMemoryReindexConflict(error)) {
+            message.error(t("agentConfig.memoryIndexMaintenanceConflict"));
+          } else {
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            message.error(
+              t("agentConfig.rebuildMemoryIndexFailed", { error: detail }),
+            );
+          }
           throw error;
         } finally {
           setReindexing(false);
@@ -331,6 +338,26 @@ export function ReMeLightMemoryCard() {
             <ChevronRight size={16} aria-hidden="true" />
           </button>
         </div>
+      </section>
+
+      <section className={styles.memoryConfigPanel}>
+        <div className={styles.memorySectionHeader}>
+          <div
+            className={`${styles.memorySectionIcon} ${styles.memorySectionIconPrimary}`}
+          >
+            LLM
+          </div>
+          <div>
+            <h3>{t("agentConfig.memoryModelTitle")}</h3>
+            <p>{t("agentConfig.memoryModelDescription")}</p>
+          </div>
+        </div>
+        <Form.Item
+          label={t("agentConfig.memoryModelLabel")}
+          name={["reme_light_memory_config", "memory_model"]}
+        >
+          <MemoryModelChoice />
+        </Form.Item>
       </section>
 
       <div className={styles.memoryConfigGrid}>

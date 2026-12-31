@@ -9,10 +9,13 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { agentsApi } from "../../api/modules/agents";
 import type { MemoryTagFilePage, MemoryTagPage } from "../../api/types/agents";
+import { isMemoryReindexConflict, parseErrorDetail } from "../../utils/error";
 import type { FileSource, FileTarget, WorkspaceRoot } from "./types";
 import { workspacePath } from "./fileIdentity";
 import type { MemoryFileConfig } from "./useMemoryTagSupport";
 import styles from "./FilesWorkspace.module.less";
+
+type MemoryTagsViewState = "loading" | "ready" | "failed" | "unavailable";
 
 interface MemoryTagsNavigatorProps {
   agentId: string;
@@ -43,13 +46,16 @@ export default function MemoryTagsNavigator({
   const [data, setData] = useState<MemoryTagPage | MemoryTagFilePage | null>(
     null,
   );
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [viewState, setViewState] = useState<MemoryTagsViewState>("loading");
+  const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildFailure, setRebuildFailure] = useState<
+    "conflict" | "failed" | null
+  >(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setFailed(false);
+    setViewState("loading");
+    setRebuildFailure(null);
     const pending =
       tag === null
         ? agentsApi.getMemoryTags(agentId, page, controller.signal)
@@ -65,12 +71,17 @@ export default function MemoryTagsNavigator({
           return;
         }
         setData(result);
+        setViewState("ready");
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        // The tag index is optional: say why the pane is empty instead of
+        // reporting a generic failure the user cannot act on.
+        if (parseErrorDetail(error)?.code === "tag_index_unavailable") {
+          setViewState("unavailable");
+          return;
+        }
+        setViewState("failed");
       });
     return () => controller.abort();
   }, [agentId, tag, page, refresh, revision]);
@@ -80,6 +91,23 @@ export default function MemoryTagsNavigator({
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
+
+  const rebuildIndex = () => {
+    setRebuilding(true);
+    setRebuildFailure(null);
+    void agentsApi
+      .rebuildMemoryIndex(agentId, "tag")
+      .then(() => setRefresh((value) => value + 1))
+      .catch((error) => {
+        // Keep the "why this pane is empty" state and surface the failure
+        // beside the button. Raw ReMe exceptions are not a useful UI message;
+        // the backend log keeps the diagnostic detail.
+        setRebuildFailure(
+          isMemoryReindexConflict(error) ? "conflict" : "failed",
+        );
+      })
+      .finally(() => setRebuilding(false));
+  };
 
   const files = data && "total_files" in data ? data : null;
   const selectedWorkspacePath = selectedSource
@@ -95,6 +123,7 @@ export default function MemoryTagsNavigator({
   const tags = data && "total_tags" in data ? data : null;
   const total = files?.total_files ?? tags?.total_tags ?? 0;
   const pageCount = data ? Math.max(1, Math.ceil(total / data.page_size)) : 1;
+  const ready = viewState === "ready";
 
   return (
     <section
@@ -117,7 +146,7 @@ export default function MemoryTagsNavigator({
           <button
             type="button"
             className={styles.iconButton}
-            disabled={loading}
+            disabled={viewState === "loading"}
             aria-label={t("files.memoryTagsRefresh")}
             onClick={() => setRefresh((value) => value + 1)}
           >
@@ -125,7 +154,7 @@ export default function MemoryTagsNavigator({
           </button>
         </div>
         <p className={styles.tagsCount}>{t("files.memoryTagsScope")}</p>
-        {!loading && !failed && data && (
+        {ready && data && (
           <p className={styles.tagsCount} role="status">
             {t(
               tag === null
@@ -136,10 +165,34 @@ export default function MemoryTagsNavigator({
           </p>
         )}
       </header>
-      <div className={styles.tree} aria-busy={loading}>
-        {loading ? (
+      <div className={styles.tree} aria-busy={viewState === "loading"}>
+        {viewState === "loading" ? (
           <p role="status">{t("common.loading")}</p>
-        ) : failed ? (
+        ) : viewState === "unavailable" ? (
+          <div role="alert">
+            <p>{t("files.memoryTagsUnavailable")}</p>
+            <p className={styles.tagsCount}>
+              {t("files.memoryTagsUnavailableHint")}
+            </p>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              disabled={rebuilding}
+              onClick={rebuildIndex}
+            >
+              {rebuilding ? t("common.loading") : t("files.memoryTagsRebuild")}
+            </button>
+            {rebuildFailure && (
+              <p role="alert">
+                {t(
+                  rebuildFailure === "conflict"
+                    ? "files.memoryTagsRebuildConflict"
+                    : "files.memoryTagsRebuildFailed",
+                )}
+              </p>
+            )}
+          </div>
+        ) : viewState === "failed" ? (
           <div role="alert">
             <p>{t("files.memoryTagsLoadFailed")}</p>
             <button
@@ -214,12 +267,12 @@ export default function MemoryTagsNavigator({
           </ul>
         )}
       </div>
-      {data && !failed && pageCount > 1 && (
+      {ready && data && pageCount > 1 && (
         <footer className={styles.tagsPagination}>
           <button
             type="button"
             className={styles.iconButton}
-            disabled={loading || page <= 1}
+            disabled={page <= 1}
             aria-label={t("files.memoryTagsPrevious")}
             onClick={() => setPage((value) => value - 1)}
           >
@@ -229,7 +282,7 @@ export default function MemoryTagsNavigator({
           <button
             type="button"
             className={styles.iconButton}
-            disabled={loading || page >= pageCount}
+            disabled={page >= pageCount}
             aria-label={t("files.memoryTagsNext")}
             onClick={() => setPage((value) => value + 1)}
           >

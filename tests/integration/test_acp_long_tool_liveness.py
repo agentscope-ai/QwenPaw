@@ -53,10 +53,9 @@ class _FakeWorkspace:
     def __init__(self, stream) -> None:
         self._stream = stream
 
-    async def stream_query(self, request):
+    def stream_query(self, request):
         del request
-        async for event in self._stream():
-            yield event
+        return self._stream()
 
 
 def _content_event(text: str = "ok"):
@@ -300,10 +299,19 @@ async def test_queue_full_cancel_does_not_deadlock(monkeypatch):
 
     monkeypatch.setattr(acp_server, "_ACP_KEEPALIVE_SECONDS", 10.0)
     blocker = asyncio.Event()
+    queue_blocked = asyncio.Event()
+    producer = closed_by = None
 
     async def _stream():
-        for index in range(20):
-            yield _content_event(f"x{index}")
+        nonlocal producer, closed_by
+        producer = asyncio.current_task()
+        try:
+            for index in range(3):
+                if index == 2:
+                    queue_blocked.set()
+                yield _content_event(f"x{index}")
+        finally:
+            closed_by = asyncio.current_task()
 
     agent, _conn, session_id = await _agent_with_stream(
         monkeypatch,
@@ -323,11 +331,12 @@ async def test_queue_full_cancel_does_not_deadlock(monkeypatch):
             session_id=session_id,
         ),
     )
-    await asyncio.sleep(0.1)
+    await asyncio.wait_for(queue_blocked.wait(), timeout=2)
     prompt_task.cancel()
 
     response = await asyncio.wait_for(prompt_task, timeout=2)
     assert response.stop_reason == "cancelled"
+    assert closed_by is producer
     assert session_id not in agent._prompt_tasks
     assert session_id not in agent._cancel_events
 

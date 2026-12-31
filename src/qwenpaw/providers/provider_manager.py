@@ -86,6 +86,11 @@ PROVIDER_VOLCENGINE_CN_CODINGPLAN = (
 VOLCENGINE_CODINGPLAN_MODELS = _provider_catalog.VOLCENGINE_CODINGPLAN_MODELS
 VOLCENGINE_MODELS = _provider_catalog.VOLCENGINE_MODELS
 
+# The fields that identify the endpoint a capability declaration was
+# verified against: the gateway behind the URL, and the request protocol
+# the chat model class selects.
+_ENDPOINT_CHANGE_FIELDS = frozenset({"base_url", "chat_model"})
+
 
 class ProviderManager(
     ProviderManagerDiscoveryMixin,
@@ -110,6 +115,7 @@ class ProviderManager(
         self._discovery_generations: dict[str, int] = {}
         self._provider_revisions: dict[str, int] = {}
         self._provider_storage_paths: dict[tuple[str, str], Path] = {}
+        self._ephemeral_provider_ids: set[str] = set()
         self.root_path = SECRET_DIR / "providers"
         self.builtin_path = self.root_path / "builtin"
         self.custom_path = self.root_path / "custom"
@@ -382,6 +388,7 @@ class ProviderManager(
         provider = await run_sync_io(self.get_provider, provider_id)
         if provider is None:
             return False
+        is_ephemeral = self._is_ephemeral_provider(provider_id, provider)
         if callable(config):
             config = config(provider)
             if not config:
@@ -396,12 +403,29 @@ class ProviderManager(
             if field in candidate.__class__.model_fields
             and before_update.get(field) != getattr(candidate, field)
         }
+        self._reset_endpoint_capability_declarations(candidate, changed_fields)
         if candidate.is_custom:
             candidate = self._provider_from_data(candidate.model_dump())
+            # Preserve runtime session identity and non-persistence marker.
+            # pylint: disable=protected-access
+            candidate._request_session = provider._request_session
+            candidate.ephemeral = provider.ephemeral or is_ephemeral
         if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
             self._reset_model_availability(candidate)
             invalidate_api_metadata(candidate)
             candidate.models_syncing = False
+
+        if is_ephemeral:
+            candidate.ephemeral = True
+            if not self._is_current_provider(provider_id, provider, revision):
+                return False
+            installed = await self._commit_ephemeral_provider_snapshot(
+                provider_id,
+                candidate,
+            )
+            if installed and changed_fields:
+                self._bump_provider_revision(provider_id)
+            return installed
 
         provider_path = await self._provider_config_path_async(provider_id)
         await run_sync_io(
@@ -435,6 +459,60 @@ class ProviderManager(
         expected_revision: int | None = None,
     ) -> bool:
         """Update memory and disk under the shared provider path lock."""
+        current = self.get_provider(provider_id)
+        if current is not None and self._is_ephemeral_provider(
+            provider_id,
+            current,
+        ):
+            if (
+                expected_revision is not None
+                and not self._is_current_provider(
+                    provider_id,
+                    expected_provider or current,
+                    expected_revision,
+                )
+            ):
+                return False
+            candidate = current.configuration_snapshot()
+            before_update = candidate.model_dump()
+            candidate.update_config(config)
+            changed_fields = {
+                field
+                for field in config
+                if field in candidate.__class__.model_fields
+                and before_update.get(field) != getattr(candidate, field)
+            }
+            snapshot = candidate
+            self._reset_endpoint_capability_declarations(
+                candidate,
+                changed_fields,
+            )
+            if candidate.is_custom:
+                snapshot = self._provider_from_data(candidate.model_dump())
+            # pylint: disable=protected-access
+            snapshot._request_session = current._request_session
+            snapshot.ephemeral = True
+            if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
+                self._reset_model_availability(snapshot)
+                invalidate_api_metadata(snapshot)
+                snapshot.models_syncing = False
+            retired, installed = self._swap_ephemeral_provider_snapshot(
+                provider_id,
+                snapshot,
+            )
+            if not installed:
+                return False
+            if changed_fields:
+                self._bump_provider_revision(provider_id)
+            if retired is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    asyncio.run(retired.close())
+                else:
+                    loop.create_task(retired.close())
+            return True
+
         provider_path = self._provider_config_path(provider_id)
         with get_sync_path_lock(provider_path):
             provider = self.get_provider(provider_id)
@@ -460,6 +538,10 @@ class ProviderManager(
                 and before_update.get(field) != getattr(candidate, field)
             }
             snapshot = candidate
+            self._reset_endpoint_capability_declarations(
+                candidate,
+                changed_fields,
+            )
             if candidate.is_custom:
                 snapshot = self._provider_from_data(
                     candidate.model_dump(),
@@ -532,6 +614,30 @@ class ProviderManager(
         if provider_id in self.plugin_providers:
             return True
         return self.get_provider(provider_id) is provider
+
+    @staticmethod
+    def _reset_endpoint_capability_declarations(
+        provider: Provider,
+        changed_fields: set[str],
+    ) -> None:
+        """Drop gateway capability declarations when the endpoint changes.
+
+        ``supports_openai_prompt_cache`` describes one specific endpoint
+        reached over one request protocol: it says the gateway behind
+        ``base_url`` accepts the OpenAI prompt cache parameters on the
+        API that ``chat_model`` selects. Carrying the declaration over to
+        a different gateway, or to the other protocol of the same one
+        (``OpenAIResponseModel`` posts to ``/responses``,
+        ``OpenAIChatModel`` to ``/chat/completions``), would apply the
+        verified capability where the parameters may be rejected
+        upstream, so the declaration is dropped when ``base_url`` or
+        ``chat_model`` actually changes and kept for every other update
+        (a name, an API key, or resubmitting the current values).
+        """
+        if not _ENDPOINT_CHANGE_FIELDS.intersection(changed_fields):
+            return
+        if getattr(provider, "supports_openai_prompt_cache", None):
+            provider.supports_openai_prompt_cache = False
 
     @staticmethod
     def _reset_model_availability(provider: ProviderInfo) -> None:
@@ -1238,6 +1344,46 @@ class ProviderManager(
             self.builtin_providers.values(),
             refresh=refresh,
         )
+
+    def is_ephemeral_provider(
+        self,
+        provider_id: str,
+        provider: Provider | None = None,
+    ) -> bool:
+        """Return whether a provider is process-scoped and non-persistent."""
+        normalized = self._normalize_provider_id(provider_id)
+        ephemeral_ids = getattr(self, f"_ephemeral_provider_ids", set())
+        return normalized in ephemeral_ids or bool(
+            getattr(provider, f"ephemeral", False),
+        )
+
+    def register_ephemeral_provider(self, provider: Provider) -> None:
+        """Register an in-memory provider that must never be persisted."""
+        provider_id = self._normalize_provider_id(provider.id)
+        provider.ephemeral = True
+        self._ephemeral_provider_ids.add(provider_id)
+        self.custom_providers[provider_id] = provider
+
+    def unregister_ephemeral_provider(
+        self,
+        provider_id: str,
+        *,
+        request_session: str | None = None,
+    ) -> bool:
+        """Unregister an in-memory provider if it matches the owner session."""
+        normalized = self._normalize_provider_id(provider_id)
+        current = self.custom_providers.get(normalized)
+        if current is None:
+            self._ephemeral_provider_ids.discard(normalized)
+            return False
+        if (
+            request_session is not None
+            and getattr(current, f"_request_session", None) != request_session
+        ):
+            return False
+        self.custom_providers.pop(normalized, None)
+        self._ephemeral_provider_ids.discard(normalized)
+        return True
 
     def unregister_plugin_provider(self, provider_id: str) -> bool:
         """Remove a plugin provider from memory.

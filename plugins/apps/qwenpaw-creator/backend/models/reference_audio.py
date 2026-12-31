@@ -19,11 +19,23 @@ from utils.exceptions import ModelError
 
 
 @asynccontextmanager
-async def wan_voice_excerpt(url: str, *, voice_count: int):
-    """Yield a local WAV URL valid until its provider upload completes."""
+async def wan_voice_excerpt(
+    url: str,
+    *,
+    voice_count: int,
+    max_voices: int = 5,
+    total_seconds: float = 14.5,
+):
+    """Yield a local WAV URL valid until its provider upload completes.
 
-    if not 1 <= voice_count <= 5:
-        raise ValueError("Wan3 reference voice count must be between 1 and 5")
+    Wan3 documents five slots / 15s total audio; HappyWan documents ten
+    slots / 45s total, so both ceilings are caller-supplied.
+    """
+
+    if not 1 <= voice_count <= max_voices:
+        raise ValueError(
+            f"reference voice count must be between 1 and {max_voices}",
+        )
     executable = resolve_ffmpeg()
     if not executable:
         raise ModelError(
@@ -33,7 +45,7 @@ async def wan_voice_excerpt(url: str, *, voice_count: int):
     content, filename = await read_reference_media(url)
     # Leave room for container/sample rounding in the provider's duration
     # check. Each character keeps the same share of the total voice budget.
-    duration = 14.5 / voice_count
+    duration = total_seconds / voice_count
     with tempfile.TemporaryDirectory(prefix="creator-reference-voice-") as tmp:
         source = Path(tmp) / f"source{Path(filename).suffix}"
         output = Path(tmp) / "voice.wav"

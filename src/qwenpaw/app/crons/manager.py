@@ -25,6 +25,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from qwenpaw.exceptions import ConfigurationException
 
 from ...config import get_heartbeat_config
+from ...utils.io_utils import run_async_to_completion
 from ..inbox_store import append_event as append_inbox_event
 
 from ..console_push_store import append as push_store_append
@@ -329,6 +330,22 @@ class CronManager(ManagerBase):
         if job_id not in self._history:
             self._history[job_id] = await self._repo.get_history(job_id)
         return self._history[job_id]
+
+    async def _append_history(
+        self,
+        job_id: str,
+        record: CronExecutionRecord,
+    ) -> None:
+        """Finish the history write and shared cache update before shutdown."""
+
+        async def save() -> None:
+            self._history[job_id] = await self._repo.append_history(
+                job_id,
+                record,
+                limit=CRON_HISTORY_LIMIT,
+            )
+
+        await run_async_to_completion(save())
 
     def validate_job_spec(self, spec: CronJobSpec) -> None:
         """Fully validate scheduler registration without changing state."""
@@ -815,6 +832,21 @@ class CronManager(ManagerBase):
         if self._scheduler.get_job(job.id) is job:
             self._scheduler.remove_job(job.id)
 
+    def _track_manual_task(self, task: asyncio.Task) -> None:
+        self._manual_tasks.add(task)
+        task.add_done_callback(self._manual_tasks.discard)
+
+    def run_heartbeat_now(self) -> None:
+        """Register before yielding so reload can drain the entire run."""
+        if self._successor is not None:
+            self._successor.run_heartbeat_now()
+            return
+        task = asyncio.create_task(
+            self._heartbeat_callback(),
+            name="heartbeat-manual",
+        )
+        self._track_manual_task(task)
+
     async def run_job(self, job_id: str) -> None:
         """Trigger a job to run in the background (fire-and-forget).
 
@@ -845,8 +877,7 @@ class CronManager(ManagerBase):
             ),
             name=f"cron-run-{job_id}",
         )
-        self._manual_tasks.add(task)
-        task.add_done_callback(self._manual_tasks.discard)
+        self._track_manual_task(task)
         task.add_done_callback(lambda t: self._task_done_cb(t, job))
 
     # ----- callbacks -----
@@ -973,12 +1004,7 @@ class CronManager(ManagerBase):
             error=error_msg,
             trigger="scheduled",
         )
-        records = await self._repo.append_history(
-            job.id,
-            record,
-            limit=CRON_HISTORY_LIMIT,
-        )
-        self._history[job.id] = records
+        await self._append_history(job.id, record)
 
     async def _register_or_update(self, spec: CronJobSpec) -> None:
         # Validate and build trigger first. If schedule is invalid, fail fast
@@ -1300,12 +1326,7 @@ class CronManager(ManagerBase):
                     error=st.last_error,
                     trigger=trigger,
                 )
-                records = await self._repo.append_history(
-                    job.id,
-                    record,
-                    limit=CRON_HISTORY_LIMIT,
-                )
-                self._history[job.id] = records
+                await self._append_history(job.id, record)
                 if execution_succeeded:
                     if delivery_failed:
                         try:

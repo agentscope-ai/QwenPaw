@@ -141,6 +141,11 @@
   gap: 2px 8px;
   min-width: 0;
   padding: 8px 0;
+
+  // Keep the 44px touch targets and form border inside the SDK's 54px header.
+  &[data-editing="true"] {
+    padding-block: 0;
+  }
 }
 .titleRow {
   grid-column: 1;
@@ -258,10 +263,7 @@
       width: 100%;
     }
     .actions {
-      grid-row: 2;
-    }
-    .activity {
-      grid-column: 1;
+      display: none;
     }
   }
 }

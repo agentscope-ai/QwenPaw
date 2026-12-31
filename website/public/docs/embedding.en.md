@@ -94,10 +94,11 @@ including the score, vector, and keyword fields, without summarizing or rewritin
 
 After saving a new backend, endpoint, model, dimensions, or `use_dimensions` value, follow the Console prompt and rebuild the index. Vector search remains unavailable until the rebuild succeeds, while BM25 keyword search remains available. Changing only the API key does not change the vector space and does not require a rebuild.
 
-Use `scope=embedding` to rebuild only vectors, or the default `scope=all` to rebuild BM25 first and vectors second:
+Use `scope=embedding` to rebuild only vectors, `scope=tag` to rebuild only the tag index (for tag-index recovery, with no embedding model required), `scope=bm25` to rebuild only the keyword index, or the default `scope=all` to rebuild the BM25, embedding, and tag indexes. The `embedding` and `all` scopes require an enabled Embedding configuration:
 
 ```http
 POST /api/agents/{agentId}/memory/reindex?scope=embedding
+POST /api/agents/{agentId}/memory/reindex?scope=tag
 ```
 
 To abandon a vector-space change that has not yet been rebuilt, use the Console undo action or call the following endpoint to restore the previous configuration that matches the existing vectors:

@@ -3,6 +3,10 @@
 # lockfile here. Creator persistence is filesystem-native.
 oss2
 imageio-ffmpeg
+# Reference-image upscaling before submission (DashScope rejects media
+# below 240x240). Direct import in video_replica; do not rely on the
+# transitive copy pulled in by matplotlib.
+pillow
 # Document reading (vendored mm_plugins renderers): PDF page rendering,
 # table/data rendering and XLSX ingestion. Notebook (nbformat) and SVG
 # (resvg_py) renderers degrade gracefully and stay optional.

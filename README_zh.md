@@ -60,6 +60,8 @@
 
 ## 新闻
 
+- [2026-12-14] **v2.3.1** | 新增手机 Web App，支持在云端和已连接的本机工作区继续对话、处理审批；新增会话分支和 Linux 桌面安装包，本地模型和智能体后端改由官方插件管理。 [v2.3.1 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.3.1)
+
 - [2026-11-11] **v2.3.0** | 新增 Piccolo 本地决策模型、QwenPaw 社区接入、支持大小模型协同的 Advisor Mode，Code Mode；重构插件系统，提供插件 SDK 并将频道插件化；支持图片记忆与标签浏览，改进控制台与桌面多窗口体验。 [v2.3.0 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.3.0)
 
 - [2026-10-15] **v2.2.2** | 控制台更新、新的 QwenPaw-Flash 模型覆盖 9B/27B/35B-A3B、新增可迁移 Codex/Qoder 数据的 PawPort，以及 Creator 2.0.1 和 Data 0.3.0。 [v2.2.2 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.2.2)
@@ -67,8 +69,6 @@
 - [2026-09-10] **v2.2.1** | Creator 1.2 蓝图工作台、按智能体配置的模型路由和统一环境管理。[v2.2.1 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.2.1)
 
 - [2026-09-03] **v2.2.0** | 新增可自托管的多用户 QwenPaw Hub、QwenPaw Mail、原生 QwenPaw Data、统一模型路由和 Creator 1.1，并全面改进应用市场、控制台、Skills、频道与运行可靠性。[v2.2.0 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.2.0)
-
-- [2026-08-13] **v2.1.0** | QwenPaw OS Shell、统一文件工作区、QwenPaw Creator、Codex/Qoder 智能体接入、Browser-use、Computer-use、工作区检查点和长对话任务续接等。[v2.1.0 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.1.0)
 
 [全部发布说明 →](https://qwenpaw.agentscope.io/release-notes)
 
@@ -108,7 +108,7 @@ qwenpaw app
 
 Codex 和 Qoder 后端需在 **设置 → 插件** 中单独安装。`full` 不包含两家 SDK；过渡期 `codex`/`qoder` extra 只准备依赖。已有用户应在升级后重启宿主前，按[离线准备与迁移说明](https://qwenpaw.agentscope.io/docs/plugins#可选-codex-与-qoder-后端)完成迁移。
 
-![Console](https://img.alicdn.com/imgextra/i2/O1CN01EP1ra01iOAcBvF0TC_!!6000000004402-2-tps-3822-2070.png)
+![QwenPaw 控制台聊天首页](https://img.alicdn.com/imgextra/i3/O1CN01RkVYIjIiWRJ5qXns_!!6000000000875-2-tps-2880-1800.png)
 
 ---
 

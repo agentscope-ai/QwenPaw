@@ -253,17 +253,27 @@
     }
   }
 
+  .markdownTableScroll {
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 0.75em 0;
+  }
+
   table {
     border-collapse: collapse;
     width: 100%;
-    margin: 0.75em 0;
     font-size: 0.9em;
 
     th,
     td {
       border: 1px solid var(--app-border);
+      min-inline-size: 6em;
       padding: 6px 12px;
       text-align: left;
+    }
+
+    :is(th, td) code:not(pre code) {
+      white-space: pre;
     }
 
     th {

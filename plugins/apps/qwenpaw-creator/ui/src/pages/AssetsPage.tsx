@@ -477,30 +477,33 @@ function visualSettingCardName(
 }
 
 function assetItems(project: ProjectDocument): AssetItem[] {
-  const sources = Object.values(project.assets.source_versions_by_id).map(
-    (source): AssetItem => ({
-      id: source.version_id,
-      ref: `asset-version:${source.version_id}`,
-      kind: "source",
-      name: source.name || source.version_id,
-      description: String(
-        source.metadata.description ||
-          source.metadata.user_notes ||
-          i18n.t("assets.userImportedSource"),
-      ),
-      mediaKind: source.media_kind,
-      mediaType: source.media_type,
-      previewUrl: ["image", "video", "audio"].includes(source.media_kind)
-        ? getAssetVersionMediaUrl(source.version_id)
-        : undefined,
-      createdAt: source.created_at,
-      durationSeconds: source.duration_seconds,
-      checksum: source.checksum,
-      provenanceRefs: source.provenance_refs,
-      metadata: source.metadata,
-      raw: source,
-    }),
-  );
+  // Person crops are extraction artifacts (review-tray only), not uploads.
+  const sources = Object.values(project.assets.source_versions_by_id)
+    .filter((source) => !source.logical_asset_id.startsWith("person-"))
+    .map(
+      (source): AssetItem => ({
+        id: source.version_id,
+        ref: `asset-version:${source.version_id}`,
+        kind: "source",
+        name: source.name || source.version_id,
+        description: String(
+          source.metadata.description ||
+            source.metadata.user_notes ||
+            i18n.t("assets.userImportedSource"),
+        ),
+        mediaKind: source.media_kind,
+        mediaType: source.media_type,
+        previewUrl: ["image", "video", "audio"].includes(source.media_kind)
+          ? getAssetVersionMediaUrl(source.version_id)
+          : undefined,
+        createdAt: source.created_at,
+        durationSeconds: source.duration_seconds,
+        checksum: source.checksum,
+        provenanceRefs: source.provenance_refs,
+        metadata: source.metadata,
+        raw: source,
+      }),
+    );
   // Slot-first artifact cards: every ArtifactSlot occupies ONE position and
   // its versions switch inline (no flat tiling of stale history). Scripts
   // are text workproducts reviewed on the blueprint, not library assets.

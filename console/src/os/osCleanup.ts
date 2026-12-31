@@ -17,7 +17,10 @@ import { useOsIcons } from "./osIconStore";
 import { useOsRoute } from "./osRouteStore";
 import { useOsDock } from "./osDockStore";
 import { appsBySource } from "./osAppRegistry";
-import { removePluginRuntime } from "../plugins/pluginRuntimeCleanup";
+import {
+  consumeUnloadedAppRouteId,
+  unloadPluginRuntime,
+} from "../plugins/usePluginLoader";
 
 /** Purge desktop state for the given app route ids (confirmed removals). */
 export function purgeAppState(routeIds: Iterable<string>): void {
@@ -31,17 +34,29 @@ export function purgeAppState(routeIds: Iterable<string>): void {
 
 /**
  * Purge desktop state for a plugin bundle after a confirmed uninstall.
- * Must run before the registry drops the plugin's routes (i.e. before a
- * reload), while the source -> app mapping is still resolvable.
+ * Prefers the live registry mapping; if an immediate uninstall teardown
+ * already removed the routes, falls back to the route id captured by the
+ * loader so the purge still happens.
  */
 export function purgePluginAppState(source: string): void {
-  purgeAppState(appsBySource(source).map((a) => a.routeId));
+  const liveRouteIds = appsBySource(source).map((a) => a.routeId);
+  const unloadedRouteId = consumeUnloadedAppRouteId(source);
+  purgeAppState(
+    liveRouteIds.length > 0 || !unloadedRouteId
+      ? liveRouteIds
+      : [unloadedRouteId],
+  );
 }
 
 /** Remove a confirmed PawApp from persisted OS state and live routes. */
 export function removePluginAppState(source: string): void {
   purgePluginAppState(source);
-  removePluginRuntime(source);
+  // The desktop's own uninstall entry (App Store, App Center, desktop context
+  // menu) reaches this function directly. It has to run the loader's teardown,
+  // not just drop the registrations: a startup load may have already fetched
+  // this app's entry, and only the generation bump stops it from running after
+  // the backend confirmed the uninstall.
+  unloadPluginRuntime(source);
 }
 
 /** Purge one deleted agent's Space layout after a confirmed deletion. */

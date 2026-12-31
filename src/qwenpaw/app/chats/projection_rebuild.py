@@ -10,9 +10,10 @@ from typing import Any, Iterable
 
 from ...schemas import Message
 from ...token_usage.turn_usage import TURN_USAGE_META_KEY
-from .context_revisions import read_revision_state
+from .context_revisions import read_revision_state, revision_retired
 from .transcript_blocks import (
     message_envelope,
+    supersede_messages,
     write_message_blocks,
     write_message_envelope,
 )
@@ -128,7 +129,7 @@ def _project_terminal(
         "ORDER BY rowid DESC LIMIT 1",
         (session_id, turn_id),
     ).fetchone()
-    if revision is not None:
+    if revision is not None and not revision_retired(connection, revision[0]):
         connection.execute(
             "INSERT OR REPLACE INTO turn_context_revision VALUES (?, ?, ?)",
             (session_id, turn_id, revision[0]),
@@ -141,10 +142,12 @@ def _project_terminal(
         (session_id, turn_id),
     ).fetchone()
     if replaced is not None and replaced[0] is not None:
-        connection.execute(
-            "UPDATE transcript_messages SET superseded_at = ? "
-            "WHERE session_id = ? AND turn_id = ?",
-            (payload["finished_at"], session_id, replaced[0]),
+        supersede_messages(
+            connection,
+            session_id,
+            replaced[0],
+            turn_id,
+            payload["finished_at"],
         )
 
 

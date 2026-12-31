@@ -8,7 +8,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { message } from "antd";
-import ExecutionAuthorizationCard from "@/components/agent/ExecutionAuthorizationCard";
+import ExecutionAuthorizationCard, {
+  authorizationApprovalForSnapshot,
+} from "@/components/agent/ExecutionAuthorizationCard";
 import { CreatorHttpError } from "@/api/creator/client";
 import { useExecutionAuthorizationStore } from "@/store/executionAuthorizationStore";
 import { useDecisionFocusStore } from "@/store/decisionFocusStore";
@@ -46,6 +48,106 @@ afterEach(() => {
   useProjectSnapshotStore.getState().reset();
   useFileProjectReviewStore.getState().reset();
   useDecisionFocusStore.getState().clear();
+});
+
+it("binds prompt approvals to an exact pointer or fails closed", () => {
+  const bind = (
+    targetRef: string,
+    operation: string,
+    project: typeof projectDocument = projectDocument,
+  ) =>
+    authorizationApprovalForSnapshot(
+      makePendingAuthorization({ targetRef, scope: { operation } }),
+      project,
+      "p1",
+      { projectId: "p1", project, etag: "etag-3" },
+    );
+
+  // A missing element or asset must not downgrade to an unbound approval.
+  expect(bind("element:missing", "image_generation")).toBeNull();
+  expect(bind("asset:missing", "image_generation")).toBeNull();
+
+  // The sole stored variant is the prompt the backend will read.
+  expect(bind("asset:cat", "image_generation")).toMatchObject({
+    projectEtag: "etag-3",
+    promptPointer:
+      "/visual/entities/items/cat/variants/items/variant:cat:default/prompt",
+  });
+
+  // Ambiguous variants without an explicit id cannot be bound.
+  const ambiguous = structuredClone(projectDocument);
+  ambiguous.visual.entities.items.cat.variants.order.push("variant:cat:alt");
+  ambiguous.visual.entities.items.cat.variants.items["variant:cat:alt"] = {
+    ...ambiguous.visual.entities.items.cat.variants.items[
+      "variant:cat:default"
+    ],
+    variant_id: "variant:cat:alt",
+  };
+  expect(bind("asset:cat", "image_generation", ambiguous)).toBeNull();
+});
+
+it("keeps a variant-less asset approvable from its explicit prompt", () => {
+  const bare = structuredClone(projectDocument);
+  bare.visual.entities.items.cat.variants.order = [];
+  bare.visual.entities.items.cat.variants.items = {};
+  const bind = (parameters: Record<string, unknown>) =>
+    authorizationApprovalForSnapshot(
+      makePendingAuthorization({
+        targetRef: "asset:cat",
+        scope: { operation: "image_generation", parameters },
+      }),
+      bare,
+      "p1",
+      { projectId: "p1", project: bare, etag: "etag-3" },
+    );
+
+  // The backend generates from the request prompt when the entity has no
+  // variants, so the approval stays token-bound instead of failing closed.
+  const payload = bind({ prompt: "a calico cat on a windowsill" });
+  expect(payload).not.toBeNull();
+  expect(payload).not.toHaveProperty("projectEtag");
+  expect(payload).not.toHaveProperty("promptPointer");
+
+  // Even a stale variantId stays token-bound: with nothing persisted the
+  // backend reads no selector and generates from the explicit prompt.
+  const stale = bind({ variantId: "variant:cat:gone", prompt: "x" });
+  expect(stale).not.toBeNull();
+  expect(stale).not.toHaveProperty("promptPointer");
+});
+
+it("binds a prompt-indexed multi-variant target to the selected variant", () => {
+  const indexed = structuredClone(projectDocument);
+  indexed.visual.entities.items.cat.variants.order.push("variant:cat:alt");
+  indexed.visual.entities.items.cat.variants.items["variant:cat:alt"] = {
+    ...indexed.visual.entities.items.cat.variants.items["variant:cat:default"],
+    variant_id: "variant:cat:alt",
+  };
+  const bind = (parameters: Record<string, unknown>) =>
+    authorizationApprovalForSnapshot(
+      makePendingAuthorization({
+        targetRef: "asset:cat",
+        scope: { operation: "image_generation", parameters },
+      }),
+      indexed,
+      "p1",
+      { projectId: "p1", project: indexed, etag: "etag-3" },
+    );
+
+  // Backend _variant_for() resolves order[index], so a valid promptIndex
+  // binds; selectors execution would reject keep failing closed.
+  expect(bind({ promptIndex: 1 })).toMatchObject({
+    projectEtag: "etag-3",
+    promptPointer:
+      "/visual/entities/items/cat/variants/items/variant:cat:alt/prompt",
+  });
+  for (const rejected of [
+    { variantId: "variant:cat:default", promptIndex: 1 },
+    { variantId: "variant:cat:gone" },
+    { promptIndex: 5 },
+    { promptIndex: true },
+  ]) {
+    expect(bind(rejected)).toBeNull();
+  }
 });
 
 it("discloses the added and submitted lengths on a video-extension card", () => {
@@ -197,24 +299,35 @@ describe("ExecutionAuthorizationCard inline prompt editing", () => {
     expect(patchMock).not.toHaveBeenCalled();
   });
 
-  it("does not offer prompt editing on a content checkpoint card", () => {
+  it("does not offer prompt editing without a bindable prompt field", () => {
     seed(vi.fn() as unknown as PatchFn);
-    const authorization = makePendingAuthorization({
-      targetRef: "timeline:main",
-      scope: { operation: "creation_checkpoint_script" },
-    });
+    const uneditable = [
+      // Checkpoint cards edit upstream, not in the confirmation card.
+      makePendingAuthorization({
+        targetRef: "timeline:main",
+        scope: { operation: "creation_checkpoint_script" },
+      }),
+      // s2v prompts are outside the saved-prompt contract: the backend would
+      // drop the edit, so the card must not offer it.
+      makePendingAuthorization({
+        targetRef: "element:r2v-window",
+        scope: { operation: "s2v_generation" },
+      }),
+    ];
 
-    render(
-      <ExecutionAuthorizationCard
-        authorization={authorization}
-        project={projectDocument}
-      />,
-    );
-
-    expect(
-      screen.queryByRole("button", { name: "编辑提示词" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    for (const authorization of uneditable) {
+      const view = render(
+        <ExecutionAuthorizationCard
+          authorization={authorization}
+          project={projectDocument}
+        />,
+      );
+      expect(
+        screen.queryByRole("button", { name: "编辑提示词" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      view.unmount();
+    }
   });
 
   it("keeps the original edit baseline after a concurrent snapshot update", async () => {

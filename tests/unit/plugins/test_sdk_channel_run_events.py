@@ -454,7 +454,7 @@ async def test_real_workers_keep_concurrent_workspace_and_user_events_separate(
             )
             await host.start_channel(
                 key,
-                {"manual": True},
+                {"manual": True, "signal_run_end": True},
                 workspace_id=workspace,
             )
             stores[workspace] = workspace_store(root, key, workspace)
@@ -478,14 +478,17 @@ async def test_real_workers_keep_concurrent_workspace_and_user_events_separate(
                 for workspace, user in owners
             ),
         )
+        # Windows can block replacement of runs.json while a reader has it open.
+        await eventually(
+            lambda: all(
+                (store / "run-events.done").exists()
+                for store in stores.values()
+            ),
+            timeout=15,
+        )
         run_ids, pids = set(), []
         for workspace, user in owners:
             store = stores[workspace]
-            await eventually(
-                lambda: (store / "runs.json").exists()
-                and len(json.loads((store / "runs.json").read_text())) == 2,
-                timeout=15,
-            )
             events = json.loads((store / "runs.json").read_text())
             assert [(event["phase"], event["status"]) for event in events] == [
                 ("start", "running"),

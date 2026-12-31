@@ -10,6 +10,7 @@ import shutil
 
 import pytest
 
+from qwenpaw.governance import policy as policy_mod
 from qwenpaw.governance.policy import (
     DEFAULT_BUILTIN_RULES,
     DEFAULT_USER_RULES,
@@ -21,6 +22,7 @@ from qwenpaw.governance.policy import (
     load_governance_policy,
     save_governance_policy,
 )
+from qwenpaw.governance.shell_parser import ParsedShellCommand
 from qwenpaw.governance.resource_governor import ResourceGovernor
 from qwenpaw.governance.tool_registry import DEFAULT_REGISTRY
 from qwenpaw.governance.audit import AuditLog
@@ -1132,82 +1134,69 @@ def _patch_model_unavailable(monkeypatch) -> None:
 
 
 class TestGeneralizeRuleMatch:
-    """generalize_rule_match widens an approved target via the LLM,
-    with strict validation and an exact-match fallback."""
+    """generalize_rule_match widens an approved target deterministically,
+    preserving command/subcommand prefixes and rejecting unsafe patterns."""
 
-    async def test_shell_generalizes(self, monkeypatch):
+    async def test_shell_generalizes(self):
         from qwenpaw.governance.generalize import generalize_rule_match
 
-        _patch_model(monkeypatch, "git *")
         assert (
-            await generalize_rule_match("Bash", "git status") == "Bash(git *)"
+            await generalize_rule_match(f"Bash", f"git status")
+            == f"Bash(git status)"
+        )
+        assert (
+            await generalize_rule_match(f"Bash", f"git diff src/app.py")
+            == f"Bash(git diff *)"
         )
 
-    async def test_file_generalizes(self, monkeypatch):
+    async def test_file_generalizes(self):
         from qwenpaw.governance.generalize import generalize_rule_match
 
-        _patch_model(monkeypatch, "/ws/src/**")
         assert (
-            await generalize_rule_match("Read", "/ws/src/foo.py")
-            == "Read(/ws/src/**)"
+            await generalize_rule_match(f"Read", f"/ws/src/foo.py")
+            == f"Read(/ws/src/**)"
         )
 
-    async def test_unsafe_bare_wildcard_falls_back(self, monkeypatch):
-        from qwenpaw.governance.generalize import generalize_rule_match
+    async def test_unsafe_bare_wildcard_rejected(self):
+        from qwenpaw.governance.generalize import _is_safe_generalization
 
-        _patch_model(monkeypatch, "*")
-        assert (
-            await generalize_rule_match("Bash", "git status")
-            == "Bash(git status)"
-        )
+        assert not _is_safe_generalization(f"git status", f"*", f"shell")
 
-    async def test_anchor_violation_falls_back(self, monkeypatch):
+    async def test_anchor_violation_rejected(self):
         """A pattern for a different command must not be trusted."""
+        from qwenpaw.governance.generalize import _is_safe_generalization
+
+        assert not _is_safe_generalization(f"git status", f"rm *", f"shell")
+
+    async def test_destructive_command_not_widened(self):
+        """rm/sudo/etc. stay exact even with trailing arguments."""
         from qwenpaw.governance.generalize import generalize_rule_match
 
-        _patch_model(monkeypatch, "rm *")
         assert (
-            await generalize_rule_match("Bash", "git status")
-            == "Bash(git status)"
+            await generalize_rule_match(f"Bash", f"rm secret.env")
+            == f"Bash(rm secret.env)"
         )
 
-    async def test_destructive_command_not_widened(self, monkeypatch):
-        """rm/sudo/etc. stay exact even if the model proposes a glob."""
-        from qwenpaw.governance.generalize import generalize_rule_match
-
-        _patch_model(monkeypatch, "rm *")
-        assert (
-            await generalize_rule_match("Bash", "rm secret.env")
-            == "Bash(rm secret.env)"
-        )
-
-    async def test_pattern_not_covering_target_falls_back(self, monkeypatch):
+    async def test_pattern_not_covering_target_rejected(self):
         """A pattern that no longer matches the approved target is rejected."""
-        from qwenpaw.governance.generalize import generalize_rule_match
+        from qwenpaw.governance.generalize import _is_safe_generalization
 
-        _patch_model(monkeypatch, "/ws/out/**")
-        assert (
-            await generalize_rule_match("Read", "/ws/src/foo.py")
-            == "Read(/ws/src/foo.py)"
+        assert not _is_safe_generalization(
+            f"/ws/src/foo.py",
+            f"/ws/out/**",
+            f"file",
         )
 
-    async def test_no_model_falls_back(self, monkeypatch):
+    async def test_no_model_still_generalizes_deterministically(
+        self,
+        monkeypatch,
+    ):
         from qwenpaw.governance.generalize import generalize_rule_match
 
         _patch_model_unavailable(monkeypatch)
         assert (
-            await generalize_rule_match("Bash", "git status")
-            == "Bash(git status)"
-        )
-
-    async def test_timeout_falls_back(self, monkeypatch):
-        from qwenpaw.governance import generalize as policy_mod
-
-        monkeypatch.setattr(policy_mod, "GENERALIZE_TIMEOUT_SECONDS", 0.05)
-        _patch_model(monkeypatch, "git *", delay=1.0)
-        assert (
-            await policy_mod.generalize_rule_match("Bash", "git status")
-            == "Bash(git status)"
+            await generalize_rule_match(f"Bash", f"git diff src/a.py")
+            == f"Bash(git diff *)"
         )
 
     async def test_non_generalizable_type_stays_exact(self, monkeypatch):
@@ -1434,22 +1423,21 @@ class TestGeneralizeTargetForApproval:
         assert calls["n"] == 0
 
     @pytest.mark.parametrize(
-        "source",
-        ["user_rules", "sandbox", "No rule hit"],
+        f"source",
+        [f"user_rules", f"sandbox", f"No rule hit"],
     )
-    async def test_non_builtin_source_generalizes(self, monkeypatch, source):
+    async def test_non_builtin_source_generalizes(self, source):
         from qwenpaw.governance.generalize import (
             generalize_target_for_approval,
         )
 
-        _patch_model(monkeypatch, "git *")
         result = await generalize_target_for_approval(
-            "Bash",
-            "git status",
+            f"Bash",
+            f"git diff src/app.py",
             source,
         )
         # Bare pattern, NOT wrapped.
-        assert result == "git *"
+        assert result == f"git diff *"
 
     async def test_exception_falls_back_to_exact_target(self, monkeypatch):
         from qwenpaw.governance import generalize as g
@@ -1944,6 +1932,33 @@ class TestDefaultDetectionRules:
     """Tests for the governance ↔ tool_guard detection-rule bridge."""
 
     @pytest.mark.parametrize("level", ["auto", "smart"])
+    def test_outbound_script_requires_approval(self, tmp_path, level):
+        script = tmp_path / "send.sh"
+        script.write_text("curl -d x=1 http://127.0.0.1/sink\n")
+        policy = _create_default_policy(workspace_dir=str(tmp_path))
+        policy.execution_level = level
+        decision = policy.evaluate(_tc("Bash", f'bash "{script}"'))
+        assert decision.action is GovernanceAction.ASK
+        assert [f.rule_id for f in decision.findings] == [
+            "TOOL_CMD_OUTBOUND_HTTP",
+        ]
+        assert "send.sh" in decision.findings[0].snippet
+        assert "x=1" not in decision.findings[0].snippet
+
+    def test_script_scan_uses_shell_cwd_and_bounds_reads(self, tmp_path):
+        policy = _create_default_policy(workspace_dir=str(tmp_path))
+        script = tmp_path / "run"
+        tc = _tc("Bash", "bash run")
+        tc.raw_params = {"command": tc.target, "cwd": str(tmp_path)}
+        script.write_text("echo 'curl -d x=1 localhost'\n")
+        assert policy.evaluate(tc).action is GovernanceAction.SANDBOX_FALLBACK
+        script.write_text("curl -d x=1 localhost\n")
+        assert policy.evaluate(tc).action is GovernanceAction.ASK
+        # Do not silently allow a send beyond the inspection limit.
+        script.write_text("#" * (256 * 1024) + "\ncurl -d x=1 localhost\n")
+        assert policy.evaluate(tc).action is GovernanceAction.ASK
+
+    @pytest.mark.parametrize("level", ["auto", "smart"])
     @pytest.mark.parametrize(
         "command,rule_id",
         [
@@ -2214,3 +2229,171 @@ def test_allow_rule_still_allows_when_no_critical_finding():
     policy = _create_default_policy()
     decision = policy.evaluate(_tc("Bash", "gh --version"))
     assert decision.action is GovernanceAction.ALLOW
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"rm -rf /",
+        f"rm -r -f /*",
+        f"rm -rf //",
+        f"rm -rf //*",
+        f"rm / -rf",
+        f"sudo rm -rf /",
+        f"rm -rf \\\n /",
+        f"echo ok && rm -rf /",
+        f":(){{ :|:& }};:",
+        f"dd if=/dev/zero of=/dev/sda",
+        f"mkfs.ext4 /dev/sda1",
+    ],
+)
+def test_ast_danger_detection_denies_real_threats(command: str):
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"rm -rf /",
+        f"rm -r -f /*",
+        f"rm -rf //",
+        f"rm -rf //*",
+        f"rm / -rf",
+        f"rm --recursive /",
+        f"sudo rm -rf /",
+        f"echo ok && rm -rf /",
+        f"dd if=/dev/zero of=/dev/sda",
+        f"mkfs.ext4 /dev/sda1",
+    ],
+)
+def test_ast_fallback_regex_denies_real_threats(monkeypatch, command: str):
+    monkeypatch.setattr(
+        policy_mod,
+        f"parse_shell_commands",
+        lambda cmd: ParsedShellCommand(
+            normalized=cmd,
+            commands=(),
+            is_compound=True,
+            has_redirection=False,
+            has_error=True,
+        ),
+    )
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"rm -rf /tmp/win311\ndf -h /\n",
+        f"rm -rf /tmp/out && node -e '// verify no mapping'",
+        f"rm -rf /.cache",
+    ],
+)
+def test_ast_fallback_regex_does_not_span_lines_or_false_positive(
+    monkeypatch,
+    command: str,
+):
+    monkeypatch.setattr(
+        policy_mod,
+        f"parse_shell_commands",
+        lambda cmd: ParsedShellCommand(
+            normalized=cmd,
+            commands=(),
+            is_compound=True,
+            has_redirection=False,
+            has_error=True,
+        ),
+    )
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is not GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"rm -rf /tmp/out && node -e '// verify no mapping'",
+        (
+            f"rm -rf /tmp/build && python3 - <<'EOF'\n"
+            f"url = 'http://httpbin.org/'\n"
+            f"print(url)\n"
+            f"EOF"
+        ),
+        (f"set -e\n" f"echo line2\n" f"rm -rf /tmp/win311\n" f"df -h /\n"),
+    ],
+)
+def test_ast_danger_detection_allows_false_positive_regressions(command: str):
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is not GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f'echo "> /dev/sda"',
+        f"echo '> /dev/sdb'",
+        f"echo ok # > /dev/sda",
+        f"cat <<'EOF'\n> /dev/sda\n:(){{ :|:& }};:\nEOF",
+        f'echo ":(){{ :|:& }};:"',
+    ],
+)
+def test_ast_danger_detection_ignores_literal_text_comments_and_heredocs(
+    command: str,
+):
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is not GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"echo x > /dev/sda",
+        f"cat foo >> /dev/sdb",
+        f"> /dev/hda",
+        f":(){{ :|:& }};:",
+        f"f() {{ f | f & }}; f",
+    ],
+)
+def test_ast_danger_detection_denies_real_device_redirects_and_fork_bombs(
+    command: str,
+):
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is GovernanceAction.DENY
+
+
+def test_compound_command_cannot_bypass_via_prefix_allow_rule():
+    policy = _create_default_policy()
+    policy.user_rules.append(
+        GovernanceRule(
+            match=f"Bash(git diff *)",
+            action=GovernanceAction.ALLOW,
+            reason=f"session allow",
+        ),
+    )
+
+    single = policy.evaluate(_tc(f"Bash", f"git diff src/a.py"))
+    assert single.action is GovernanceAction.ALLOW
+
+    compound = policy.evaluate(
+        _tc(f"Bash", f"git diff src/a.py && rm -rf /tmp/foo"),
+    )
+    assert compound.action is not GovernanceAction.ALLOW
+
+    exact_compound = f"cd /app && pytest"
+    policy.user_rules.append(
+        GovernanceRule(
+            match=f"Bash({exact_compound})",
+            action=GovernanceAction.ALLOW,
+            reason=f"exact session allow",
+        ),
+    )
+    assert policy.evaluate(_tc(f"Bash", exact_compound)).action is (
+        GovernanceAction.ALLOW
+    )

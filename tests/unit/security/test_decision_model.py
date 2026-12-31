@@ -142,7 +142,8 @@ async def test_code_model_risk_and_failure_require_approval(monkeypatch):
     monkeypatch.setattr(TypeSafeProvider, "evaluate", unavailable)
     result = await assess_tool_call("RunCode", code)
     assert result.needs_approval
-    assert "service/response unavailable" in result.reason
+    assert "unavailable (invalid_response)" in result.reason
+    assert "invalid service response" not in result.reason
 
 
 @pytest.mark.asyncio
@@ -643,6 +644,7 @@ async def test_unconfigured_effectful_call_requires_approval(
     result = await assess_tool_call("Write", "notes.txt")
     assert result.needs_approval
     assert result.error_type == "not_configured"
+    assert "unavailable (not_configured)" in result.reason
     assert not (await assess_tool_call("Read", "notes.txt")).needs_approval
     assert (
         await assess_tool_call("Read", "notes.txt", baseline_ask=True)

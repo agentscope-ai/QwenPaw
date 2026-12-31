@@ -4,9 +4,8 @@ import zh from "@/i18n/locales/zh.json";
 import en from "@/i18n/locales/en.json";
 import evaluationEn from "@/i18n/locales/evaluation.en.json";
 import evaluationZh from "@/i18n/locales/evaluation.zh.json";
-import ptBR from "@/i18n/locales/pt-BR.json";
 
-export type Lang = "zh" | "en" | "pt-BR";
+export type Lang = "zh" | "en";
 
 export const LANG_KEY = "site-lang";
 
@@ -16,7 +15,6 @@ void i18n.use(initReactI18next).init({
   resources: {
     zh: { translation: zh, evaluation: evaluationZh },
     en: { translation: en, evaluation: evaluationEn },
-    "pt-BR": { translation: ptBR },
   },
   lng: "en",
   fallbackLng: "en",

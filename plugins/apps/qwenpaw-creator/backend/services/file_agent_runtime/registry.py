@@ -76,6 +76,11 @@ async def interrupt_creator_agent_runtime(
     reason: str = "user_interrupt",
     expected_run_id: str | None = None,
 ) -> bool:
+    # Replica projects have no Agent run; the stop button must cancel the
+    # replica pipeline instead (including runs orphaned by a hot reload).
+    from services.media_files.video_replica import cancel_replica
+
+    cancel_replica(project_id)
     current = get_creator_agent_runtime()
     if current is None:
         return False

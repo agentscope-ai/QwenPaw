@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import ntpath
+import os
 import re
 import shlex
+import stat
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from itertools import chain
+from pathlib import Path
 
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
+from ...utils.shell_normalization import normalize_posix_line_continuations
+
 _BASH = Language(tree_sitter_bash.language())
 _WINDOWS = sys.platform == "win32"
+_SHELL = re.compile(r"\b(?:bash|sh|zsh|dash|ksh)\b", re.I)
+_OPERAND = re.compile(r".+", re.S)
 
 # A short option taking a value consumes the rest of its cluster, or the
 # following argument. Other short flags can precede it in any order.
@@ -307,13 +315,14 @@ def _command_index(args: list[str], windows: bool) -> int:
     return index
 
 
-def _shell_script_index(args: list[str]) -> int | None:
-    """Locate the command string selected by a shell's short -c option."""
+def _shell_script(args: list[str]) -> tuple[int, bool] | None:
+    """Locate the script operand and whether it is inline (-c)."""
     command_string = False
+    stdin = False
     index = 0
     while index < len(args):
         flag = args[index]
-        if flag == "--":
+        if flag in {"--", "-"}:
             index += 1
             break
         if flag in {"--rcfile", "--init-file"}:
@@ -326,9 +335,70 @@ def _shell_script_index(args: list[str]) -> int | None:
             break
         if flag.startswith("-") and "c" in flag[1:]:
             command_string = True
+        if "s" in flag[1:]:
+            stdin = flag.startswith("-")
         # -o / -O consume the following option name, including in -co.
         index += 2 if "o" in flag[1:] or "O" in flag[1:] else 1
-    return index if command_string and index < len(args) else None
+    if index >= len(args) or (stdin and not command_string):
+        return None
+    return index, command_string
+
+
+class _ScanLimit(Exception):
+    """Require approval when further script inspection exceeds the budget."""
+
+
+def _script_path(operand: str, cwd: str | Path | None) -> Path:
+    """Use the shell tool's project directory and optional cwd override."""
+    path = Path(operand).expanduser()
+    if path.is_absolute():
+        return path
+
+    from ...config.context import get_all_project_dir_paths, get_tool_base_dir
+
+    if cwd is None:
+        return get_tool_base_dir() / path
+    base = Path(cwd).expanduser()
+    if not base.is_absolute():
+        roots = get_all_project_dir_paths() or [get_tool_base_dir()]
+        base = roots[0] / base
+    return base / path
+
+
+@dataclass
+class _ScriptScan:
+    """Bound file I/O across all branches of a single rule evaluation."""
+
+    cwd: str | Path | None
+    remaining: int = 256 * 1024
+    seen: set[tuple[Path, bool]] = field(default_factory=set)
+
+    def read(self, operand: str, stdin: bool) -> str | None:
+        try:
+            path = _script_path(operand, self.cwd)
+            if (path, stdin) in self.seen:
+                return None
+            if len(self.seen) >= 32:
+                raise _ScanLimit
+            self.seen.add((path, stdin))
+            if not stat.S_ISREG(path.stat().st_mode):
+                return None
+            # Recheck the opened descriptor and never block on a FIFO
+            # substituted between stat and open.
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    return None
+                data = stream.read(self.remaining + 1)
+            if len(data) > self.remaining:
+                self.remaining = 0
+                raise _ScanLimit
+            self.remaining -= len(data)
+            return normalize_posix_line_continuations(
+                data.decode("utf-8", errors="replace"),
+            )
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return None
 
 
 def _matching_command(
@@ -339,6 +409,7 @@ def _matching_command(
     depth: int,
     inherited_stdin: bool,
     windows: bool,
+    scan: _ScriptScan,
 ) -> re.Match[str] | None:
     name = command.child_by_field_name("name")
     if name is None:
@@ -355,19 +426,35 @@ def _matching_command(
     executable = _basename(args[index], windows).lower().removesuffix(".exe")
     rest = args[index + 1 :]
     node = nodes[index]
-    if executable in {"bash", "sh", "zsh", "dash", "ksh"}:
-        position = _shell_script_index(rest)
-        if position is None:
+    if _SHELL.fullmatch(executable):
+        operand = _shell_script(rest)
+        if operand is None:
             return None
-        if depth < 8 and not search_rule_pattern(
-            pattern,
-            rest[position],
-            depth + 1,
-            _has_stdin(command, inherited_stdin),
-            windows=False,
-        ):
-            return None
+        position, inline = operand
         node = nodes[index + 1 + position]
+        stdin = _has_stdin(command, inherited_stdin)
+        if depth < 8:
+            try:
+                script = rest[position]
+                if not inline:
+                    script = scan.read(script, stdin)
+                if not script or not search_rule_pattern(
+                    pattern,
+                    script,
+                    depth + 1,
+                    stdin,
+                    windows=False,
+                    _scan=scan,
+                ):
+                    return None
+            except _ScanLimit:
+                pass  # Fail closed, as at the recursion limit.
+        # Findings must refer to the original command, never file contents.
+        start = len(source[: node.start_byte].decode("utf-8"))
+        end = start + len((node.text or b"").decode())
+        if inline and (match := pattern.search(value, start, end)):
+            return match
+        return _OPERAND.match(value, start, end)
     elif windows and executable in {"cmd", "powershell", "pwsh"}:
         # Native shells accept the rest of the command line as the script.
         switches = {"/c", "/k"} if executable == "cmd" else {"-command", "-c"}
@@ -384,9 +471,14 @@ def _matching_command(
                 depth + 1,
                 _has_stdin(command, inherited_stdin),
                 windows=True,
+                _scan=scan,
             ):
                 return None
-            return pattern.search(value, start, end)
+            return pattern.search(value, start, end) or _OPERAND.match(
+                value,
+                start,
+                end,
+            )
         return None
     elif not pattern.fullmatch(executable):
         return None
@@ -418,11 +510,16 @@ def search_rule_pattern(
     inherited_stdin: bool = False,
     *,
     windows: bool | None = None,
+    cwd: str | Path | None = None,
+    _scan: _ScriptScan | None = None,
 ) -> re.Match[str] | None:
     """Resolve outbound executable captures in their shell command context."""
     match = pattern.search(value)
-    if not match or "outbound_executable" not in pattern.groupindex:
+    if "outbound_executable" not in pattern.groupindex:
         return match
+    if not match and not _SHELL.search(value):
+        return None
+    scan = _scan or _ScriptScan(cwd)
     source = value.encode("utf-8")
     if windows is None:
         windows = _WINDOWS
@@ -434,7 +531,7 @@ def search_rule_pattern(
         else source
     )
     root = Parser(_BASH).parse(syntax).root_node
-    if root.has_error:
+    if root.has_error and match:
         return match
     pending = [root]
     while pending:
@@ -448,6 +545,7 @@ def search_rule_pattern(
                 depth,
                 inherited_stdin,
                 windows,
+                scan,
             )
             if hit:
                 return hit

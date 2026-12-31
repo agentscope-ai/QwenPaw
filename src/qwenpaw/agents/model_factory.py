@@ -11,6 +11,7 @@ Example:
 import asyncio
 import base64
 from collections import defaultdict, deque
+from io import BytesIO
 import hashlib
 import logging
 import os
@@ -21,6 +22,7 @@ from typing import List, Sequence, Tuple, Type, Any, Union, Optional
 from urllib.parse import urlparse
 
 import httpx
+from PIL import Image, UnidentifiedImageError
 from agentscope.formatter import (
     DashScopeChatFormatter,
     FormatterBase,
@@ -47,14 +49,19 @@ from .utils.message_request_normalizer import (
 from .utils.image_freezing import MAX_SNAPSHOT_IMAGE_BYTES
 from ..exceptions import ProviderError, ModelFormatterError
 from ..providers import ProviderManager
+from ..providers.capability_baseline import get_provider_max_image_side
 from ..providers.provider import ModelInfo, agent_thinking_level
 from ..providers.hub_managed import (
     PROVIDER_ID,
+    HubModelUnavailableError,
     hub_mode,
     managed_provider,
     managed_slot,
 )
 from ..providers.model_selection import (
+    global_default_model_slot,
+    is_complete_model_slot,
+    resolve_disabled_provider_fallback,
     resolve_model_slot_override,
     select_primary_model,
 )
@@ -62,6 +69,7 @@ from ..providers.capping_formatter import (
     CappingFormatterMixin,
     MAX_IMAGE_SIDE,
     MAX_INLINE_MEDIA_BYTES,
+    MAX_TOTAL_INLINE_MEDIA_BYTES,
     SEEN_MEDIA_KEYS as _FORMATTER_SEEN_MEDIA_KEYS,
     inline_media_size as _inline_media_size,
     media_dedup_key as _anthropic_media_dedup_key,
@@ -87,7 +95,11 @@ from ..utils.media_paths import (
     media_basename,
     file_url_to_path as _file_url_to_path,
     local_media_path as _local_media_path,
+    path_to_file_url,
+    strip_windows_verbatim_prefix,
+    windows_io_path,
 )
+from ..utils.outbound_media import resolve_history_media
 
 # Only SDK single-request consumers opt into construction-time ownership.
 # Normal agent construction retains its existing provider lifecycle.
@@ -178,6 +190,7 @@ def _read_local_media(
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
 ) -> _LocalMediaRead:
     """Inspect and, when allowed, encode a local file synchronously."""
+    path = windows_io_path(path)
     try:
         size = os.path.getsize(path)
         if not os.path.isfile(path):
@@ -720,6 +733,60 @@ async def _normalize_messages_for_formatter(
     max_image_side = int(
         getattr(formatter_instance, "max_image_side", MAX_IMAGE_SIDE),
     )
+    # A tall screenshot is only cut into tiles when the whole group fits the
+    # per-request media budget. Without passing it here the tiling pass would
+    # produce tiles the formatter then drops from the front, sending the
+    # second half of the page and losing the first.
+    configured_total = int(
+        getattr(
+            formatter_instance,
+            "max_total_bytes",
+            MAX_TOTAL_INLINE_MEDIA_BYTES,
+        ),
+    )
+    # The formatter disables the budget with 0 and checks ``<= 0`` itself.
+    # Passing that 0 down made the tiling pass read it as a literal zero-byte
+    # budget — the first tile never fit, tiling was refused, and the image
+    # fell back to one scaled copy, losing the readability it was cut for.
+    cumulative_total_bytes = configured_total if configured_total > 0 else None
+    max_total_bytes = cumulative_total_bytes
+    # After a refusal the recovery path tightens the formatter's limits. The
+    # retry must carry less media than the refused request. Its totals are
+    # measured after dedup in ``format()``, and tiling is disabled while a
+    # retry budget is active: a smaller side can split one image into a
+    # larger group, while a single-image downscale reduces the measured
+    # quantities.
+    retry_total_bytes = getattr(
+        formatter_instance,
+        "_qwenpaw_media_retry_total_bytes",
+        0,
+    )
+    if (
+        isinstance(retry_total_bytes, int)
+        and not isinstance(retry_total_bytes, bool)
+        and retry_total_bytes > 0
+    ):
+        max_total_bytes = (
+            retry_total_bytes
+            if max_total_bytes is None
+            else min(max_total_bytes, retry_total_bytes)
+        )
+    retry_total_pixels = getattr(
+        formatter_instance,
+        "_qwenpaw_media_retry_total_pixels",
+        0,
+    )
+    if not (
+        isinstance(retry_total_pixels, int)
+        and not isinstance(retry_total_pixels, bool)
+        and retry_total_pixels > 0
+    ):
+        retry_total_pixels = None
+    retry_budget = (
+        isinstance(retry_total_bytes, int)
+        and not isinstance(retry_total_bytes, bool)
+        and retry_total_bytes > 0
+    ) or retry_total_pixels is not None
     observed_sides: list[int] = []
     normalized_msgs = await normalize_messages_for_model_request_async(
         msgs,
@@ -729,6 +796,11 @@ async def _normalize_messages_for_formatter(
         strip_video=strip_video,
         max_bytes=max_bytes,
         max_side=max_image_side,
+        max_total_bytes=max_total_bytes,
+        max_total_pixels=retry_total_pixels,
+        cumulative_total_bytes=cumulative_total_bytes,
+        retry_budget=retry_budget,
+        dedup_media=is_anthropic_formatter,
         observed_sides=observed_sides,
     )
     # Remember the largest image this request actually carried. A rejection
@@ -952,6 +1024,83 @@ def _max_wire_image_bytes(value: Any) -> int:
 
     _walk(value)
     return largest
+
+
+def _wire_image_payload(block: dict) -> tuple[str, str]:
+    """Return ``(media_type, payload)`` for one formatted media block."""
+    media_type = ""
+    payload = ""
+    source = block.get("source")
+    if isinstance(source, dict):
+        media_type = str(source.get("media_type") or "")
+        payload = str(source.get("data") or "")
+    if not media_type:
+        inline = block.get("inline_data") or block.get("file_data")
+        if isinstance(inline, dict):
+            media_type = str(inline.get("mime_type") or "")
+            payload = str(inline.get("data") or "")
+    if not media_type:
+        image_url = block.get("image_url")
+        if isinstance(image_url, str):
+            media_type, payload = _split_data_url(image_url)
+        elif isinstance(image_url, dict):
+            media_type, payload = _split_data_url(
+                str(image_url.get("url") or ""),
+            )
+    return media_type, payload
+
+
+def _wire_image_totals(value: Any) -> tuple[int, int]:
+    """Return ``(bytes, pixels)`` of the images actually on the wire.
+
+    Runs on the final formatted payload, after dedup and the per-request
+    media budget have removed blocks. Recording the pre-format totals made a
+    retry budget look smaller than the request the provider refused: four
+    identical images collapse to one, but their pre-dedup bytes still
+    counted against the retry.
+    """
+    total_bytes = 0
+    total_pixels = 0
+
+    def _add(block: dict) -> None:
+        nonlocal total_bytes, total_pixels
+        media_type, payload = _wire_image_payload(block)
+        if not media_type.startswith("image/") or not payload:
+            return
+        try:
+            raw = base64.b64decode(payload, validate=True)
+        except (ValueError, TypeError):
+            return
+        total_bytes += len(raw)
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                total_pixels += image.width * image.height
+        except (
+            Image.DecompressionBombError,
+            OSError,
+            UnidentifiedImageError,
+            ValueError,
+        ):
+            pass
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                _walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("type") in _WIRE_MEDIA_BLOCK_TYPES:
+            _add(node)
+            return
+        if any(key in node for key in _WIRE_MEDIA_CONTAINER_KEYS):
+            _add(node)
+            return
+        for item in node.values():
+            _walk(item)
+
+    _walk(value)
+    return total_bytes, total_pixels
 
 
 def _count_wire_media_blocks(value: Any) -> int:
@@ -1254,7 +1403,9 @@ def _media_source_key(block: dict) -> str | None:
     if not url:
         return None
     raw = _file_url_to_path(url)
-    if os.path.isabs(raw):
+    # A slash-rooted file URI stays local even when Windows requires a
+    # drive for isabs() (Python 3.13+).
+    if os.path.isabs(raw) or url.startswith(f"file:///"):
         return os.path.normpath(raw)
     return url
 
@@ -1684,12 +1835,12 @@ def _reasoning_by_assistant_segment(
 
 def _local_path_to_file_url(path: str) -> str:
     """Build an unescaped file URL compatible with upstream formatters."""
-    normalized_path = path.replace("\\", "/")
+    normalized_path = strip_windows_verbatim_prefix(path).replace("\\", "/")
     return f"file://{normalized_path}"
 
 
-# pylint: disable=too-many-branches
-def _fixup_media_list(items: list) -> None:
+# pylint: disable-next=too-many-branches,too-many-statements
+def _fixup_media_list(items: list, *, prepare_media: bool = False) -> None:
     """Normalize media blocks in a list in-place.
 
     - Normalizes local source URLs while preserving typed ``file://`` URIs.
@@ -1709,62 +1860,52 @@ def _fixup_media_list(items: list) -> None:
             else getattr(block, "type", None)
         )
 
-        if btype in _MEDIA_BLOCK_TYPES:
-            # Dict block (1.x format)
-            if isinstance(block, dict):
-                source = block.get("source")
-                if not (
-                    isinstance(source, dict)
-                    and source.get("type") == "url"
-                    and isinstance(source.get("url"), str)
-                ):
-                    continue
-                if source["url"].startswith("file://"):
-                    source["url"] = _file_url_to_path(source["url"])
-                url = source["url"]
+        if btype in _MEDIA_BLOCK_TYPES or btype == f"data":
+            if btype != f"data" and not isinstance(block, dict):
+                continue
+            source = _media_source_value(block, f"source")
+            url = _media_source_value(source, f"url")
+            if isinstance(source, dict) and not isinstance(url, str):
+                continue
+            if _media_source_value(source, f"type") != f"url" or not url:
+                continue
+            url = str(url)
+            if url.startswith(f"file://"):
+                local = _file_url_to_path(url)
+            elif btype == f"data" or url.startswith(
+                (f"http://", f"https://", f"data:"),
+            ):
+                continue
             else:
-                continue  # Pydantic media blocks handled by 2.0 formatter
-
-            if not url.startswith(
-                ("http://", "https://", "data:"),
-            ) and not os.path.exists(url):
+                local = url
+            path = resolve_history_media(local)
+            if not os.path.exists(path) or os.path.isdir(path):
                 logger.warning(
-                    "Media file no longer exists, "
-                    "replacing with placeholder: %s",
-                    url,
+                    f"Media file no longer exists, "
+                    f"replacing with placeholder: {local}",
                 )
+                kind = btype
+                if btype == f"data":
+                    mime = _media_source_value(source, f"media_type", f"")
+                    kind = (mime or f"media").split(f"/")[0]
                 items[i] = TextBlock(
-                    type="text",
-                    text=(
-                        f"[{btype.title()} unavailable"
-                        f" — file deleted from disk]"
-                    ),
+                    text=f"[{kind.title()} unavailable "
+                    f"— file deleted from disk]",
                 )
-        elif btype == "data":
-            # 2.0 DataBlock — decode percent-encoded file:// URLs and
-            # check if local file still exists. Keep the file scheme so
-            # formatters do not mistake the local path for a remote URL.
-            source = getattr(block, "source", None)
-            url_str = str(getattr(source, "url", "")) if source else ""
-            if url_str.startswith("file://"):
-                local_path = _file_url_to_path(url_str)
-                if not os.path.exists(local_path):
-                    mt = getattr(source, "media_type", "") or ""
-                    media_name = mt.split("/")[0] or "media"
-                    logger.warning(
-                        "Media file no longer exists, "
-                        "replacing with placeholder: %s",
-                        local_path,
-                    )
-                    items[i] = TextBlock(
-                        type="text",
-                        text=(
-                            f"[{media_name.title()} unavailable"
-                            f" — file deleted from disk]"
-                        ),
-                    )
-                elif source is not None:
-                    source.url = _local_path_to_file_url(local_path)
+                continue
+
+            # The media reader decodes its input once. Other attachments go
+            # straight to SDK formatters, which expect unescaped local paths.
+            if prepare_media and _media_kind(block):
+                value = path_to_file_url(path)
+            elif isinstance(source, dict):
+                value = strip_windows_verbatim_prefix(path)
+            else:
+                value = _local_path_to_file_url(path)
+            if isinstance(source, dict):
+                source[f"url"] = value
+            else:
+                source.url = value
         elif btype == "file":
             if isinstance(block, dict):
                 source = block.get("source") or {}
@@ -1807,7 +1948,7 @@ def _fixup_media_list(items: list) -> None:
                 else getattr(block, "output", None)
             )
             if isinstance(output, list):
-                _fixup_media_list(output)
+                _fixup_media_list(output, prepare_media=prepare_media)
 
 
 _EXACT_REASONING_REPLAY_PROVIDER_IDS = frozenset({"deepseek"})
@@ -2107,6 +2248,8 @@ def _create_file_block_support_formatter(
             self._qwenpaw_last_wire_media_count = 0
             self._qwenpaw_last_wire_audio_count = 0
             self._qwenpaw_last_wire_video_count = 0
+            self._qwenpaw_last_wire_total_image_bytes = 0
+            self._qwenpaw_last_wire_total_image_pixels = 0
 
             def _battr(block, key, default=None):
                 """Get attribute from dict or Pydantic block."""
@@ -2155,10 +2298,9 @@ def _create_file_block_support_formatter(
                             bid = _battr(block, "id", "")
                             extra_contents[bid].append(ec)
 
-            # Convert file:// URLs to paths for all media blocks,
-            # and replace deleted local files with text placeholders.
+            # Resolve legacy snapshots off-loop before media preparation.
             fixup_tasks = [
-                run_sync_io(_fixup_media_list, msg.content)
+                run_sync_io(_fixup_media_list, msg.content, prepare_media=True)
                 for msg in normalized_msgs
                 if isinstance(msg.content, list)
             ]
@@ -2369,6 +2511,94 @@ def _create_file_block_support_formatter(
             self._qwenpaw_last_wire_video_count = _count_wire_video_blocks(
                 wire_messages,
             )
+            # Dedup and the per-request media budget have already removed
+            # blocks, so these are the totals the provider will actually
+            # receive. A retry budget must use them, not the pre-format
+            # normalization totals (four identical images become one).
+            total_image_bytes, total_image_pixels = _wire_image_totals(
+                wire_messages,
+            )
+            self._qwenpaw_last_wire_total_image_bytes = total_image_bytes
+            self._qwenpaw_last_wire_total_image_pixels = total_image_pixels
+            retry_bytes = getattr(
+                self,
+                "_qwenpaw_media_retry_total_bytes",
+                0,
+            )
+            retry_pixels = getattr(
+                self,
+                "_qwenpaw_media_retry_total_pixels",
+                0,
+            )
+            must_shrink = bool(
+                getattr(self, "_qwenpaw_media_retry_must_shrink", False),
+            )
+            over_bytes = (
+                isinstance(retry_bytes, int)
+                and not isinstance(retry_bytes, bool)
+                and retry_bytes > 0
+                and (
+                    total_image_bytes > retry_bytes
+                    or (must_shrink and total_image_bytes >= retry_bytes)
+                )
+            )
+            over_pixels = (
+                isinstance(retry_pixels, int)
+                and not isinstance(retry_pixels, bool)
+                and retry_pixels > 0
+                and (
+                    total_image_pixels > retry_pixels
+                    or (must_shrink and total_image_pixels >= retry_pixels)
+                )
+            )
+            if over_bytes or over_pixels:
+                # The final wire is the only place that knows the truth after
+                # dedup and budget drops. Before deleting media, retry with a
+                # smaller side so space released by another image can be
+                # reused; a fixed per-image share cannot borrow it.
+                attempts = getattr(
+                    self,
+                    "_qwenpaw_media_retry_reshrink_attempts",
+                    0,
+                )
+                side = getattr(self, "max_image_side", 0)
+                if attempts < 2 and isinstance(side, int) and side > 1:
+                    logger.warning(
+                        "Retry media payload is still over budget (bytes %d "
+                        "vs %d, pixels %d vs %d); retrying at side=%d.",
+                        total_image_bytes,
+                        retry_bytes if isinstance(retry_bytes, int) else 0,
+                        total_image_pixels,
+                        retry_pixels if isinstance(retry_pixels, int) else 0,
+                        max(1, side // 2),
+                    )
+                    previous_side = side
+                    self._qwenpaw_media_retry_reshrink_attempts = attempts + 1
+                    self.max_image_side = max(1, side // 2)
+                    try:
+                        return await self.format(msgs)
+                    finally:
+                        self.max_image_side = previous_side
+                        self._qwenpaw_media_retry_reshrink_attempts = attempts
+                logger.warning(
+                    "Retry media payload did not shrink below the refused "
+                    "request (bytes %d vs %d, pixels %d vs %d); dropping "
+                    "media for this attempt.",
+                    total_image_bytes,
+                    retry_bytes if isinstance(retry_bytes, int) else 0,
+                    total_image_pixels,
+                    retry_pixels if isinstance(retry_pixels, int) else 0,
+                )
+                previous_strip = getattr(
+                    self,
+                    "_qwenpaw_force_strip_media",
+                    False,
+                )
+                self._qwenpaw_force_strip_media = True
+                try:
+                    return await self.format(msgs)
+                finally:
+                    self._qwenpaw_force_strip_media = previous_strip
             return wire_messages
 
         def convert_tool_result_to_string(
@@ -2512,6 +2742,7 @@ class _AgentModelSettings:
     """Model routing settings loaded for one agent."""
 
     model_slot: Any = None
+    explicit_model_slot: bool = False
     retry_config: RetryConfig | None = None
     rate_limit_config: RateLimitConfig | None = None
     fallback_slots: list[Any] = field(default_factory=list)
@@ -2537,6 +2768,12 @@ def _load_agent_model_settings(
                 return settings
             agent_config = load_agent_config(agent_id)
         settings.model_slot = agent_config.active_model
+        source_getter = getattr(agent_config, f"active_model_source", None)
+        model_source = source_getter() if callable(source_getter) else None
+        settings.explicit_model_slot = model_source in {
+            f"request",
+            f"session",
+        }
         settings.thinking_level = getattr(
             agent_config,
             "thinking_level",
@@ -2615,17 +2852,25 @@ def _apply_model_fallbacks(
         fallback_key = (fallback_provider_id, fallback_slot.model)
         if fallback_key in seen_slots:
             continue
-        fallback_info = fallback_provider.get_model_info(fallback_slot.model)
-        if fallback_info is None:
-            continue
-        if require_image_support and fallback_info.supports_image is not True:
-            continue
-        if fallback_free_only and not fallback_info.is_free:
-            continue
         # A broken fallback slot (stale provider config, deleted chat
         # model class, ...) must never keep a healthy primary model
         # from being built: skip the slot instead of propagating.
         try:
+            fallback_info = fallback_provider.get_model_info(
+                fallback_slot.model,
+            )
+            if fallback_info is None:
+                continue
+            fallback_info = fallback_provider.resolve_model_info(
+                fallback_slot.model,
+            )
+            if (
+                require_image_support
+                and fallback_info.supports_image is not True
+            ):
+                continue
+            if fallback_free_only and not fallback_info.is_free:
+                continue
             with agent_thinking_level(thinking_level, thinking_budget):
                 fallback_model = _create_provider_model(
                     fallback_provider,
@@ -2643,9 +2888,7 @@ def _apply_model_fallbacks(
             fallback_formatter = _install_model_formatter(
                 fallback_model,
                 provider_id=fallback_provider_id,
-                model_info=fallback_provider.resolve_model_info(
-                    fallback_slot.model,
-                ),
+                model_info=fallback_info,
             )
             if resize_images_to_max_bytes and isinstance(
                 fallback_formatter,
@@ -2682,9 +2925,19 @@ def _apply_model_fallbacks(
     return wrapped_model
 
 
-def _create_hub_model_and_formatter(settings, model_slot, *, explicit):
+def _create_hub_model_and_formatter(
+    settings,
+    model_slot,
+    *,
+    explicit,
+    catalog=None,
+):
     """Share agent settings without adding retries or personal fallbacks."""
-    selected, catalog = managed_slot(model_slot, explicit=explicit)
+    selected, catalog = managed_slot(
+        model_slot,
+        explicit=explicit,
+        catalog=catalog,
+    )
     if selected is None:
         raise ProviderError(message="No organization model available")
     provider = managed_provider(catalog)
@@ -2699,10 +2952,11 @@ def _create_hub_model_and_formatter(settings, model_slot, *, explicit):
             explicit=explicit,
         )
     _ensure_model_context_size(model, provider, selected.model)
+    model_info = provider.resolve_model_info(selected.model)
     formatter = _install_model_formatter(
         model,
         provider_id=PROVIDER_ID,
-        model_info=provider.resolve_model_info(selected.model),
+        model_info=model_info,
     )
     wrapped = TokenRecordingModelWrapper(
         PROVIDER_ID,
@@ -2711,7 +2965,125 @@ def _create_hub_model_and_formatter(settings, model_slot, *, explicit):
     )
     info = provider.get_model_info(selected.model)
     wrapped.display_name = info.name if info else None
+    wrapped.resolved_model_info = info or model_info
     return wrapped, formatter
+
+
+def _log_disabled_provider_fallback(
+    agent_label: str,
+    disabled_slot: Any,
+    fallback_slot: Any,
+) -> None:
+    """Log when a disabled run-config provider falls back to global default."""
+    disabled_provider = sanitize_log_value(disabled_slot.provider_id)
+    logger.warning(
+        f"Agent '%s' run-config model '%s/%s' points at disabled provider "
+        f"'%s'; falling back to the global default model '%s/%s'.",
+        sanitize_log_value(agent_label),
+        disabled_provider,
+        sanitize_log_value(disabled_slot.model),
+        disabled_provider,
+        sanitize_log_value(fallback_slot.provider_id),
+        sanitize_log_value(fallback_slot.model),
+    )
+
+
+def _validate_hub_fallback_slot(
+    fallback_slot: Any,
+    fallback_provider: Any,
+    *,
+    is_hub: bool,
+) -> tuple[Any, Any]:
+    """Validate a Hub fallback slot once before logging or building it."""
+    if (
+        fallback_slot is None
+        or fallback_provider is not None
+        or not is_hub
+        or fallback_slot.provider_id != PROVIDER_ID
+    ):
+        return fallback_slot, None
+    try:
+        return managed_slot(fallback_slot, explicit=False)
+    except HubModelUnavailableError:
+        return None, None
+
+
+def _resolve_effective_model_slot(
+    *,
+    request_slot: Any,
+    agent_slot: Any,
+    agent_label: str,
+    is_hub: bool,
+    allow_disabled_fallback: bool = True,
+) -> tuple[Any, Any, Any]:
+    """Resolve the effective model slot and provider before builder dispatch.
+
+    Returns ``(model_slot, None, catalog)`` when Hub-managed routing should
+    use ``_create_hub_model_and_formatter``, or ``(model_slot, provider, None)``
+    for an enabled personal provider.
+    """
+    explicit = request_slot is not None
+    from_global = False
+    model_slot = request_slot or agent_slot
+
+    if is_hub and model_slot and model_slot.provider_id == PROVIDER_ID:
+        return model_slot, None, None
+
+    manager = ProviderManager.get_instance()
+    if model_slot is None:
+        model_slot = global_default_model_slot(manager, is_hub=is_hub)
+        from_global = True
+        if is_hub and model_slot and model_slot.provider_id == PROVIDER_ID:
+            return model_slot, None, None
+
+    if not is_complete_model_slot(model_slot):
+        raise ProviderError(message=f"No active model configured")
+
+    provider = manager.get_provider(model_slot.provider_id)
+    if provider is None:
+        raise ProviderError(
+            message=f"Provider '{model_slot.provider_id}' not found.",
+        )
+    if provider.enabled:
+        return model_slot, provider, None
+
+    # Fix #8579: an agent's persisted run-config model may point at a
+    # provider disabled after selection. Fall back to the global default
+    # instead of failing every request, while keeping explicit per-request
+    # and saved session model selections strict.
+    if explicit or not allow_disabled_fallback:
+        raise ProviderError(
+            message=(
+                f"Provider '{model_slot.provider_id}' is disabled; "
+                f"choose another model for agent '{agent_label}'"
+            ),
+        )
+
+    fallback_slot, fallback_provider = (
+        (None, None)
+        if from_global
+        else resolve_disabled_provider_fallback(
+            manager,
+            is_hub=is_hub,
+            hub_provider_id=PROVIDER_ID,
+        )
+    )
+    fallback_slot, hub_catalog = _validate_hub_fallback_slot(
+        fallback_slot,
+        fallback_provider,
+        is_hub=is_hub,
+    )
+    if fallback_slot is None:
+        raise ProviderError(
+            message=(
+                f"Provider '{model_slot.provider_id}' is disabled and no "
+                f"enabled global default model is available; reselect a "
+                f"model for agent '{agent_label}'"
+            ),
+        )
+
+    _log_disabled_provider_fallback(agent_label, model_slot, fallback_slot)
+    return fallback_slot, fallback_provider, hub_catalog
 
 
 def create_model_and_formatter(
@@ -2761,15 +3133,21 @@ def create_model_and_formatter(
     request_override = resolve_model_slot_override(model_slot_override)
     request_slot = select_primary_model(None, request_model=request_override)
     explicit = request_slot is not None
-    model_slot = request_slot or settings.model_slot
+    is_hub = hub_mode()
+    model_slot, provider, hub_catalog = _resolve_effective_model_slot(
+        request_slot=request_slot,
+        agent_slot=settings.model_slot,
+        agent_label=agent_id or f"default",
+        is_hub=is_hub,
+        allow_disabled_fallback=not settings.explicit_model_slot,
+    )
 
-    if hub_mode() and model_slot is None:
-        model_slot = ProviderManager.get_instance().active_model
-    if hub_mode() and model_slot and model_slot.provider_id == PROVIDER_ID:
+    if provider is None:
         model, formatter = _create_hub_model_and_formatter(
             settings,
             model_slot,
             explicit=explicit,
+            catalog=hub_catalog,
         )
         if resize_images_to_max_bytes and isinstance(
             formatter,
@@ -2778,17 +3156,6 @@ def create_model_and_formatter(
             formatter.resize_images_to_max_bytes = True
         return model, formatter
 
-    manager = ProviderManager.get_instance()
-    model_slot = model_slot or manager.get_active_model()
-    if not model_slot or not model_slot.provider_id or not model_slot.model:
-        raise ProviderError(message=f"No active model configured")
-    provider = manager.get_provider(model_slot.provider_id)
-    if provider is None:
-        raise ProviderError(
-            message=f"Provider '{model_slot.provider_id}' not found.",
-        )
-    if not provider.enabled:
-        raise ProviderError(message=f"Provider is disabled")
     with agent_thinking_level(
         settings.thinking_level,
         settings.thinking_budget,
@@ -2852,7 +3219,7 @@ def create_model_and_formatter(
         compact_threshold=settings.compact_threshold,
         retry_config=settings.retry_config,
         rate_limit_config=settings.rate_limit_config,
-        has_model_override=request_override is not None,
+        has_model_override=explicit,
         require_image_support=(
             require_image_support
             and model_info is not None
@@ -2863,6 +3230,7 @@ def create_model_and_formatter(
 
     info = provider.get_model_info(selected_model_id)
     wrapped_model.display_name = info.name if info else None
+    wrapped_model.resolved_model_info = info or model_info
     return wrapped_model, formatter
 
 
@@ -2947,6 +3315,23 @@ def _create_formatter_instance(
     # relay_reasoning_content, etc.) from the provider-constructed
     # formatter so they are not silently reset to defaults.
     kwargs: dict[str, Any] = base_formatter.model_dump()
+    # The capability catalog knows what each provider accepts for one image.
+    # Apply it only when the provider did not set the field itself: an
+    # explicit configuration always outranks the catalog, and field identity
+    # (not the value) is what distinguishes the two — a provider that chose
+    # 8192 on purpose must not be overridden just because 8192 is also the
+    # default.
+    catalog_side = get_provider_max_image_side(
+        provider_id,
+        str(getattr(model, "model", "") or ""),
+    )
+    if (
+        catalog_side
+        and hasattr(base_formatter, "max_image_side")
+        and "max_image_side"
+        not in getattr(base_formatter, "model_fields_set", set())
+    ):
+        kwargs["max_image_side"] = catalog_side
     # OpenAI / Gemini wire formats can't carry image bytes inside tool
     # results — promote them into a follow-up user message instead.
     # Anthropic format keeps images in tool_result natively, so no
@@ -2985,6 +3370,11 @@ def _install_model_formatter(
             or bool(model_info.supports_image or model_info.supports_video)
             or model_info.supports_multimodal is not False
         ),
+    )
+    object.__setattr__(
+        formatter,
+        "qwenpaw_supports_image",
+        model_info is not None and model_info.supports_image is True,
     )
     model.formatter = formatter
     return formatter

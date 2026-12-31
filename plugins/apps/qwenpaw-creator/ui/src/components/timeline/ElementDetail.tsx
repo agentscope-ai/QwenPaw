@@ -546,8 +546,9 @@ export default function ElementDetail({
     )
       return { intent: creation.intent, continuity: creation.continuity };
     if (creation.type === "s2v") return { intent: creation.intent };
-    if (creation.type === "edit")
-      return { intent: creation.intent, continuity: creation.reason };
+    // Replica edits render a dedicated instruction block below; the lead line
+    // would only duplicate the same (long) text.
+    if (creation.type === "edit") return null;
     if (creation.type === "motion_clip") return { intent: creation.intent };
     if (creation.type === "overlay")
       return creation.vibe ? { intent: creation.vibe } : null;
@@ -596,6 +597,24 @@ export default function ElementDetail({
     creation.type === "i2v" && creation.first_frame_version_id
       ? referenceThumbUrl(project, creation.first_frame_version_id)
       : null;
+  // Replica edits record the reference images they were generated from in
+  // provenance_refs (asset-version:/artifact-version: prefixes).
+  const editRefThumbs = (() => {
+    if (creation.type !== "edit") return [];
+    const ids = element.provenance_refs
+      .map((ref) =>
+        ref.replace(/^asset-version:/u, "").replace(/^artifact-version:/u, ""),
+      )
+      .filter(Boolean);
+    return [...new Set(ids)].map((versionId) => ({
+      key: versionId,
+      name:
+        project.assets.artifact_versions_by_id[versionId]?.name ??
+        project.assets.source_versions_by_id[versionId]?.name ??
+        versionId,
+      url: referenceThumbUrl(project, versionId),
+    }));
+  })();
   const s2vPortraitUrl =
     creation.type === "s2v" && creation.portrait_version_id
       ? referenceThumbUrl(project, creation.portrait_version_id)
@@ -887,6 +906,37 @@ export default function ElementDetail({
             </span>
             <div className="max-h-[135px] overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/50 p-3 text-xs leading-[1.6] text-[var(--color-text-primary)]">
               {presentPromptEntityNames(creation.video_prompt, project)}
+            </div>
+          </div>
+        )}
+        {creation.type === "edit" && creation.intent && (
+          <div
+            data-element-overview-prompt
+            data-creator-path={pointer("creation", "intent")}
+            className="space-y-1.5"
+          >
+            <span className="block text-sm text-[var(--color-text-primary)]">
+              {t("elementDetail.replicaPrompt")}
+            </span>
+            <div className="max-h-[135px] overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-bg-secondary)]/50 p-3 text-xs leading-[1.6] text-[var(--color-text-primary)]">
+              {presentPromptEntityNames(creation.intent, project)}
+            </div>
+          </div>
+        )}
+        {creation.type === "edit" && editRefThumbs.length > 0 && (
+          <div data-element-overview-refs className="space-y-1.5">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-sm text-[var(--color-text-primary)]">
+                {t("elementDetail.refsLabel")}
+              </span>
+              <span className="text-xs text-[var(--color-text-tertiary)]">
+                {t("elementDetail.refsCount", { count: editRefThumbs.length })}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {editRefThumbs.map((item) => (
+                <RefThumb key={item.key} url={item.url} name={item.name} />
+              ))}
             </div>
           </div>
         )}

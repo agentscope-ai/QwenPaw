@@ -2068,10 +2068,33 @@ def test_hub_native_provider_dispatch_and_settlement(admin_client, protocol):
         assert row[f"status"] != f"dispatched"
 
 
-def test_pawapp_cleanup_cors_uses_explicit_origins(tmp_path):
+def test_hub_cors_allows_trusted_console_requests(tmp_path):
     origin = "http://localhost:5173"
+
+    def chat_response(_request):
+        return httpx.Response(
+            200,
+            headers={
+                "X-QwenPaw-Run-Id": "run-A",
+                "Access-Control-Expose-Headers": "Content-Disposition",
+            },
+            stream=_ProxyStream(),
+        )
+
+    transport = httpx.MockTransport(chat_response)
     with patch("qwenpaw.hub.control_app.CORS_ORIGINS", origin):
-        with _client(tmp_path) as client:
+        with _client(tmp_path, transport) as client:
+            token = _register(client, "owner")
+            chat = client.post(
+                "/api/console/chat",
+                headers={**_headers(token), "Origin": origin},
+                json={},
+            )
+            assert chat.headers["x-qwenpaw-run-id"] == "run-A"
+            exposed = chat.headers["access-control-expose-headers"].lower()
+            assert {"content-disposition", "x-qwenpaw-run-id"} <= {
+                name.strip() for name in exposed.split(",")
+            }
             headers = {
                 "Origin": origin,
                 "Access-Control-Request-Method": "DELETE",

@@ -41,7 +41,7 @@ def sidecar_env(monkeypatch, tmp_path):
     if tauri_logging._CRASH_FD is not None:
         os.close(tauri_logging._CRASH_FD)
         tauri_logging._CRASH_FD = None
-    for name in ("qwenpaw", "apscheduler"):
+    for name in ("qwenpaw", "apscheduler", "agentscope", "as"):
         logger = logging.getLogger(name)
         for handler in list(logger.handlers):
             base = getattr(handler, "baseFilename", None)

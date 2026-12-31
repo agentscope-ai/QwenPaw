@@ -18,6 +18,7 @@ _OPENAI_COMPAT_EMBEDDING_BACKENDS = {
     "dashscope_multimodal",
 }
 
+AUTO_MEMORY_STEP = "qwenpaw_auto_memory_step"
 _MAX_FILE_BYTES = 10 * 1024 * 1024
 
 
@@ -115,14 +116,14 @@ def _base_config() -> dict[str, Any]:
             "reindex": {
                 "backend": "base",
                 "description": (
-                    "rebuild all, BM25, or embedding search indexes"
+                    "rebuild all, BM25, embedding, or tag search indexes"
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "scope": {
                             "type": "string",
-                            "enum": ["all", "bm25", "embedding"],
+                            "enum": ["all", "bm25", "embedding", "tag"],
                             "default": "all",
                         },
                     },
@@ -491,7 +492,7 @@ def _base_config() -> dict[str, Any]:
                     },
                     "required": ["messages"],
                 },
-                "steps": [{"backend": "auto_memory_step"}],
+                "steps": [{"backend": AUTO_MEMORY_STEP}],
             },
             # A separate job keeps each invocation's steps immutable while the
             # host selects the current opt-in setting without a restart.
@@ -499,7 +500,7 @@ def _base_config() -> dict[str, Any]:
                 "backend": "base",
                 "enable_serve": False,
                 "steps": [
-                    {"backend": "auto_memory_step"},
+                    {"backend": AUTO_MEMORY_STEP},
                     {"backend": "auto_tag_step"},
                 ],
             },

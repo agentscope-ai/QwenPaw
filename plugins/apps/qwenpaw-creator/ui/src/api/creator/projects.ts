@@ -203,7 +203,15 @@ export function copyProject(
   ).then(projectAdded);
 }
 
+export interface RecreateSourceFile {
+  name: string;
+  mediaKind: string;
+  assetId: string;
+  versionId: string;
+}
+
 export interface RecreateParams {
+  projectId: string;
   name: string;
   description: string;
   scenario: string;
@@ -211,6 +219,8 @@ export interface RecreateParams {
   resolution: string;
   aspectRatio: string;
   sourceUrls: string[];
+  templateId: string | null;
+  sourceFiles: RecreateSourceFile[];
 }
 
 export function getRecreateParams(projectId: string): Promise<RecreateParams> {

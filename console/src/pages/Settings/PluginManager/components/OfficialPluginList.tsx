@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { Alert, Button, Input, Select, Spin, Tag, Typography } from "antd";
 import { Check, Download, Package, RefreshCw, Trash2 } from "lucide-react";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -64,8 +65,10 @@ export function OfficialPluginList({
   onUninstall,
 }: OfficialPluginListProps) {
   const { t, i18n } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { state } = useLocation();
+  const kindFilter = searchParams.get("category")?.toLowerCase();
   const [nameFilter, setNameFilter] = useState(initialSearch);
-  const [kindFilter, setKindFilter] = useState<string | undefined>();
   const [viewMode, setViewMode] = useState<PluginViewMode>("card");
   const [selectedVersions, setSelectedVersions] = useState<
     Record<string, string>
@@ -108,14 +111,24 @@ export function OfficialPluginList({
     });
   }, [kindFilter, nameFilter, selectedPlugins]);
 
-  const kindOptions = useMemo(
-    () => [
+  const kindOptions = useMemo(() => {
+    const kinds = [
       ...new Set(
         pluginGroups.map((group) => group.defaultVersion.kind).filter(Boolean),
       ),
-    ],
-    [pluginGroups],
-  );
+    ];
+    // Keep a linked category selected before it has published entries.
+    return !kindFilter || kinds.some((k) => k.toLowerCase() === kindFilter)
+      ? kinds
+      : [...kinds, kindFilter];
+  }, [pluginGroups, kindFilter]);
+
+  const setKindFilter = (kind?: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (kind) next.set("category", kind);
+    else next.delete("category");
+    setSearchParams(next, { replace: true, state });
+  };
 
   const renderKindTag = (entry: OfficialPluginCatalogEntry) =>
     entry.kind ? (
@@ -230,10 +243,11 @@ export function OfficialPluginList({
       <div className={toolbarStyles.filterRow}>
         <button
           type="button"
+          aria-pressed={!kindFilter}
           className={`${toolbarStyles.filterTag} ${
             !kindFilter ? toolbarStyles.filterTagActive : ""
           }`}
-          onClick={() => setKindFilter(undefined)}
+          onClick={() => setKindFilter()}
         >
           {t("pluginManager.marketAll")}
         </button>
@@ -243,6 +257,7 @@ export function OfficialPluginList({
             <button
               type="button"
               key={kind}
+              aria-pressed={kindFilter === normalizedKind}
               className={`${toolbarStyles.filterTag} ${
                 kindFilter === normalizedKind
                   ? toolbarStyles.filterTagActive
@@ -291,7 +306,15 @@ export function OfficialPluginList({
 
       <Spin spinning={loading}>
         {!loading && filteredPlugins.length === 0 && !catalogError && (
-          <Text type="secondary">{t("pluginManager.catalogEmpty")}</Text>
+          <Text type="secondary">
+            {t(
+              kindFilter === "harness"
+                ? "harnessSettings.catalogEmpty"
+                : kindFilter || nameFilter.trim()
+                ? "pluginManager.noMatchingPlugins"
+                : "pluginManager.catalogEmpty",
+            )}
+          </Text>
         )}
         {isMobile || viewMode === "card" ? (
           <div className={cardStyles.cardGrid}>

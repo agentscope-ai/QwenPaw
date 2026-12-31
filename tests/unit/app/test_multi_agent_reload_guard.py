@@ -20,6 +20,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from qwenpaw.app.chats.history_store import TranscriptHistoryStore
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.multi_agent_manager import (
     AgentRestoringError,
     MultiAgentManager,
@@ -33,17 +35,16 @@ def _fake_workspace(agent_id: str = "agent") -> MagicMock:
     ws.config = AgentProfileConfig(id=agent_id, name="Agent")
     ws.agent_id = agent_id
     ws.config.running.light_context_config.strategy = "native"
-    ws.start_history_retention = AsyncMock()
     ws.start = AsyncMock()
     ws.stop = AsyncMock()
     ws.cancel_active_requests = AsyncMock()
     ws.set_manager = MagicMock()
-    ws.set_task_tracker = MagicMock()
+    ws.set_sessions = MagicMock()
     ws.set_reusable_components = AsyncMock()
     ws.channel_manager = None
     ws._service_manager.services.get.return_value = None
     ws._service_manager.get_reusable_services.return_value = {}
-    ws.task_tracker.snapshot_active_tasks = AsyncMock(return_value=[])
+    ws.sessions.snapshot_active_tasks = AsyncMock(return_value=[])
     ws.driver_manager = None
     return ws
 
@@ -106,16 +107,43 @@ async def test_stale_reload_aborts_when_config_changes_mid_build(manager):
     )
 
 
-async def test_reload_swaps_when_no_write_intervenes(manager):
+async def test_reload_swaps_when_no_write_intervenes(manager, tmp_path):
     mgr, old_instance = manager
     new_instance = _fake_workspace()
     mgr._create_workspace = lambda agent_id, workspace_dir: new_instance
 
-    assert await mgr.reload_agent("agent") is True
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        for instance in (old_instance, new_instance):
+            instance.workspace_dir = tmp_path
+            instance.config.running.light_context_config.strategy = "scroll"
+            instance.history_store = TranscriptHistoryStore(catalog)
+        assert await mgr.reload_agent("agent") is True
+    finally:
+        catalog.close()
     assert mgr.agents["agent"] is new_instance
     assert mgr.agents["agent"] is not old_instance
     new_instance.start.assert_awaited_once_with()
     new_instance.set_manager.assert_called_once_with(mgr)
+
+
+async def test_scroll_workspace_reloads_with_per_session_transcripts(
+    manager,
+    tmp_path,
+):
+    mgr, old_instance = manager
+    catalog = TranscriptCatalog(workspace_dir=tmp_path)
+    old_instance.history_store = TranscriptHistoryStore(catalog)
+    candidate = _fake_workspace()
+    candidate.workspace_dir = tmp_path
+    candidate.config.running.light_context_config.strategy = "scroll"
+    mgr._create_workspace = lambda agent_id, workspace_dir: candidate
+
+    try:
+        assert await mgr.reload_agent("agent") is True
+        assert mgr.agents["agent"] is candidate
+    finally:
+        catalog.close()
 
 
 async def test_reload_candidate_starts_once_with_crons_and_channels_deferred(
@@ -311,7 +339,7 @@ async def test_retired_workspace_stop_failure_retries(monkeypatch, delayed):
         await release_retry.wait()
 
     old.stop.side_effect = stop
-    old.task_tracker.wait_tasks_done = AsyncMock(return_value=True)
+    old.sessions.wait_tasks_done = AsyncMock(return_value=True)
     monkeypatch.setattr(
         "qwenpaw.app.multi_agent_manager._OLD_WORKSPACE_CLEANUP_RETRY_SECONDS",
         0,

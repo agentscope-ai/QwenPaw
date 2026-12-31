@@ -3,6 +3,7 @@
 # pylint: disable=redefined-outer-name,unused-argument
 from __future__ import annotations
 
+import os
 import platform
 from pathlib import Path
 from unittest.mock import patch
@@ -155,6 +156,61 @@ def test_outbound_shell_rules(command, expected, mock_config_rules):
         [(f"TOOL_CMD_OUTBOUND_{expected}", GuardSeverity.MEDIUM)]
         if expected
         else []
+    )
+
+
+@pytest.mark.parametrize(
+    "command,body,expected",
+    [
+        ("env LANG=C bash -eu -- 'run me'", "curl -d x=1 localhost", "HTTP"),
+        ("sh 'run me'", "echo 'curl -d x=1 localhost'\ncurl -I host", None),
+        ("bash -c 'sh nested'", "sendmail -t", "MAIL"),
+        ("cat data | bash nested", "http localhost", "HTTP"),
+        ("bash nested", "http localhost", None),
+        ("sh nested", "cu\\\nrl -d x=1 localhost", "HTTP"),
+        ("bash -c 'echo ok' nested", "sendmail -t", None),
+        ("bash -s nested", "sendmail -t", None),
+        ("echo bash nested", "sendmail -t", None),
+        ("bash missing", "sendmail -t", None),
+        ("bash nested", "bash nested", None),
+    ],
+)
+def test_shell_script_rules(
+    tmp_path,
+    mock_config_rules,
+    command,
+    body,
+    expected,
+):
+    (tmp_path / "nested").write_text("sh 'run me'\n")
+    (tmp_path / "run me").write_text(body)
+    findings = RuleBasedToolGuardian().guard(
+        "execute_shell_command",
+        {"command": command, "cwd": str(tmp_path)},
+    )
+    outbound = [
+        f for f in findings if f.rule_id.startswith("TOOL_CMD_OUTBOUND_")
+    ]
+    assert [f.rule_id for f in outbound] == (
+        [f"TOOL_CMD_OUTBOUND_{expected}"] if expected else []
+    )
+    for finding in outbound:
+        assert finding.matched_value in command
+        assert finding.snippet == command
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFO")
+def test_script_fifo_is_not_opened(tmp_path, mock_config_rules):
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    guardian = RuleBasedToolGuardian()
+    with patch("os.open", side_effect=AssertionError("opened FIFO")):
+        findings = guardian.guard(
+            "execute_shell_command",
+            {"command": f'bash "{fifo}"'},
+        )
+    assert not any(
+        f.rule_id.startswith("TOOL_CMD_OUTBOUND_") for f in findings
     )
 
 

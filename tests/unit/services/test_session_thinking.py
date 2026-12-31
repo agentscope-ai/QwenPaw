@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from qwenpaw.app.chats.api import (
     get_chat_thinking,
+    get_default_thinking,
     set_chat_model,
     set_chat_thinking,
 )
@@ -23,13 +24,32 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers.model_info import ModelInfo
+from qwenpaw.providers.openai_provider import OpenAIProvider
+from qwenpaw.providers.services.aliyun import AliyunTokenPlanProvider
 from qwenpaw.providers.thinking import ThinkingControl, ThinkingPreference
+from qwenpaw.runtime.backends.session import resolve_chat_harness
 from qwenpaw.schemas import AgentRequest
 from qwenpaw.services.session_thinking import (
+    apply_chat_model_settings,
     apply_session_thinking,
+    decision_model_configured,
     session_preference,
     thinking_view,
 )
+
+
+def _workspace(**values):
+    """A workspace that resolves a chat's Harness from the chat and Agent."""
+    return SimpleNamespace(
+        chat_harness=lambda config, chat: resolve_chat_harness(
+            config.backend,
+            chat,
+            None,
+        ),
+        **values,
+    )
 
 
 @pytest.mark.parametrize("request_form", ["direct", "context", "mapping"])
@@ -347,24 +367,41 @@ async def test_first_message_persists_thinking_without_project_dirs(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("scope", [None, "agent", "global", "switched"])
 async def test_console_decision_approval_requires_configured_model(
-    configured,
+    scope,
 ):
-    chat = SimpleNamespace(meta={})
-    workspace = SimpleNamespace(agent_id="agent")
+    # A chat that a Codex Agent's user switched to QwenPaw is reviewed too.
+    switched = scope == "switched"
+    native = {"runtime_context": {"backend": "qwenpaw"}}
+    meta = native if switched else {}
+    chat = ChatSpec(session_id="s", user_id="u", channel="console", meta=meta)
+    workspace = _workspace(agent_id="agent")
     body = {"meta": {"request_context": {"approval_level": "JEV"}}}
-    config = AgentProfileConfig(id="agent", name="Agent")
+    slot = ModelSlotConfig(
+        provider_id="aliyun-tokenplan",
+        model="decision-model-preview",
+    )
+    config = AgentProfileConfig(
+        id="agent",
+        name="Agent",
+        backend="codex" if switched else "qwenpaw",
+        decision_model=slot if scope in ("agent", "switched") else None,
+    )
+    provider = AliyunTokenPlanProvider(
+        id=slot.provider_id,
+        name="Aliyun Token Plan",
+        api_key="test-key",
+        models=[
+            ModelInfo(id=slot.model, name="Preview", model_type="decision"),
+        ],
+    )
     provider_manager = SimpleNamespace(
         get_active_model=lambda: None,
-        default_models={
-            "decision": (
-                ModelSlotConfig(provider_id="typesafe", model="jev-latest")
-                if configured
-                else None
-            ),
-        },
+        get_provider=lambda _provider_id: provider,
+        default_models={"decision": slot if scope == "global" else None},
     )
+    configured = scope is not None
     with (
         patch(
             "qwenpaw.app.routers.console.load_agent_config",
@@ -379,12 +416,64 @@ async def test_console_decision_approval_requires_configured_model(
             return_value=provider_manager,
         ),
     ):
-        view = await thinking_view(workspace)
-        assert view["decision_model_configured"] is configured
+        view = await get_default_thinking(workspace=workspace)
+        assert view["decision_model_configured"] is (
+            configured and not switched
+        )
         await _persist_pending_project_dirs(workspace, chat, body)
     assert body["meta"]["request_context"]["approval_level"] == (
         "JEV" if configured else "STRICT"
     )
+
+
+def test_decision_model_configured_rejects_unsupported_provider():
+    config = AgentProfileConfig(id="agent", name="Agent")
+    provider = SimpleNamespace(
+        decision_model_protocol=None,
+        enabled=True,
+        evaluate=lambda **_kwargs: None,
+        validate_model_selection=lambda _model, _model_type: None,
+    )
+    manager = SimpleNamespace(
+        default_models={
+            "decision": ModelSlotConfig(
+                provider_id="openai",
+                model="decision-tagged-model",
+            ),
+        },
+        get_provider=lambda _provider_id: provider,
+    )
+    with patch(
+        "qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        return_value=manager,
+    ):
+        assert not decision_model_configured(config)
+
+
+def test_decision_model_configured_requires_api_key_when_needed():
+    config = AgentProfileConfig(id="agent", name="Agent")
+    provider = SimpleNamespace(
+        decision_model_protocol="systemone",
+        enabled=True,
+        require_api_key=True,
+        api_key="",
+        evaluate=lambda **_kwargs: None,
+        validate_model_selection=lambda _model, _model_type: None,
+    )
+    manager = SimpleNamespace(
+        default_models={
+            "decision": ModelSlotConfig(
+                provider_id="aliyun-tokenplan",
+                model="decision-model-preview",
+            ),
+        },
+        get_provider=lambda _provider_id: provider,
+    )
+    with patch(
+        "qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        return_value=manager,
+    ):
+        assert not decision_model_configured(config)
 
 
 @pytest.mark.asyncio
@@ -456,9 +545,12 @@ async def test_model_preferences_restore_independently(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_first_message_persists_model_before_thinking(tmp_path):
+@pytest.mark.parametrize("meta", [{}, {"started_by_agent": True}])
+async def test_first_message_persists_model_before_thinking(tmp_path, meta):
     manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
-    chat = await manager.create_chat(ChatSpec(session_id=f"new", user_id=f"u"))
+    chat = await manager.create_chat(
+        ChatSpec(session_id=f"new", user_id=f"u", meta=dict(meta)),
+    )
     selected = {f"provider_id": f"p", f"model": f"b"}
     body = {
         f"meta": {
@@ -481,25 +573,85 @@ async def test_first_message_persists_model_before_thinking(tmp_path):
     assert session_preference(updated.meta, f"p:b").level == f"low"
     assert view.call_args.args[2].model == f"b"
     assert body[f"meta"][f"request_context"] == {}
+    # Only a chat that a user opened has them checked as built-in settings.
+    drafts = [call.kwargs["native_draft"] for call in view.call_args_list]
+    assert drafts == [not meta, not meta]
 
 
 @pytest.mark.asyncio
-async def test_session_routes_use_selected_model_constraints(tmp_path):
+@pytest.mark.parametrize("unusable", ["model", "thinking"])
+# The lookup finds it unusable, or the lookup itself fails.
+@pytest.mark.parametrize("error", [HTTPException, ProviderError])
+@pytest.mark.parametrize(
+    "meta, refused",
+    [
+        ({"runtime_context": {"backend": "codex"}}, False),
+        # Back on the built-in agent, and a chat that no user opened.
+        ({"runtime_context": {"backend": "qwenpaw"}}, True),
+        ({"started_by_agent": True}, True),
+    ],
+)
+async def test_unusable_built_in_settings_do_not_block_a_harness_chat(
+    tmp_path,
+    unusable,
+    error,
+    meta,
+    refused,
+):
+    """A chat that starts on a Harness keeps them only for its return."""
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
+    chat = await manager.create_chat(
+        ChatSpec(session_id="new", user_id="u", meta=dict(meta)),
+    )
+    workspace = _workspace(
+        chat_manager=manager,
+        config=SimpleNamespace(backend="codex"),
+    )
+    context = {"session_thinking": {"level": "off"}}
+    view = {"model": "m", "model_key": "p:m", "reason": "cannot_disable"}
+    if unusable == "model":
+        # Its provider is gone. The preference that came with it would be
+        # valid for the model the chat falls back to.
+        context["session_model"] = {"provider_id": "gone", "model": "m"}
+        view = {"model": None, "model_key": "p:other", "reason": None}
+    body = {"meta": {"request_context": context}}
+    lookup = {"return_value": view}
+    if error is ProviderError:
+        lookup = {"side_effect": ProviderError(message="unavailable")}
+    with patch("qwenpaw.app.routers.console.thinking_view", **lookup):
+        if refused:
+            with pytest.raises(error) as failure:
+                await _persist_pending_project_dirs(workspace, chat, body)
+            if error is HTTPException:
+                assert failure.value.status_code == 422
+        else:
+            await _persist_pending_project_dirs(workspace, chat, body)
+            assert context == {}
+    assert (await manager.get_chat(chat.id)).meta == meta
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_backend", ["qwenpaw", "codex"])
+async def test_session_routes_use_selected_model_constraints(
+    tmp_path,
+    agent_backend,
+):
     manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
     chat = await manager.create_chat(
         ChatSpec(
             session_id=f"one",
             user_id=f"u",
-            meta={f"draft": f"keep"},
+            meta={"draft": "keep", "runtime_context": {"backend": "qwenpaw"}},
         ),
     )
     config = AgentProfileConfig(
         id=f"agent",
         name=f"Agent",
+        backend=agent_backend,
         thinking_level=f"high",
         active_model=ModelSlotConfig(provider_id=f"p", model=f"a"),
     )
-    workspace = SimpleNamespace(chat_manager=manager, agent_id=f"agent")
+    workspace = _workspace(chat_manager=manager, agent_id=f"agent")
     with (
         patch(
             f"qwenpaw.services.session_thinking.load_agent_config",
@@ -517,6 +669,14 @@ async def test_session_routes_use_selected_model_constraints(tmp_path):
         provider.get_context_size.side_effect = lambda model: (
             32000 if model == f"a" else 128000
         )
+        if agent_backend == "codex":
+            default = await get_default_thinking(workspace=workspace)
+            assert default["model"] is None
+            preview = await get_default_thinking(
+                workspace=workspace,
+                harness="qwenpaw",
+            )
+            assert preview["model"] == "a"
         view = await set_chat_model(
             chat.id,
             ModelSlotConfig(provider_id=f"p", model=f"b"),
@@ -629,7 +789,7 @@ async def test_hub_personal_session_selection_and_reasoning(
     chat = await manager.create_chat(
         ChatSpec(session_id=f"personal", user_id=f"u", channel=f"console"),
     )
-    workspace = SimpleNamespace(agent_id=f"agent", chat_manager=manager)
+    workspace = _workspace(agent_id=f"agent", chat_manager=manager)
     selected = ModelSlotConfig(provider_id=f"kilo", model=f"qwen")
     with (
         patch(
@@ -641,6 +801,7 @@ async def test_hub_personal_session_selection_and_reasoning(
         ) as factory,
         patch(f"qwenpaw.services.session_thinking.managed_slot") as hub,
     ):
+        factory.return_value.default_models = {"decision": None}
         provider = factory.return_value.get_provider.return_value
         provider.get_model_info.return_value = SimpleNamespace(name=f"Qwen")
         provider.thinking_control.return_value = ThinkingControl()
@@ -705,10 +866,331 @@ async def test_invalid_personal_selection_is_not_persisted(
                 chat.id,
                 ModelSlotConfig(provider_id=f"kilo", model=f"missing"),
                 manager,
-                SimpleNamespace(agent_id=f"agent"),
+                _workspace(agent_id=f"agent"),
             )
         assert failure.value.status_code == 422
         hub.assert_not_called()
         assert not (await manager.get_chat(chat.id)).meta.get(
             f"runtime_context",
         )
+
+
+@pytest.mark.asyncio
+async def test_thinking_view_falls_back_when_agent_provider_disabled(
+    monkeypatch,
+):
+    """Disabled agent run-config provider falls back to global default."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"old-model",
+        ),
+    )
+    global_slot = ModelSlotConfig(
+        provider_id=f"global-p",
+        model=f"global-model",
+    )
+    disabled_provider = SimpleNamespace(enabled=False)
+    global_provider = OpenAIProvider(
+        id=f"global-p",
+        name=f"Global Provider",
+        enabled=True,
+        models=[
+            ModelInfo(
+                id=f"global-model",
+                name=f"Global Model",
+                max_input_length=65536,
+                max_input_length_configured=True,
+            ),
+        ],
+    )
+    providers = {
+        f"disabled-p": disabled_provider,
+        f"global-p": global_provider,
+    }
+    manager_stub = SimpleNamespace(
+        active_model=global_slot,
+        get_provider=providers.get,
+        get_active_model=lambda: global_slot,
+        default_models={f"chat": global_slot, f"decision": None},
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        view = await thinking_view(SimpleNamespace(agent_id=f"agent"))
+
+    assert view[f"provider_id"] == f"global-p"
+    assert view[f"model"] == f"global-model"
+    assert view[f"model_name"] == f"Global Model"
+    assert view[f"model_source"] == f"global"
+    assert view[f"effective_max_input_length"] == 65536
+
+
+@pytest.mark.asyncio
+async def test_thinking_view_does_not_fallback_for_explicit_disabled_override(
+    monkeypatch,
+):
+    """Explicit session model overrides to disabled providers stay empty."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    global_slot = ModelSlotConfig(
+        provider_id=f"global-p",
+        model=f"global-model",
+    )
+    providers = {
+        f"disabled-p": SimpleNamespace(enabled=False),
+        f"global-p": SimpleNamespace(
+            enabled=True,
+            get_model_info=lambda _m: SimpleNamespace(
+                name=f"Global Model",
+                model_type=f"chat",
+                thinking_budget=None,
+            ),
+            thinking_control=lambda _m: ThinkingControl(),
+            get_context_size=lambda _m: 65536,
+        ),
+    }
+    manager_stub = SimpleNamespace(
+        active_model=global_slot,
+        get_provider=providers.get,
+        get_active_model=lambda: global_slot,
+        default_models={f"chat": global_slot, f"decision": None},
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        view = await thinking_view(
+            SimpleNamespace(agent_id=f"agent"),
+            model_override=ModelSlotConfig(
+                provider_id=f"disabled-p",
+                model=f"old-model",
+            ),
+        )
+
+    assert view[f"provider_id"] is None
+    assert view[f"model"] is None
+
+
+@pytest.mark.asyncio
+async def test_thinking_view_returns_empty_when_no_enabled_global_fallback(
+    monkeypatch,
+):
+    """Without an enabled global default, disabled agent slot returns empty."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"old-model",
+        ),
+    )
+    manager_stub = SimpleNamespace(
+        get_provider=lambda _pid: SimpleNamespace(enabled=False),
+        get_active_model=lambda: None,
+        default_models={f"chat": None, f"decision": None},
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        view = await thinking_view(SimpleNamespace(agent_id=f"agent"))
+
+    assert view[f"provider_id"] is None
+    assert view[f"model"] is None
+
+
+@pytest.mark.asyncio
+async def test_thinking_view_falls_back_to_hub_managed_single_fetch(
+    monkeypatch,
+):
+    """Disabled personal slot falls back to hub-managed in a single fetch."""
+    model_id = f"org-model-1"
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"test-token")
+    catalog = {
+        f"default_model_id": model_id,
+        f"models": [
+            {
+                f"id": model_id,
+                f"name": f"Organization Qwen",
+                f"supports_image": False,
+                f"supports_agent_thinking": False,
+                f"input_token_limit": 32000,
+                f"output_token_limit": None,
+            },
+        ],
+    }
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"old-model",
+        ),
+    )
+    hub_slot = ModelSlotConfig(provider_id=f"hub-managed", model=model_id)
+    manager_stub = SimpleNamespace(
+        active_model=hub_slot,
+        get_provider=lambda _pid: SimpleNamespace(enabled=False),
+        get_active_model=lambda: pytest.fail(f"should read active_model"),
+        default_models={f"chat": hub_slot, f"decision": None},
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+        patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            return_value=catalog,
+        ) as directory_mock,
+    ):
+        view = await thinking_view(SimpleNamespace(agent_id=f"agent"))
+
+    assert view[f"provider_id"] == f"hub-managed"
+    assert view[f"model"] == model_id
+    assert view[f"model_name"] == f"Organization Qwen"
+    assert view[f"model_source"] == f"global"
+    directory_mock.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_chat_model_settings_uses_fallback_key_for_disabled_agent(
+    monkeypatch,
+):
+    """Session thinking lookup uses the fallback key when agent slot is off."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"old-model",
+        ),
+    )
+    global_slot = ModelSlotConfig(
+        provider_id=f"global-p",
+        model=f"global-model",
+    )
+    providers = {
+        f"disabled-p": SimpleNamespace(enabled=False),
+        f"global-p": SimpleNamespace(enabled=True),
+    }
+    manager_stub = SimpleNamespace(
+        get_provider=providers.get,
+        get_active_model=lambda: global_slot,
+    )
+    meta = {
+        f"runtime_context": {
+            f"thinking": {
+                f"global-p:global-model": {
+                    f"level": f"high",
+                    f"budget_tokens": None,
+                },
+            },
+        },
+    }
+    with patch(
+        f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        return_value=manager_stub,
+    ):
+        resolved = await apply_chat_model_settings(config, meta)
+
+    assert resolved.thinking_level == f"high"
+
+
+@pytest.mark.asyncio
+async def test_set_chat_model_propagates_hub_directory_timeout(
+    tmp_path,
+    monkeypatch,
+):
+    """Hub catalog timeouts must propagate instead of becoming 422."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
+    chat = await manager.create_chat(ChatSpec(session_id=f"s", user_id=f"u"))
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            side_effect=ProviderError(
+                message=(
+                    f"Organization model directory unavailable; contact admin"
+                ),
+            ),
+        ),
+    ):
+        with pytest.raises(
+            ProviderError,
+            match=f"Organization model directory unavailable",
+        ):
+            await set_chat_model(
+                chat.id,
+                ModelSlotConfig(provider_id=f"hub-managed", model=f"org"),
+                manager,
+                _workspace(agent_id=f"agent"),
+            )
+
+
+@pytest.mark.asyncio
+async def test_set_chat_model_returns_422_for_removed_hub_model(
+    tmp_path,
+    monkeypatch,
+):
+    """A Hub model missing from a healthy catalog still returns 422."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
+    chat = await manager.create_chat(ChatSpec(session_id=f"s", user_id=f"u"))
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            return_value={f"models": []},
+        ),
+    ):
+        with pytest.raises(HTTPException) as failure:
+            await set_chat_model(
+                chat.id,
+                ModelSlotConfig(provider_id=f"hub-managed", model=f"removed"),
+                manager,
+                _workspace(agent_id=f"agent"),
+            )
+    assert failure.value.status_code == 422
+    assert not (await manager.get_chat(chat.id)).meta.get(f"runtime_context")

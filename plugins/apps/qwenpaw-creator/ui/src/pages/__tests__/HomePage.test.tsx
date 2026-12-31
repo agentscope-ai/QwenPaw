@@ -238,8 +238,10 @@ describe("VideoTemplatePicker", () => {
     await waitFor(() =>
       expect(document.querySelector("[data-style-popover]")).toBeTruthy(),
     );
-    const [defaultCard, builtinCard] =
-      document.querySelectorAll("[data-style-card]");
+    const defaultCard = document.querySelector('[data-style-card="default"]')!;
+    const builtinCard = document.querySelector(
+      '[data-style-card="informal_launch"]',
+    )!;
     expect(defaultCard).toHaveAttribute("data-style-card", "default");
     expect(defaultCard).toHaveAttribute("data-style-selected");
     expect(builtinCard).toHaveAttribute("data-style-card", "informal_launch");
@@ -263,6 +265,26 @@ describe("VideoTemplatePicker", () => {
       document.querySelector('[data-style-card="default"]')!,
     );
     await waitFor(() => expect(pill).toHaveTextContent("风格: 默认风格"));
+  });
+
+  it("offers the generic replica card and reflects it in the pill", async () => {
+    installMockFetch([
+      { match: "/video-templates", response: { json: { items: TEMPLATES } } },
+    ]);
+    const { container } = render(<Harness />);
+
+    const pill = container.querySelector("[data-style-entry]")!;
+    await userEvent.click(pill);
+    await waitFor(() =>
+      expect(document.querySelector("[data-style-popover]")).toBeTruthy(),
+    );
+    const genericCard = document.querySelector(
+      '[data-style-card="ui:replica_generic"]',
+    );
+    expect(genericCard).not.toBeNull();
+
+    await userEvent.click(genericCard as Element);
+    await waitFor(() => expect(pill).toHaveTextContent("通用复刻"));
   });
 
   it("deletes a user template after confirm and clears its selection", async () => {

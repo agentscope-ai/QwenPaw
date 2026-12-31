@@ -26,7 +26,9 @@ from fastapi.testclient import TestClient
 from qwenpaw.agents.memory.action_provider import MemoryActionProvider
 from qwenpaw.agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
 )
+from qwenpaw.agents.memory.reme_tags import TagIndexUnavailableError
 from qwenpaw.app.agent_startup import AgentStartupStatus
 from qwenpaw.app.routers.agents import (
     CopyAgentRequest,
@@ -470,6 +472,61 @@ def test_update_agent_returns_merged_config(client, fake_config):
     reload.assert_called_once()
 
 
+def test_legacy_profile_retains_each_backends_settings_after_round_trip(
+    client,
+    fake_config,
+    monkeypatch,
+):
+    from qwenpaw.app.routers import agents
+    from qwenpaw.config.config import agent_backend_settings
+
+    claude = {"binary": "/custom/claude", "vendor_option": {"nested": True}}
+    codex = {"binary": "/custom/codex"}
+    profile = AgentProfileConfig(
+        id="bot",
+        name="Bot",
+        workspace_dir="/tmp/ws/bot",
+        backend="claude-agent",
+        backend_settings=claude,
+    )
+
+    async def save(_id, update):
+        nonlocal profile
+        update(profile)
+        saved = profile.model_dump_json()
+        profile = AgentProfileConfig.model_validate_json(saved)
+        return profile
+
+    for name, stub in (
+        ("load_config", lambda: fake_config),
+        ("load_agent_config", lambda _id: profile),
+        ("update_agent_config_async", save),
+        ("_backend_metadata", lambda _: {"status": "available"}),
+        ("schedule_agent_reload", MagicMock()),
+    ):
+        monkeypatch.setattr(agents, name, stub)
+
+    def switch(target, **extra):
+        body = {"id": "bot", "name": "Bot", "backend": target, **extra}
+        response = client.put("/api/agents/bot", json=body)
+        assert response.status_code == 200, response.text
+        assert target not in profile.other_backend_settings
+
+    # A switch that names no settings restores those of the Harness.
+    for target, extra in (
+        ("codex", {"backend_settings": codex}),
+        ("claude-agent", {}),
+        ("claude-agent", {}),
+    ):
+        switch(target, **extra)
+        assert agent_backend_settings(profile, "claude-agent") == claude
+        assert agent_backend_settings(profile, "codex") == codex
+    # An empty mapping is a choice: nothing is restored in its place.
+    switch("codex", backend_settings={})
+    assert profile.backend == "codex" and profile.backend_settings == {}
+    assert agent_backend_settings(profile, "claude-agent") == claude
+
+
 def test_patch_agent_model_settings_preserves_active_model(
     client,
     fake_config,
@@ -597,42 +654,45 @@ def test_create_agent_rejects_unavailable_backend(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("scope", ["embedding", "tag", "all"])
 def test_rebuild_memory_index_runs_reme_job(
     client,
-    fake_config,
-    manager_mock,
+    memory_tag_backend,
+    scope,
 ):
-    agent_config = AgentProfileConfig(id="bot", name="Bot")
-    reindex_response = MagicMock(success=True, answer="done")
-    memory_manager = MagicMock(spec=MemoryActionProvider)
-    memory_manager.run_action = AsyncMock(return_value=reindex_response)
-    manager_mock.get_agent = AsyncMock(
-        return_value=MagicMock(memory_manager=memory_manager),
+    """Scoped rebuilds keep the completed response and forward the scope."""
+    memory_tag_backend.run_action.return_value = MagicMock(
+        success=True,
+        answer="done",
     )
 
-    with (
-        patch(
-            "qwenpaw.app.routers.agents.load_config",
-            return_value=fake_config,
-        ),
-        patch(
-            "qwenpaw.app.routers.agents.load_agent_config",
-            return_value=agent_config,
-        ),
-    ):
-        response = client.post(
-            "/api/agents/bot/memory/reindex?scope=embedding",
-        )
+    response = client.post(
+        f"/api/agents/bot/memory/reindex?scope={scope}",
+    )
 
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "completed",
-        "scope": "embedding",
-    }
-    memory_manager.run_action.assert_awaited_once_with(
+    assert response.json() == {"status": "completed", "scope": scope}
+    memory_tag_backend.run_action.assert_awaited_once_with(
         "reindex",
-        scope="embedding",
+        scope=scope,
     )
+
+
+def test_rebuild_memory_index_reports_a_raising_tag_rebuild(
+    client,
+    memory_tag_backend,
+):
+    """ReMe 0.4.2.0 raises when the optional tag index rebuild fails."""
+    memory_tag_backend.run_action.side_effect = RuntimeError(
+        "tag index reindex failed",
+    )
+
+    response = client.post(
+        "/api/agents/bot/memory/reindex?scope=tag",
+    )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Memory tag index rebuild failed"
 
 
 def test_rebuild_memory_index_rejects_concurrent_run(
@@ -643,7 +703,9 @@ def test_rebuild_memory_index_rejects_concurrent_run(
     agent_config = AgentProfileConfig(id="bot", name="Bot")
     memory_manager = MagicMock(spec=MemoryActionProvider)
     memory_manager.run_action = AsyncMock(
-        side_effect=RuntimeError("Memory index rebuild is already running"),
+        side_effect=MemoryReindexConflictError(
+            "Memory index maintenance is already running",
+        ),
     )
     manager_mock.get_agent = AsyncMock(
         return_value=MagicMock(memory_manager=memory_manager),
@@ -662,6 +724,10 @@ def test_rebuild_memory_index_rejects_concurrent_run(
         response = client.post("/api/agents/bot/memory/reindex")
 
     assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "memory_reindex_conflict",
+        "message": "Memory index maintenance is already running",
+    }
 
 
 def test_rebuild_memory_index_rejects_disabled_embedding(
@@ -768,6 +834,41 @@ def test_undo_pending_embedding_reindex_restores_indexed_config(
     assert response.status_code == 200
     assert response.json()["model_name"] == "indexed-model"
     memory_manager.run_action.assert_awaited_once_with("undo_reindex")
+
+
+def test_undo_rejects_concurrent_reindex(
+    client,
+    fake_config,
+    manager_mock,
+):
+    agent_config = AgentProfileConfig(id="bot", name="Bot")
+    memory_manager = MagicMock(spec=MemoryActionProvider)
+    memory_manager.run_action = AsyncMock(
+        side_effect=MemoryReindexConflictError(
+            "Memory index maintenance is already running",
+        ),
+    )
+    manager_mock.get_agent = AsyncMock(
+        return_value=MagicMock(memory_manager=memory_manager),
+    )
+
+    with (
+        patch(
+            "qwenpaw.app.routers.agents.load_config",
+            return_value=fake_config,
+        ),
+        patch(
+            "qwenpaw.app.routers.agents.load_agent_config",
+            return_value=agent_config,
+        ),
+    ):
+        response = client.post("/api/agents/bot/memory/reindex/undo")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "memory_reindex_conflict",
+        "message": "Memory index maintenance is already running",
+    }
 
 
 def test_undo_pending_embedding_reindex_rejects_unknown_agent(
@@ -1141,6 +1242,41 @@ def test_tag_browser_returns_unavailable_instead_of_empty(
 ):
     memory_tag_backend.run_action.return_value = result
     assert client.get("/api/agents/bot/memory/tags").status_code == 503
+
+
+@pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])
+def test_tag_browser_explains_an_unhealthy_index(
+    client,
+    memory_tag_backend,
+    endpoint,
+):
+    """An unhealthy optional index must say so, and offer the rebuild path."""
+    memory_tag_backend.run_action.side_effect = TagIndexUnavailableError(
+        "Memory tag index is unavailable",
+    )
+
+    response = client.get(f"/api/agents/bot/memory/{endpoint}")
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "tag_index_unavailable"
+    assert detail["message"] == "Memory tag index is unavailable"
+    assert detail["rebuild"] == {"scopes": ["tag"]}
+
+
+@pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])
+def test_tag_browser_keeps_the_flat_message_for_other_runtime_errors(
+    client,
+    memory_tag_backend,
+    endpoint,
+):
+    """Non tag-index failures keep the previous flat detail payload."""
+    memory_tag_backend.run_action.side_effect = RuntimeError("boom")
+
+    response = client.get(f"/api/agents/bot/memory/{endpoint}")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Memory tag index is unavailable"
 
 
 @pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])

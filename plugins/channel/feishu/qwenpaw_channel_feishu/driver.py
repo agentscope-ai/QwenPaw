@@ -20,8 +20,13 @@ from qwenpaw.channel_protocol.response_lifecycle import ResponseResourceRef
 from qwenpaw.channel_protocol.shared_response_driver import (
     SharedResponseDriver,
 )
+from .constants import (
+    FEISHU_WS_BACKOFF_FACTOR,
+    FEISHU_WS_INITIAL_RETRY_DELAY,
+    FEISHU_WS_MAX_RETRY_DELAY,
+)
 from .errors import FeishuDeliveryError
-from .utils import sender_display_string, short_session_id_from_full_id
+from .utils import short_session_id_from_full_id
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +80,7 @@ class FeishuDriver(SharedResponseDriver):
                 raise ValueError("RECEIVE_STATE_INVALID")
             self._receive_ids.update(targets)
             self._load_legacy_targets()
-            await self._connect()
+            await self._connect_with_retry()
             for snapshot in self._routes.pending_cleanups():
                 async with self._lock(snapshot.response_handle):
                     try:
@@ -83,9 +88,9 @@ class FeishuDriver(SharedResponseDriver):
                     except Exception:
                         await self._diagnostic("RESPONSE_FINISH_FAILED")
             self._supervisor = asyncio.create_task(self._supervise())
-        except BaseException:
+        except Exception:
             self._connected = False
-            await self._context.set_platform_state("failed")
+            await self._context.set_platform_state(f"failed")
             raise
         finally:
             secret.clear()
@@ -93,64 +98,77 @@ class FeishuDriver(SharedResponseDriver):
     async def _connect(self):
         self._connection_generation += 1
         generation = self._connection_generation
-        ready = asyncio.Event()
 
         async def message(value):
-            await ready.wait()
             self._check_connection(generation)
             await self._message(value)
 
         async def card(value):
-            await ready.wait()
             self._check_connection(generation)
             await self._card(value)
 
-        await self._context.set_platform_state("connecting")
-        logger.info(f"Feishu WebSocket connecting")
         try:
+            await self._context.set_platform_state(f"connecting")
+            logger.info(f"Feishu WebSocket connecting")
             await self._platform.connect(message, card)
             self._connected = True
-            await self._context.set_platform_state("connected")
-            logger.info(f"Feishu WebSocket connected")
-        finally:
-            ready.set()
+            await self._context.set_platform_state(f"connected")
+            self._platform.start_receiving()
+        except BaseException:
+            self._connected = False
+            self._connection_generation += 1
+            self._platform.request_disconnect()
+            raise
+        logger.info(f"Feishu WebSocket connected")
+
+    async def _connect_with_retry(self, delay=0.0, *, disconnect_first=False):
+        """Retry connection attempts until one succeeds or is cancelled."""
+        while True:
+            if delay:
+                logger.info(f"Feishu WebSocket reconnecting in {delay:g}s")
+                await asyncio.sleep(delay)
+            try:
+                if disconnect_first:
+                    # Keep the previous socket and thread owned until joined.
+                    await self._platform.disconnect()
+                await self._connect()
+            except Exception:
+                disconnect_first = True
+                logger.warning(
+                    f"Feishu reconnect cleanup or connection failed; "
+                    f"retrying",
+                    exc_info=True,
+                )
+                delay = min(
+                    FEISHU_WS_MAX_RETRY_DELAY,
+                    max(
+                        FEISHU_WS_INITIAL_RETRY_DELAY,
+                        delay * FEISHU_WS_BACKOFF_FACTOR,
+                    ),
+                )
+            else:
+                return
 
     async def _supervise(self):
-        delay = 1.0
-        try:
-            while not self._stopping:
+        """Keep the transport connected for the lifetime of the worker."""
+        while not self._stopping:
+            try:
                 await self._platform.wait_disconnected()
-                self._connected = False
-                self._connection_generation += 1
-                await self._context.set_platform_state("disconnected")
-                while not self._stopping:
-                    logger.info(f"Feishu WebSocket reconnecting in {delay:g}s")
-                    await asyncio.sleep(delay)
-                    if self._stopping:
-                        break
-                    try:
-                        # Do not reconnect until the previous connection is
-                        # fully cleaned up. Cleanup failures need backoff too.
-                        await self._platform.disconnect()
-                        if self._stopping:
-                            break
-                        await self._connect()
-                    except Exception:
-                        logger.warning(
-                            f"Feishu reconnect cleanup or connection failed; "
-                            f"retrying",
-                            exc_info=True,
-                        )
-                        delay = min(30.0, delay * 2)
-                    else:
-                        delay = 1.0
-                        break
-        except Exception as exc:
-            logger.error(
-                f"Feishu connection supervisor failed ({type(exc).__name__})",
-            )
+            except Exception:
+                logger.warning(f"Feishu connection wait failed", exc_info=True)
             self._connected = False
-            await self._context.set_platform_state("failed")
+            self._connection_generation += 1
+            try:
+                await self._context.set_platform_state(f"disconnected")
+            except Exception:
+                logger.warning(
+                    f"Feishu disconnection notification failed",
+                    exc_info=True,
+                )
+            await self._connect_with_retry(
+                FEISHU_WS_INITIAL_RETRY_DELAY,
+                disconnect_first=True,
+            )
 
     async def stop(self):
         self._stopping = True
@@ -198,6 +216,12 @@ class FeishuDriver(SharedResponseDriver):
                 meta["feishu_receive_id"],
             ]
         if neutral is not None:
+            if (
+                meta.get("is_group") is False
+                and meta.get("conversation_id")
+                and neutral["user_id"]
+            ):
+                return ["open_id", neutral["user_id"]]
             session = neutral["session_id"]
             if session:
                 return self._receive_ids.get(session)
@@ -335,6 +359,8 @@ class FeishuDriver(SharedResponseDriver):
         group = value.get("chat_type") == "group"
         thread = str(value.get("thread_id") or "")
         meta = {
+            "supports_private_reply": value.get("chat_type") == "p2p"
+            and bool(chat),
             "feishu_message_id": message_id,
             "feishu_chat_id": chat,
             "feishu_chat_type": "group" if group else "p2p",
@@ -357,17 +383,12 @@ class FeishuDriver(SharedResponseDriver):
             session_id=self._session(sender, meta),
             user_id=meta["feishu_sender_id"],
         )
-        if (
-            group
-            and self._config.get("require_mention")
-            and not meta["bot_mentioned"]
-        ) or self._config.get("group_disabled" if group else "dm_disabled"):
+        if self._config.get("group_disabled" if group else "dm_disabled"):
             logger.debug(f"Feishu inbound event ignored by channel policy")
             return
         await self._emit(
             event_id,
             "message",
-            sender_display_string(meta["user_name"], sender),
             sender,
             parts,
             meta,
@@ -408,12 +429,11 @@ class FeishuDriver(SharedResponseDriver):
             event_id,
             "approval_action",
             operator,
-            operator,
             [{"type": "text", "text": f"/approval {action} {request_id}"}],
             meta,
         )
 
-    async def _emit(self, event_id, kind, sender, actor, parts, meta):
+    async def _emit(self, event_id, kind, actor, parts, meta):
         meta = dict(meta)
         meta["debounce_key"] = meta["session_id"] + (
             ":" + meta["user_id"]
@@ -443,7 +463,7 @@ class FeishuDriver(SharedResponseDriver):
                 "type": "group" if meta["is_group"] else "dm",
                 "thread_id": meta.get("feishu_thread_id") or None,
             },
-            sender_id=sender,
+            sender_id=actor,
             acl_sender_id=actor,
             sender_name=meta.get("user_name", ""),
             content_parts=tuple(parts),
@@ -579,6 +599,8 @@ class FeishuDriver(SharedResponseDriver):
                 )
             final = operation == "stream.end"
             text = self._text(params)
+            if final and not text:
+                text = resource.get("text", "")
             if not await platform.update_stream(
                 resource,
                 text,

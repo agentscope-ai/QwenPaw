@@ -416,12 +416,15 @@ class ResponsePolicy:
 
     ``text_merge_delay_ms`` requires ``channel.text_merge.v1``. None disables
     merging; zero flushes at response completion; a positive value also
-    flushes after that many idle milliseconds. Cancellation discards unsent
-    buffered text, but cannot retract a delivery already in progress.
+    flushes after that many idle milliseconds. Stopping a session run drops
+    its unsent assistant text and flushes buffered tool facts before closing
+    the route. Platform requests already in progress settle separately.
 
-    ``continue_on_delivery_error`` keeps consuming model events after a failed
-    send. It does not retry a send or change the failed response outcome;
-    an uncertain delivery still fences further effects on that response.
+    ``continue_on_delivery_error`` is retained for wire compatibility. The
+    host now always isolates automatic reply delivery failures so the agent
+    runtime finishes and later messages still attempt delivery after
+    determinate failures; the response outcome remains failed, and an
+    uncertain delivery still fences further effects on that response.
 
     ``configured_prefix=False`` omits the channel's configured bot prefix
     from direct, content-part and streaming sends. An explicit per-message
@@ -587,6 +590,14 @@ class ChannelDriver:
         ch: ChannelWorkerContext,
         target: ReplyTarget,
     ) -> ReplyTarget:
+        """Validate or normalize an outbound target before route allocation.
+
+        Raise ChannelDeliveryError(
+            "OUTBOUND_TARGET_UNKNOWN",
+            side_effect_possible=False,
+        ) when the destination cannot be resolved so the host classifies it as
+        a non-retryable delivery failure instead of an internal RPC error.
+        """
         return target
 
     async def send(
@@ -617,8 +628,8 @@ class ChannelDriver:
         are ordered and owned by the worker, with a five-second callback
         budget. This is a live notification, not a durable delivery receipt;
         no delivery transaction is bound here. Platform effects belong in
-        send/on_stream/prepare_response/reaction. The run_id identifies this
-        channel cycle and excludes proactive sends.
+        send/on_stream/prepare_response/reaction. Session runs use their
+        host run_id. Direct channel processing uses a channel-local ID.
         """
 
     async def prepare_response(

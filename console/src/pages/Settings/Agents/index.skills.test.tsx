@@ -200,4 +200,21 @@ describe("agent skill creation workflow", () => {
       );
     });
   });
+
+  it("preserves the Codex default when editing an existing agent", async () => {
+    mocks.getAgent.mockResolvedValue({ ...mocks.agent, backend: "codex" });
+    const user = userEvent.setup();
+    renderWithProviders(<AgentsPage />);
+    await user.click(screen.getByRole("button", { name: "common.edit" }));
+    expect(
+      await screen.findByRole("radio", { name: "External backend" }),
+    ).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() => {
+      expect(mocks.updateAgent).toHaveBeenCalledWith(
+        "existing-agent",
+        expect.objectContaining({ backend: "codex" }),
+      );
+    });
+  });
 });

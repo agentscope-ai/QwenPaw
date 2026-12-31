@@ -8,16 +8,23 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import MemoryTagsNavigator from "./MemoryTagsNavigator";
 import { agentsApi } from "../../api/modules/agents";
-import type { MemoryTagFilePage } from "../../api/types/agents";
+import type { MemoryTagFilePage, MemoryTagPage } from "../../api/types/agents";
 
 vi.mock("../../api/modules/agents", () => ({
-  agentsApi: { getMemoryTags: vi.fn(), getMemoryTagFiles: vi.fn() },
+  agentsApi: {
+    getMemoryTags: vi.fn(),
+    getMemoryTagFiles: vi.fn(),
+    rebuildMemoryIndex: vi.fn(),
+  },
 }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, values?: { count?: number }) =>
-      values?.count === undefined ? key : `${key}:${values.count}`,
+    t: (key: string, values?: { count?: number; error?: string }) => {
+      if (values?.count !== undefined) return `${key}:${values.count}`;
+      if (values?.error !== undefined) return `${key}:${values.error}`;
+      return key;
+    },
     i18n: { language: "en" },
   }),
 }));
@@ -235,6 +242,189 @@ describe("MemoryTagsNavigator", () => {
     expect(
       await screen.findByRole("button", { name: /Orion owner/ }),
     ).toBeInTheDocument();
+  });
+
+  it("explains an unhealthy tag index and offers the rebuild path", async () => {
+    const detail = {
+      code: "tag_index_unavailable",
+      message: "Memory tag index is unavailable",
+      rebuild: {
+        scopes: ["tag"],
+      },
+    };
+    vi.mocked(agentsApi.getMemoryTagFiles).mockRejectedValueOnce(
+      new Error(`unavailable - ${JSON.stringify({ detail })}`),
+    );
+    vi.mocked(agentsApi.rebuildMemoryIndex).mockResolvedValue({
+      status: "completed",
+      scope: "tag",
+    });
+
+    render(<MemoryTagsNavigator {...props()} tag="赵六" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "files.memoryTagsUnavailable",
+    );
+    expect(screen.queryByText("files.memoryTagsLoadFailed")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "files.memoryTagsRebuild" }),
+    );
+
+    await waitFor(() =>
+      expect(agentsApi.rebuildMemoryIndex).toHaveBeenCalledWith("bot", "tag"),
+    );
+  });
+
+  it("hides stale counts and pagination across unavailable, loading and recovered states", async () => {
+    const firstPage: MemoryTagPage = {
+      items: [{ tag: "赵六", file_count: 7 }],
+      total_tags: 92,
+      page: 1,
+      page_size: 50,
+    };
+    const detail = {
+      code: "tag_index_unavailable",
+      message: "Memory tag index is unavailable",
+      rebuild: { scopes: ["tag"] },
+    };
+    let resolveList: (value: MemoryTagPage) => void = () => {};
+    const pendingList = new Promise<MemoryTagPage>((resolve) => {
+      resolveList = resolve;
+    });
+    vi.mocked(agentsApi.getMemoryTags)
+      .mockResolvedValueOnce(firstPage)
+      .mockRejectedValueOnce(
+        new Error(`unavailable - ${JSON.stringify({ detail })}`),
+      )
+      .mockReturnValueOnce(pendingList);
+    vi.mocked(agentsApi.rebuildMemoryIndex).mockResolvedValue({
+      status: "completed",
+      scope: "tag",
+    });
+
+    render(<MemoryTagsNavigator {...props()} />);
+    expect(
+      await screen.findByText("files.memoryTagsCount:92"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("files.memoryTagsPage")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "files.memoryTagsRefresh" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "files.memoryTagsUnavailable",
+    );
+    expect(screen.queryByText("files.memoryTagsCount:92")).toBeNull();
+    expect(screen.queryByText("files.memoryTagsPage")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "files.memoryTagsRebuild" }),
+    );
+    await waitFor(() =>
+      expect(agentsApi.getMemoryTags).toHaveBeenCalledTimes(3),
+    );
+
+    expect(screen.getByText("common.loading")).toBeInTheDocument();
+    expect(screen.queryByText("files.memoryTagsCount:92")).toBeNull();
+    expect(screen.queryByText("files.memoryTagsPage")).toBeNull();
+
+    await act(async () => {
+      resolveList({
+        items: [{ tag: "赵六", file_count: 7 }],
+        total_tags: 51,
+        page: 1,
+        page_size: 50,
+      });
+    });
+    expect(
+      await screen.findByText("files.memoryTagsCount:51"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("files.memoryTagsPage")).toBeInTheDocument();
+  });
+
+  it("shows a localized rebuild failure instead of a raw backend error", async () => {
+    const detail = {
+      code: "tag_index_unavailable",
+      message: "Memory tag index is unavailable",
+      rebuild: { scopes: ["tag"] },
+    };
+    vi.mocked(agentsApi.getMemoryTagFiles).mockRejectedValueOnce(
+      new Error(`unavailable - ${JSON.stringify({ detail })}`),
+    );
+    vi.mocked(agentsApi.rebuildMemoryIndex).mockRejectedValueOnce(
+      new Error(
+        `Request failed (500) - ${JSON.stringify({
+          detail: "RuntimeError: tag index reindex failed",
+        })}`,
+      ),
+    );
+
+    render(<MemoryTagsNavigator {...props()} tag="赵六" />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "files.memoryTagsRebuild" }),
+    );
+
+    expect(
+      await screen.findByText("files.memoryTagsRebuildFailed"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/tag index reindex failed/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "files.memoryTagsRebuild" }),
+    ).toBeEnabled();
+    expect(screen.getByText("files.memoryTagsUnavailable")).toBeInTheDocument();
+  });
+
+  it("explains an index maintenance conflict instead of a generic failure", async () => {
+    const detail = {
+      code: "tag_index_unavailable",
+      message: "Memory tag index is unavailable",
+      rebuild: { scopes: ["tag"] },
+    };
+    vi.mocked(agentsApi.getMemoryTagFiles).mockRejectedValueOnce(
+      new Error(`unavailable - ${JSON.stringify({ detail })}`),
+    );
+    const conflict = {
+      detail: {
+        code: "memory_reindex_conflict",
+        message: "Memory index maintenance is already running",
+      },
+    };
+    vi.mocked(agentsApi.rebuildMemoryIndex).mockRejectedValueOnce(
+      new Error(`${JSON.stringify(conflict)} - ${JSON.stringify(conflict)}`),
+    );
+
+    render(<MemoryTagsNavigator {...props()} tag="赵六" />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "files.memoryTagsRebuild" }),
+    );
+
+    expect(
+      await screen.findByText("files.memoryTagsRebuildConflict"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("files.memoryTagsRebuildFailed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "files.memoryTagsRebuild" }),
+    ).toBeEnabled();
+  });
+
+  it("keeps the generic retry when the failure carries no tag-index code", async () => {
+    vi.mocked(agentsApi.getMemoryTagFiles).mockRejectedValueOnce(
+      new Error(`boom - ${JSON.stringify({ detail: { code: "other" } })}`),
+    );
+
+    render(<MemoryTagsNavigator {...props()} tag="赵六" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "files.memoryTagsLoadFailed",
+    );
+    expect(
+      screen.queryByRole("button", { name: "files.memoryTagsRebuild" }),
+    ).toBeNull();
   });
 
   it("discards a late response after the selected agent or tag changes", async () => {

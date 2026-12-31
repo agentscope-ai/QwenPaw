@@ -68,7 +68,35 @@ def register(page: Page):
             body=json.dumps({"success": True, "deleted_count": 1}),
         )
 
+    def _handle_harness(route):
+        """Answer for a chat of the built-in agent that saved no choice."""
+        if route.request.method != "GET":
+            return route.fallback()
+        if "/harness/admission" in route.request.url:
+            answer = {
+                "harness": "qwenpaw",
+                "issue": None,
+                "effective_approval": None,
+            }
+        else:
+            answer = {
+                "backend_id": None,
+                "effective_harness": "qwenpaw",
+                "effective_approval": None,
+                "session_controls": True,
+                "settings": {},
+                "delivery_notice": None,
+                "needs_handoff": False,
+            }
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(answer),
+        )
+
     page.route("**/api/chats/batch-delete**", _handle_batch_delete)
+    page.route("**/api/chats/*/harness*", _handle_harness)
+    page.route("**/api/chats/*/harness/admission*", _handle_harness)
     page.route(
         "**/api/chats/*",
         _handle_get,

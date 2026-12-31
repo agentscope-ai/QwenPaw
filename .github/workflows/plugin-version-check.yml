@@ -23,4 +23,4 @@ jobs:
         run: >-
           python -m pytest --noconftest -q
           tests/unit/plugins/test_generate_plugin_metadata.py
-          -k 'release_content_digest or immutable_release'
+          -k 'release_content_digest or immutable_release or nightly_archive_check'

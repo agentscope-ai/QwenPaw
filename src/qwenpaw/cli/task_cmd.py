@@ -273,6 +273,12 @@ def task_cmd(
         click.echo(f"Error loading agent config: {exc}", err=True)
         sys.exit(1)
 
+    request_context: dict[str, str] = {
+        "session_id": "headless-task",
+        "user_id": "headless",
+        "channel": "console",
+        "agent_id": agent_id,
+    }
     if model:
         parts = model.split("/", 1)
         if len(parts) == 2:
@@ -285,13 +291,13 @@ def task_cmd(
                 provider_id="",
                 model=model,
             )
-
-    request_context: dict[str, str] = {
-        "session_id": "headless-task",
-        "user_id": "headless",
-        "channel": "console",
-        "agent_id": agent_id,
-    }
+        record_source = getattr(
+            agent_config,
+            f"record_active_model_source",
+            None,
+        )
+        if callable(record_source):
+            record_source(f"request")
     if no_guard:
         request_context["_headless_tool_guard"] = "false"
 

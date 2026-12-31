@@ -45,12 +45,12 @@ def test_tag_pipeline_and_optional_search_filters_are_available():
     cfg = _config_for_embedding(EmbeddingModelConfig())
     assert ReMeLightMemoryConfig().auto_memory_generate_tags is False
     assert [s["backend"] for s in cfg["jobs"]["auto_memory"]["steps"]] == [
-        "auto_memory_step",
+        "qwenpaw_auto_memory_step",
     ]
     tagged = cfg["jobs"]["auto_memory_with_tags"]
     assert tagged["enable_serve"] is False
     assert [s["backend"] for s in tagged["steps"]] == [
-        "auto_memory_step",
+        "qwenpaw_auto_memory_step",
         "auto_tag_step",
     ]
     search = cfg["jobs"]["search"]["parameters"]
@@ -98,7 +98,7 @@ def test_reindex_job_exposes_explicit_scopes() -> None:
     reindex = cfg["jobs"]["reindex"]
     assert reindex["parameters"]["properties"]["scope"] == {
         "type": "string",
-        "enum": ["all", "bm25", "embedding"],
+        "enum": ["all", "bm25", "embedding", "tag"],
         "default": "all",
     }
     assert reindex["steps"] == [{"backend": "reindex_step"}]

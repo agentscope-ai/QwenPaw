@@ -15,7 +15,9 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import sys
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -69,6 +71,7 @@ from acp.schema import (
     SetSessionConfigOptionResponse,
     TextContentBlock,
     ToolCallUpdate,
+    Usage,
     UsageUpdate,
 )
 from qwenpaw.schemas import (
@@ -88,9 +91,12 @@ from ...config.config import (
 )
 from ...drivers.constants import DRIVER_SCOPE_CONTEXT_KEY
 from ...exceptions import AppBaseException
+from ...providers.completion_reason import COMPLETION_METADATA_KEY
+from ...providers.model_error_policy import classify_model_error
 from ...providers.provider_manager import ProviderManager
 from ...plugins.registry import PluginRegistry
 from ...modes.catalog import resolve_loop_mode
+from ...runtime.envelope import REPLY_FINISHED_REASON_METADATA_KEY
 from ...utils.io_utils import run_sync_io
 from .meta import (
     ACP_APPROVAL_EXPIRES_AT_META_KEY,
@@ -114,7 +120,11 @@ ACP_AGENT_META_KEY = "qwenpaw.agent"
 _ACP_RUNTIME_MODEL_SLOT_KEY = "qwenpaw.runtime_model_slot"
 
 _GENERIC_PROMPT_ERROR = (
-    "QwenPaw failed to process the request. Check server logs for details."
+    f"QwenPaw failed to process the request. Check server logs for details."
+)
+_CONTENT_SAFETY_REFUSAL_MESSAGE = (
+    f"Request stopped: the model provider refused this request due to "
+    f"content safety policies."
 )
 _ACP_KEEPALIVE_SECONDS = 20.0
 ACP_KEEPALIVE_META_KEY = "qwenpaw.keepalive"
@@ -184,11 +194,22 @@ def _prompt_failure_stop_reason(exc: BaseException) -> str | None:
     if isinstance(exc, ACPClientDisconnected):
         return f"end_turn"
     if isinstance(exc, Exception) and _is_provider_error(exc):
-        from ...providers.model_error_policy import classify_model_error
-
         if classify_model_error(exc).kind == f"content_safety":
             return f"refusal"
     return None
+
+
+def _response_stop_reason(event: Any) -> str:
+    """Map a completed runtime response envelope to an ACP stop reason."""
+    metadata = getattr(event, f"metadata", None)
+    if not isinstance(metadata, dict):
+        return f"end_turn"
+    if metadata.get(REPLY_FINISHED_REASON_METADATA_KEY) == f"exceed_max_iters":
+        return f"max_turn_requests"
+    completion = metadata.get(COMPLETION_METADATA_KEY)
+    if isinstance(completion, dict) and completion.get(f"truncated") is True:
+        return f"max_tokens"
+    return f"end_turn"
 
 
 PromptBlocks = list[
@@ -390,15 +411,16 @@ class QwenPawACPAgent(Agent):
         self._stop_gate_workspace: tuple[str, Any] | None = None
         self._runtime_provider_manager: ProviderManager | None = None
         self._runtime_provider_instance: Any | None = None
+        self._runtime_provider_session: str | None = None
         self._previous_active_model: ModelSlotConfig | None = None
         self._sessions: dict[str, dict[str, Any]] = {}
         self._cancel_events: dict[str, asyncio.Event] = {}
         self._prompt_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._hermesh_client = False
         self._workspace: Any | None = None
         self._workspace_ready = False
         self._workspace_lock = asyncio.Lock()
         self._app_services: Any | None = None
-        self._app_services_started = False
         self._mcp_loader = None
         self._mcp_prepare_lock = asyncio.Lock()
         self._mcp_http_app = None
@@ -560,10 +582,18 @@ class QwenPawACPAgent(Agent):
 
         provider = self._runtime_provider.build_provider()
         self._previous_active_model = manager.active_model
-        manager.custom_providers[RUNTIME_OPENAI_PROVIDER_ID] = provider
+        if hasattr(manager, f"register_ephemeral_provider"):
+            manager.register_ephemeral_provider(provider)
+        else:
+            manager.custom_providers[RUNTIME_OPENAI_PROVIDER_ID] = provider
         manager.active_model = self._runtime_provider.model_slot
         self._runtime_provider_manager = manager
         self._runtime_provider_instance = provider
+        self._runtime_provider_session = getattr(
+            provider,
+            f"_request_session",
+            None,
+        )
 
     def _remove_runtime_provider(self) -> None:
         """Remove the process-scoped provider and its credentials."""
@@ -571,61 +601,25 @@ class QwenPawACPAgent(Agent):
         if manager is None:
             return
 
-        provider = manager.custom_providers.get(
-            RUNTIME_OPENAI_PROVIDER_ID,
-        )
-        if provider is self._runtime_provider_instance:
-            manager.custom_providers.pop(
+        if hasattr(manager, f"unregister_ephemeral_provider"):
+            manager.unregister_ephemeral_provider(
                 RUNTIME_OPENAI_PROVIDER_ID,
-                None,
+                request_session=self._runtime_provider_session,
             )
+        else:
+            provider = manager.custom_providers.get(
+                RUNTIME_OPENAI_PROVIDER_ID,
+            )
+            if provider is self._runtime_provider_instance:
+                manager.custom_providers.pop(
+                    RUNTIME_OPENAI_PROVIDER_ID,
+                    None,
+                )
         manager.active_model = self._previous_active_model
         self._runtime_provider_manager = None
         self._runtime_provider_instance = None
+        self._runtime_provider_session = None
         self._previous_active_model = None
-
-    async def _ensure_app_services(self) -> Any:
-        """Create and start ACP-local cross-workspace services."""
-        if self._app_services is None:
-            from ...app.app_services import AppServiceManager
-
-            self._app_services = AppServiceManager()
-        if not self._app_services_started:
-            await self._app_services.start()
-            self._app_services_started = True
-        return self._app_services
-
-    @staticmethod
-    def _build_bootstrap_kwargs(app_services: Any) -> dict[str, Any]:
-        """Build bootstrap kwargs using the shared factory.
-
-        ACP-specific HITL tool commands are passed via extra_command_specs.
-        """
-        from ...app.workspace.bootstrap_factory import (
-            WorkspaceBootstrapFactory,
-        )
-
-        extra_command_specs: list[Any] = []
-        try:
-            from ...app.app_services._builtin_tool_commands import (
-                build_tool_command_specs,
-            )
-
-            extra_command_specs.extend(
-                build_tool_command_specs(app_services.tool_coordinator),
-            )
-        except Exception:
-            logger.debug(
-                "ACP bootstrap: HITL tool commands skipped",
-                exc_info=True,
-            )
-
-        return WorkspaceBootstrapFactory.build_bootstrap_kwargs(
-            app_services,
-            extra_command_specs=(
-                extra_command_specs if extra_command_specs else None
-            ),
-        )
 
     async def _workspace_candidate(self):
         """Return the same unstarted candidate used by admission and bootstrap.
@@ -671,11 +665,19 @@ class QwenPawACPAgent(Agent):
             workspace = await self._workspace_candidate()
             agent_id = workspace.agent_id
             workspace_dir = workspace.workspace_dir
-            app_services = await self._ensure_app_services()
-            workspace.bootstrap_plugins(
-                **self._build_bootstrap_kwargs(app_services),
+            from ...app.app_services import AppServiceManager
+            from ...app.workspace.bootstrap_factory import (
+                WorkspaceBootstrapFactory,
             )
-            workspace.set_app_services(app_services)
+
+            if self._app_services is None:
+                self._app_services = AppServiceManager()
+            workspace.bootstrap_plugins(
+                **WorkspaceBootstrapFactory.build_bootstrap_kwargs(
+                    self._app_services.tool_coordinator,
+                ),
+            )
+            workspace.set_app_services(self._app_services)
             try:
                 await workspace.start()
                 self._install_stop_gate_bridge(agent_id, workspace)
@@ -725,12 +727,12 @@ class QwenPawACPAgent(Agent):
                 )
             self._workspace = None
             self._workspace_ready = False
-        if self._app_services is not None and self._app_services_started:
+        if self._app_services is not None:
             try:
                 await self._app_services.stop()
             except Exception:
                 logger.exception("Error stopping ACP app services")
-            self._app_services_started = False
+            self._app_services = None
         self._remove_runtime_provider()
         async with self._mcp_prepare_lock:
             loader = self._mcp_loader
@@ -757,6 +759,9 @@ class QwenPawACPAgent(Agent):
         client_info: Implementation | None = None,
         **kwargs: Any,
     ) -> InitializeResponse:
+        self._hermesh_client = (
+            client_info is not None and client_info.name == "hermesh"
+        )
         logger.info(
             "ACP initialize: version=%d client=%s",
             protocol_version,
@@ -891,6 +896,7 @@ class QwenPawACPAgent(Agent):
         )
 
         was_cancelled = False
+        stop_reason = "end_turn"
         consumer_stopped = False
         terminal: list[tuple[str, Any]] = []
         loop = asyncio.get_running_loop()
@@ -904,8 +910,19 @@ class QwenPawACPAgent(Agent):
             except asyncio.QueueFull:
                 terminal[:] = [(kind, payload)]
 
+        usage_scope = None
+        token_counts = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_read_tokens": 0,
+            "cached_write_tokens": 0,
+        }
+
         async def _pump() -> None:
             """Consume the whole turn in one task so ContextVars persist."""
+            nonlocal usage_scope
+            from ...runtime.turn_context import TurnUsage
+
             tracker = _EnvelopeTracker()
             outcome: tuple[str, Any] = (f"end", None)
             try:
@@ -938,25 +955,35 @@ class QwenPawACPAgent(Agent):
                 )
 
                 events_since_yield = 0
-                async for event in workspace.stream_query(request):
-                    if getattr(event, f"object", None) == f"response":
-                        status = getattr(event, f"status", None)
-                        if status == RunStatus.Failed:
-                            outcome = (
-                                f"error",
-                                RuntimeError(
-                                    f"Workspace failed: {event.error}",
-                                ),
-                            )
-                        elif status == RunStatus.Cancelled:
-                            outcome = (f"cancelled", None)
-                    for upd in tracker.process(event):
-                        await queue.put(("update", upd))
-                    events_since_yield += 1
-                    if events_since_yield >= 64:
-                        # Ready, unmapped events need explicit fairness too.
-                        events_since_yield = 0
-                        await asyncio.sleep(0)
+                usage_scope = TurnUsage(request, token_counts=token_counts)
+                with usage_scope.bind():
+                    async with aclosing(
+                        workspace.stream_query(request),
+                    ) as stream:
+                        async for event in stream:
+                            if getattr(event, f"object", None) == f"response":
+                                status = getattr(event, f"status", None)
+                                if status == RunStatus.Failed:
+                                    outcome = (
+                                        f"error",
+                                        RuntimeError(
+                                            f"Workspace failed: {event.error}",
+                                        ),
+                                    )
+                                elif status == RunStatus.Cancelled:
+                                    outcome = (f"cancelled", None)
+                                elif status == RunStatus.Completed:
+                                    outcome = (
+                                        "end",
+                                        _response_stop_reason(event),
+                                    )
+                            for upd in tracker.process(event):
+                                await queue.put(("update", upd))
+                            events_since_yield += 1
+                            if events_since_yield >= 64:
+                                # Ready, unmapped events need explicit fairness too.
+                                events_since_yield = 0
+                                await asyncio.sleep(0)
             except asyncio.CancelledError:
                 if consumer_stopped:
                     raise
@@ -991,6 +1018,8 @@ class QwenPawACPAgent(Agent):
                         continue
 
                 if kind == f"end":
+                    if isinstance(payload, str) and payload:
+                        stop_reason = payload
                     break
                 if kind == f"cancelled":
                     was_cancelled = True
@@ -1005,7 +1034,10 @@ class QwenPawACPAgent(Agent):
                 await self._send_update(session_id, payload)
                 last_emit = loop.time()
 
-                if await self._emit_usage_if_available(session_id):
+                if await self._emit_usage_if_available(
+                    session_id,
+                    usage_scope,
+                ):
                     last_emit = loop.time()
 
                 if cancel_event.is_set():
@@ -1028,18 +1060,33 @@ class QwenPawACPAgent(Agent):
             )
             raise
         except Exception as exc:
-            logger.exception(
-                "ACP prompt error: session=%s",
-                session_id,
-            )
-            if not isinstance(exc, ACPClientDisconnected):
-                await self._report_prompt_error(session_id, exc)
             stop_reason = _prompt_failure_stop_reason(exc)
-            if stop_reason is None:
+            if isinstance(exc, ACPClientDisconnected):
+                logger.info(
+                    f"ACP client disconnected during prompt: session=%s",
+                    session_id,
+                )
+            elif stop_reason == f"refusal":
+                logger.warning(
+                    f"ACP prompt refused by content safety policy: session=%s",
+                    session_id,
+                )
+                await self._report_prompt_refusal(session_id)
+            elif stop_reason is None:
+                logger.exception(
+                    f"ACP prompt error: session=%s",
+                    session_id,
+                )
+                await self._report_prompt_error(session_id, exc)
                 raise RequestError.internal_error(
-                    {"details": "QwenPaw runtime failed"},
+                    {f"details": f"QwenPaw runtime failed"},
                 ) from None
-            return PromptResponse(stop_reason=stop_reason)
+            else:
+                logger.warning(
+                    f"ACP prompt stopped with reason=%s: session=%s",
+                    stop_reason,
+                    session_id,
+                )
         finally:
             consumer_stopped = True
             if not pump_task.done():
@@ -1050,12 +1097,19 @@ class QwenPawACPAgent(Agent):
             self._prompt_tasks.pop(session_id, None)
 
         try:
-            await self._emit_usage_if_available(session_id)
+            await self._emit_usage_if_available(session_id, usage_scope)
         except ACPClientDisconnected:
             logger.info(f"ACP client disconnected before final usage")
 
-        stop_reason = "cancelled" if was_cancelled else "end_turn"
-        return PromptResponse(stop_reason=stop_reason)
+        if was_cancelled:
+            stop_reason = "cancelled"
+        total_tokens = sum(token_counts.values())
+        usage = (
+            Usage(**token_counts, total_tokens=total_tokens)
+            if total_tokens
+            else None
+        )
+        return PromptResponse(stop_reason=stop_reason, usage=usage)
 
     def _apply_agent_mode(
         self,
@@ -1297,6 +1351,9 @@ class QwenPawACPAgent(Agent):
         if session_info.get(ACP_EPHEMERAL_META_KEY) is True:
             request_context[ACP_EPHEMERAL_META_KEY] = True
 
+        if self._hermesh_client:
+            request_context[f"approval_supports_similar"] = False
+
         driver_scope_id = session_info.get(DRIVER_SCOPE_CONTEXT_KEY)
         if isinstance(driver_scope_id, str) and driver_scope_id:
             request_context[DRIVER_SCOPE_CONTEXT_KEY] = driver_scope_id
@@ -1359,6 +1416,7 @@ class QwenPawACPAgent(Agent):
         from ...app.approvals import get_approval_service
 
         svc = get_approval_service()
+        owner = await self._approval_owner_id()
         seen: set[str] = set()
         while True:
             pending_by_root = await svc.get_pending_by_root_session(
@@ -1366,7 +1424,9 @@ class QwenPawACPAgent(Agent):
             )
             pending_direct = await svc.get_all_pending_by_session(session_id)
             pending_by_id = {
-                p.request_id: p for p in [*pending_by_root, *pending_direct]
+                p.request_id: p
+                for p in [*pending_by_root, *pending_direct]
+                if p.owner_agent_id == owner
             }
 
             for pending in pending_by_id.values():
@@ -1459,18 +1519,17 @@ class QwenPawACPAgent(Agent):
                 await asyncio.gather(permission_task, return_exceptions=True)
 
         option_id = self._permission_option_id(response)
-        if option_id == "allow_once":
-            decision = ApprovalDecision.APPROVED
+        scope = None
+        if self._hermesh_client:
+            if option_id == "allow_this_call":
+                scope = ApprovalScope.ONCE
+        elif option_id == "allow_once":
             scope = ApprovalScope.EXACT
         elif option_id == "allow_always":
-            decision = ApprovalDecision.APPROVED
             scope = ApprovalScope.SIMILAR
-        else:
-            decision = ApprovalDecision.DENIED
-            scope = None
         await svc.resolve_request(
             pending.request_id,
-            decision,
+            ApprovalDecision.APPROVED if scope else ApprovalDecision.DENIED,
             scope=scope,
             actor=actor,
         )
@@ -1494,9 +1553,21 @@ class QwenPawACPAgent(Agent):
             pass
         return "resolved"
 
-    @staticmethod
-    def _approval_options(pending: Any) -> list[PermissionOption]:
+    def _approval_options(self, pending: Any) -> list[PermissionOption]:
         """Build ACP permission options for a pending QwenPaw approval."""
+        if self._hermesh_client:
+            return [
+                PermissionOption(
+                    option_id="allow_this_call",
+                    name="Allow Once",
+                    kind="allow_once",
+                ),
+                PermissionOption(
+                    option_id="deny",
+                    name="Deny",
+                    kind="reject_once",
+                ),
+            ]
         display = QwenPawACPAgent._approval_display(pending)
         if (
             display.get("is_generalized")
@@ -1613,13 +1684,18 @@ class QwenPawACPAgent(Agent):
                 exc_info=True,
             )
 
-    @staticmethod
-    async def _cancel_pending_approvals(session_id: str) -> None:
+    async def _approval_owner_id(self) -> str:
+        if self._workspace is not None:
+            return self._workspace.agent_id
+        return await run_sync_io(self._resolve_agent_id)
+
+    async def _cancel_pending_approvals(self, session_id: str) -> None:
         try:
             from ...app.approvals import get_approval_service
 
-            await get_approval_service().cancel_all_pending_by_root_session(
+            await get_approval_service().cancel_pending_for_owner(
                 session_id,
+                await self._approval_owner_id(),
             )
         except Exception:
             logger.debug(
@@ -1643,9 +1719,11 @@ class QwenPawACPAgent(Agent):
     async def _emit_usage_if_available(
         self,
         session_id: str,
+        usage_scope=None,
     ) -> bool:
         """Send a usage chunk if new usage data is available."""
-        usage_meta = self._pop_session_usage(session_id)
+        with usage_scope.bind() if usage_scope is not None else nullcontext():
+            usage_meta = self._pop_session_usage(session_id)
         if usage_meta:
             await self._send_update(
                 session_id,
@@ -1850,6 +1928,28 @@ class QwenPawACPAgent(Agent):
         ]
         return commands
 
+    async def _report_prompt_refusal(self, session_id: str) -> None:
+        """Surface a provider content-safety refusal without internal error."""
+        try:
+            await self._send_update(
+                session_id,
+                AgentMessageChunk(
+                    sessionUpdate=f"agent_message_chunk",
+                    content=text_block(_CONTENT_SAFETY_REFUSAL_MESSAGE),
+                    field_meta={ACP_ERROR_META_KEY: True},
+                ),
+            )
+        except ACPClientDisconnected:
+            logger.info(
+                f"ACP client disconnected before refusal report: session=%s",
+                session_id,
+            )
+        except Exception:
+            logger.exception(
+                f"ACP: failed to report prompt refusal (session=%s)",
+                session_id,
+            )
+
     async def _report_prompt_error(
         self,
         session_id: str,
@@ -2027,21 +2127,54 @@ async def run_qwenpaw_agent(
         agent_mode=agent_mode,
         goal_token_budget=goal_token_budget,
     )
+    loop = asyncio.get_running_loop()
+    sigterm_received = False
+    signal_registered = False
+    agent_task: asyncio.Task[Any] | None = None
+
+    def _handle_sigterm() -> None:
+        nonlocal sigterm_received
+        sigterm_received = True
+        logger.info(f"ACP received SIGTERM; cancelling active prompts")
+        if agent_task is not None and not agent_task.done():
+            agent_task.cancel()
+
     try:
         # pylint: disable=protected-access
         await agent._install_runtime_provider()
+        agent_task = asyncio.create_task(
+            run_agent(agent, use_unstable_protocol=True),
+        )
+        if sys.platform != f"win32" and hasattr(signal, f"SIGTERM"):
+            try:
+                loop.add_signal_handler(signal.SIGTERM, _handle_sigterm)
+                signal_registered = True
+            except (NotImplementedError, RuntimeError):
+                logger.debug(f"ACP: SIGTERM handler unsupported on loop")
         try:
-            await run_agent(agent, use_unstable_protocol=True)
+            await agent_task
+        except asyncio.CancelledError:
+            if not sigterm_received:
+                raise
+            logger.info(f"ACP shutdown initiated by SIGTERM")
         except OSError as exc:
             # run_agent owns the ACP stdio connection; task-level failures are
             # already converted inside prompt() and cannot reach this boundary.
             if not _is_transport_close(exc):
                 raise
-            logger.info("ACP client disconnected; shutting down cleanly")
+            logger.info(f"ACP client disconnected; shutting down cleanly")
     finally:
+        if signal_registered:
+            try:
+                loop.remove_signal_handler(signal.SIGTERM)
+            except (NotImplementedError, RuntimeError):
+                pass
+        if agent_task is not None and not agent_task.done():
+            agent_task.cancel()
+            await asyncio.gather(agent_task, return_exceptions=True)
         try:
             # pylint: disable=protected-access
             await agent._cancel_all_prompts()
         except Exception:
-            logger.exception("ACP: failed to cancel active prompts")
+            logger.exception(f"ACP: failed to cancel active prompts")
         await agent._shutdown_workspace()  # pylint: disable=protected-access

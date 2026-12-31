@@ -116,7 +116,9 @@ describe("Conversation title editing", () => {
       currentSessionId: "chat-rename",
     });
     renderWithProviders(<ChatHeaderTitle />);
+    expect(screen.getByText("chat.lastActive")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Old title" }));
+    expect(screen.queryByText("chat.lastActive")).not.toBeInTheDocument();
     const input = screen.getByRole("textbox", {
       name: "chat.contextMenu.rename",
     });
@@ -127,21 +129,30 @@ describe("Conversation title editing", () => {
     });
     expect(syncSessions).toHaveBeenCalledWith(list);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getByText("chat.lastActive")).toBeInTheDocument();
   });
   it("cancels with Escape without saving", async () => {
     const user = userEvent.setup();
     updateChat.mockClear();
     mockUseChatAnywhereSessionsState.mockReturnValue({
-      sessions: [{ id: "chat-cancel", name: "Keep name" }],
+      sessions: [
+        {
+          id: "chat-cancel",
+          name: "Keep name",
+          updatedAt: "2026-09-22T08:00:00Z",
+        },
+      ],
       currentSessionId: "chat-cancel",
     });
     renderWithProviders(<ChatHeaderTitle />);
     await user.click(screen.getByRole("button", { name: "Keep name" }));
+    expect(screen.queryByText("chat.lastActive")).not.toBeInTheDocument();
     await user.type(screen.getByRole("textbox"), "changed{Escape}");
     expect(updateChat).not.toHaveBeenCalled();
     expect(
       screen.getByRole("button", { name: "Keep name" }),
     ).toBeInTheDocument();
+    expect(screen.getByText("chat.lastActive")).toBeInTheDocument();
   });
 });
 

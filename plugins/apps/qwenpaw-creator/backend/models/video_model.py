@@ -31,6 +31,11 @@ from models.video_capabilities import (
     HAPPYHORSE_RATIOS,
     HAPPYHORSE_RESOLUTIONS,
     HAPPYHORSE_VIDEO_EDIT_MAX_REFERENCE_IMAGES,
+    HAPPYWAN_MAX_DURATION_SECONDS,
+    HAPPYWAN_MAX_REFERENCE_AUDIOS,
+    HAPPYWAN_MIN_DURATION_SECONDS,
+    HAPPYWAN_RATIOS,
+    HAPPYWAN_RESOLUTIONS,
     KLING_FEATURE_VIDEO_MAX_DURATION_SECONDS,
     KLING_MAX_DURATION_SECONDS,
     KLING_MAX_PROMPT_CHARS,
@@ -48,7 +53,8 @@ from models.video_capabilities import (
     REFERENCE_VOICE_PER_MEDIA,
     REFERENCE_VOICE_STANDALONE,
     effective_video_model_name,
-    is_wan3_video_model,
+    is_happywan_model,
+    uses_wan3_contract,
     seedance_video_generation,
     validate_video_mode,
     video_backend_key,
@@ -459,35 +465,48 @@ def _validate_wan3_parameters(
     ratio: str,
     duration: int,
     model_name: str,
+    family: str = "wan3",
 ) -> str:
-    """Validate Wan3.0's shared All-in-One generation parameters.
+    """Validate the shared All-in-One generation parameters.
 
-    The Creator timeline supplies a concrete positive duration, while the
-    low-level wrapper also accepts the upstream smart-duration sentinel ``-1``
-    for callers outside that fixed-timeline workflow.
+    Wan3.0 and HappyWan speak the same payload but document different
+    ceilings: Wan3.0 is 2–30s without 21:9, HappyWan is 2–45s with 21:9.
     """
 
+    label = "HappyWan" if family == "happywan" else "Wan3.0"
+    ratios = HAPPYWAN_RATIOS if family == "happywan" else WAN_30_RATIOS
+    resolutions = (
+        HAPPYWAN_RESOLUTIONS if family == "happywan" else WAN_30_RESOLUTIONS
+    )
+    min_seconds = (
+        HAPPYWAN_MIN_DURATION_SECONDS
+        if family == "happywan"
+        else WAN_30_MIN_DURATION_SECONDS
+    )
+    max_seconds = (
+        HAPPYWAN_MAX_DURATION_SECONDS
+        if family == "happywan"
+        else WAN_30_MAX_DURATION_SECONDS
+    )
     normalized_resolution = (resolution or "1080P").upper()
-    if normalized_resolution not in WAN_30_RESOLUTIONS:
+    if normalized_resolution not in resolutions:
         raise ModelError(
-            f"Wan3.0 resolution must be one of "
-            f"{sorted(WAN_30_RESOLUTIONS)}, got {resolution!r}",
+            f"{label} resolution must be one of "
+            f"{sorted(resolutions)}, got {resolution!r}",
             model_name=model_name,
         )
     normalized_ratio = ratio or "adaptive"
-    if normalized_ratio not in WAN_30_RATIOS:
+    if normalized_ratio not in ratios:
         raise ModelError(
-            f"Wan3.0 ratio must be one of {sorted(WAN_30_RATIOS)}, "
+            f"{label} ratio must be one of {sorted(ratios)}, "
             f"got {ratio!r}",
             model_name=model_name,
         )
-    if duration != -1 and not (
-        WAN_30_MIN_DURATION_SECONDS <= duration <= WAN_30_MAX_DURATION_SECONDS
-    ):
+    if duration != -1 and not (min_seconds <= duration <= max_seconds):
         raise ModelError(
-            f"Wan3.0 duration must be -1 (smart duration) or an integer "
-            f"between {WAN_30_MIN_DURATION_SECONDS} and "
-            f"{WAN_30_MAX_DURATION_SECONDS} seconds, got {duration}",
+            f"{label} duration must be -1 (smart duration) or an integer "
+            f"between {min_seconds} and {max_seconds} seconds, "
+            f"got {duration}",
             model_name=model_name,
         )
     return normalized_resolution
@@ -787,7 +806,8 @@ async def submit_video_task(
         else [voice_by_reference.get(item, "") for item in unique_references]
     )
     uses_happyhorse = not uses_seedance and backend_key == "happyhorse"
-    uses_wan3 = backend_key == "wan" and is_wan3_video_model(model_name)
+    uses_wan3 = backend_key == "wan" and uses_wan3_contract(model_name)
+    uses_happywan = backend_key == "wan" and is_happywan_model(model_name)
 
     # Mode-specific input contract, checked before any provider-bound
     # upload so violations fail fast without wasting reference transport.
@@ -897,6 +917,9 @@ async def submit_video_task(
             ratio=ratio,
             duration=duration,
             model_name=effective_model,
+            family=(
+                "happywan" if is_happywan_model(effective_model) else "wan3"
+            ),
         )
 
     if normalized_mode == "i2v":
@@ -1058,10 +1081,20 @@ async def submit_video_task(
                     retryable=False,
                 )
             for voice_url in standalone_voices:
-                if is_wan3_video_model(effective_model):
+                if uses_wan3_contract(effective_model):
+                    happywan_voices = is_happywan_model(effective_model)
                     async with wan_voice_excerpt(
                         voice_url,
                         voice_count=len(standalone_voices),
+                        # Wan3: 5 slots / 15s total audio. HappyWan: 10 slots /
+                        # 45s total; keep rounding headroom so the sum check
+                        # never trips on container overhead.
+                        max_voices=(
+                            HAPPYWAN_MAX_REFERENCE_AUDIOS
+                            if happywan_voices
+                            else 5
+                        ),
+                        total_seconds=(44.5 if happywan_voices else 14.5),
                     ) as excerpt:
                         (
                             resolved_voice,
@@ -1089,7 +1122,7 @@ async def submit_video_task(
                 media.append(
                     {"type": "reference_audio", "url": resolved_voice},
                 )
-            if is_wan3_video_model(effective_model):
+            if uses_wan3_contract(effective_model):
                 # Standalone audio loses the per-image attachment used by
                 # Wan2.7. Restore its meaning using the actual wire order.
                 mappings = []
@@ -1118,7 +1151,7 @@ async def submit_video_task(
             # its 音频N ordinal is voice count + 1; the planning layer only
             # sends it for models whose standalone audio-reference slots
             # still have room (voices + 1 within the documented budget).
-            if not is_wan3_video_model(effective_model):
+            if not uses_wan3_contract(effective_model):
                 logger.info(
                     "BGM reference skipped: model %s has no wan3 "
                     "reference_audio contract",
@@ -1326,8 +1359,14 @@ async def submit_video_task(
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
             "X-DashScope-Async": "enable",
-            "X-DashScope-OssResourceResolve": "enable",
         }
+        if not model_config.is_agentscope_gateway(
+            protocol=model_config.get_video_protocol(),
+            base_url=model_config.get_video_base_url(),
+        ):
+            # References are public HTTPS URLs on the proxy transport, so the
+            # oss:// resolve header has nothing to resolve there.
+            submit_headers["X-DashScope-OssResourceResolve"] = "enable"
         default_resolution = resolution.upper() if resolution else "720P"
         active_resolution = (
             happyhorse_resolution or wan3_resolution or default_resolution
@@ -1341,7 +1380,10 @@ async def submit_video_task(
             }
             if uses_wan3:
                 parameters["audio"] = bool(generate_audio)
-                parameters["prompt_extend"] = True
+                parameters["prompt_extend"] = not uses_happywan
+                if uses_happywan:
+                    # HappyWan documents reference_task_type; t2v is auto.
+                    parameters["reference_task_type"] = "auto"
             elif not uses_happyhorse:
                 parameters["prompt_extend"] = False
             body = {
@@ -1360,7 +1402,9 @@ async def submit_video_task(
             if uses_wan3:
                 parameters["ratio"] = ratio
                 parameters["audio"] = bool(generate_audio)
-                parameters["prompt_extend"] = True
+                parameters["prompt_extend"] = not uses_happywan
+                if uses_happywan:
+                    parameters["reference_task_type"] = "auto"
             elif not uses_happyhorse:
                 parameters["prompt_extend"] = False
             body = {
@@ -1369,18 +1413,48 @@ async def submit_video_task(
                 "parameters": parameters,
             }
         elif normalized_mode == "video_edit":
-            # Duration/ratio follow the input video; audio_setting maps
-            # generateAudio onto "auto" (regenerate) vs "origin" (keep).
-            parameters = {
-                "resolution": active_resolution,
-                "watermark": watermark,
-                "audio_setting": "auto" if generate_audio else "origin",
-            }
-            body = {
-                "model": effective_model,
-                "input": {"prompt": prompt, "media": media},
-                "parameters": parameters,
-            }
+            if uses_wan3:
+                # Wan3.0 All-in-One edit: reference_video + reference_image,
+                # adaptive ratio and smart duration; audio is regenerated
+                # (wan3 has no audio_setting=origin, keep-original is done by
+                # the replica orchestrator via ffmpeg remux).
+                wan3_media = []
+                for item in media:
+                    kind = item.get("type")
+                    if kind == "video":
+                        kind = "reference_video"
+                    elif kind in ("image", "reference_image"):
+                        kind = "reference_image"
+                    wan3_media.append({"type": kind, "url": item["url"]})
+                parameters = {
+                    "resolution": wan3_resolution or active_resolution,
+                    "ratio": "adaptive",
+                    "duration": -1,
+                    "audio": bool(generate_audio),
+                    "prompt_extend": False,
+                    "watermark": watermark,
+                }
+                if uses_happywan:
+                    # HappyWan edit requires the explicit task type.
+                    parameters["reference_task_type"] = "edit"
+                body = {
+                    "model": effective_model,
+                    "input": {"prompt": prompt, "media": wan3_media},
+                    "parameters": parameters,
+                }
+            else:
+                # Duration/ratio follow the input video; audio_setting maps
+                # generateAudio onto "auto" (regenerate) vs "origin" (keep).
+                parameters = {
+                    "resolution": active_resolution,
+                    "watermark": watermark,
+                    "audio_setting": "auto" if generate_audio else "origin",
+                }
+                body = {
+                    "model": effective_model,
+                    "input": {"prompt": prompt, "media": media},
+                    "parameters": parameters,
+                }
         else:
             parameters = {
                 "resolution": default_resolution,
@@ -1397,7 +1471,14 @@ async def submit_video_task(
             elif uses_wan3:
                 parameters["resolution"] = wan3_resolution
                 parameters["audio"] = bool(generate_audio)
-                parameters["prompt_extend"] = True
+                parameters["prompt_extend"] = not uses_happywan
+                if uses_happywan:
+                    if normalized_mode == "video_extend":
+                        # Extension: reference_video only, adaptive ratio.
+                        parameters["reference_task_type"] = "extend"
+                        parameters["ratio"] = "adaptive"
+                    else:
+                        parameters["reference_task_type"] = "reference"
             body = {
                 "model": effective_model,
                 "input": {

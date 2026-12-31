@@ -289,19 +289,50 @@ def setup_logger(level: int | str = logging.INFO):
     return logger
 
 
+class _FrameworkWarningFilter(logging.Filter):
+    """Keep framework INFO out of the shared project log file.
+
+    The file handler is also attached to the qwenpaw logger, so its level
+    stays at INFO. AgentScope writes to the ``as`` logger and disables
+    propagation; WARNING+ must still reach qwenpaw.log without raising
+    that logger's level (its own stderr handler stays at INFO).
+    """
+
+    _prefixes = ("as", "agentscope", "apscheduler")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        name = record.name
+        for prefix in self._prefixes:
+            if name == prefix or name.startswith(prefix + "."):
+                return record.levelno >= logging.WARNING
+        return True
+
+
+def _ensure_framework_warning_filter(handler: logging.Handler) -> None:
+    if any(
+        isinstance(item, _FrameworkWarningFilter) for item in handler.filters
+    ):
+        return
+    handler.addFilter(_FrameworkWarningFilter())
+
+
 def _attach_logger_file_handler(
     logger_name: str,
     file_handler: logging.Handler,
     *,
     level: int,
+    adjust_level: bool = True,
 ) -> None:
     """Attach a shared file handler to another logger namespace.
 
-    Keeps ``propagate`` enabled so records still reach the root logger
-    (stderr / journald) while also being written to ``qwenpaw.log``.
+    Keeps ``propagate`` as the target logger left it so records still reach
+    that logger's own handlers. ``adjust_level`` is for loggers that should
+    move to ``level`` (apscheduler). AgentScope's ``as`` logger must keep
+    the level it configured for its stderr handler.
     """
     target = logging.getLogger(logger_name)
-    target.setLevel(level)
+    if adjust_level:
+        target.setLevel(level)
     base = getattr(file_handler, "baseFilename", None)
     for handler in target.handlers:
         handler_base = getattr(handler, "baseFilename", None)
@@ -312,6 +343,23 @@ def _attach_logger_file_handler(
         ):
             return
     target.addHandler(file_handler)
+
+
+def _attach_framework_file_handlers(file_handler: logging.Handler) -> None:
+    """Copy WARNING+ from framework loggers into the project log file."""
+    _ensure_framework_warning_filter(file_handler)
+    _attach_logger_file_handler(
+        "apscheduler",
+        file_handler,
+        level=logging.WARNING,
+    )
+    for logger_name in ("agentscope", "as"):
+        _attach_logger_file_handler(
+            logger_name,
+            file_handler,
+            level=logging.WARNING,
+            adjust_level=False,
+        )
 
 
 def create_rotating_file_handler(
@@ -353,11 +401,7 @@ def add_project_file_handler(log_path: Path) -> logging.FileHandler:
             isinstance(handler, logging.FileHandler)
             and Path(handler.baseFilename).resolve() == log_path
         ):
-            _attach_logger_file_handler(
-                "apscheduler",
-                handler,
-                level=logging.WARNING,
-            )
+            _attach_framework_file_handlers(handler)
             return handler
 
     file_handler = create_rotating_file_handler(log_path)
@@ -368,9 +412,5 @@ def add_project_file_handler(log_path: Path) -> logging.FileHandler:
         PlainFormatter("%(asctime)s | %(message)s", "%Y-%m-%d %H:%M:%S"),
     )
     logger.addHandler(file_handler)
-    _attach_logger_file_handler(
-        "apscheduler",
-        file_handler,
-        level=logging.WARNING,
-    )
+    _attach_framework_file_handlers(file_handler)
     return file_handler

@@ -16,13 +16,19 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
-from .steer import current_steer, SteerMiddleware
+from .backends.history_reader import (
+    HistoryReadArguments,
+    chat_record_reader,
+    chat_record_tool,
+)
+from .steer import RunInbox
 
 from .._session_request import is_ephemeral_request
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
 from ..providers.model_selection import (
     request_model_override,
     resolve_model_slot_override,
+    select_primary_model,
 )
 from ..services.session_thinking import apply_session_thinking
 from ..utils.io_utils import run_sync_io
@@ -62,6 +68,22 @@ def _resolve_react_iterations(
     ):
         return configured
     return max(configured, min(requested, _PORTABILITY_MAX_ITERS))
+
+
+def _resolved_model_slot(model: Any) -> Any:
+    """Extract the effective model slot from a built model wrapper."""
+    model_key = getattr(model, f"model_key", None)
+    if not isinstance(model_key, str) or f":" not in model_key:
+        return None
+    return resolve_model_slot_override(model_key)
+
+
+def _with_effective_model(agent_config: Any, slot: Any) -> Any:
+    """Return a per-request config snapshot stamped with the built model."""
+    if hasattr(agent_config, f"model_copy"):
+        return agent_config.model_copy(update={f"active_model": slot})
+    agent_config.active_model = slot
+    return agent_config
 
 
 def _descriptor_for(tool: Any) -> Any | None:
@@ -356,7 +378,10 @@ class AgentBuilder:
             ensure_skills_initialized,
             resolve_effective_skills,
         )
-        from ..config.config import load_agent_config
+        from ..config.config import (
+            get_model_max_input_length,
+            load_agent_config,
+        )
         from ..constant import WORKING_DIR
         from ..providers.provider_manager import ProviderManager
 
@@ -383,13 +408,14 @@ class AgentBuilder:
         model_slot_override = request_model_override(
             getattr(ctx, "request", None),
         )
-        active = (
-            resolve_model_slot_override(model_slot_override)
-            or agent_config.active_model
+        request_override = resolve_model_slot_override(model_slot_override)
+        active = select_primary_model(
+            agent_config.active_model,
+            request_model=request_override,
         )
         if not (active and active.provider_id and active.model):
             active = await run_sync_io(
-                ProviderManager.get_instance().get_active_model,
+                lambda: ProviderManager.get_instance().get_active_model(),
             )
         if active is None or not active.provider_id or not active.model:
             from ..exceptions import ConfigurationException
@@ -465,6 +491,19 @@ class AgentBuilder:
             request_context,
             governor,
         )
+        extras = getattr(ctx, "extras", {}) or {}
+        # The chat record also holds the turns other Harnesses ran. It is
+        # read through ``recall_history``: the scroll tool when there is one,
+        # otherwise a tool of the same name that reads only this record.
+        read_chat_record = None
+        incoming = extras.get("harness_handoff")
+        if incoming is not None and incoming.has_external_history:
+            read_chat_record = chat_record_reader(
+                ctx.workspace.transcript_store,
+                ctx.session_id,
+                ctx.request.user_id or ctx.session_id,
+                ctx.request.channel,
+            )
         (
             driver_tools,
             driver_prompt_hints,
@@ -473,6 +512,16 @@ class AgentBuilder:
             request_context,
         )
         extra_tools.extend(driver_tools)
+        background_results = request_context.get("background_tool_results")
+        if background_results is not None:
+            extra_tools.append(
+                self._wrap_tool(
+                    background_results.read_background_result,
+                    agent_id,
+                    request_context,
+                    governor,
+                ),
+            )
         if not hasattr(ctx, "extras") or ctx.extras is None:
             ctx.extras = {}
         ctx.extras["driver_prompt_hints"] = driver_prompt_hints
@@ -484,10 +533,28 @@ class AgentBuilder:
             agent_config,
             model_slot_override=model_slot_override,
         )
+        resolved_slot = _resolved_model_slot(model)
+        if resolved_slot is not None:
+            active = resolved_slot
+            agent_config = _with_effective_model(agent_config, resolved_slot)
+            ctx.agent_config = agent_config
+        if incoming is not None and incoming.parts is None:
+            # What other Harnesses ran is cut for the window of the model
+            # this turn runs with, which is only known from here on.
+            await run_sync_io(
+                lambda: incoming.prepare(
+                    get_model_max_input_length(agent_config),
+                ),
+            )
 
         ctx.extras[f"active_model_display_name"] = getattr(
             model,
             f"display_name",
+            None,
+        )
+        ctx.extras[f"active_model_info"] = getattr(
+            model,
+            f"resolved_model_info",
             None,
         )
 
@@ -501,6 +568,7 @@ class AgentBuilder:
             agent_config,
             model,
             offloader=offloader,
+            read_chat_record=read_chat_record,
         )
         # Eviction and recall must live or die together. The structured
         # recall_history tool reads history in-process (no sandbox needed),
@@ -528,6 +596,15 @@ class AgentBuilder:
                 request_context,
                 governor,
             )
+        elif read_chat_record is not None:
+            reader = self._wrap_tool(
+                chat_record_tool(read_chat_record),
+                agent_id,
+                request_context,
+                governor,
+            )
+            reader.input_schema = HistoryReadArguments.model_json_schema()
+            extra_tools.append(reader)
 
         memory_manager = self._get_memory_manager(ctx)
         toolkit = await self.build_toolkit(
@@ -560,7 +637,6 @@ class AgentBuilder:
             ctx,
             agent_config,
         )
-
         running_config = agent_config.running
 
         from ..modes.default import (
@@ -572,7 +648,9 @@ class AgentBuilder:
             request_context,
         )
 
+        inbox = RunInbox.for_request(getattr(ctx, "request", None))
         agent = QwenPawAgent(
+            inbox=inbox,
             name=agent_config.name or "QwenPaw",
             model=model,
             system_prompt=sys_prompt,
@@ -583,6 +661,9 @@ class AgentBuilder:
             workspace_dir=workspace_dir,
             request_context=request_context,
             offloader=offloader,
+            # Filter bridge copies even after the last external reply was
+            # replaced. Only an active external history needs a reader.
+            harness_handoff=None if incoming is None else incoming.parts,
             context_config=self._build_context_config(agent_config),
             context_manager=(
                 scroll.context_manager if scroll is not None else None
@@ -649,6 +730,7 @@ class AgentBuilder:
                 "heartbeat_enabled": heartbeat_enabled,
                 "env_context": self._build_env_context(ctx, agent_config),
                 "agent_config": agent_config,
+                "active_model_info": ctx_extras.get(f"active_model_info"),
                 "driver_prompt_hints": self._get_driver_prompt_hints(ctx),
                 "preloaded_skills": preloaded_skills,
             },
@@ -788,6 +870,12 @@ class AgentBuilder:
                 for key, value in _payload_ctx.items()
                 if key not in {"agent_id", "session_id", "user_id", "channel"}
             )
+        rc["run_id"] = getattr(request, "_run_id", None)
+        rc["background_tool_results"] = getattr(
+            request,
+            "_background_tool_results",
+            None,
+        )
         mode_state = getattr(ctx, "mode_state", {}) or {}
         mission_state = mode_state.get("mission", {})
         if isinstance(mission_state, dict) and mission_state.get("active"):
@@ -1106,6 +1194,7 @@ class AgentBuilder:
         agent_config: Any,
         model: Any,
         offloader: Any = None,
+        read_chat_record: Any = None,
     ) -> Any:
         """Build the scroll context strategy, or None when not selected.
 
@@ -1161,6 +1250,7 @@ class AgentBuilder:
                 ephemeral=is_ephemeral_request(request),
                 agent_id=agent_id,
                 offloader=offloader,
+                read_chat_record=read_chat_record,
             )
             return components
 
@@ -1399,19 +1489,12 @@ class AgentBuilder:
         """Build middleware list.
 
         Order (onion model, outermost first):
-        1. ToolResultPruningMiddleware — tiered tool result pruning
-        2. ToolCoordinatorMiddleware — tool call lifecycle management
-        3. Plugin-registered middlewares (sorted by priority)
-        4. VisualCompressionMiddleware — pre-provider transform
-        5. Mode-contributed middlewares — e.g. AdvisorMiddleware from
-           Advisor Mode (innermost)
+        1. Tool pruning and coordination, memory and tool observability
+        2. Plugin-registered middlewares (sorted by priority)
+        3. VisualCompressionMiddleware — pre-provider transform
+        4. Mode-contributed middlewares (innermost)
         """
-        control = current_steer.get()
-        mws: list[Any] = (
-            [SteerMiddleware(control)]
-            if control and control.owns_request(ctx.request)
-            else []
-        )
+        mws: list[Any] = []
 
         pruning_middleware = None
         try:

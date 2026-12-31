@@ -11,10 +11,9 @@ import {
 import { useLoopStore } from "@/stores/loopStore";
 import { advisorModeApi } from "@/api/modules/advisorMode";
 import { providerApi } from "@/api/modules/provider";
-import {
-  AdvisorModelsPill,
-  useIsAdvisorConversation,
-} from "./AdvisorModelsPill";
+import { useIsAdvisorConversation } from "./AdvisorModelsPill";
+
+import { SessionModelPicker } from "./SessionModelPicker";
 
 vi.mock("@/api/modules/advisorMode", async () => ({
   ...(await vi.importActual<object>("@/api/modules/advisorMode")),
@@ -78,10 +77,16 @@ beforeEach(() => {
 describe("AdvisorModelsPill", () => {
   it("shows advisor \u2192 worker by display name and opens the panel", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<AdvisorModelsPill />);
+    renderWithProviders(
+      <SessionModelPicker advisor agentId="a1" sessionId="draft" />,
+    );
     const pill = screen.getByTestId("advisor-models-pill");
     await waitFor(() =>
       expect(pill).toHaveTextContent("Qwen3 Max \u2192 Qwen Plus"),
+    );
+    expect(pill).toHaveAttribute(
+      "title",
+      "loop.advisorSetup.pairTooltip: Qwen3 Max \u2192 Qwen Plus",
     );
     await user.click(pill);
     expect(await screen.findByTestId("advisor-setup")).toBeInTheDocument();

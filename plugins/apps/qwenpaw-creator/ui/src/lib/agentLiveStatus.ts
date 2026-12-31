@@ -27,6 +27,18 @@ const WORKING_SESSION_STATUSES = new Set([
 
 const ACTIVE_TASK_STATUSES = new Set(["QUEUED", "RUNNING"]);
 
+/** Message sources authored by the Runtime itself, not by the user. */
+const RUNTIME_AUTHORED_SOURCES = new Set([
+  "runtime_notification",
+  "mainline_resume",
+  "prompt_contract_resume",
+  "yolo_auto_resume",
+  "run_review_feedback",
+  "render_review_feedback",
+  "review_approval_resume",
+  "replica-runtime",
+]);
+
 export type AgentLiveState = "working" | "stopping" | "waiting" | "idle";
 export type AgentIndicatorPhase =
   | "running"
@@ -417,6 +429,9 @@ export function deriveAgentLiveStatus(
   // Atomic project creation persists the first user message before the
   // scheduler enters RUNNING. After refresh, the optimistic queue is empty.
   // Only unconsumed user messages count; assistant/tool history does not.
+  // Runtime-authored "user" messages (notifications, YOLO auto-resume) are
+  // progress reports, not human input: counting them left the dock stuck on
+  // "sent, waiting for the assistant" after the work had already finished.
   const hasPersistedInput =
     session?.status === "IDLE" &&
     (Boolean(
@@ -427,7 +442,8 @@ export function deriveAgentLiveStatus(
       messages.some(
         (message) =>
           message.role === "user" &&
-          message.messageSeq > session.lastConsumedMessageSeq,
+          message.messageSeq > session.lastConsumedMessageSeq &&
+          !RUNTIME_AUTHORED_SOURCES.has(message.source ?? ""),
       ));
   const hasQueuedInput = hasOptimisticInput || hasPersistedInput;
 

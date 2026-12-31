@@ -16,6 +16,18 @@ export interface SubtitleStyleDocument extends ProjectJsonRecord {
   font_family?: string | null;
 }
 
+export interface PersonRecordDocument extends ProjectJsonRecord {
+  person_id: string;
+  description: string;
+  version_id: string;
+  frame_ts: number;
+}
+
+export interface ReplicaTargetSelectionDocument extends ProjectJsonRecord {
+  person_version_id: string;
+  subject_index: number;
+}
+
 export interface ProjectSettingsDocument extends ProjectJsonRecord {
   production_stage?: "script" | "media";
   script_approval_fingerprint?: string | null;
@@ -30,6 +42,16 @@ export interface ProjectSettingsDocument extends ProjectJsonRecord {
   subtitle_template?: string | null;
   subtitle_style?: SubtitleStyleDocument | null;
   execution_preauthorization?: ProjectJsonRecord | null;
+  replica_template_id?: string | null;
+  replica_adhoc?: boolean;
+  video_template_id?: string | null;
+  persons?: PersonRecordDocument[];
+  replica_targets?: ReplicaTargetSelectionDocument[];
+  replica_background?: string | null;
+  replica_scene_versions?: string[];
+  replica_last_prompt?: string;
+  /** LLM judgement: prompt already carries an image-to-image mapping. */
+  replica_self_mapped?: boolean | null;
 }
 
 export interface CreativeStrategyDocument extends ProjectJsonRecord {

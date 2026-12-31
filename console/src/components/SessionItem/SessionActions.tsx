@@ -49,6 +49,7 @@ export default function SessionActions({
   const [groupPage, setGroupPage] = useState(false);
   const focus = useRef<HTMLElement | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
   const [fold, setFold] = useState("inset(0% 75% 85% 0% round 20px)");
   useEffect(() => {
     if (!open) return;
@@ -84,9 +85,14 @@ export default function SessionActions({
   };
   const finish = () => {
     if (open) return;
+    const activeElement = document.activeElement;
+    const restoreFocus =
+      !activeElement ||
+      activeElement === document.body ||
+      surface.current?.contains(activeElement);
     setVisible(false);
     setGroupPage(false);
-    focus.current?.focus({ preventScroll: true });
+    if (restoreFocus) focus.current?.focus({ preventScroll: true });
   };
   const actions = items.filter((item) => item.key);
   const move = actions.find((item) => item.key === "move");
@@ -98,6 +104,7 @@ export default function SessionActions({
       onClick={(event) => event.stopPropagation()}
     >
       <motion.div
+        ref={surface}
         layout={!reduced}
         transition={{ type: "spring", bounce: 0, duration: 0.3 }}
       >

@@ -60,7 +60,9 @@ import {
 } from "@/layouts/registry/capabilities";
 import { useAgentStore } from "@/stores/agentStore";
 import { supportsPortabilityImport } from "@/utils/agentBackend";
+import { openExternalLink } from "@/utils/openExternalLink";
 import GeneralSettings from "./GeneralSettings";
+import HarnessSettingsPage from "./HarnessSettingsPage";
 import SettingsAgentSelector from "./SettingsAgentSelector";
 import styles from "./index.module.less";
 import {
@@ -234,6 +236,16 @@ const SETTINGS_GROUPS: SettingsGroupDefinition[] = [
         descriptionFallback: "Extensions",
         routeId: "core.marketplace",
         Icon: Blocks,
+      },
+      {
+        key: "harness",
+        labelKey: "harnessSettings.title",
+        fallback: "Harness",
+        descriptionKey: "harnessSettings.scope",
+        descriptionFallback:
+          "Configure local runtimes and accounts for Codex and other harnesses",
+        Component: HarnessSettingsPage,
+        Icon: Plug,
       },
       {
         key: "agents",
@@ -757,7 +769,7 @@ export default function SettingsCenter({
       return `${pathname}?${params}`;
     };
     if (destination.href) {
-      window.open(destination.href, "_blank", "noopener,noreferrer");
+      openExternalLink(destination.href);
       return;
     }
     if (destination.legacyPath) {

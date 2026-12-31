@@ -395,6 +395,20 @@ async def test_code_inner_call_still_requires_permission(behavior):
             "Decision model service/response unavailable; approval required",
             "unavailable",
         ),
+        (
+            "Decision model unavailable (not_configured); approval required",
+            "not configured",
+        ),
+        (
+            "Decision model unavailable (authentication_failed); "
+            "approval required",
+            "authentication failed",
+        ),
+        (
+            "Decision model unavailable (unsupported_provider); "
+            "approval required",
+            "Unsupported decision provider",
+        ),
         ("Decision model: destructive", "risk assessment"),
     ],
 )

@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """Tests for request-to-AgentScope message conversion."""
 
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pytest
+
+from qwenpaw.app.channels.utils import file_url_to_local_path
 from qwenpaw.constant import (
     EXTERNAL_USER_QUERY_MESSAGE_TAG,
     QWENPAW_CLIENT_MESSAGE_ID_KEY,
@@ -76,15 +82,43 @@ def test_audio_content_data_becomes_audio_data_block(tmp_path):
     assert block.source.media_type.startswith("audio/")
 
 
-def test_file_input_preserves_independent_original_content():
+@pytest.mark.parametrize("content_type", ["image", "file"])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_local_attachment_hash_round_trips(tmp_path, content_type, encoded):
+    path = tmp_path / "workspace#draft" / "media" / "sample.png"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"synthetic attachment")
+    value = path.as_uri() if encoded else str(path)
+    content = {"type": content_type}
+    if content_type == "image":
+        content["image_url"] = value
+    else:
+        content["file_url"] = value
+        content["file_name"] = path.name
+
+    [message] = _request_input_to_msgs(
+        [Message(role=Role.USER, content=[content])],
+    )
+    url = str(message.content[0].source.url)
+    resolved = file_url_to_local_path(url)
+
+    assert urlparse(url).fragment == ""
+    assert "%23" in url
+    assert "%2523" not in url
+    assert resolved == str(path)
+    assert Path(resolved).is_file()
+
+
+@pytest.mark.parametrize("name_field", ["filename", "file_name"])
+def test_file_input_preserves_independent_original_content(name_field):
     source = Message(
         role=Role.USER,
         content=[
             TextContent(text="read this"),
             FileContent(
                 file_url="/tmp/original.txt",
-                file_name="original.txt",
                 file_size=42,
+                **{name_field: "report.txt"},
             ),
         ],
         metadata={QWENPAW_USER_CONTENT_KEY: "untrusted override"},
@@ -96,9 +130,10 @@ def test_file_input_preserves_independent_original_content():
 
     assert saved[0]["text"] == "read this"
     assert saved[1]["file_url"] == "/tmp/original.txt"
-    assert saved[1]["file_name"] == "original.txt"
+    assert saved[1][name_field] == "report.txt"
     assert saved[1]["file_size"] == 42
     assert converted.content[1].type == "data"
+    assert converted.content[1].name == "report.txt"
 
 
 def test_text_input_cannot_supply_original_content_override():

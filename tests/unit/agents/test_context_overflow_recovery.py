@@ -147,6 +147,41 @@ async def test_context_overflow_forces_scroll_rebuilds_and_retries_once(
 
 
 @pytest.mark.asyncio
+async def test_strata_prompt_only_overflow_forces_scroll_rebuild_and_retry(
+    monkeypatch,
+):
+    calls = []
+
+    async def fake_call_model(self, messages, tools, tool_choice=None):
+        calls.append((messages, tools, tool_choice))
+        if len(calls) == 1:
+            raise _ContextOverflowError(
+                "Error code: 400 - request exceeds the context window: "
+                "prompt (262249 tokens) leaves no room to answer in the "
+                "context (262144); requests are never truncated",
+            )
+        return "ok"
+
+    monkeypatch.setattr(Agent, "_call_model", fake_call_model)
+    scroll = _ScrollManager(["compacted"])
+    agent = _agent(context_manager=scroll)
+
+    result = await agent._call_model(
+        messages=["system", "old-1", "old-2"],
+        tools=[{"name": "old-tool"}],
+        tool_choice="auto",
+    )
+
+    assert result == "ok"
+    assert len(scroll.calls) == 1
+    assert agent._prepare_model_input.await_count == 1
+    assert [messages for messages, _, _ in calls] == [
+        ["system", "old-1", "old-2"],
+        ["system", "compacted"],
+    ]
+
+
+@pytest.mark.asyncio
 async def test_context_overflow_retries_at_most_twice(monkeypatch):
     calls = 0
 
@@ -304,6 +339,37 @@ async def test_context_overflow_with_other_manager_does_not_retry(monkeypatch):
         ("<400> input length should be between 1 and 983616", False),
         ("Error code: 400 - image_url is unsupported", False),
         ("Error code: 500 - context length exceeded", False),
+        (
+            "Error code: 400 - prompt (83000 tokens) + max tokens (32768) "
+            "exceeds the context (131072); requests are never truncated",
+            True,
+        ),
+        (
+            "Error code: 400 - request exceeds the context window: prompt "
+            "(262249 tokens) leaves no room to answer in the context "
+            "(262144); requests are never truncated",
+            True,
+        ),
+        (
+            "Error code: 500 - request exceeds the context window: prompt "
+            "(262249 tokens) leaves no room to answer in the context "
+            "(262144); requests are never truncated",
+            False,
+        ),
+        (
+            "Error code: 400 - request exceeds the context window; the "
+            "prompt was truncated to fit",
+            False,
+        ),
+        (
+            "Error code: 400 - invalid tool schema; "
+            "requests are never truncated",
+            False,
+        ),
+        (
+            "Error code: 400 - payload exceeds the context",
+            False,
+        ),
     ],
 )
 def test_context_overflow_classifier_requires_400_and_specific_marker(
@@ -554,12 +620,17 @@ async def test_body_recovery_rebuilds_once_without_scroll(
         original_content
     )
     assert [msg.metadata for msg in agent.state.context] == [
-        {"qwenpaw_omitted_media_ids": ["upload"]},
+        {
+            "qwenpaw_omitted_media_ids": ["upload"],
+            # The placeholder names the limit that caused the omission.
+            "qwenpaw_omitted_media_reason": "request body size limit",
+        },
         {
             "qwenpaw_omitted_media_ids": [
                 "background",
                 *[f"result-{i}" for i in range(6)],
             ],
+            "qwenpaw_omitted_media_reason": "request body size limit",
         },
         {},
     ]
@@ -1051,3 +1122,34 @@ def test_an_accepted_rendition_is_reused_by_its_source_image():
     assert agent._tighten_media_limits() is not None
     assert formatter.max_image_side == 512
     assert formatter.max_bytes == 128 * 1024
+
+
+@pytest.mark.asyncio
+async def test_recovery_marked_terminal_stops_the_loop() -> None:
+    """A recovery that gives up with a report must stop the loop at once.
+
+    A give-up report has to be a fresh exception object, so the boundary
+    cannot recognise it by identity. The marker is what lets a recovery end
+    the turn while still carrying the user-facing report; without it the
+    boundary read the new object as another refusal of a different part of
+    the same request and re-ran the step, which cost one extra provider call.
+    """
+    attempts: list[int] = []
+    recoveries: list[str] = []
+
+    class _Terminal(Exception):
+        recovery_terminal = True
+
+    async def call_model(**kwargs):
+        attempts.append(len(attempts))
+        raise RuntimeError("request body too large")
+
+    async def recover(exc):
+        recoveries.append(str(exc))
+        raise _Terminal("gave up: 120000 bytes over the window")
+
+    with pytest.raises(_Terminal, match="gave up"):
+        await call_with_overflow_recovery(call_model, recover)
+
+    assert attempts == [0]
+    assert recoveries == ["request body too large"]

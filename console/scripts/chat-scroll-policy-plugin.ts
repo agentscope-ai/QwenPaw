@@ -50,11 +50,15 @@ function loadSdkScrollPatch(id: string) {
   };`,
       ),
       "items: visibleMessages\n    }, currentSessionId)",
-      "items: visibleMessages,\n      showScrollToLatest: _useSimulatedMessageP.hasMoreRecent,\n      onScrollToLatest: _useSimulatedMessageP.showLatest\n    }, currentSessionId)",
+      "items: visibleMessages,\n      tabIndex: 0,\n      showScrollToLatest: _useSimulatedMessageP.hasMoreRecent,\n      onScrollToLatest: _useSimulatedMessageP.showLatest\n    }, currentSessionId)",
     );
   }
   if (sdkBubbleListPath.test(id)) {
-    const source = readFileSync(id, "utf8");
+    const source = replaceSdkCode(
+      readFileSync(id, "utf8"),
+      "        ref: scrollRef,\n        onScroll: handleScroll,",
+      "        ref: scrollRef,\n        tabIndex: props.tabIndex,\n        onScroll: handleScroll,",
+    );
     return replaceSdkCode(
       replaceSdkCode(
         replaceSdkCode(
@@ -78,7 +82,7 @@ function loadSdkScrollPatch(id: string) {
 
 export const chatScrollPolicyPlugin: Plugin = {
   // The optimizer uses the plugin name in its dependency cache key.
-  name: "qwenpaw-chat-scroll-policy-v2",
+  name: "qwenpaw-chat-scroll-policy-v3",
   enforce: "pre",
   load: loadSdkScrollPatch,
 };

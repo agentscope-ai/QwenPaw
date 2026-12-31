@@ -35,6 +35,52 @@ class SessionProjectDirsUnavailable(RuntimeError):
     """
 
 
+def _background_task_id(request_context: Any) -> Optional[str]:
+    """Return the task id that started this turn, if it is a background one.
+
+    ``POST /console/chat/task`` injects ``_background_task_id`` so tools
+    called inside that turn can attach nested submissions to it. Anything
+    else (missing, empty, non-string) means an ordinary interactive turn.
+    """
+    if not isinstance(request_context, dict):
+        return None
+    task_id = request_context.get("_background_task_id")
+    if not isinstance(task_id, str):
+        return None
+    return task_id.strip() or None
+
+
+def _is_subagent_turn(request_context: Any) -> bool:
+    """Return whether this request was started for a subagent.
+
+    ``spawn_subagent`` marks its requests with ``_spawn_subagent``. Nested
+    inter-agent calls from that turn preserve the distinction with
+    ``_caller_is_subagent`` without changing spawn-specific routing.
+    """
+    if not isinstance(request_context, dict):
+        return False
+    return (
+        request_context.get("_spawn_subagent") is True
+        or request_context.get("_caller_is_subagent") is True
+    )
+
+
+def _in_background_task_context(request_context: Any) -> bool:
+    """Return whether this request belongs to a background task chain.
+
+    A task's own turn carries ``_background_task_id``; inter-agent calls
+    made from that turn preserve the background context with
+    ``_caller_in_background_task``. The inherited marker suppresses user
+    notifications without pretending the child owns the ancestor task.
+    """
+    if not isinstance(request_context, dict):
+        return False
+    return (
+        _background_task_id(request_context) is not None
+        or request_context.get("_caller_in_background_task") is True
+    )
+
+
 @dataclass(frozen=True)
 class _ResolvedTurn:
     """What one turn's project-dir resolution produced."""
@@ -70,7 +116,10 @@ class ContextVarsSetupHook(LifecycleHook):
             set_current_approval_route,
             set_current_channel,
             set_current_root_session_id,
+            set_current_is_subagent,
+            set_current_in_background_task,
             set_current_session_id as _set_app_session_id,
+            set_current_task_id,
             set_current_user_id,
         )
 
@@ -87,6 +136,13 @@ class ContextVarsSetupHook(LifecycleHook):
         set_current_user_id(ctx.request.user_id)
         set_current_channel(getattr(ctx.request, "channel", None))
         request_context = getattr(ctx.request, "request_context", None)
+        # A background task exposes its own task id so nested tool
+        # submissions can attach themselves to the right parent.
+        set_current_task_id(_background_task_id(request_context))
+        set_current_is_subagent(_is_subagent_turn(request_context))
+        set_current_in_background_task(
+            _in_background_task_context(request_context),
+        )
         if isinstance(request_context, dict) and request_context.get(
             "_spawn_subagent",
         ):
@@ -94,6 +150,7 @@ class ContextVarsSetupHook(LifecycleHook):
                 key: request_context.get(key)
                 for key in (
                     "root_session_id",
+                    "root_run_id",
                     "user_id",
                     "channel",
                     "channel_meta",
@@ -102,6 +159,7 @@ class ContextVarsSetupHook(LifecycleHook):
         else:
             approval_route = {
                 "root_session_id": ctx.root_session_id or ctx.session_id or "",
+                "root_run_id": getattr(ctx.request, "_run_id", None),
                 "user_id": getattr(ctx.request, "user_id", None) or "",
                 "channel": getattr(ctx.request, "channel", None) or "",
                 "channel_meta": getattr(ctx.request, "channel_meta", None),
@@ -211,11 +269,8 @@ class ContextVarsSetupHook(LifecycleHook):
 class MailF1CleanupHook(LifecycleHook):
     """Clear mail F1 exploration mode for the session in FINALLY.
 
-    F1 mode is scoped to one request ("for the remainder of this
-    request"). The session-level registry outlives the request, so this
-    hook guarantees deactivation for every entry point — not only the
-    mail monitor's own finally block — preventing STRICT gating from
-    leaking into later requests of the same session.
+    Clear F1 as soon as the request finishes. The monitor also revokes
+    the entire wake scope when its stream closes.
     """
 
     phase = Phase.FINALLY

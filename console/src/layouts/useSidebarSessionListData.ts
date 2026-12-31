@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { IAgentScopeRuntimeWebUISession } from "@agentscope-ai/chat";
 import type { ChatStatus } from "../api/types/chat";
 import { chatApi } from "../api/modules/chat";
 import sessionApi from "../pages/Chat/sessionApi";
-import { useMessageQueueStore } from "../stores/messageQueueStore";
+import { discardChatQueue } from "../pages/Chat/backgroundQueueRegistry";
 import {
   ContextMenu,
   useContextMenu,
@@ -16,6 +16,7 @@ import {
   useSessionListStore,
 } from "../stores/sessionListStore";
 import { useAppMessage } from "../hooks/useAppMessage";
+import { useSessionSwitchStore } from "../stores/sessionSwitchStore";
 
 export { ContextMenu, useContextMenu, type ContextMenuItem, getChannelLabel };
 
@@ -108,8 +109,8 @@ export function useSessionListData(
   const { message } = useAppMessage();
   const { currentSessionId, onSessionClick } = opts;
   const loading = useSessionListStore((state) => state.loading);
-  const [switchingSessionId, setSwitchingSessionId] = useState<string | null>(
-    null,
+  const switchingSessionId = useSessionSwitchStore(
+    (state) => state.intent?.targetId ?? null,
   );
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -158,27 +159,15 @@ export function useSessionListData(
 
   const handleSessionClick = useCallback(
     (sessionId: string) => {
-      if (sessionId === currentSessionId) return;
-      setSwitchingSessionId(sessionId);
+      if (
+        sessionId === currentSessionId &&
+        !useSessionSwitchStore.getState().intent
+      )
+        return;
       onSessionClick(sessionId);
     },
     [currentSessionId, onSessionClick],
   );
-
-  // Clear switchingSessionId once the URL / currentSessionId has settled
-  useEffect(() => {
-    setSwitchingSessionId(null);
-  }, [currentSessionId]);
-
-  // Also clear switchingSessionId when the switch completes (or fails).
-  // This is needed for SidebarSessionList, which may communicate
-  // via DOM events and may not see currentSessionId change on errors.
-  useEffect(() => {
-    const onDone = () => setSwitchingSessionId(null);
-    window.addEventListener("qwenpaw:sidebar-switch-done", onDone);
-    return () =>
-      window.removeEventListener("qwenpaw:sidebar-switch-done", onDone);
-  }, []);
 
   const handleDelete = useCallback(
     async (sessionId: string) => {
@@ -208,9 +197,8 @@ export function useSessionListData(
       // Clear the message queue for the deleted session so stale items don't
       // linger in storage or get sent after deletion. The queue may be keyed
       // by the local id or the resolved backend id, so clear both.
-      const mq = useMessageQueueStore.getState();
-      mq.clear(sessionId);
-      if (backendId && backendId !== sessionId) mq.clear(backendId);
+      discardChatQueue(sessionId);
+      if (backendId && backendId !== sessionId) discardChatQueue(backendId);
 
       // Everything below mutates the CURRENT view (callbacks, shared list,
       // navigation). A delete that finished after an agent switch must not

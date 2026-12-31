@@ -8,7 +8,9 @@ orchestrator.
 # pylint: disable=protected-access,redefined-outer-name
 from __future__ import annotations
 
+import os
 import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -221,6 +223,77 @@ class TestAddSkillPool:
             names = set(zf.namelist())
 
         assert f"{PREFIX_SKILL_POOL}demo/SKILL.md" in names
+
+    def test_clamps_pre_1980_mtime_and_keeps_contents(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """A pre-1980 mtime must not abort the backup (#9026).
+
+        The ZIP format cannot represent dates before 1980, so the archive
+        member records the clamped epoch stamp while the file bytes stay
+        untouched; files with ordinary timestamps keep their own mtime.
+        """
+        pool = tmp_path / "skill_pool"
+        skill = pool / "demo"
+        skill.mkdir(parents=True)
+        historical = skill / "old-note.md"
+        historical.write_text("historical", encoding="utf-8")
+        os.utime(historical, (175_000_000, 175_000_000))  # mid-1975
+        fresh = skill / "SKILL.md"
+        fresh.write_text("---\nname: demo\n---\n", encoding="utf-8")
+        monkeypatch.setattr(
+            "qwenpaw.agents.skill_system.store.get_skill_pool_dir",
+            lambda: pool,
+        )
+
+        with _zip(tmp_path) as zf:
+            assert ch.add_skill_pool(zf) is True
+
+        with zipfile.ZipFile(tmp_path / "backup.zip") as zf:
+            old_info = zf.getinfo(f"{PREFIX_SKILL_POOL}demo/old-note.md")
+            assert old_info.date_time == (1980, 1, 1, 0, 0, 0)
+            assert zf.read(old_info.filename) == historical.read_bytes()
+            fresh_info = zf.getinfo(f"{PREFIX_SKILL_POOL}demo/SKILL.md")
+            # In-range mtimes are recorded as-is; NTFS tick precision can
+            # shift the truncated second by one between stats, so accept
+            # the immediate neighbourhood — anything at or below the ZIP
+            # epoch would mean the clamp fired on a fresh file.
+            expected = time.localtime(fresh.stat().st_mtime)[:6]
+            assert fresh_info.date_time[:5] == expected[:5]
+            assert abs(fresh_info.date_time[5] - expected[5]) <= 1
+            assert zf.read(fresh_info.filename) == fresh.read_bytes()
+
+    def test_clamps_far_future_mtime_to_the_zip_ceiling(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """The DOS header tops out at 2107; later dates clamp to it (#9026).
+
+        A year-2200 mtime used to escape as ``struct.error`` from the same
+        ``zf.write`` path as the pre-1980 case.
+        """
+        pool = tmp_path / "skill_pool"
+        pool.mkdir()
+        futuristic = pool / "from-the-future.md"
+        futuristic.write_text("placeholder", encoding="utf-8")
+        os.utime(futuristic, (7_258_118_400, 7_258_118_400))  # year 2200
+        monkeypatch.setattr(
+            "qwenpaw.agents.skill_system.store.get_skill_pool_dir",
+            lambda: pool,
+        )
+
+        with _zip(tmp_path) as zf:
+            assert ch.add_skill_pool(zf) is True
+
+        with zipfile.ZipFile(tmp_path / "backup.zip") as zf:
+            info = zf.getinfo(
+                f"{PREFIX_SKILL_POOL}from-the-future.md",
+            )
+            assert info.date_time == ch._ZIP_MAX_TIME
+            assert zf.read(info.filename) == b"placeholder"
 
     def test_stop_event_cancels(self, tmp_path, monkeypatch):
         pool = tmp_path / "skill_pool"

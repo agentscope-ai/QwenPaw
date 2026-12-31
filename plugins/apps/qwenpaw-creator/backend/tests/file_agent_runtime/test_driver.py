@@ -634,6 +634,8 @@ def _edit_client(*, description: str):
             "import_script_asset",
             "delegate_to_agent",
             "request_workgraph_execution",
+            "replica_orchestrate",
+            "analyze_persons",
         }
         # The role prompt and static Pydantic schema form one stable system
         # prompt.

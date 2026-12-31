@@ -119,11 +119,12 @@ class AgentConfigWatcher:
             return
         self._disabled = True
         if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+            if self._task is not asyncio.current_task():
+                self._task.cancel()
+                try:
+                    await self._task
+                except asyncio.CancelledError:
+                    pass
             self._task = None
         logger.info(f"AgentConfigWatcher stopped for agent {self._agent_id}")
 
@@ -223,6 +224,44 @@ class AgentConfigWatcher:
                 f"config changed but MultiAgentManager not attached; "
                 f"skipping reload",
             )
+            return
+
+        apply_change = getattr(manager, "apply_agent_config_change", None)
+        if callable(apply_change):
+            logger.info(
+                f"AgentConfigWatcher ({self._agent_id}): "
+                f"config changed, dispatching unified config apply "
+                f"(channels: {old_channels_hash} -> {new_channels_hash}, "
+                f"heartbeat: {old_heartbeat_hash} -> {new_heartbeat_hash})",
+            )
+
+            def _on_reload_complete(reloaded: bool) -> None:
+                if (
+                    not reloaded
+                    and not self._disabled
+                    and manager.get_loaded_agent(self._agent_id)
+                    is self._workspace
+                ):
+                    self._last_channels_hash = old_channels_hash
+                    self._last_heartbeat_hash = old_heartbeat_hash
+
+            outcome = "failed"
+            try:
+                outcome = await apply_change(
+                    self._agent_id,
+                    reason="watcher",
+                    wait_for_reload=False,
+                    on_reload_complete=_on_reload_complete,
+                )
+            except Exception:
+                logger.exception(
+                    f"AgentConfigWatcher ({self._agent_id}): "
+                    f"apply_agent_config_change failed",
+                )
+            if outcome == "reloaded":
+                self._disabled = True
+            elif outcome == "failed":
+                _on_reload_complete(False)
             return
 
         self._disabled = True

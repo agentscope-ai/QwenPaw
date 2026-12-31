@@ -13,6 +13,7 @@ parallel startup) is inherited unchanged.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -29,10 +30,19 @@ class WorkspaceRegistry(MultiAgentManager):
         *,
         app_services: Any = None,
         bootstrap_plugins_kwargs: dict[str, Any] | None = None,
+        startup_plugins_ready: asyncio.Future[None] | None = None,
     ) -> None:
         super().__init__()
         self.app_services = app_services
         self._bootstrap_kwargs = bootstrap_plugins_kwargs or {}
+        self._startup_plugins_ready = startup_plugins_ready
+
+    async def _get_agent(self, agent_id: str) -> Any:
+        """Wait for plugins inside the manager's tracked startup operation."""
+        if self._startup_plugins_ready is not None:
+            # A disconnected request must not cancel registration for others.
+            await asyncio.shield(self._startup_plugins_ready)
+        return await super()._get_agent(agent_id)
 
     def _create_workspace(self, agent_id: str, workspace_dir: str) -> Any:
         """Override to run bootstrap_plugins after creation."""

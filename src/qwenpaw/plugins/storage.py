@@ -10,6 +10,7 @@ from contextlib import AbstractContextManager as ContextManager
 from contextlib import nullcontext
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable, Mapping, TypeVar
+from urllib.parse import quote, unquote
 
 from .errors import SDKError
 from .messages import Attachment
@@ -172,10 +173,68 @@ class PluginStorage:
         self._path(name).unlink(missing_ok=True)
 
 
+_PREVIEW_ROUTE = "/api/files/preview/"
+
+
+def _preview_prefix(root: PurePath, base_path: str | None = None) -> str:
+    if base_path is None:
+        from ..app.base_path import get_runtime_base_path
+
+        base_path = get_runtime_base_path()
+    return f"{quote(base_path)}{_PREVIEW_ROUTE}{quote(root.as_posix(), safe='/:')}"
+
+
+def _restore_preview_url(source: str, preview: str) -> str:
+    """Rebase only SDK media links, leaving author-supplied URLs intact."""
+    if (
+        not preview.startswith("/")
+        or preview.startswith("//")
+        or _PREVIEW_ROUTE not in preview
+        or not source.startswith(("file://", "data:image/"))
+    ):
+        return preview
+
+    from ..constant import DEFAULT_MEDIA_DIR
+
+    root = DEFAULT_MEDIA_DIR / "plugins"
+    # Match the media root too. Both the old mount and the file's own
+    # directories can contain the preview route. Older SDKs used a raw root.
+    mount, marker, relative = preview.partition(
+        _preview_prefix(root, "") + "/",
+    )
+    if not marker:
+        mount, marker, relative = preview.partition(
+            f"{_PREVIEW_ROUTE}{root}{os.sep}",
+        )
+        relative = relative.replace(os.sep, "/")
+    if not marker or not relative or any(c in mount + relative for c in "?#"):
+        return preview
+    # Images may have been frozen into inline data before history was saved.
+    if (
+        source.startswith("file://")
+        and (root / unquote(relative)).as_uri() != source
+    ):
+        return preview
+    return f"{_preview_prefix(root)}/{relative}"
+
+
 class MediaStore:  # pylint: disable=protected-access
     def __init__(self, storage: PluginStorage, url_prefix: str):
         self._storage = storage
         self._url_prefix = url_prefix.rstrip("/")
+
+    @classmethod
+    def _for_preview(
+        cls,
+        storage: PluginStorage,
+        *,
+        base_path: str | None = None,
+    ) -> MediaStore:
+        # Isolated channel workers receive the host mount in their launch packet.
+        return cls(
+            storage,
+            _preview_prefix(storage._comparison_root, base_path),
+        )
 
     async def awrite(
         self,
@@ -195,8 +254,6 @@ class MediaStore:  # pylint: disable=protected-access
         *,
         mime_type: str = "application/octet-stream",
     ) -> Attachment:
-        from urllib.parse import quote
-
         self._storage.write_bytes(name, data)
         return Attachment(
             self._storage._path(name).as_uri(),

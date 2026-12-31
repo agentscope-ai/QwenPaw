@@ -64,7 +64,7 @@ class DependencyEnvironmentContext:
     immutable_identity: str | None = None
 
     @classmethod
-    def from_runtime(cls, runtime):
+    def from_runtime(cls, runtime, *, fingerprint=True):
         from .channel_bootstrap import dependency_metadata_identity
 
         target = runtime.dependency_install_target
@@ -120,7 +120,7 @@ class DependencyEnvironmentContext:
             if runtime.runtime_identity is not None
             else None,
             dependency_metadata_identity(immutable, "immutable")
-            if immutable
+            if immutable and fingerprint
             else None,
         )
 

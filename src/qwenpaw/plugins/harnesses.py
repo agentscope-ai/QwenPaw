@@ -29,6 +29,14 @@ if TYPE_CHECKING:
 
 MCPTransport = Literal["stdio", "streamable_http", "sse"]
 MCPToolPolicy = Literal["allow", "ask", "deny"]
+HarnessApprovalMode = Literal[
+    "read-only",
+    "ask",
+    "workspace-ask",
+    "auto",
+    "workspace",
+    "full-access",
+]
 HarnessApprovalDecision = Literal[
     "approved",
     "rejected",
@@ -49,6 +57,7 @@ class HarnessAttachmentKind(str, Enum):
 class HarnessEventKind(str, Enum):
     SESSION_BOUND = "session_bound"
     TURN_BOUNDARY = "turn_boundary"
+    INPUT_ACCEPTED = "input_accepted"
     TEXT_DELTA = "text_delta"
     REASONING_DELTA = "reasoning_delta"
     TOOL_STARTED = "tool_started"
@@ -99,12 +108,29 @@ class HarnessCommand:
     accepts_arguments: bool = False
 
 
+# A chat's permission that is none of its Harness's presets goes by one of
+# these: a preset that is no longer offered, whatever the Harness does by
+# itself, and Agent settings that match no preset.
+_RESERVED_PRESET_IDS = ("unavailable", "inherited")
+_RESERVED_PRESET_PREFIX = "custom:"
+
+
 @dataclass(frozen=True)
 class HarnessApprovalPreset:
+    """A Harness's own permission preset. Mode compares choices within it."""
+
+    # With session_handoff, a chat saves this ID as its permission. It may not
+    # be "unavailable" or "inherited", or begin with "custom:".
     id: str
     name: str
     description: str = ""
     settings: dict[str, Any] = field(default_factory=dict)
+    # "ask" requires approval before edits. "workspace-ask" permits edits
+    # inside the workspace without prompting. Declare it with session_handoff:
+    # a preset without one is not known to allow writes, and a user's Console
+    # chat then runs without external MCP tools.
+    mode: HarnessApprovalMode | None = None
+    is_default: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +158,10 @@ class HarnessCapabilities:
     external_history: bool = False
     commands: tuple[HarnessCommand, ...] = ()
     approval_presets: tuple[HarnessApprovalPreset, ...] = ()
+    session_handoff: bool = False
+    verified_resume: bool = False
+    # The budget callback limits size only. Inline readers need only prompt.
+    handoff_transport: Literal["inline", "native"] = "inline"
 
     def __post_init__(self):
         for attribute in fields(self):
@@ -152,8 +182,26 @@ class HarnessCapabilities:
             elif attribute.name == "fork_mode":
                 if value not in {"none", "latest", "turn"}:
                     raise SDKError("Invalid native fork mode")
+            elif attribute.name == "handoff_transport":
+                if value not in ("inline", "native"):
+                    raise SDKError("Invalid handoff transport")
             elif not isinstance(value, bool):
                 raise SDKError(f"{attribute.name} must be boolean")
+        if not self.session_handoff and (
+            self.verified_resume or self.handoff_transport != "inline"
+        ):
+            raise SDKError("Handoff capabilities require session_handoff")
+        if self.session_handoff and not self.verified_resume:
+            raise SDKError("Session handoff requires verified_resume")
+        # Only the chats of such a Harness save a preset. Any other plugin
+        # keeps the IDs that it always had.
+        for preset in self.approval_presets if self.session_handoff else ():
+            if preset.id in _RESERVED_PRESET_IDS or preset.id.startswith(
+                _RESERVED_PRESET_PREFIX,
+            ):
+                raise SDKError(
+                    f"Approval preset ID {preset.id!r} is reserved",
+                )
 
 
 @dataclass(frozen=True)
@@ -370,6 +418,10 @@ class HarnessCallContext:
         Callable[..., Awaitable[HarnessApprovalDecision]] | None
     ) = field(default=None, repr=False, compare=False)
 
+    # Slash commands can act on the same host-owned native thread as ordinary turns.
+    managed_session: bool = False
+    thread_binding: HarnessThreadBinding | None = None
+
     async def request_approval(
         self,
         summary: HarnessApprovalSummary,
@@ -389,9 +441,94 @@ class HarnessCallContext:
 class HarnessRunRequest:
     prompt: str
     attachments: tuple[HarnessAttachment, ...] = ()
+    prepared: HarnessPreparedTurn | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    # Report the native input ID only after the CLI acknowledged an interrupt.
+    # The next admission must still verify this exact interrupted thread tip.
+    on_interrupt: Callable[[str], None] | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+
+
+@dataclass(frozen=True)
+class HarnessThreadBinding:
+    """Last native thread registered for this chat, backend and working directory."""
+
+    namespace: str | None
+    thread_id: str
+    receipt: str | None = None
+    legacy: bool = False
+    legacy_fork_parent: str | None = None
+    interrupted: bool = False
+    # The plugin named ``receipt`` in the data of the ERROR that ended this
+    # turn: the turn failed, and the thread goes on after it.
+    failed: bool = False
+    # The account that the thread is known to have run under last, also where
+    # ``namespace`` is None. Another one must not resume it.
+    account: str | None = None
+
+
+@dataclass(frozen=True)
+class HarnessPreparedTurn:
+    """An open submission handle and the native facts the adapter can verify."""
+
+    namespace: str | None
+    thread_id: str
+    handle: Any = field(repr=False, compare=False)
+    # Optional: takes the prompt, and returns how many UTF-8 bytes of history
+    # this turn has room for, whatever the transport. The host asks only when
+    # it has missing history to deliver. Without this the history gets 128 KiB,
+    # which is a default and not a maximum. Under 2048 it still gets 2048
+    # bytes, to have room for a note and for references to what is left out.
+    # So 0 means the smallest handoff, not none.
+    handoff_budget: Callable[[str], Awaitable[int]] | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    # The account that runs this turn. It is named also where ``namespace``
+    # is None because the thread is from before accounts were recorded.
+    account: str | None = None
+
+    @staticmethod
+    def history_bytes(available_tokens: int, prompt: str) -> int:
+        """Estimate a UTF-8 budget without a tokenizer or another model call."""
+        # Allow two bytes per token for mixed text, hold back a quarter for
+        # token-dense inputs, and reserve the current question and reply.
+        return max(
+            0,
+            (available_tokens - 4096) * 3 // 2 - len(prompt.encode()),
+        )
+
+    def __post_init__(self):
+        if not isinstance(self.thread_id, str) or not self.thread_id.strip():
+            raise SDKError("A prepared turn requires a native thread ID")
+        if self.namespace is not None and not (
+            isinstance(self.namespace, str) and self.namespace.strip()
+        ):
+            raise SDKError("A native namespace must be nonempty when supplied")
 
 
 class HarnessBackend(Protocol):
+    """Submit all user turns via run_turn(context, request).
+
+    session_handoff adds prepare_turn(context, binding), an async context
+    manager yielding a HarnessPreparedTurn without submitting input. The host
+    passes that exact handle in request.prepared. Handoff also requires
+    verify_thread(context, *, binding), a read-only preflight. prepare_turn
+    must independently verify the current owner and branch before yielding.
+    With handoff_transport="native", inject_history(context, prepared, messages)
+    receives role-tagged history before submission. The return type is bool.
+    Return True after a confirmed write. Return False only when no item was
+    written and inline fallback is safe. Raise on partial or unknown outcomes.
+    None and all other non-boolean results abort the turn without fallback.
+    """
+
     async def status(self, context: HarnessCallContext) -> HarnessStatus:
         ...
 
@@ -553,6 +690,8 @@ __all__ = [
     "HarnessSkillDefinition",
     "HarnessMCPServerDefinition",
     "HarnessBackend",
+    "HarnessThreadBinding",
+    "HarnessPreparedTurn",
     "HarnessArchiveBackend",
     "HarnessOperationNotSupportedError",
     "MCPTransport",

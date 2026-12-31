@@ -196,7 +196,7 @@ allow/deny/ask 策略与工具白名单，空 `tools` 列表表示全部禁止�
 重连后发现的能力发生变化时，调用 `context.invalidate_capabilities()` 刷新缓存。
 
 官方 `qwenpaw-mcp` 插件也通过这一契约注册 `mcp` 协议，管理页面保留在 `/mcp`。
-连接方式和配置示例见 [MCP 指南](./mcp.zh.md)。
+连接方式和配置示例见 [MCP 指南](./mcp)。
 
 ## 异步存储与资源归属
 
@@ -213,6 +213,9 @@ SDK 将完整文件操作交给工作线程。取消等待不代表线程已经�
 `PluginContext.storage/media` 是插件共享数据；工具等调用上下文默认按工作区隔离，
 App 和 Channel 还包含相应调用身份。工作区使用真实 ID，不根据目录名推断。
 媒体写入返回公开 `Attachment`；路径不能越出当前插件的数据目录。正常重载保留持久数据。
+
+插件安装目录由 QwenPaw 管理，更新时可能被整体替换。请使用 `context.storage` 保存
+持久化运行时数据，不要直接写入插件安装目录。
 
 任务、连接、线程和进程应交给 `context.resources` 托管。SDK 只能保证受管资源的生命周期，
 不能替作者停止未登记的全局线程、第三方服务或任意外部资源。
@@ -295,6 +298,24 @@ plugin = Plugin()
 
 处理器只接收公开 `AppContext/HttpRequest`；模型、聊天、任务、审批和跨工作区委托使用
 上下文方法。需要宿主标准前端能力时调用 `app.enable_standard_capabilities()`，再注册应用。
+
+### 给下次推理补充资料
+
+Python SDK 1.3.0 的 `apps` 能力提供 `AppContext.inject()`。例如，CI 订阅收到构建结果后，在有效的 App 调用作用域内投递到用户已选定的应用聊天。传入 `ctx.sessions()` 返回的 `SessionSummary.id`。
+
+```python
+async def report_build(ctx: AppContext, chat_id: str, build_id: str):
+    receipt = await ctx.inject(chat_id, "CI passed", event_id=f"ci:{build_id}")
+    if receipt["disposition"] == "rejected":
+        return {"rejected": receipt["reason"]}
+    return receipt
+```
+
+- 投递不会启动任务、打断工具或生成聊天气泡。原生 QwenPaw 在下一次符合条件的推理前复核权限，按预算将资料写入会话上下文。后续请求、快照和摘要都可能包含它。只传适合留在该聊天的资料。
+- 仅限当前工作区、应用、用户和渠道自己的已有聊天。主聊天的读取授权不授予写入权限。跨工作区需先进入有效的 `for_workspace()` 作用域。越权会抛出 `SDKAccessError`。
+- `event_id` 使用 1–128 个字符的稳定标识。内容须为非空文本。超过 4096 个字符会抛出 `SDKError`。含来源与地址的完整事件最多 4096 个 UTF-8 字节。超限、聊天已满、进程已满分别返回 `input_too_large`、`inbox_full`、`capacity`。外部后端返回 `unsupported_backend`。
+- 在同一聊天用相同事件和内容重试可获取当前回执。内容变化返回 `idempotency_conflict`。`pending` 表示等待，`applied` 表示已写入运行中的上下文，不保证模型调用或保存成功。`failed` 和 `cancelled` 可查看 `reason`。插件释放会取消未消费资料。已写入的内容按会话规则保留。
+- 待消费资料和去重记录仅在当前进程有效。已结算的事件键与其他输入共用有限缓存。重启或记录淘汰后重试可能再次投递。
 
 ### 在后台重新进入 App 调用作用域
 
@@ -394,6 +415,8 @@ asyncio.run(main())
 可选的 `connect(ctx, model_id)` 返回异步上下文管理器，yield 服务的 base URL。
 宿主在每次调用前进入它，并在该调用结束或流关闭时退出。宿主保留插件使用权直到所属 turn 结束。
 在 `connect` 中，`ctx.connection_purpose` 区分推理（`inference`）、连接检查（`check`）和多模态探测（`probe`）。
+可选的 `after_restore` 回调会在启动时尝试准备已选模型之后运行（没有选中模型时也会运行），
+用于避免后台工作与模型恢复竞争。
 
 通过 `handle.published_model_ids` 读取 `update(models=...)` 已保存的模型 ID。
 
@@ -555,7 +578,7 @@ plugin = Plugin()
 | 市场       | `markets.MarketSpec`, `SearchPage`, `MarketResult`, `SkillBundle`, `Availability`                   | 原 Market 搜索及 Hub 安装/扫描                                    |
 | 技能       | `skills.SkillSpec`                                                                                  | 原技能投影、inventory、三方合并                                   |
 | 提示词     | `prompts.PromptSpec`                                                                                | PromptManager，真实 priority 排序                                 |
-| 渠道       | `channels.ChannelSpec`, `ChannelBackend`, `ChannelMessage`, `OutgoingMessage`                       | 原 ChannelManager 队列、ACL、TaskTracker、Runtime                 |
+| 渠道       | `channels.ChannelSpec`, `ChannelBackend`, `ChannelMessage`, `OutgoingMessage`                       | ChannelManager、访问控制、SessionRegistry、Runtime                |
 | 应用       | `apps.PawApp`, `AppContext`, HTTP/流/WS DTO                                                         | 原 PawApp 聚合、身份与标准能力路由                                |
 | 观察       | `events.EventSubscription`, `RunEvent`, `ApprovalEvent`, `SubscriptionGap`                          | 真实 Workspace.stream_query 和审批状态变更                        |
 | 资源       | `resources.ResourceScope`, `Registration`, `ResourceOwner`                                          | 原 custody 及生命周期清理账本                                     |
@@ -786,9 +809,8 @@ Console 的既有授权允许认证用户访问已配置工作区；此接口不
 不能继续使用已经结束的 HTTP 请求的 `resources`。
 退出或取消后的 `AppContext` 不能直接写数据、开始聊天/任务或处理审批，
 会抛 `StaleContextError`；只有同身份的 `for_workspace` 委托可留存并重新进入。
-已经由 `start_task` 接受的任务独立归属 TaskTracker 和当前插件代次，不随
-启动它的 HTTP 请求结束而失效。
-任务使用真实 TaskTracker 的 run ID（ChatSpec.id），不是 session_id。
+`start_task` 受理后，工作区的会话注册表和当前插件代次负责管理任务。发起请求的 HTTP 连接关闭后，任务仍可继续执行。
+查询、订阅或取消任务时，请使用返回的 `TaskSnapshot.run_id`。该字段对应 `ChatSpec.id`，与 `session_id` 和单次执行的 `AgentRun.run_id` 各自独立。
 `cancel_task` 只有本次运行的模型/工具等 SDK 流实际结束才返回 `stopped=True`。
 若下游不响应取消，超时返回 `stopped=False`，任务仍保留运行归属并阻止冲突替换；
 不会仅因外层 Runtime 已返回而写入终态。 SDK 运行还会持有实际模型恢复流，在消费结束后显式关闭外层流，再清理子作用域；关闭失败保留归属，等待公开生命周期操作重试，不依赖垃圾回收。清理开始后禁止该调用链再启动新 SDK 流，

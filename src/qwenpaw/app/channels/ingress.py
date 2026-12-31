@@ -7,11 +7,12 @@ import asyncio
 from dataclasses import dataclass, field
 import math
 import secrets
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 import aiohttp
 from multidict import CIMultiDict
 from starlette.responses import Response
+from starlette.routing import get_route_path
 from starlette.websockets import WebSocketState
 from yarl import URL
 
@@ -43,6 +44,9 @@ _WS_HEADERS = {
     b"sec-websocket-protocol",
     b"sec-websocket-extensions",
 }
+# The public HTTP server supplies these on responses, including handshakes.
+_HOST_RESPONSE_HEADERS = {b"server", b"date"}
+_WS_RESPONSE_HEADERS = _WS_HEADERS | _HOST_RESPONSE_HEADERS
 
 
 @dataclass(frozen=True)
@@ -105,16 +109,15 @@ class _Forward:
     close_reason: str = "Channel ingress closed"
 
 
-def _headers(raw, *, websocket=False):
+def _headers(raw, extra_excluded=()):
     nominated = {
         token.strip().lower()
         for key, value in raw
         if key.lower() == b"connection"
         for token in value.split(b",")
     }
-    excluded = (
-        _HOP | _INTERNAL | nominated | (_WS_HEADERS if websocket else set())
-    )
+    excluded = _HOP | _INTERNAL | nominated
+    excluded.update(extra_excluded)
     return [(key, value) for key, value in raw if key.lower() not in excluded]
 
 
@@ -169,6 +172,7 @@ class ChannelIngressService:
         routes=None,
         trusted_proxy=None,
         limits=None,
+        base_path="",
     ):
         if host_port is not None and (
             type(host_port) is not int or not 1 <= host_port <= 65535
@@ -176,6 +180,7 @@ class ChannelIngressService:
             raise ValueError("HOST_INGRESS_PORT_INVALID")
         self.registry = registry
         self.host_port = host_port
+        self.base_path = base_path
         self.limits = limits or IngressLimits()
         self.trusted_proxy = trusted_proxy or (lambda request: False)
         self.routes = {}
@@ -208,6 +213,7 @@ class ChannelIngressService:
                         "host_port": 1,
                         "paths": [path],
                         "bridge_token": "validation",
+                        "base_path": self.base_path,
                     },
                 )
             if not values or len(set(values)) != len(values):
@@ -337,11 +343,12 @@ class ChannelIngressService:
                 reference,
                 routes,
                 HostForwardingBinding(
-                    "_qp_endpoint",
-                    secrets.token_urlsafe(24),
-                    self.host_port,
-                    paths,
-                    secrets.token_urlsafe(32),
+                    route_query_key="_qp_endpoint",
+                    route_selector=secrets.token_urlsafe(24),
+                    host_port=self.host_port,
+                    paths=paths,
+                    bridge_token=secrets.token_urlsafe(32),
+                    base_path=self.base_path,
                 ),
             )
             self._bindings[service] = binding
@@ -429,15 +436,13 @@ class ChannelIngressService:
             raise _Unavailable(400) from None
         if len(selectors) > 1 or selectors == [""]:
             raise _Unavailable(400)
-        if (
-            request.scope["path"].startswith("/channel-callbacks/")
-            and not selectors
-        ):
+        route_path = get_route_path(request.scope)
+        if route_path.startswith("/channel-callbacks/") and not selectors:
             raise _Unavailable(400)
         candidates = [
             binding
             for binding in self._bindings.values()
-            if (method, request.scope["path"]) in binding.routes
+            if (method, route_path) in binding.routes
             and (not selectors or binding.wire.route_selector == selectors[0])
             and self._current(binding, binding.reference)
         ]
@@ -552,12 +557,12 @@ class ChannelIngressService:
             return canonical + self._raw_target(request)
         return scheme + "://" + host + self._raw_target(request)
 
-    def _request_headers(self, request, forward, *, websocket=False):
+    def _request_headers(self, request, forward, extra_excluded=()):
         headers = CIMultiDict(
             (key.decode("latin1"), value.decode("latin1"))
             for key, value in _headers(
                 request.scope["headers"],
-                websocket=websocket,
+                extra_excluded,
             )
         )
         headers["X-Qwenpaw-Ingress-Token"] = forward.binding.wire.bridge_token
@@ -574,13 +579,22 @@ class ChannelIngressService:
         host = reference.loopback_host
         if ":" in host:
             host = "[" + host + "]"
+        target = self._raw_target(request)
+        if request.scope.get("root_path"):
+            # The worker owns the application route, not its public mount.
+            _, separator, query = target.partition("?")
+            target = (
+                quote(get_route_path(request.scope), safe="/")
+                + separator
+                + query
+            )
         return URL(
             ("ws" if websocket else "http")
             + "://"
             + host
             + ":"
             + str(reference.endpoint.port)
-            + self._raw_target(request),
+            + target,
             encoded=True,
         )
 
@@ -671,7 +685,10 @@ class ChannelIngressService:
                     {
                         "type": "http.response.start",
                         "status": response.status,
-                        "headers": _headers(response.raw_headers),
+                        "headers": _headers(
+                            response.raw_headers,
+                            _HOST_RESPONSE_HEADERS,
+                        ),
                     },
                 )
                 started = True
@@ -733,7 +750,7 @@ class ChannelIngressService:
                     headers=self._request_headers(
                         websocket,
                         forward,
-                        websocket=True,
+                        _WS_HEADERS,
                     ),
                     protocols=websocket.scope.get("subprotocols", ()),
                     # aiohttp rejects projected_size >= max_msg_size. This
@@ -747,7 +764,10 @@ class ChannelIngressService:
             if not self._current(forward.binding, forward.reference):
                 raise _Unavailable()
             forward.websocket = websocket
-            headers = _headers(upstream._response.raw_headers, websocket=True)
+            headers = _headers(
+                upstream._response.raw_headers,
+                _WS_RESPONSE_HEADERS,
+            )
             await websocket.accept(
                 subprotocol=upstream.protocol,
                 headers=headers,
@@ -791,7 +811,7 @@ class ChannelIngressService:
                                 for key, value in error.headers.items()
                                 if key.lower() != "content-length"
                             ],
-                            websocket=True,
+                            _WS_RESPONSE_HEADERS,
                         ) + [(b"content-length", b"0")]
                     await websocket.send_denial_response(response)
                 else:

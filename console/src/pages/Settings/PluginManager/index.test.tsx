@@ -36,11 +36,18 @@
  *    plugin list must arrive at the child as an empty array.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
 import { useLocation } from "react-router-dom";
 import { renderWithProviders } from "@/test/common_setup";
 import type { InstallPluginResult, PluginInfo } from "@/api/modules/plugin";
+import { invoke, isTauri } from "@/test/tauri-mock";
 
 const env = vi.hoisted(() => ({
   plugins: null as PluginInfo[] | null,
@@ -226,7 +233,14 @@ import PluginManagerPage from "./index";
 
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="probe-search">{location.search}</div>;
+  return (
+    <>
+      <div data-testid="probe-search">{location.search}</div>
+      <div data-testid="probe-state">
+        {location.state?.installedHarnessPlugin?.id}
+      </div>
+    </>
+  );
 }
 
 function renderPage(initialEntry = "/market?tab=plugins") {
@@ -407,7 +421,11 @@ describe("PluginManagerPage", () => {
     );
   });
 
-  it("opens the publish page in a new tab from the header button", () => {
+  it("opens the publish page via openExternalLink in a browser", () => {
+    isTauri.mockReturnValue(false);
+    delete (window as unknown as { pywebview?: unknown }).pywebview;
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
+      .__TAURI_INTERNALS__;
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 
     renderPage();
@@ -415,12 +433,37 @@ describe("PluginManagerPage", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "pluginManager.publishBtn" }),
     );
+    // openExternalLink resolves the URL and applies the standard security
+    // features on the browser fallback; a bare window.open(url, "_blank")
+    // (the desktop bug from #8978) would not add them.
     expect(openSpy).toHaveBeenCalledWith(
       "https://platform.agentscope.io/plugins",
       "_blank",
+      "noopener,noreferrer",
     );
 
     openSpy.mockRestore();
+  });
+
+  it("opens the publish page with the native opener on Tauri desktop", () => {
+    // A Tauri webview silently swallows window.open new-window requests, so
+    // the publish button must delegate to openExternalLink, which invokes the
+    // native `open_external_link` command instead. See #8978, #4239, #4270.
+    isTauri.mockReturnValue(true);
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    renderPage();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "pluginManager.publishBtn" }),
+    );
+    expect(invoke).toHaveBeenCalledWith("open_external_link", {
+      url: "https://platform.agentscope.io/plugins",
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    openSpy.mockRestore();
+    isTauri.mockReturnValue(false);
   });
 
   it("opens the install modal from the header button", () => {
@@ -428,6 +471,14 @@ describe("PluginManagerPage", () => {
 
     fireEvent.click(
       screen.getByRole("button", { name: "pluginManager.installBtn" }),
+    );
+    expect(env.openModal).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers local ZIP installation in the official Harness category", () => {
+    renderPage("/market?tab=plugins&view=official&category=harness");
+    fireEvent.click(
+      screen.getByRole("button", { name: "harnessSettings.installZip" }),
     );
     expect(env.openModal).toHaveBeenCalledTimes(1);
   });
@@ -464,6 +515,23 @@ describe("PluginManagerPage", () => {
     expect(env.reloadFrontendPlugin.mock.invocationCallOrder[0]).toBeLessThan(
       env.refresh.mock.invocationCallOrder[0],
     );
+  });
+
+  it("leaves the tab chosen during a Harness install where the user put it", async () => {
+    renderPage("/market?tab=plugins&category=harness&view=official");
+    // The install started on this render and finishes after the next one.
+    const started = env.capturedOnSuccess!;
+    fireEvent.click(
+      screen.getByRole("tab", { name: "pluginManager.marketTitle" }),
+    );
+    await act(async () => {
+      await started({ id: "p-new", version: "1" } as InstallPluginResult);
+    });
+
+    expect(screen.getByTestId("probe-search").textContent).toBe(
+      "?tab=plugins&category=harness&view=market",
+    );
+    expect(screen.getByTestId("probe-state").textContent).toBe("p-new");
   });
 
   it("still refreshes when the frontend reload fails", async () => {
