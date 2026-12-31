@@ -38,6 +38,7 @@ SDK_CAPABILITIES = frozenset(
         "extensions",
         "dependencies",
         "themeTokens",
+        "themeShapeTokens",
     },
 )
 
@@ -99,6 +100,10 @@ def validate_sdk(declaration, plugin_id=None):
     if "themeTokens" in capabilities and requested < Version("1.2.0"):
         raise SDKCompatibilityError(
             "themeTokens requires SDK version >= 1.2.0",
+        )
+    if "themeShapeTokens" in capabilities and requested < Version("1.3.0"):
+        raise SDKCompatibilityError(
+            "themeShapeTokens requires SDK version >= 1.3.0",
         )
     secrets = declaration.get("secrets", [])
     if not isinstance(secrets, list) or not all(

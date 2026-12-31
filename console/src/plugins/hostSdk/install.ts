@@ -18,9 +18,17 @@ import { combineDisposables } from "../registry/types";
 import {
   ChatScalar,
   EXTENDED_THEME_TOKENS,
+  SHAPE_COLOUR_THEME_TOKENS,
+  SHAPE_THEME_TOKENS,
   ThemeTokens,
 } from "../registry/slotKeys";
 import { getPluginSdkDeclaration } from "../registry/pluginSdk";
+import {
+  BUILTIN_THEME_TOKEN_REFERENCES,
+  findThemeTokenReferences,
+  trimShapeTokenValue,
+  validateShapeThemeTokenValue,
+} from "../themeTokenValidation";
 import type {
   ChatActionSpec,
   ChatApprovalRendererItem,
@@ -87,6 +95,137 @@ const EXTENDED_THEME_TOKEN_KEYS: ReadonlySet<string> = new Set(
 );
 /** Capability a plugin must declare before using those roles. */
 const EXTENDED_THEME_TOKENS_CAPABILITY = "themeTokens";
+const SHAPE_THEME_TOKEN_KEYS: ReadonlySet<string> = new Set(
+  Object.values(SHAPE_THEME_TOKENS),
+);
+/** Capability a plugin must declare before using shape / depth / focus roles. */
+const SHAPE_THEME_TOKENS_CAPABILITY = "themeShapeTokens";
+
+/** Every role slice is gated on a declared SDK capability. */
+function assertSdkCapability(
+  pluginId: string,
+  key: string,
+  capability: string,
+): void {
+  const declaration = getPluginSdkDeclaration(pluginId);
+  if (!declaration) {
+    throw new Error(
+      `[QwenPaw] chat.theme.overrideTokens: token "${key}" from plugin "${pluginId}" ` +
+        `requires the "${capability}" capability, ` +
+        `but the plugin declares no SDK.`,
+    );
+  }
+  if (!declaration.capabilities.includes(capability)) {
+    throw new Error(
+      `[QwenPaw] chat.theme.overrideTokens: token "${key}" from plugin "${pluginId}" ` +
+        `requires the "${capability}" capability in ` +
+        `sdk.capabilities, but the plugin does not declare it.`,
+    );
+  }
+}
+
+/**
+ * Find a cycle that starts and ends at `start` in the reference graph, or
+ * null when `start` is not on a cycle.
+ */
+function findCycleThrough(
+  start: string,
+  edges: ReadonlyMap<string, ReadonlySet<string>>,
+): string[] | null {
+  const direct = edges.get(start);
+  if (direct === undefined) return null;
+  const parent = new Map<string, string>();
+  const queue: string[] = [];
+  for (const next of direct) {
+    if (next === start) return [start, start];
+    if (!parent.has(next)) {
+      parent.set(next, start);
+      queue.push(next);
+    }
+  }
+  for (let index = 0; index < queue.length; index += 1) {
+    const node = queue[index];
+    for (const next of edges.get(node) ?? []) {
+      if (next === start) {
+        const path = [node];
+        let cursor = node;
+        while (cursor !== start) {
+          cursor = parent.get(cursor) ?? start;
+          path.unshift(cursor);
+        }
+        path.push(start);
+        return path;
+      }
+      if (!parent.has(next)) {
+        parent.set(next, node);
+        queue.push(next);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Reject override sets that would leave the stylesheet with a circular
+ * custom-property reference (`focus-ring → fill → focus-ring`).
+ *
+ * Graph: the union of every registered override value — every stack layer,
+ * not just the effective winner — plus the built-in `tokens.css` references
+ * and the incoming set, per scheme.  Checking the union (rather than only
+ * what is on top right now) makes the rule hold for the whole lifecycle:
+ * stacking overrides, `dispose()` of one layer and `disposeAll()` of a
+ * plugin only remove edges from that union, so any state the page can render
+ * is a subgraph of one that was already accepted.
+ *
+ * Rule: only cycles that contain at least one new Group 2 colour role are
+ * rejected.  A chain made purely of the original 37 roles keeps its
+ * historical behaviour — a legacy plugin may override both ends of a
+ * built-in chain together (e.g. `accent: var(--app-accent-text)` with
+ * `accent-text: #2563eb`) — and must not be rejected just because the graph
+ * can walk from a Group 2 role into an old-role cycle.
+ */
+function assertThemeTokenReferenceAcyclic(
+  pluginId: string,
+  incoming: ThemeTokenOverrides,
+): void {
+  const registered = chatExtensions.getThemeTokenOverrideEntries();
+  for (const scheme of ["light", "dark"] as const) {
+    const edges = new Map<string, Set<string>>();
+    const addTargets = (token: string, targets: readonly string[]): void => {
+      if (targets.length === 0) return;
+      let bucket = edges.get(token);
+      if (bucket === undefined) {
+        bucket = new Set<string>();
+        edges.set(token, bucket);
+      }
+      for (const target of targets) bucket.add(target);
+    };
+    const addValue = (token: string, value: string | undefined): void => {
+      if (typeof value === "string") {
+        addTargets(token, findThemeTokenReferences(value));
+      }
+    };
+    for (const [token, targets] of Object.entries(
+      BUILTIN_THEME_TOKEN_REFERENCES,
+    )) {
+      addTargets(token, targets);
+    }
+    for (const entry of registered) addValue(entry.token, entry.value[scheme]);
+    for (const [token, value] of Object.entries(incoming)) {
+      addValue(token, value?.[scheme]);
+    }
+    for (const role of Object.values(SHAPE_COLOUR_THEME_TOKENS)) {
+      const cycle = findCycleThrough(role, edges);
+      if (cycle === null) continue;
+      throw new Error(
+        `[QwenPaw] chat.theme.overrideTokens: plugin "${pluginId}" ` +
+          `introduces a circular var() reference (${scheme}): ${cycle.join(
+            " -> ",
+          )}.`,
+      );
+    }
+  }
+}
 
 /**
  * Reject anything the token layer cannot honour.
@@ -123,30 +262,39 @@ function validateThemeTokens(
     // The semantic roles are newer than the original six, so using one is a
     // declaration: the plugin must say it was built for an SDK that has them.
     if (EXTENDED_THEME_TOKEN_KEYS.has(key)) {
-      const declaration = getPluginSdkDeclaration(pluginId);
-      if (!declaration) {
-        throw new Error(
-          `[QwenPaw] chat.theme.overrideTokens: token "${key}" from plugin "${pluginId}" ` +
-            `requires the "${EXTENDED_THEME_TOKENS_CAPABILITY}" capability, ` +
-            `but the plugin declares no SDK.`,
-        );
-      }
       // The backend already validated `sdk.version` against this capability
       // table, using PEP 440 semantics — `0!1.2.0` is the same release as
       // `1.2.0`. Re-parsing the raw string here rejected versions the backend
       // had accepted, so only the capability is checked.
-      if (
-        !declaration.capabilities.includes(EXTENDED_THEME_TOKENS_CAPABILITY)
-      ) {
+      assertSdkCapability(pluginId, key, EXTENDED_THEME_TOKENS_CAPABILITY);
+    }
+    // Shape / depth / focus roles: gated on their own capability and
+    // validated against the value kind the role accepts.
+    if (SHAPE_THEME_TOKEN_KEYS.has(key)) {
+      assertSdkCapability(pluginId, key, SHAPE_THEME_TOKENS_CAPABILITY);
+      const lightReason = validateShapeThemeTokenValue(key, light);
+      if (lightReason !== null) {
         throw new Error(
           `[QwenPaw] chat.theme.overrideTokens: token "${key}" from plugin "${pluginId}" ` +
-            `requires the "${EXTENDED_THEME_TOKENS_CAPABILITY}" capability in ` +
-            `sdk.capabilities, but the plugin does not declare it.`,
+            `has an invalid light value: ${lightReason}.`,
         );
       }
+      const darkReason = validateShapeThemeTokenValue(key, dark);
+      if (darkReason !== null) {
+        throw new Error(
+          `[QwenPaw] chat.theme.overrideTokens: token "${key}" from plugin "${pluginId}" ` +
+            `has an invalid dark value: ${darkReason}.`,
+        );
+      }
+      validated[key as ThemeTokenKey] = {
+        light: trimShapeTokenValue(light),
+        dark: trimShapeTokenValue(dark),
+      };
+      continue;
     }
     validated[key as ThemeTokenKey] = { light, dark };
   }
+  assertThemeTokenReferenceAcyclic(pluginId, validated);
   return validated;
 }
 
