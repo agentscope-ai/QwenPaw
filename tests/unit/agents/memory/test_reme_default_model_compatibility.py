@@ -16,6 +16,10 @@ from qwenpaw.config import config as config_module
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.exceptions import ConfigurationException, ProviderError
 from qwenpaw.providers.fallback_chat_model import FallbackChatModel
+from qwenpaw.providers.model_cooldown import (
+    CooldownPolicy,
+    record_model_failure,
+)
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.ollama_provider import OllamaProvider
 from qwenpaw.providers.plugin_provider_registry import PluginProviderRegistry
@@ -142,6 +146,76 @@ async def test_image_memory_uses_resolved_capabilities(
         with pytest.raises(TransientError):
             await model(messages=messages)
     assert calls == expected
+
+
+@pytest.mark.parametrize(f"provider_id", [f"ollama", f"OLLAMA"])
+async def test_cooldown_keeps_dedicated_vision_memory_model(
+    local_models,
+    make_memory_model_manager,
+    make_memory_profile,
+    provider_id,
+):
+    """A promoted fallback is not the configured chat primary."""
+    profile = make_memory_profile(
+        _slot(f"vision-fallback", provider_id),
+        [f"vision-fallback"],
+    )
+    profile.active_model = ModelSlotConfig(**_slot(f"text-fallback"))
+    config = profile.running.reme_light_memory_config
+    config.auto_memory_include_images = True
+    manager = make_memory_model_manager(profile.id)
+    manager._load_memory_config = Mock(return_value=config)
+    record_model_failure(
+        f"ollama:text-fallback",
+        ConnectionError(),
+        CooldownPolicy(),
+    )
+    image = {f"source": {f"media_type": f"image/png"}}
+    kwargs = {f"messages": [{f"content": [image]}]}
+
+    await manager._prepare_auto_memory_job(kwargs)
+
+    assert kwargs[f"include_images"] is True
+    model = manager._reme.update_component.await_args.kwargs[f"model"]
+    assert isinstance(model, RetryChatModel)
+    assert model.model_key == f"ollama:vision-fallback"
+
+
+@pytest.mark.parametrize(
+    (f"fallback_names", f"target_scope", f"expect_cooldown"),
+    [
+        ([f"missing-model"], f"configured", False),
+        ([f"agent"], f"configured", False),
+        ([f"vision-fallback"], f"free_only", False),
+        ([f"vision-fallback"], f"configured", True),
+        ([f"global"], f"configured", True),
+    ],
+    ids=[
+        f"missing-model",
+        f"duplicate-primary",
+        f"free-only-filtered",
+        f"active-fallback",
+        f"deduped-memory-slot",
+    ],
+)
+async def test_reme_cooldown_matches_filtered_chat_fallback_chain(
+    local_models,
+    make_memory_model_manager,
+    make_memory_profile,
+    fallback_names: list[str],
+    target_scope: str,
+    expect_cooldown: bool,
+) -> None:
+    """ReMe cooldown follows whether filtered chat fallbacks actually exist."""
+    _ = local_models
+    profile = make_memory_profile(_slot(f"global"), fallback_names)
+    profile.fallback_policy.target_scope = target_scope
+    manager = make_memory_model_manager(profile.id)
+
+    actual = await manager._update_qwenpaw_model()
+
+    assert isinstance(actual, FallbackChatModel)
+    assert actual._cooldown.enabled is expect_cooldown
 
 
 @pytest.mark.parametrize(

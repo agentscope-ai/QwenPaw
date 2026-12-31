@@ -31,6 +31,7 @@ from .ollama_provider import OllamaProvider
 from .openai_provider import OpenAIProvider
 from .openai_response_provider import OpenAIResponseProvider
 from .openrouter_provider import OpenRouterProvider
+from .model_cooldown import clear_provider_cooldowns, provider_cooldown_epoch
 from .model_sync import invalidate_api_metadata
 from .provider import ModelInfo, Provider, ProviderInfo
 from .provider_manager_host import ProviderManagerHost
@@ -494,6 +495,8 @@ class ProviderManagerPersistenceMixin(
         self,
         provider_id: str,
         rebuilt: Provider,
+        *,
+        clear_cooldowns: bool = False,
     ) -> tuple[Provider | None, bool]:
         """Atomically verify session ownership and swap on the event loop."""
         ephemeral_ids = getattr(self, f"_ephemeral_provider_ids", set())
@@ -520,6 +523,9 @@ class ProviderManagerPersistenceMixin(
             if model.requires_paid_confirmation
         )
         rebuilt.ephemeral = True
+        if clear_cooldowns:
+            clear_provider_cooldowns(rebuilt.id)
+            rebuilt._cooldown_epoch = provider_cooldown_epoch(rebuilt.id)
         self.custom_providers[provider_id] = rebuilt
         # The saved default belongs to the model overridden by ACP.
         for model_type in self._invalid_default_types(provider_id, rebuilt):
@@ -532,6 +538,7 @@ class ProviderManagerPersistenceMixin(
         snapshot: Provider,
         *,
         expected_revision: int | None = None,
+        clear_cooldowns: bool = False,
     ) -> bool:
         """Rebuild off-loop, then verify session and swap on the event loop."""
         if expected_revision is None:
@@ -543,6 +550,7 @@ class ProviderManagerPersistenceMixin(
         current, installed = self._swap_ephemeral_provider_snapshot(
             provider_id,
             rebuilt,
+            clear_cooldowns=clear_cooldowns,
         )
         if not installed:
             return False
@@ -557,12 +565,17 @@ class ProviderManagerPersistenceMixin(
         self,
         provider_id: str,
         snapshot: Provider,
+        *,
+        clear_cooldowns: bool = False,
     ) -> None:
         """Replace runtime instances only after configuration is saved."""
-        current = await run_sync_io(
-            self._install_provider_snapshot,
+        # Invalidate cooldown epochs before rebuilding so the newly installed
+        # provider carries the incremented stamp while the retired instance
+        # keeps its pre-update stamp.
+        current = self._install_provider_snapshot(
             provider_id,
             snapshot,
+            clear_cooldowns=clear_cooldowns,
         )
         await self.clear_invalid_default_models(provider_id, snapshot)
         if current is not None:
@@ -575,8 +588,12 @@ class ProviderManagerPersistenceMixin(
         self,
         provider_id: str,
         snapshot: Provider,
+        *,
+        clear_cooldowns: bool = False,
     ) -> Provider | None:
         """Install a rebuilt instance and retain the shared billing guard."""
+        if clear_cooldowns:
+            clear_provider_cooldowns(snapshot.id)
         if provider_id in self.plugin_providers:
             registration = self.plugin_providers[provider_id]
             registration["info"] = snapshot.configuration_snapshot()

@@ -13,6 +13,11 @@ from agentscope.message import Base64Source, DataBlock, UserMsg
 from qwenpaw.agents.memory import reme_light_memory_manager as memory_module
 from qwenpaw.agents.memory.reme_config import get_reme_app_config
 from qwenpaw.config.config import AgentProfileConfig, ReMeLightMemoryConfig
+from qwenpaw.providers.fallback_chat_model import FallbackChatModel
+from qwenpaw.providers.model_cooldown import (
+    CooldownPolicy,
+    record_model_failure,
+)
 
 
 def _image_message():
@@ -142,6 +147,36 @@ async def test_images_require_setting_and_actual_memory_model_support(
         "default",
         model=memory_job.model,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"primary_supports_images", [False, True])
+async def test_memory_images_require_support_from_cooling_primary(
+    memory_job,
+    primary_supports_images,
+):
+    """The cooling primary can still be tried if the vision fallback fails."""
+    memory_job.config.auto_memory_include_images = True
+    primary = SimpleNamespace(
+        model=f"primary",
+        model_key=f"custom:primary",
+        formatter=SimpleNamespace(
+            qwenpaw_supports_image=primary_supports_images,
+        ),
+    )
+    record_model_failure(
+        primary.model_key,
+        ConnectionError(),
+        CooldownPolicy(),
+    )
+    chain = FallbackChatModel([primary, memory_job.model])
+    assert chain.model_key == memory_job.model.model_key
+    memory_job.factory.return_value = (chain, None)
+
+    await memory_job.manager.auto_memory([_image_message()], session_id=f"job")
+
+    call = memory_job.manager._reme.run_job.await_args
+    assert call.kwargs[f"include_images"] is primary_supports_images
 
 
 @pytest.mark.asyncio

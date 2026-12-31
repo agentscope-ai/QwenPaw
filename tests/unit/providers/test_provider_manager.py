@@ -24,6 +24,7 @@ from qwenpaw.providers.capping_formatter import (
     _CappingOpenAIFormatter,
 )
 from qwenpaw.providers.context_windows import DEFAULT_CONTEXT_WINDOW
+from qwenpaw.providers.ollama_provider import OllamaProvider
 from qwenpaw.providers.openai_provider import (
     OpenCodeProvider,
     OpenAIProvider,
@@ -35,6 +36,8 @@ from qwenpaw.providers.provider import (
     ModelInfo,
     ProviderInfo,
 )
+from qwenpaw.providers import model_cooldown
+from qwenpaw.providers.model_cooldown import CooldownPolicy
 from qwenpaw.providers.provider_manager import ProviderManager
 
 
@@ -836,6 +839,12 @@ async def test_custom_delete_failure_preserves_memory_and_disk(
         api_key="sk-remove",
     )
     await manager.add_custom_provider(custom)
+    key = f"{custom.id}:m1"
+    model_cooldown.record_model_failure(
+        key,
+        ConnectionError(f"gateway down"),
+        CooldownPolicy(),
+    )
     path = manager.custom_path / "custom-delete-failure.json"
     original_unlink = type(path).unlink
 
@@ -850,6 +859,7 @@ async def test_custom_delete_failure_preserves_memory_and_disk(
         await manager.remove_custom_provider_async("custom-delete-failure")
     assert manager.get_provider("custom-delete-failure") is not None
     assert path.exists() is True
+    assert model_cooldown.is_on_cooldown(key)
 
 
 async def test_active_model_clear_failure_preserves_memory_and_disk(
@@ -4613,3 +4623,271 @@ async def test_custom_provider_prompt_cache_declaration_kept_on_other_updates(
         {"prompt_cache_key": "my-stable-key"},
     )
     assert prepared["prompt_cache_key"] == "my-stable-key"
+
+
+@pytest.mark.parametrize(f"update_path", [f"sync", f"async"])
+@pytest.mark.parametrize(f"ephemeral", [False, True])
+async def test_provider_connection_update_clears_only_that_providers_cooldown(
+    isolated_secret_dir,
+    update_path: str,
+    ephemeral: bool,
+) -> None:
+    """Editing credentials or endpoint clears cooldown for that provider."""
+    manager = ProviderManager()
+    provider = OpenAIProvider(
+        id=f"MixedGateway",
+        name=f"Mixed Gateway",
+        base_url=f"https://old.example/v1",
+        api_key=f"sk-old",
+        models=[ModelInfo(id=f"m1", name=f"M1")],
+    )
+    if ephemeral:
+        manager.register_ephemeral_provider(provider)
+    else:
+        await manager.add_custom_provider(provider)
+    policy = CooldownPolicy()
+    err = ConnectionError(f"gateway down")
+    model_cooldown.record_model_failure(f"MixedGateway:m1", err, policy)
+    model_cooldown.record_model_failure(f"openai:gpt-4o", err, policy)
+
+    # Non-connection edits (such as renaming) keep the cooldown active.
+    if update_path == f"sync":
+        assert manager.update_provider(
+            f"MIXEDGATEWAY",
+            {f"name": f"Renamed"},
+        )
+    else:
+        assert await manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"name": f"Renamed"},
+        )
+    assert model_cooldown.is_on_cooldown(f"MixedGateway:m1") is True
+
+    # Fixing the API key clears MixedGateway's cooldowns without touching
+    # unrelated providers.
+    before = model_cooldown.provider_cooldown_epoch(f"mixedgateway")
+    if update_path == f"sync":
+        assert manager.update_provider(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+    else:
+        assert await manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+    assert model_cooldown.is_on_cooldown(f"MixedGateway:m1") is False
+    assert model_cooldown.is_on_cooldown(f"openai:gpt-4o") is True
+    assert model_cooldown.provider_cooldown_epoch(f"mixedgateway") == before
+    updated = manager.get_provider(provider.id)
+    assert updated._cooldown_epoch == model_cooldown.provider_cooldown_epoch(
+        provider.id,
+    )
+
+
+def test_ephemeral_unregister_invalidates_only_the_owning_session(
+    isolated_secret_dir,
+) -> None:
+    """Late failures must not cool down a new session with the same ID."""
+    manager = ProviderManager()
+    provider = OpenAIProvider(id=f"Runtime", name=f"Runtime")
+    manager.register_ephemeral_provider(provider)
+    key = f"Runtime:m1"
+    policy = CooldownPolicy()
+    model_cooldown.record_model_failure(key, ConnectionError(), policy)
+    assert not manager.unregister_ephemeral_provider(
+        provider.id,
+        request_session=f"other",
+    )
+    assert model_cooldown.is_on_cooldown(key)
+
+    assert manager.unregister_ephemeral_provider(
+        provider.id,
+        request_session=provider._request_session,
+    )
+    manager.register_ephemeral_provider(
+        OpenAIProvider(id=provider.id, name=provider.name),
+    )
+    assert not model_cooldown.is_on_cooldown(key)
+    assert not model_cooldown.record_model_failure(
+        key,
+        ConnectionError(),
+        policy,
+        snapshot={key: provider._cooldown_epoch},
+    )
+
+
+@pytest.mark.parametrize(f"removal", [f"sync", f"async", f"plugin"])
+async def test_provider_removal_clears_only_its_cooldown(
+    isolated_secret_dir,
+    removal: str,
+) -> None:
+    """Reusing a provider ID must not inherit the old connection's cooldown."""
+    manager = ProviderManager()
+    provider_id = f"MixedGateway"
+
+    async def register(url: str) -> None:
+        if removal == f"plugin":
+            await manager.register_plugin_provider_async(
+                provider_id,
+                OpenAIProvider,
+                f"Gateway",
+                url,
+                metadata={},
+            )
+        else:
+            await manager.add_custom_provider(
+                OpenAIProvider(id=provider_id, name=f"Gateway", base_url=url),
+            )
+
+    await register(f"https://old.example/v1")
+    key = f"{provider_id}:m1"
+    other = f"openai:gpt-4o"
+    for candidate in (key, other):
+        model_cooldown.record_model_failure(
+            candidate,
+            ConnectionError(f"gateway down"),
+            CooldownPolicy(),
+        )
+    assert model_cooldown.is_on_cooldown(key)
+
+    if removal == f"plugin":
+        assert manager.unregister_plugin_provider(provider_id)
+    elif removal == f"sync":
+        assert manager.remove_custom_provider(provider_id)
+    else:
+        assert await manager.remove_custom_provider_async(provider_id)
+
+    assert not model_cooldown.is_on_cooldown(key)
+    await register(f"https://new.example/v1")
+    assert manager.get_provider(provider_id).id == provider_id
+    assert not model_cooldown.is_on_cooldown(key)
+    assert model_cooldown.is_on_cooldown(other)
+
+
+async def test_async_provider_update_invalidates_cooldown_before_cleanup(
+    isolated_secret_dir,
+) -> None:
+    """New chains built during async cleanup must inherit the new epoch."""
+    _ = isolated_secret_dir
+    manager = ProviderManager()
+    await manager.add_custom_provider(
+        OpenAIProvider(
+            id=f"MixedGateway",
+            name=f"Mixed Gateway",
+            base_url=f"https://old.example/v1",
+            api_key=f"sk-old",
+            models=[ModelInfo(id=f"m1", name=f"M1")],
+        ),
+    )
+    key = f"MixedGateway:m1"
+    policy = CooldownPolicy()
+    model_cooldown.record_model_failure(key, ConnectionError(f"old"), policy)
+    assert model_cooldown.is_on_cooldown(key) is True
+
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    original_clear = manager.clear_invalid_default_models
+
+    async def slow_cleanup(provider_id: str, snapshot):
+        cleanup_started.set()
+        await release_cleanup.wait()
+        return await original_clear(provider_id, snapshot)
+
+    manager.clear_invalid_default_models = slow_cleanup
+    update_task = asyncio.create_task(
+        manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        ),
+    )
+    await cleanup_started.wait()
+
+    # The rebuilt provider is already installed and its cooldown epoch is
+    # already updated before async cleanup completes.
+    assert manager.get_provider(f"MIXEDGATEWAY").api_key == f"sk-new"
+    assert model_cooldown.is_on_cooldown(key) is False
+    new_chain_snapshot = {
+        key: model_cooldown.provider_cooldown_epoch(f"MixedGateway"),
+    }
+
+    release_cleanup.set()
+    assert await update_task is True
+
+    # A chain created during cleanup keeps working after the update finishes.
+    assert (
+        model_cooldown.record_model_failure(
+            key,
+            ConnectionError(f"new outage"),
+            policy,
+            snapshot=new_chain_snapshot,
+        )
+        == 60.0
+    )
+    assert model_cooldown.is_on_cooldown(key) is True
+
+
+@pytest.mark.parametrize(f"update_path", [f"sync", f"async"])
+async def test_provider_update_advances_instance_cooldown_epoch(
+    isolated_secret_dir,
+    update_path: str,
+) -> None:
+    """Installed providers carry incremented epoch stamps after conn edits."""
+    _ = isolated_secret_dir
+    manager = ProviderManager()
+    await manager.add_custom_provider(
+        OpenAIProvider(
+            id=f"MixedGateway",
+            name=f"Mixed Gateway",
+            base_url=f"https://old.example/v1",
+            api_key=f"sk-old",
+            models=[ModelInfo(id=f"m1", name=f"M1")],
+        ),
+    )
+    before = manager.get_provider(f"MIXEDGATEWAY")
+    assert before is not None
+    assert before._cooldown_epoch is not None
+
+    if update_path == f"sync":
+        assert manager.update_provider(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+    else:
+        assert await manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+
+    after = manager.get_provider(f"MIXEDGATEWAY")
+    assert after is not None
+    assert after is not before
+    assert isinstance(before._cooldown_epoch, int)
+    assert isinstance(after._cooldown_epoch, int)
+    assert before._cooldown_epoch < after._cooldown_epoch
+
+    # A reset must keep the installed connection valid and the old one stale.
+    model_cooldown.reset_model_cooldowns()
+    key = f"MixedGateway:m1"
+    assert (
+        model_cooldown.record_model_failure(
+            key,
+            ConnectionError(f"old outage"),
+            CooldownPolicy(),
+            snapshot={key: before._cooldown_epoch},
+        )
+        == 0.0
+    )
+    assert (
+        model_cooldown.record_model_failure(
+            key,
+            ConnectionError(f"new outage"),
+            CooldownPolicy(),
+            snapshot={key: after._cooldown_epoch},
+        )
+        == 60.0
+    )
+    ollama = OllamaProvider(id=f"ollama", name=f"Ollama")
+    assert ollama._cooldown_epoch == model_cooldown.provider_cooldown_epoch(
+        f"ollama",
+    )

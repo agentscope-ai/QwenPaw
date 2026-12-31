@@ -96,6 +96,8 @@ class ProviderManagerHost:
         self,
         provider_id: str,
         snapshot: Provider,
+        *,
+        clear_cooldowns: bool = False,
     ) -> None:
         raise NotImplementedError
 

@@ -25,6 +25,7 @@ from .steer import RunInbox
 
 from .._session_request import is_ephemeral_request
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
+from ..providers.fallback_chat_model import FallbackChatModel
 from ..providers.model_selection import (
     request_model_override,
     resolve_model_slot_override,
@@ -760,7 +761,8 @@ class AgentBuilder:
             model_slot_override=model_slot_override,
             agent_config=agent_config,
         )
-        if formatter is not None:
+        # The factory already installed each fallback candidate's formatter.
+        if formatter is not None and not isinstance(model, FallbackChatModel):
             innermost = model
             # pylint: disable=protected-access
             while hasattr(innermost, "_inner"):

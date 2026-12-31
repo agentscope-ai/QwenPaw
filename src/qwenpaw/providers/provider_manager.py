@@ -24,6 +24,7 @@ from ..utils.io_utils import (
     run_async_to_completion,
     run_sync_io,
 )
+from .model_cooldown import clear_provider_cooldowns
 from .model_sync import invalidate_api_metadata
 from .provider import (
     ModelInfo,
@@ -410,7 +411,10 @@ class ProviderManager(
             # pylint: disable=protected-access
             candidate._request_session = provider._request_session
             candidate.ephemeral = provider.ephemeral or is_ephemeral
-        if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
+        connection_changed = not _CONNECTION_CONFIG_FIELDS.isdisjoint(
+            changed_fields,
+        )
+        if connection_changed:
             self._reset_model_availability(candidate)
             invalidate_api_metadata(candidate)
             candidate.models_syncing = False
@@ -422,6 +426,7 @@ class ProviderManager(
             installed = await self._commit_ephemeral_provider_snapshot(
                 provider_id,
                 candidate,
+                clear_cooldowns=connection_changed,
             )
             if installed and changed_fields:
                 self._bump_provider_revision(provider_id)
@@ -445,7 +450,11 @@ class ProviderManager(
         if current is None:
             await self._restore_latest_snapshot(provider_id, provider_path)
             return False
-        await self._commit_provider_snapshot(provider_id, candidate)
+        await self._commit_provider_snapshot(
+            provider_id,
+            candidate,
+            clear_cooldowns=connection_changed,
+        )
         if changed_fields:
             self._bump_provider_revision(provider_id)
         return True
@@ -492,13 +501,17 @@ class ProviderManager(
             # pylint: disable=protected-access
             snapshot._request_session = current._request_session
             snapshot.ephemeral = True
-            if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
+            connection_changed = not _CONNECTION_CONFIG_FIELDS.isdisjoint(
+                changed_fields,
+            )
+            if connection_changed:
                 self._reset_model_availability(snapshot)
                 invalidate_api_metadata(snapshot)
                 snapshot.models_syncing = False
             retired, installed = self._swap_ephemeral_provider_snapshot(
                 provider_id,
                 snapshot,
+                clear_cooldowns=connection_changed,
             )
             if not installed:
                 return False
@@ -551,7 +564,13 @@ class ProviderManager(
                 invalidate_api_metadata(snapshot)
                 snapshot.models_syncing = False
             self._save_provider_snapshot(provider_id, snapshot)
-            retired = self._install_provider_snapshot(provider_id, snapshot)
+            retired = self._install_provider_snapshot(
+                provider_id,
+                snapshot,
+                clear_cooldowns=bool(
+                    _CONNECTION_CONFIG_FIELDS.intersection(changed_fields),
+                ),
+            )
             if changed_fields:
                 self._bump_provider_revision(provider_id)
             if retired is not None:
@@ -740,10 +759,11 @@ class ProviderManager(
         provider_id = self._normalize_provider_id(provider_id)
         if provider_id in self.custom_providers:
             self._bump_provider_revision(provider_id)
-            del self.custom_providers[provider_id]
+            removed = self.custom_providers.pop(provider_id)
             provider_path = self._provider_config_path(provider_id)
             if provider_path.exists():
                 os.remove(provider_path)
+            clear_provider_cooldowns(removed.id)
             return True
         return False
 
@@ -764,7 +784,8 @@ class ProviderManager(
                 )
                 await run_sync_io(provider_path.unlink, missing_ok=True)
                 self._bump_provider_revision(provider_id)
-                del self.custom_providers[provider_id]
+                removed = self.custom_providers.pop(provider_id)
+                clear_provider_cooldowns(removed.id)
                 await self.clear_invalid_default_models(provider_id, None)
                 return True
 
@@ -1383,6 +1404,7 @@ class ProviderManager(
             return False
         self.custom_providers.pop(normalized, None)
         self._ephemeral_provider_ids.discard(normalized)
+        clear_provider_cooldowns(current.id)
         return True
 
     def unregister_plugin_provider(self, provider_id: str) -> bool:

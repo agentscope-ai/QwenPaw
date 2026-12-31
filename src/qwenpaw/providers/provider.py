@@ -32,6 +32,7 @@ from .model_billing import (
 )
 
 # Public re-export retained for provider extensions.
+from .model_cooldown import provider_cooldown_epoch
 from .model_info import ExtendedModelInfo  # pylint: disable=unused-import
 from .model_info import ModelInfo
 from .model_resolution import resolve_model_info
@@ -389,11 +390,17 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     _resolved_pool: list[ModelInfo] | None = PrivateAttr(default=None)
     _billing_blocks: set[str] = PrivateAttr(default_factory=set)
     _request_session: str = PrivateAttr(default_factory=lambda: uuid4().hex)
+    _cooldown_epoch: int | None = PrivateAttr(default=None)
     ephemeral: bool = Field(
         default=False,
         exclude=True,
         description=f"Whether this provider exists only in memory.",
     )
+
+    def model_post_init(self, __context: Any) -> None:
+        """Bind this provider snapshot to its current cooldown epoch."""
+        super().model_post_init(__context)
+        self._cooldown_epoch = provider_cooldown_epoch(self.id)
 
     def configuration_snapshot(self) -> Provider:
         """Copy validated configuration without live clients or locks."""

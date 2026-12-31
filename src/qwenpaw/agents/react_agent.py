@@ -19,7 +19,7 @@ import logging
 import re
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from inspect import isasyncgen
 from pathlib import Path
@@ -82,7 +82,11 @@ from ..providers.error_utils import (
     extract_status_code,
     is_request_body_too_large,
 )
-from ..providers.fallback_chat_model import install_fallback_notice_sink
+from ..providers.fallback_chat_model import (
+    FallbackChatModel,
+    get_fallback_notice_sink,
+    install_fallback_notice_sink,
+)
 from ..providers.model_capability_cache import get_capability_cache
 from ..providers.adapters.request_context import model_session
 from ..runtime.console_turn_state import REGENERATE_FROM
@@ -942,31 +946,35 @@ class QwenPawAgent(Agent):
             )
         return None
 
-    def _set_formatter_media_strip(self, enabled: bool) -> None:
-        """Toggle request-time media stripping on the active formatter."""
-        formatter = self._get_active_formatter()
-        if formatter is None:
-            return
-        setattr(formatter, "_qwenpaw_force_strip_media", enabled)
+    _STRIP_MEDIA_ATTR = f"_qwenpaw_force_strip_media"
+    _STRIP_AUDIO_ATTR = f"_qwenpaw_force_strip_audio"
+    _STRIP_VIDEO_ATTR = f"_qwenpaw_force_strip_video"
 
-    def _set_formatter_audio_strip(self, enabled: bool) -> None:
-        """Toggle request-time audio stripping on the active formatter."""
-        formatter = self._get_active_formatter()
-        if formatter is None:
-            return
-        setattr(formatter, "_qwenpaw_force_strip_audio", enabled)
+    def _set_formatter_strip(
+        self,
+        attr: str,
+        enabled: bool,
+        *,
+        formatter: Any | None = None,
+        recorded: list[tuple[str, Any]] | None = None,
+    ) -> Any | None:
+        """Toggle one request-time strip flag on the target formatter."""
+        target = (
+            self._get_active_formatter() if formatter is None else formatter
+        )
+        if target is None:
+            return None
+        setattr(target, attr, enabled)
+        if enabled and recorded is not None:
+            recorded.append((attr, target))
+        return target
 
-    def _set_formatter_video_strip(self, enabled: bool) -> None:
-        """Toggle request-time video stripping on the active formatter.
-
-        Narrower than ``_qwenpaw_force_strip_media``: images and audio in the
-        same request stay untouched, so a session that only tripped over an
-        unsupported ``video_url`` part keeps its other media.
-        """
-        formatter = self._get_active_formatter()
-        if formatter is None:
-            return
-        setattr(formatter, "_qwenpaw_force_strip_video", enabled)
+    @staticmethod
+    def _clear_formatter_strips(entries: list[tuple[str, Any]]) -> None:
+        """Clear each recorded strip flag on the formatter that received it."""
+        while entries:
+            attr, formatter = entries.pop()
+            setattr(formatter, attr, False)
 
     def _set_formatter_thinking_omit_ids(self, block_ids: set[str]) -> bool:
         """Propagate reasoning omissions through model wrappers."""
@@ -1023,17 +1031,22 @@ class QwenPawAgent(Agent):
     _MEDIA_LIMIT_SIDE_FLOOR = 512
     _MEDIA_LIMIT_BYTES_FLOOR = 128 * 1024
 
-    def _active_media_limits(self) -> tuple[int, int]:
-        """Return the active formatter's ``(max_image_side, max_bytes)``.
+    def _active_media_limits(
+        self,
+        formatter: Any | None = None,
+    ) -> tuple[int, int]:
+        """Return the target formatter's ``(max_image_side, max_bytes)``.
 
         ``(0, 0)`` means the formatter does not expose the fields or caps are
         disabled, which the caller reads as "cannot tighten".
         """
-        formatter = self._get_active_formatter()
-        if formatter is None:
+        target = (
+            self._get_active_formatter() if formatter is None else formatter
+        )
+        if target is None:
             return (0, 0)
-        side = getattr(formatter, "max_image_side", 0)
-        max_bytes = getattr(formatter, "max_bytes", 0)
+        side = getattr(target, f"max_image_side", 0)
+        max_bytes = getattr(target, f"max_bytes", 0)
         if not isinstance(side, int) or isinstance(side, bool):
             return (0, 0)
         if not isinstance(max_bytes, int) or isinstance(max_bytes, bool):
@@ -1068,6 +1081,7 @@ class QwenPawAgent(Agent):
         self,
         *,
         enforce_payload_check: bool = False,
+        formatter: Any | None = None,
     ) -> tuple[int, int] | None:
         """Halve the request-scoped media limits once, for a single retry.
 
@@ -1088,12 +1102,15 @@ class QwenPawAgent(Agent):
         a 2000 px image the provider rejected for its dimensions; basing the
         new cap on that image gives the retry a genuinely smaller rendition.
         """
-        formatter = self._get_active_formatter()
-        if formatter is None:
+        target = (
+            self._get_active_formatter() if formatter is None else formatter
+        )
+        if target is None:
             return None
+        formatter = target
         if getattr(formatter, "_qwenpaw_media_limits_tightened", False):
             return None
-        side, max_bytes = self._active_media_limits()
+        side, max_bytes = self._active_media_limits(formatter)
         if side <= 0 and max_bytes <= 0:
             return None
         # No image in this request can be re-encoded: an HTTPS ``image_url``
@@ -1121,21 +1138,23 @@ class QwenPawAgent(Agent):
         # size moved (the earlier attempt was still too large), fall through
         # and compute a smaller target.
         #
-        # The key is the source image, not the last rejected rendition: one
-        # recovery chain walks 2000 -> 1000 -> 512, so the accepted limits
-        # belong to the source that entered the chain. Keying the rendition
-        # made the next call start from the original again and replay the
-        # whole chain.
+        # Only the formatter that accepted the rendition can reuse its
+        # limits. Match the original side across retries (2000 -> 1000
+        # -> 512) so the next call can go directly from 2000 to 512.
         if (
             getattr(self, "_media_rendition_source", None) is None
             and observed_side > 0
         ):
             self._media_rendition_source = observed_side
-        accepted = getattr(self, "_media_rendition_target", None)
-        if isinstance(accepted, tuple) and len(accepted) == 2:
+        accepted = getattr(self, f"_media_rendition_target", None)
+        if accepted is not None:
             # pylint: disable=unpacking-non-sequence
-            accepted_key, accepted_limits = accepted
-            if observed_side > 0 and accepted_key == observed_side:
+            owner, accepted_key, accepted_limits = accepted
+            if (
+                owner is formatter
+                and observed_side > 0
+                and accepted_key == observed_side
+            ):
                 formatter.max_image_side, formatter.max_bytes = accepted_limits
                 setattr(formatter, "_qwenpaw_media_limits_tightened", True)
                 setattr(
@@ -1218,9 +1237,31 @@ class QwenPawAgent(Agent):
         # may refuse it as well. It becomes reusable only once a call
         # completes, which _accept_media_rendition() records.
         self._media_rendition_pending = (observed_side, (new_side, new_bytes))
+        self._media_rendition_formatter = formatter
+        sink = get_fallback_notice_sink()
+        if sink is not None:
+            sink[f"served_formatter"] = None
         return (side, max_bytes)
 
-    def _accept_media_rendition(self) -> None:
+    async def _stream_media_retry(
+        self,
+        stream: AsyncGenerator[Any, None],
+        limits: tuple[int, int],
+    ) -> AsyncGenerator[Any, None]:
+        """Accept the retry only after the serving model finishes streaming."""
+        try:
+            async with aclosing(stream):
+                async for chunk in stream:
+                    yield chunk
+            self._accept_media_rendition(limits)
+        finally:
+            self._media_rendition_pending = None
+            self._media_rendition_formatter = None
+
+    def _accept_media_rendition(
+        self,
+        stream_limits: tuple[int, int] | None = None,
+    ) -> None:
         """Promote a pending rendition once the provider accepted it.
 
         ``_tighten_media_limits`` runs before the request, so the target it
@@ -1236,7 +1277,25 @@ class QwenPawAgent(Agent):
         pending = getattr(self, "_media_rendition_pending", None)
         if pending is None:
             return
-        formatter = self._get_active_formatter()
+        if isinstance(getattr(self, f"model", None), FallbackChatModel):
+            # The next planned model cannot prove which retry succeeded.
+            sink = get_fallback_notice_sink()
+            formatter = sink.pop(f"served_formatter", None) if sink else None
+        else:
+            formatter = self._get_active_formatter()
+        pending_formatter = getattr(
+            self,
+            f"_media_rendition_formatter",
+            None,
+        )
+        if (
+            pending_formatter is not None
+            and formatter is not pending_formatter
+        ):
+            # The retry switched models or the stream has not finished.
+            self._media_rendition_pending = None
+            self._media_rendition_formatter = None
+            return
         observed = 0
         limits = pending[1]
         wire_images = -1
@@ -1258,7 +1317,10 @@ class QwenPawAgent(Agent):
                 bool,
             ):
                 wire_images = wire_count
-            limits = (formatter.max_image_side, formatter.max_bytes)
+            limits = stream_limits or (
+                formatter.max_image_side,
+                formatter.max_bytes,
+            )
         # ``summary`` is only written by a completed ``format`` call, so a
         # list (even an empty one) proves the request was formatted and shows
         # what it carried. Without it there is nothing to prove either way.
@@ -1272,29 +1334,38 @@ class QwenPawAgent(Agent):
             # let a later call in the same turn resend the size the provider
             # never accepted (500 px recorded off a media-free success).
             self._media_rendition_pending = None
+            self._media_rendition_formatter = None
             self._media_rendition_target = None
             return
         key = getattr(self, "_media_rendition_source", None)
         if not key:
             key = observed if observed > 0 else pending[0]
-        self._media_rendition_target = (key, limits)
+        self._media_rendition_target = (formatter, key, limits)
         self._media_rendition_pending = None
+        self._media_rendition_formatter = None
 
-    def _restore_media_limits(self, saved: tuple[int, int] | None) -> None:
+    def _restore_media_limits(
+        self,
+        saved: tuple[int, int] | None,
+        *,
+        formatter: Any | None = None,
+    ) -> None:
         """Undo one :meth:`_tighten_media_limits` call."""
         if saved is None:
             return
-        formatter = self._get_active_formatter()
-        if formatter is None:
+        target = (
+            self._get_active_formatter() if formatter is None else formatter
+        )
+        if target is None:
             return
-        formatter.max_image_side, formatter.max_bytes = saved
-        setattr(formatter, "_qwenpaw_media_limits_tightened", False)
+        target.max_image_side, target.max_bytes = saved
+        setattr(target, f"_qwenpaw_media_limits_tightened", False)
         for attribute in (
-            "_qwenpaw_media_retry_total_bytes",
-            "_qwenpaw_media_retry_total_pixels",
+            f"_qwenpaw_media_retry_total_bytes",
+            f"_qwenpaw_media_retry_total_pixels",
         ):
-            setattr(formatter, attribute, 0)
-        setattr(formatter, "_qwenpaw_media_retry_must_shrink", False)
+            setattr(target, attribute, 0)
+        setattr(target, f"_qwenpaw_media_retry_must_shrink", False)
 
     def _last_wire_request_had_audio(self) -> bool:
         """Return whether the last completed formatting emitted audio."""
@@ -1785,19 +1856,31 @@ class QwenPawAgent(Agent):
                     "cannot change it, so the retry drops media.",
                     exc,
                 )
-                self._set_formatter_media_strip(True)
+                media_strip_formatter = self._set_formatter_strip(
+                    self._STRIP_MEDIA_ATTR,
+                    True,
+                )
                 try:
                     return await self._retry_with_refreshed_input(
                         tool_choice,
                         retry=retry,
                     )
                 finally:
-                    self._set_formatter_media_strip(False)
+                    if media_strip_formatter is not None:
+                        self._set_formatter_strip(
+                            self._STRIP_MEDIA_ATTR,
+                            False,
+                            formatter=media_strip_formatter,
+                        )
+            tightened_formatter = self._get_active_formatter()
             saved_limits = self._tighten_media_limits(
                 enforce_payload_check=not body_overflow,
+                formatter=tightened_formatter,
             )
             if saved_limits is not None:
-                current_side, current_bytes = self._active_media_limits()
+                current_side, current_bytes = self._active_media_limits(
+                    tightened_formatter,
+                )
                 logger.warning(
                     "The provider rejected the request media and no "
                     "historical block could be omitted; shrinking the "
@@ -1810,14 +1893,19 @@ class QwenPawAgent(Agent):
                     result = await self._retry_with_refreshed_input(
                         tool_choice,
                     )
-                    # Only a call that completes proves the smaller
-                    # rendition was acceptable; a refusal leaves the
-                    # pending target unused so the next attempt shrinks
-                    # further or drops media.
+                    if isasyncgen(result):
+                        # Snapshot the limits before the finally restores them.
+                        return self._stream_media_retry(
+                            result,
+                            self._active_media_limits(tightened_formatter),
+                        )
                     self._accept_media_rendition()
                     return result
                 finally:
-                    self._restore_media_limits(saved_limits)
+                    self._restore_media_limits(
+                        saved_limits,
+                        formatter=tightened_formatter,
+                    )
             # No smaller rendition is available. For a body-size rejection
             # that means the request body is still too large and another
             # attempt would be identical: stop instead of replaying it.
@@ -1836,14 +1924,22 @@ class QwenPawAgent(Agent):
                 "The provider rejected the request media and it cannot be "
                 "shrunk further; retrying without media.",
             )
-            self._set_formatter_media_strip(True)
+            media_strip_formatter = self._set_formatter_strip(
+                self._STRIP_MEDIA_ATTR,
+                True,
+            )
             try:
                 return await self._retry_with_refreshed_input(
                     tool_choice,
                     retry=retry,
                 )
             finally:
-                self._set_formatter_media_strip(False)
+                if media_strip_formatter is not None:
+                    self._set_formatter_strip(
+                        self._STRIP_MEDIA_ATTR,
+                        False,
+                        formatter=media_strip_formatter,
+                    )
             # Context recovery can fold consumed tool results in the active
             # turn. Do not silently remove media the user is asking about.
             raise exc
@@ -2084,9 +2180,14 @@ class QwenPawAgent(Agent):
         should_strip_video = not should_strip_media and (
             self._model_rejects_video() or self._model_account_rejects_video()
         )
+        active_strips: list[tuple[str, Any]] = []
         if should_strip_media:
             if self._uses_request_time_media_normalization():
-                self._set_formatter_media_strip(True)
+                self._set_formatter_strip(
+                    self._STRIP_MEDIA_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             else:
                 n = self._proactive_strip_media_blocks()
                 if n > 0:
@@ -2099,13 +2200,21 @@ class QwenPawAgent(Agent):
             should_strip_audio
             and self._uses_request_time_media_normalization()
         ):
-            self._set_formatter_audio_strip(True)
+            self._set_formatter_strip(
+                self._STRIP_AUDIO_ATTR,
+                True,
+                recorded=active_strips,
+            )
 
         if (
             should_strip_video
             and self._uses_request_time_media_normalization()
         ):
-            self._set_formatter_video_strip(True)
+            self._set_formatter_strip(
+                self._STRIP_VIDEO_ATTR,
+                True,
+                recorded=active_strips,
+            )
 
         # ── Model call with passive retry on media error ──
         final_msg: Msg | None = None
@@ -2193,17 +2302,12 @@ class QwenPawAgent(Agent):
                 or media_capability_retry
                 or media_payload_retry
             ):
-                if self._uses_request_time_media_normalization():
-                    if should_strip_media:
-                        self._set_formatter_media_strip(False)
-                    if should_strip_audio:
-                        self._set_formatter_audio_strip(False)
-                    if should_strip_video:
-                        self._set_formatter_video_strip(False)
+                self._clear_formatter_strips(active_strips)
                 raise
 
             model_key = self._get_model_key()
             tightened_limits: tuple[int, int] | None = None
+            tightened_formatter: Any | None = None
             learn_global_rejection = (
                 media_capability_retry
                 and self._is_global_media_capability_error(e)
@@ -2214,14 +2318,22 @@ class QwenPawAgent(Agent):
                     "video input (%s); stripping only video and retrying.",
                     e,
                 )
-                self._set_formatter_video_strip(True)
+                self._set_formatter_strip(
+                    self._STRIP_VIDEO_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             elif audio_fallback_retry:
                 logger.warning(
                     "_reasoning failed because the provider rejected an "
                     "audio payload (%s); stripping audio and retrying.",
                     e,
                 )
-                self._set_formatter_audio_strip(True)
+                self._set_formatter_strip(
+                    self._STRIP_AUDIO_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             elif audio_count_retry:
                 logger.warning(
                     "_reasoning failed because the provider allows fewer "
@@ -2229,7 +2341,11 @@ class QwenPawAgent(Agent):
                     "audio and retrying without touching other media.",
                     e,
                 )
-                self._set_formatter_audio_strip(True)
+                self._set_formatter_strip(
+                    self._STRIP_AUDIO_ATTR,
+                    True,
+                    recorded=active_strips,
+                )
             elif media_payload_retry:
                 # The offending block is replayed from history on every
                 # later turn, so dropping it from this request alone returns
@@ -2251,8 +2367,10 @@ class QwenPawAgent(Agent):
                         QwenPawAgent._is_resize_ineffective_media_rejection(e)
                     )
                 ):
+                    tightened_formatter = self._get_active_formatter()
                     tightened_limits = self._tighten_media_limits(
                         enforce_payload_check=True,
+                        formatter=tightened_formatter,
                     )
                 # Count what this request actually stops sending. Historical
                 # blocks are removed by the omit pass; the active turn's
@@ -2307,7 +2425,11 @@ class QwenPawAgent(Agent):
                     # about. It is wrong after a successful tighten too:
                     # that would leave the retry with zero images and
                     # defeat the shrink that was just applied.
-                    self._set_formatter_media_strip(True)
+                    self._set_formatter_strip(
+                        self._STRIP_MEDIA_ATTR,
+                        True,
+                        recorded=active_strips,
+                    )
             else:
                 logger.warning(
                     "_reasoning failed because the provider explicitly "
@@ -2318,7 +2440,11 @@ class QwenPawAgent(Agent):
                     or "unlabelled media",
                 )
                 if self._uses_request_time_media_normalization():
-                    self._set_formatter_media_strip(True)
+                    self._set_formatter_strip(
+                        self._STRIP_MEDIA_ATTR,
+                        True,
+                        recorded=active_strips,
+                    )
                 else:
                     self._strip_media_blocks_from_memory()
 
@@ -2376,19 +2502,13 @@ class QwenPawAgent(Agent):
                 # reused within this turn.
                 self._accept_media_rendition()
             finally:
-                if self._uses_request_time_media_normalization():
-                    self._set_formatter_video_strip(False)
-                    self._set_formatter_audio_strip(False)
-                    self._set_formatter_media_strip(False)
-                self._restore_media_limits(tightened_limits)
+                self._clear_formatter_strips(active_strips)
+                self._restore_media_limits(
+                    tightened_limits,
+                    formatter=tightened_formatter,
+                )
         else:
-            if self._uses_request_time_media_normalization():
-                if should_strip_media:
-                    self._set_formatter_media_strip(False)
-                if should_strip_audio:
-                    self._set_formatter_audio_strip(False)
-                if should_strip_video:
-                    self._set_formatter_video_strip(False)
+            self._clear_formatter_strips(active_strips)
 
         stored_msg = self._get_last_msg()
         if stored_msg is not None and stored_msg.id == self.state.reply_id:
@@ -2817,6 +2937,7 @@ class QwenPawAgent(Agent):
         self._media_omission_notice = None
         self._media_rendition_target = None
         self._media_rendition_pending = None
+        self._media_rendition_formatter = None
         self._media_tighten_history = None
         # Source image of the recovery chain in progress; cleared with the
         # rest of the per-turn media state.

@@ -16,6 +16,8 @@ from agentscope.state import AgentState
 from agentscope.tool import FunctionTool, Toolkit
 
 from ....config.config import load_agent_config
+from ....providers.fallback_chat_model import FallbackChatModel
+from ....providers.model_selection import runtime_model_context
 from ....utils.runtime_api import async_api_client
 from ...tools.agent_management import resolve_agent_api_endpoint
 from ...tools import (
@@ -137,12 +139,13 @@ async def _initialize_single_proactive_agent(
 
     from ...prompt import get_active_model_supports_multimodal
 
-    if await run_sync_io(get_active_model_supports_multimodal):
-        tools.append(FunctionTool(desktop_screenshot))
+    with runtime_model_context(model):
+        if await run_sync_io(get_active_model_supports_multimodal):
+            tools.append(FunctionTool(desktop_screenshot))
 
     toolkit = Toolkit(tools=tools)
 
-    if formatter is not None:
+    if formatter is not None and not isinstance(model, FallbackChatModel):
         innermost = model
         while hasattr(innermost, "_inner"):
             innermost = innermost._inner  # pylint: disable=protected-access

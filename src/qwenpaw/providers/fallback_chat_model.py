@@ -4,13 +4,28 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar, Token
 from typing import Any, AsyncGenerator
 
 from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
 
-from .model_error_policy import classify_model_error, is_fallback_eligible
+from .model_cooldown import (
+    CooldownPolicy,
+    cooldown_failure_seq,
+    cooldown_remaining,
+    is_on_cooldown,
+    model_cooldown_key,
+    provider_cooldown_epoch,
+    record_model_failure,
+    record_model_success,
+)
+from .model_error_policy import (
+    ModelErrorDecision,
+    classify_model_error,
+)
+from .model_info import ModelInfo
 from .stream_progress import has_meaningful_stream_content
 
 logger = logging.getLogger(__name__)
@@ -36,6 +51,11 @@ def install_fallback_notice_sink() -> dict[str, Any]:
     return sink
 
 
+def get_fallback_notice_sink() -> dict[str, Any] | None:
+    """Return the current request's fallback sink, if installed."""
+    return _FALLBACK_NOTICE_SINK.get()
+
+
 def get_model_identity(model: ChatModelBase) -> tuple[str, str]:
     """Resolve identity for retry, fallback, and token-recording wrappers."""
     key = str(getattr(model, "model_key", "") or "")
@@ -48,20 +68,26 @@ def get_model_identity(model: ChatModelBase) -> tuple[str, str]:
 
 
 class FallbackChatModel(ChatModelBase):
-    """Try configured models in order before any response becomes visible."""
+    """Try configured models in order before any response becomes visible.
+
+    Cooling candidates move to the back of the per-request plan rather than
+    dropping out, so cooldown reorders attempts without reducing availability.
+    """
 
     def __init__(
         self,
         models: list[ChatModelBase],
         *,
         fallback_on_any_error: bool = False,
+        cooldown: CooldownPolicy | None = None,
     ) -> None:
+        """Wrap an ordered candidate chain (``cooldown=None`` enables defaults)."""
         if not models:
             raise ValueError("FallbackChatModel requires at least one model")
         primary = models[0]
-        self._active_model_var: ContextVar[ChatModelBase] = ContextVar(
+        self._active_model_var: ContextVar[ChatModelBase | None] = ContextVar(
             f"fallback_active_model_{id(self)}",
-            default=primary,
+            default=None,
         )
         self._default_model = getattr(primary, "model", "unknown")
         self._default_context_size = getattr(
@@ -69,6 +95,18 @@ class FallbackChatModel(ChatModelBase):
             "context_size",
             32_768,
         )
+        self._models = models
+        self._fallback_on_any_error = fallback_on_any_error
+        self._cooldown = cooldown or CooldownPolicy()
+        self._cooldown_keys: tuple[str | None, ...] = tuple(
+            self._key_for(model) for model in models
+        )
+        # Prefer the epoch bound to each candidate's provider snapshot.
+        self._cooldown_epochs = self._snapshot_cooldown_epochs(
+            models,
+            self._cooldown_keys,
+        )
+        self._thinking_omit_ids: set[str] = set()
         super().__init__(
             credential=getattr(primary, "credential", None),
             model=getattr(primary, "model", "unknown"),
@@ -77,10 +115,6 @@ class FallbackChatModel(ChatModelBase):
             stream=getattr(primary, "stream", True),
             context_size=getattr(primary, "context_size", 32_768),
         )
-        self._models = models
-        self._fallback_on_any_error = fallback_on_any_error
-        self._thinking_omit_ids: set[str] = set()
-        self._activate_model(primary)
 
     def without_models(
         self,
@@ -99,15 +133,34 @@ class FallbackChatModel(ChatModelBase):
             return None
         if len(candidates) == 1:
             return candidates[0]
-        return FallbackChatModel(
+        filtered = FallbackChatModel(
             candidates,
             fallback_on_any_error=self._fallback_on_any_error,
+            cooldown=self._cooldown,
         )
+        # Filtering reuses the original candidates, not new connections.
+        for key in filtered._cooldown_epochs:
+            if key in self._cooldown_epochs:
+                filtered._cooldown_epochs[key] = self._cooldown_epochs[key]
+        return filtered
+
+    def inherit_cooldown_epoch(
+        self,
+        candidate: ChatModelBase,
+        source: FallbackChatModel,
+    ) -> None:
+        """Keep a reused leaf's connection epoch after deduplication."""
+        key = self._key_for(candidate)
+        if key is not None and key in source._cooldown_epochs:
+            self._cooldown_epochs[key] = source._cooldown_epochs[key]
 
     @property
     def _active_model(self) -> ChatModelBase:
-        """Return the model active in the current request context."""
-        return self._active_model_var.get()
+        """Return the active request model, or the next planned start model."""
+        active = self._active_model_var.get()
+        if active is not None:
+            return active
+        return self._models[self._request_plan()[0]]
 
     @_active_model.setter
     def _active_model(self, model: ChatModelBase) -> None:
@@ -124,17 +177,14 @@ class FallbackChatModel(ChatModelBase):
 
     @property
     def formatter(self) -> Any:
-        """Expose the serving model's formatter to AgentScope.
+        """Expose the serving or next-start model's formatter to AgentScope.
 
         AgentScope reads media support and formats messages off the
         outermost model, which is this class once fallbacks are
         configured.  ``ChatModelBase`` defines no formatter of its own, so
         without this forwarding the attribute lookup raises.
         """
-        active = getattr(self, "_active_model_var", None)
-        if active is None:
-            raise AttributeError("formatter")
-        return active.get().formatter
+        return self._active_model.formatter
 
     @formatter.setter
     def formatter(self, value: Any) -> None:
@@ -143,11 +193,8 @@ class FallbackChatModel(ChatModelBase):
 
     @property
     def model(self) -> str:
-        """Return the current request's actual model name."""
-        active = getattr(self, "_active_model_var", None)
-        if active is not None:
-            return str(getattr(active.get(), "model", self._default_model))
-        return self._default_model
+        """Return the current request's or next planned start model name."""
+        return str(getattr(self._active_model, f"model", self._default_model))
 
     @model.setter
     def model(self, value: str) -> None:
@@ -155,17 +202,20 @@ class FallbackChatModel(ChatModelBase):
 
     @property
     def context_size(self) -> int:
-        """Return the current request's actual context window."""
-        active = getattr(self, "_active_model_var", None)
-        if active is not None:
-            return int(
-                getattr(
-                    active.get(),
-                    "context_size",
-                    self._default_context_size,
-                ),
-            )
-        return self._default_context_size
+        """Return the active or planned start window, capped at the primary's.
+
+        Capping at the primary's window prevents a larger fallback from
+        leaving an oversized history once cooldown ends, because context
+        overflow does not engage fallback.
+        """
+        size = int(
+            getattr(
+                self._active_model,
+                f"context_size",
+                self._default_context_size,
+            ),
+        )
+        return min(size, self._default_context_size)
 
     @context_size.setter
     def context_size(self, value: int) -> None:
@@ -203,39 +253,123 @@ class FallbackChatModel(ChatModelBase):
         self._thinking_omit_ids = {str(item) for item in block_ids}
         return self._apply_thinking_omit_ids(self._active_model)
 
-    def _begin_request(self) -> Token:
-        """Activate the primary model and snapshot the pre-request state.
+    @staticmethod
+    def _key_for(model: ChatModelBase) -> str | None:
+        """Return the cooldown key for a leaf candidate, or None if nested."""
+        if isinstance(model, FallbackChatModel):
+            return None
+        return model_cooldown_key(*get_model_identity(model))
 
-        The returned token MUST be passed to :meth:`_end_request` once the
-        request settles (response returned, stream exhausted, or error
-        raised).  Without the reset, the last-served fallback would leak
-        into the between-requests window where the compaction manager
-        sizes the context budget and capability learning reads
-        ``model_key`` -- both must see the primary model, because the
-        next request always tries the primary first.
-        """
-        token = self._active_model_var.set(self._models[0])
-        self._apply_thinking_omit_ids(self._models[0])
-        return token
+    def _is_candidate_cooling(
+        self,
+        model: ChatModelBase,
+        key: str | None,
+    ) -> bool:
+        """Return whether a leaf or nested candidate has no ready leaves."""
+        if isinstance(model, FallbackChatModel):
+            return model._is_all_cooling()
+        return key is not None and is_on_cooldown(key, self._cooldown)
+
+    def _is_all_cooling(self) -> bool:
+        """Return whether every candidate in this chain is cooling down."""
+        if not self._cooldown.is_active:
+            return False
+        return all(
+            self._is_candidate_cooling(model, key)
+            for model, key in zip(self._models, self._cooldown_keys)
+        )
+
+    def _request_plan(self) -> tuple[int, ...]:
+        """Return candidate indexes: healthy first, cooling as last resort."""
+        if not self._cooldown.is_active:
+            return tuple(range(len(self._models)))
+        ready: list[int] = []
+        cooling: list[int] = []
+        for index, (model, key) in enumerate(
+            zip(self._models, self._cooldown_keys),
+        ):
+            if self._is_candidate_cooling(model, key):
+                cooling.append(index)
+            else:
+                ready.append(index)
+        return tuple(ready) + tuple(cooling)
+
+    @staticmethod
+    def _snapshot_cooldown_epochs(
+        models: list[ChatModelBase],
+        keys: tuple[str | None, ...],
+    ) -> dict[str, int]:
+        """Resolve each leaf candidate's bound or current cooldown epoch."""
+        epochs: dict[str, int] = {}
+        for model, key in zip(models, keys):
+            if key is None:
+                continue
+            bound = getattr(model, f"_cooldown_epoch", None)
+            epochs[key] = (
+                bound
+                if isinstance(bound, int)
+                else provider_cooldown_epoch(key.partition(f":")[0])
+            )
+        return epochs
+
+    def _record_failure(
+        self,
+        index: int,
+        error: Exception | ModelErrorDecision,
+    ) -> None:
+        """Cool down a leaf candidate after an eligible failure."""
+        key = self._cooldown_keys[index]
+        if key is None:
+            return
+        record_model_failure(
+            key,
+            error,
+            self._cooldown,
+            snapshot=self._cooldown_epochs,
+        )
+
+    def _record_success(
+        self,
+        index: int,
+        attempt_seq: int | None = None,
+    ) -> None:
+        """Record the serving leaf even when cooldown tracking is disabled."""
+        key = self._cooldown_keys[index]
+        if key is None:
+            return
+        sink = get_fallback_notice_sink()
+        if sink is not None and f"served_formatter" in sink:
+            sink[f"served_formatter"] = getattr(
+                self._models[index],
+                f"formatter",
+                None,
+            )
+        if not self._cooldown.is_active:
+            return
+        record_model_success(
+            key,
+            snapshot=self._cooldown_epochs,
+            max_failure_seq=attempt_seq,
+        )
+
+    def _begin_request(self) -> tuple[Token, tuple[int, ...]]:
+        """Plan this request and snapshot the pre-request active model."""
+        plan = self._request_plan()
+        token = self._active_model_var.set(self._models[plan[0]])
+        return token, plan
 
     def _end_request(self, token: Token) -> None:
-        """Restore the pre-request active model.
+        """Clear the per-request active model override back to ``None``.
 
-        Ends by enforcing the invariant directly: between requests the
-        context must expose the primary model.  Token reset alone is not
-        enough -- an abandoned stream closed late resets out of order,
-        and CPython then silently restores the token's stale snapshot
-        instead of raising.
+        Explicitly clears after ``reset(token)`` because out-of-order close
+        of an abandoned stream silently restores a stale snapshot.
         """
         try:
             self._active_model_var.reset(token)
         except ValueError:
-            # The stream was consumed in a different context than the
-            # one that started the request; fall through and repair the
-            # consumer's context below.
             pass
-        if self._active_model_var.get() is not self._models[0]:
-            self._active_model_var.set(self._models[0])
+        if self._active_model_var.get() is not None:
+            self._active_model_var.set(None)
 
     @property
     def model_key(self) -> str:
@@ -244,67 +378,134 @@ class FallbackChatModel(ChatModelBase):
         name = getattr(self._active_model, "model", None)
         return str(key or name or self.model)
 
-    async def __call__(
+    @property
+    def display_name(self) -> str | None:
+        """Return the active or planned model's display name."""
+        return getattr(self._active_model, f"display_name", None)
+
+    @property
+    def resolved_model_info(self) -> ModelInfo | None:
+        """Return the active or planned model's capabilities."""
+        return getattr(self._active_model, f"resolved_model_info", None)
+
+    async def _invoke_with_fallback(
         self,
-        *args: Any,
-        **kwargs: Any,
-    ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
-        last_error: Exception | None = None
+        invoke: Callable[[ChatModelBase], Awaitable[Any]],
+        *,
+        stream_args: tuple[tuple[Any, ...], dict[str, Any]] | None = None,
+    ) -> Any:
+        """Run *invoke* across the request plan with fallback and cooldown."""
+        errors: dict[int, Exception] = {}
         fallback_events: list[dict[str, str]] = []
-        token: Token | None = self._begin_request()
+        # Recovery retries share the sink with earlier successful calls.
+        sink = get_fallback_notice_sink()
+        if sink is not None:
+            event_count = len(sink[f"events"])
+            previous_model = sink[f"actual_model"]
+
+        def restore_notices() -> None:
+            if sink is not None:
+                del sink[f"events"][event_count:]
+                sink[f"actual_model"] = previous_model
+
+        token: Token | None
+        token, plan = self._begin_request()
         try:
-            for index, model in enumerate(self._models):
+            self._seed_cooldown_event(plan, fallback_events)
+            for position, index in enumerate(plan):
+                model = self._models[index]
                 self._activate_model(model)
+                attempt_seq = cooldown_failure_seq()
                 try:
-                    response = await model(*args, **kwargs)
+                    response = await invoke(model)
                 except Exception as exc:
-                    last_error = exc
-                    if not self._can_try_next(index, exc):
-                        raise
-                    following = self._models[index + 1]
+                    errors[index] = exc
+                    decision = classify_model_error(exc)
+                    if not self._can_try_next(position, plan, decision):
+                        selected = self._finish_failed_attempt(
+                            index,
+                            errors,
+                            exc,
+                            decision,
+                        )
+                        if selected is exc:
+                            raise
+                        raise selected
                     fallback_events.append(
-                        self._record_fallback(model, following, exc),
+                        self._record_fallback(
+                            index,
+                            plan[position + 1],
+                            exc,
+                            decision,
+                        ),
                     )
                     continue
-                if isinstance(response, AsyncGenerator):
+                if stream_args is not None and isinstance(
+                    response,
+                    AsyncGenerator,
+                ):
                     stream_token = token
                     assert stream_token is not None
                     token = None  # the stream wrapper owns the reset now
                     return self._consume_with_fallback(
                         response,
-                        index,
-                        args,
-                        kwargs,
+                        position,
+                        plan,
+                        stream_args[0],
+                        stream_args[1],
                         fallback_events,
                         stream_token,
+                        errors,
+                        attempt_seq,
+                        restore_notices,
                     )
+                self._record_success(index, attempt_seq)
                 return self._annotate_response(
                     response,
                     fallback_events,
                     model,
                 )
-            assert last_error is not None
-            raise last_error
+            raise AssertionError(f"Unreachable fallback loop exit")
+        except Exception:
+            restore_notices()
+            raise
         finally:
             if token is not None:
                 self._end_request(token)
 
+    async def __call__(
+        self,
+        *args: Any,
+        **kwargs: Any,
+    ) -> ChatResponse | AsyncGenerator[ChatResponse, None]:
+        return await self._invoke_with_fallback(
+            lambda model: model(*args, **kwargs),
+            stream_args=(args, kwargs),
+        )
+
     async def _consume_with_fallback(
         self,
         stream: AsyncGenerator[ChatResponse, None],
-        index: int,
+        position: int,
+        plan: tuple[int, ...],
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
         fallback_events: list[dict[str, str]],
         reset_token: Token,
+        errors: dict[int, Exception],
+        attempt_seq: int,
+        restore_notices: Callable[[], None],
     ) -> AsyncGenerator[ChatResponse, None]:
+        emitted = False
         try:
             current = stream
-            current_index = index
-            current_model = self._models[index]
-            emitted = False
+            current_position = position
+            current_index = plan[position]
+            current_model = self._models[current_index]
+            current_attempt_seq = attempt_seq
             while True:
                 fallback_error: Exception | None = None
+                fallback_decision: ModelErrorDecision | None = None
                 try:
                     async for chunk in current:
                         emitted = emitted or has_meaningful_stream_content(
@@ -316,23 +517,51 @@ class FallbackChatModel(ChatModelBase):
                             current_model,
                         )
                         fallback_events = []
+                    self._record_success(current_index, current_attempt_seq)
                     return
                 except Exception as exc:
-                    if emitted or not self._can_try_next(current_index, exc):
+                    if emitted:
                         raise
+                    errors[current_index] = exc
+                    decision = classify_model_error(exc)
+                    if not self._can_try_next(
+                        current_position,
+                        plan,
+                        decision,
+                    ):
+                        selected = self._finish_failed_attempt(
+                            current_index,
+                            errors,
+                            exc,
+                            decision,
+                        )
+                        if selected is exc:
+                            raise
+                        raise selected
                     fallback_error = exc
+                    fallback_decision = decision
                 finally:
                     await current.aclose()
                 assert fallback_error is not None
-                response, current_index = await self._start_fallback(
-                    current_index,
+                assert fallback_decision is not None
+                (
+                    response,
+                    current_position,
+                    current_attempt_seq,
+                ) = await self._start_fallback(
+                    current_position,
+                    plan,
                     fallback_error,
+                    fallback_decision,
                     args,
                     kwargs,
                     fallback_events,
+                    errors,
                 )
+                current_index = plan[current_position]
                 current_model = self._models[current_index]
                 if not isinstance(response, AsyncGenerator):
+                    self._record_success(current_index, current_attempt_seq)
                     yield self._annotate_response(
                         response,
                         fallback_events,
@@ -340,77 +569,179 @@ class FallbackChatModel(ChatModelBase):
                     )
                     return
                 current = response
+        except Exception:
+            if not emitted:
+                restore_notices()
+            raise
         finally:
             self._end_request(reset_token)
 
     async def _start_fallback(
         self,
-        current_index: int,
+        current_position: int,
+        plan: tuple[int, ...],
         error: Exception,
+        decision: ModelErrorDecision,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
         fallback_events: list[dict[str, str]],
-    ) -> tuple[ChatResponse | AsyncGenerator[ChatResponse, None], int]:
+        errors: dict[int, Exception],
+    ) -> tuple[ChatResponse | AsyncGenerator[ChatResponse, None], int, int]:
         """Start the next usable fallback, skipping pre-stream failures."""
         last_error = error
-        for next_index in range(current_index + 1, len(self._models)):
-            current_model = self._models[next_index - 1]
+        last_decision = decision
+        for next_position in range(current_position + 1, len(plan)):
+            current_index = plan[next_position - 1]
+            next_index = plan[next_position]
             next_model = self._models[next_index]
             fallback_events.append(
-                self._record_fallback(current_model, next_model, last_error),
+                self._record_fallback(
+                    current_index,
+                    next_index,
+                    last_error,
+                    last_decision,
+                ),
             )
             self._activate_model(next_model)
+            attempt_seq = cooldown_failure_seq()
             try:
-                return await next_model(*args, **kwargs), next_index
+                return (
+                    await next_model(*args, **kwargs),
+                    next_position,
+                    attempt_seq,
+                )
             except Exception as exc:
                 last_error = exc
-                if not self._can_try_next(next_index, exc):
-                    raise
-        raise last_error
+                last_decision = classify_model_error(exc)
+                errors[next_index] = exc
+                if not self._can_try_next(next_position, plan, last_decision):
+                    selected = self._finish_failed_attempt(
+                        next_index,
+                        errors,
+                        exc,
+                        last_decision,
+                    )
+                    if selected is exc:
+                        raise
+                    raise selected
+        raise AssertionError(f"Unreachable fallback loop exit")
 
-    def _can_try_next(self, index: int, exc: Exception) -> bool:
-        if index + 1 >= len(self._models):
-            return False
-        # Only the primary model's error class decides whether fallback
-        # engages at all.  Once the chain is running, a broken candidate
-        # (revoked key, deleted model, ...) must not mask the healthy
-        # candidates behind it, so its own error never stops the walk.
+    def _finish_failed_attempt(
+        self,
+        index: int,
+        errors: dict[int, Exception],
+        exc: Exception,
+        decision: ModelErrorDecision,
+    ) -> Exception:
+        """Record terminal candidate health and select the error to raise."""
+        if not self._allows_fallback(index, decision):
+            return exc
+        self._record_failure(index, decision)
+        # Every earlier hop was fallback-eligible, so configured order ends
+        # on the highest-indexed attempted candidate.
+        return errors[max(errors)]
+
+    def _allows_fallback(
+        self,
+        index: int,
+        decision: ModelErrorDecision,
+    ) -> bool:
+        """Return whether *decision* on candidate *index* permits skipping."""
+        # Only the configured primary's error class gates fallback; secondary
+        # candidates never block healthy models behind them, regardless of
+        # where cooldown placed them in the plan.
         return (
             self._fallback_on_any_error
             or index > 0
-            or is_fallback_eligible(exc)
+            or decision.fallback_eligible
+        )
+
+    def _can_try_next(
+        self,
+        position: int,
+        plan: tuple[int, ...],
+        decision: ModelErrorDecision,
+    ) -> bool:
+        return position + 1 < len(plan) and self._allows_fallback(
+            plan[position],
+            decision,
         )
 
     def _record_fallback(
         self,
-        current: ChatModelBase,
-        following: ChatModelBase,
+        current_index: int,
+        following_index: int,
         exc: Exception,
+        decision: ModelErrorDecision,
     ) -> dict[str, str]:
-        """Log one fallback hop and publish it to the request sink."""
+        """Log one hop, cool the skipped model, and publish the hop."""
+        current = self._models[current_index]
+        following = self._models[following_index]
         self._log_fallback(current, following, exc)
-        event = self._fallback_event(current, following, exc)
-        sink = _FALLBACK_NOTICE_SINK.get()
-        if sink is not None:
-            sink["events"].append(dict(event))
-            sink["actual_model"] = self._actual_model_dict(following)
+        self._record_failure(current_index, decision)
+        event = self._event(current, following, decision.kind)
+        self._publish_fallback(event, following)
         return event
 
+    def _seed_cooldown_event(
+        self,
+        plan: tuple[int, ...],
+        fallback_events: list[dict[str, str]],
+    ) -> None:
+        """Publish a notice when cooldown starts the request on a fallback."""
+        if plan[0] == 0:
+            return
+        primary = self._models[0]
+        following = self._models[plan[0]]
+        primary_key = self._cooldown_keys[0]
+        following_key = self._cooldown_keys[plan[0]] or model_cooldown_key(
+            *get_model_identity(following),
+        )
+        if primary_key is None:
+            logger.info(
+                f"All models in the primary chain are cooling down; "
+                f"starting from %s",
+                following_key,
+            )
+        else:
+            logger.info(
+                f"Primary model %s is cooling down (%.1fs left); "
+                f"starting from %s",
+                primary_key,
+                cooldown_remaining(primary_key, self._cooldown),
+                following_key,
+            )
+        event = self._event(primary, following, f"cooldown")
+        self._publish_fallback(event, following)
+        fallback_events.append(event)
+
+    def _publish_fallback(
+        self,
+        event: dict[str, str],
+        following: ChatModelBase,
+    ) -> None:
+        """Publish one hop to the per-request notice sink."""
+        sink = _FALLBACK_NOTICE_SINK.get()
+        if sink is None:
+            return
+        sink["events"].append(dict(event))
+        sink["actual_model"] = self._actual_model_dict(following)
+
     @staticmethod
-    def _fallback_event(
+    def _event(
         current: ChatModelBase,
         following: ChatModelBase,
-        exc: Exception,
+        reason_kind: str,
     ) -> dict[str, str]:
         from_provider_id, from_model_id = get_model_identity(current)
         to_provider_id, to_model_id = get_model_identity(following)
         return {
-            "type": "model_fallback",
-            "from_provider_id": from_provider_id,
-            "from_model_id": from_model_id,
-            "to_provider_id": to_provider_id,
-            "to_model_id": to_model_id,
-            "reason_kind": classify_model_error(exc).kind,
+            f"type": f"model_fallback",
+            f"from_provider_id": from_provider_id,
+            f"from_model_id": from_model_id,
+            f"to_provider_id": to_provider_id,
+            f"to_model_id": to_model_id,
+            f"reason_kind": reason_kind,
         }
 
     @staticmethod
@@ -468,31 +799,6 @@ class FallbackChatModel(ChatModelBase):
         *args: Any,
         **kwargs: Any,
     ) -> Any:
-        last_error: Exception | None = None
-        fallback_events: list[dict[str, str]] = []
-        token = self._begin_request()
-        try:
-            for index, model in enumerate(self._models):
-                self._activate_model(model)
-                try:
-                    response = await model.generate_structured_output(
-                        *args,
-                        **kwargs,
-                    )
-                    return self._annotate_response(
-                        response,
-                        fallback_events,
-                        model,
-                    )
-                except Exception as exc:
-                    last_error = exc
-                    if not self._can_try_next(index, exc):
-                        raise
-                    following = self._models[index + 1]
-                    fallback_events.append(
-                        self._record_fallback(model, following, exc),
-                    )
-            assert last_error is not None
-            raise last_error
-        finally:
-            self._end_request(token)
+        return await self._invoke_with_fallback(
+            lambda model: model.generate_structured_output(*args, **kwargs),
+        )

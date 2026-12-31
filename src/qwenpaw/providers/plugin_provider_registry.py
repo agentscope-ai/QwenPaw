@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from .model_cooldown import clear_provider_cooldowns
 from .provider import Provider, ProviderInfo
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,13 @@ class PluginProviderRegistry:
             return None
         provider_info = registration["info"]
         provider_class = registration["class"]
-        return provider_class(**provider_info.model_dump())
+        provider = provider_class(**provider_info.model_dump())
+        epoch = getattr(provider_info, f"_cooldown_epoch", None)
+        if epoch is not None:
+            # Preserve the snapshot epoch that this materialized instance uses.
+            # pylint: disable-next=protected-access
+            provider._cooldown_epoch = epoch
+        return provider
 
     def list_provider_infos(self) -> list[ProviderInfo]:
         """Return plugin provider snapshots without materializing clients."""
@@ -45,9 +52,10 @@ class PluginProviderRegistry:
                 provider_id,
             )
             return False
-        del self._manager.plugin_providers[provider_key]
+        registration = self._manager.plugin_providers.pop(provider_key)
         bump_revision = getattr(self._manager, "_bump_provider_revision")
         bump_revision(provider_key)
+        clear_provider_cooldowns(registration[f"info"].id)
         logger.info(
             f"Unregistered plugin provider '{provider_id}' from memory",
         )

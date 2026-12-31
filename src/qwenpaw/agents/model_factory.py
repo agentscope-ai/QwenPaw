@@ -74,6 +74,10 @@ from ..providers.capping_formatter import (
     inline_media_size as _inline_media_size,
     media_dedup_key as _anthropic_media_dedup_key,
 )
+from ..providers.model_cooldown import (
+    CooldownPolicy,
+    resolve_cooldown_policy,
+)
 from ..providers.typesafe_provider import (
     TypeSafeEvaluationError,
     resolve_decision_model,
@@ -2748,6 +2752,9 @@ class _AgentModelSettings:
     fallback_slots: list[Any] = field(default_factory=list)
     fallback_enabled: bool = False
     fallback_free_only: bool = False
+    fallback_cooldown: CooldownPolicy = field(
+        default_factory=CooldownPolicy,
+    )
     thinking_level: Any = "inherit"
     thinking_budget: int | None = None
     compact_threshold: Optional[float] = None
@@ -2793,6 +2800,11 @@ def _load_agent_model_settings(
             settings.fallback_free_only = (
                 fallback_policy.target_scope == "free_only"
             )
+            # Read defensively inside ``except Exception: pass`` so legacy
+            # policy objects without cooldown fields keep later settings.
+            settings.fallback_cooldown = resolve_cooldown_policy(
+                fallback_policy,
+            )
         running = agent_config.running
         settings.retry_config = RetryConfig(
             enabled=running.llm_retry_enabled,
@@ -2815,6 +2827,13 @@ def _load_agent_model_settings(
     return settings
 
 
+def _bind_cooldown_epoch(model: Any, provider: Any) -> None:
+    """Attach a provider snapshot's cooldown epoch to one candidate."""
+    epoch = getattr(provider, f"_cooldown_epoch", None)
+    if epoch is not None:
+        setattr(model, f"_cooldown_epoch", epoch)
+
+
 def _apply_model_fallbacks(
     wrapped_model: ChatModelBase,
     *,
@@ -2822,6 +2841,7 @@ def _apply_model_fallbacks(
     fallback_slots: list[Any],
     fallback_enabled: bool,
     fallback_free_only: bool,
+    fallback_cooldown: CooldownPolicy | None = None,
     thinking_level: str,
     thinking_budget: int | None = None,
     compact_threshold: Optional[float],
@@ -2911,17 +2931,22 @@ def _apply_model_fallbacks(
             fallback_model,
             compact_threshold=compact_threshold,
         )
-        fallback_models.append(
-            RetryChatModel(
-                recorded_model,
-                retry_config=retry_config,
-                rate_limit_config=rate_limit_config,
-            ),
+        candidate = RetryChatModel(
+            recorded_model,
+            retry_config=retry_config,
+            rate_limit_config=rate_limit_config,
         )
+        candidate.display_name = fallback_info.name
+        candidate.resolved_model_info = fallback_info
+        _bind_cooldown_epoch(candidate, fallback_provider)
+        fallback_models.append(candidate)
         seen_slots.add(fallback_key)
 
     if len(fallback_models) > 1:
-        return FallbackChatModel(fallback_models)
+        return FallbackChatModel(
+            fallback_models,
+            cooldown=fallback_cooldown,
+        )
     return wrapped_model
 
 
@@ -3207,6 +3232,10 @@ def create_model_and_formatter(
         retry_config=settings.retry_config,
         rate_limit_config=settings.rate_limit_config,
     )
+    info = provider.get_model_info(selected_model_id)
+    wrapped_model.display_name = info.name if info else None
+    wrapped_model.resolved_model_info = info or model_info
+    _bind_cooldown_epoch(wrapped_model, provider)
 
     wrapped_model = _apply_model_fallbacks(
         wrapped_model,
@@ -3214,6 +3243,7 @@ def create_model_and_formatter(
         fallback_slots=settings.fallback_slots,
         fallback_enabled=settings.fallback_enabled,
         fallback_free_only=settings.fallback_free_only,
+        fallback_cooldown=settings.fallback_cooldown,
         thinking_level=settings.thinking_level,
         thinking_budget=settings.thinking_budget,
         compact_threshold=settings.compact_threshold,
@@ -3228,9 +3258,6 @@ def create_model_and_formatter(
         resize_images_to_max_bytes=resize_images_to_max_bytes,
     )
 
-    info = provider.get_model_info(selected_model_id)
-    wrapped_model.display_name = info.name if info else None
-    wrapped_model.resolved_model_info = info or model_info
     return wrapped_model, formatter
 
 

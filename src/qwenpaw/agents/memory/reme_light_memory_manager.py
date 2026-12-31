@@ -87,6 +87,10 @@ from ...providers.fallback_chat_model import (
     FallbackChatModel,
     get_model_identity,
 )
+from ...providers.model_cooldown import (
+    CooldownPolicy,
+    resolve_cooldown_policy,
+)
 from ...utils.io_utils import run_sync_io
 
 if TYPE_CHECKING:
@@ -96,6 +100,10 @@ if TYPE_CHECKING:
 
 
 def _supports_images(model: Any) -> bool:
+    if isinstance(model, FallbackChatModel):
+        # Cooling models remain eligible if earlier candidates fail.
+        candidates = model._models  # pylint: disable=protected-access
+        return all(_supports_images(candidate) for candidate in candidates)
     return getattr(
         getattr(model, "formatter", None),
         "qwenpaw_supports_image",
@@ -636,13 +644,18 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             )
             main_model = None
         model = main_model
-        if memory_slot is not None and (
-            main_model is None
-            or get_model_identity(main_model)
-            != (
-                memory_slot.provider_id,
-                memory_slot.model,
+        primary_identity = None
+        if memory_slot is not None and main_model is not None:
+            # Cooldown changes the first attempt, not the configured primary.
+            primary = (
+                main_model._models[0]  # pylint: disable=protected-access
+                if isinstance(main_model, FallbackChatModel)
+                else main_model
             )
+            primary_identity = get_model_identity(primary)
+        if memory_slot is not None and primary_identity != (
+            memory_slot.provider_id,
+            memory_slot.model,
         ):
             try:
                 memory_model, _ = await create_model_and_formatter_async(
@@ -664,10 +677,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                 )
             else:
                 memory_identity = get_model_identity(memory_model)
-                if (
-                    main_model is not None
-                    and memory_identity == get_model_identity(main_model)
-                ):
+                if memory_identity == primary_identity:
                     # Provider aliases/case can resolve to the same primary.
                     # Reuse its original chain and fallback-trigger policy.
                     model = main_model
@@ -681,16 +691,27 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                     ):
                         # Never send memory images to a text-only main model.
                         fallback = None
+                    # Match the filtered chat fallback chain before
+                    # deduplication drops a slot shared with memory_model.
+                    cooldown_policy = (
+                        resolve_cooldown_policy(
+                            getattr(agent_config, f"fallback_policy", None),
+                        )
+                        if isinstance(main_model, FallbackChatModel)
+                        else CooldownPolicy(enabled=False)
+                    )
                     if isinstance(fallback, FallbackChatModel):
                         fallback = fallback.without_models({memory_identity})
-                    model = (
-                        FallbackChatModel(
+                    if fallback is None:
+                        model = memory_model
+                    else:
+                        model = FallbackChatModel(
                             [memory_model, fallback],
                             fallback_on_any_error=True,
+                            cooldown=cooldown_policy,
                         )
-                        if fallback is not None
-                        else memory_model
-                    )
+                        if isinstance(main_model, FallbackChatModel):
+                            model.inherit_cooldown_epoch(fallback, main_model)
         await self._reme.update_component(
             "as_llm",
             "default",
