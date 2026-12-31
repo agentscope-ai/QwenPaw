@@ -40,12 +40,17 @@ let selectionRevision = 0;
 
 interface LoopState {
   selectedModeId: string;
+  pendingSelection: Promise<boolean> | null;
   availableModes: LoopModeInfo[];
   sessionState: LoopSessionState;
   activeMode: LoopModeInfo | null;
   catalogLoading: boolean;
   catalogError: boolean;
   setSelectedMode: (modeId: string) => void;
+  saveSelectedMode: (
+    modeId: string,
+    persist: () => Promise<boolean>,
+  ) => Promise<boolean>;
   setAvailableModes: (modes: LoopModeInfo[]) => void;
   setStartingMode: (mode: LoopModeInfo) => void;
   setRunningMode: () => void;
@@ -61,6 +66,7 @@ interface LoopState {
 
 export const useLoopStore = create<LoopState>((set, get) => ({
   selectedModeId: DEFAULT_LOOP_MODE.id,
+  pendingSelection: null,
   availableModes: [DEFAULT_LOOP_MODE],
   sessionState: "idle",
   activeMode: null,
@@ -70,6 +76,22 @@ export const useLoopStore = create<LoopState>((set, get) => ({
   setSelectedMode: (modeId) => {
     selectionRevision += 1;
     set({ selectedModeId: modeId });
+  },
+  saveSelectedMode: (modeId, persist) => {
+    // Submissions share the result of this write. A failed or superseded
+    // switch must leave the draft unsent, not send it under the old mode.
+    const pending: Promise<boolean> = persist()
+      .then((saved) => {
+        if (!saved || get().pendingSelection !== pending) return false;
+        get().setSelectedMode(modeId);
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => {
+        if (get().pendingSelection === pending) set({ pendingSelection: null });
+      });
+    set({ pendingSelection: pending });
+    return pending;
   },
   setAvailableModes: (modes) => {
     const normalized = normalizeModes(modes);
@@ -100,6 +122,7 @@ export const useLoopStore = create<LoopState>((set, get) => ({
       sessionState: "idle",
       activeMode: null,
       selectedModeId: DEFAULT_LOOP_MODE.id,
+      pendingSelection: null,
     });
   },
   setCatalogLoading: (loading) => set({ catalogLoading: loading }),
@@ -155,7 +178,8 @@ export function findLoopModeForCommand(text: string): LoopModeInfo | null {
 
 export function prepareLoopModeMessage(text: string): string {
   const state = useLoopStore.getState();
-  if (state.sessionState !== "idle") return text;
+  // An empty command would show usage help instead of submitting the media.
+  if (state.sessionState !== "idle" || !text.trim()) return text;
   const selected = getSelectedLoopMode();
   const manual = findLoopModeForCommand(text);
   if (!manual && text.trimStart().startsWith("/")) return text;

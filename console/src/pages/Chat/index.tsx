@@ -1707,6 +1707,8 @@ export default function ChatPage() {
             if (!locateQueue()) return true;
           }
         }
+        const selection = useLoopStore.getState().pendingSelection;
+        if (selection && !(await selection)) return false;
         if (loopReadyRef.current) await loopReadyRef.current;
         const store = useMessageQueueStore.getState();
         const freshQueueId = locateQueue();
@@ -5106,8 +5108,10 @@ export default function ChatPage() {
               size: f.size,
             }));
       const requestContext = captureRequestContext(data.context);
-      if (usesQwenPawBackend && loopReadyRef.current) {
-        await loopReadyRef.current;
+      if (usesQwenPawBackend) {
+        const selection = useLoopStore.getState().pendingSelection;
+        if (selection && !(await selection)) return false;
+        if (loopReadyRef.current) await loopReadyRef.current;
         if (queueVisitRef.current !== admissionVisit) return false;
       }
       // A late admission can still be queued for the original chat after

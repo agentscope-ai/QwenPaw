@@ -97,12 +97,39 @@ export function LoopModeSelector({
   const activeMode = useLoopStore((state) => state.activeMode);
   const catalogLoading = useLoopStore((state) => state.catalogLoading);
   const catalogError = useLoopStore((state) => state.catalogError);
-  const setSelectedMode = useLoopStore((state) => state.setSelectedMode);
-
   const canSwitchAdvisor =
     sessionState === "awaiting_user" &&
     activeMode?.id === ADVISOR_LOOP_MODE_ID &&
     Boolean(chatId);
+
+  const selectMode = async (mode: LoopModeInfo) => {
+    const store = useLoopStore.getState();
+    if (!chatId) {
+      store.setSelectedMode(mode.id);
+    } else {
+      const scope = { chatId, agentId, version: exitScopeVersion.current };
+      setSwitchingScope(scope);
+      setSwitchErrorScope(null);
+      const saved = await store.saveSelectedMode(mode.id, async () => {
+        if (canSwitchAdvisor && mode.id !== activeMode?.id) {
+          await advisorModeApi.exitSession(chatId);
+          if (!isCurrentScope(scope)) return false;
+          store.clearActiveMode();
+        }
+        await chatApi.updateChat(chatId, { loop_mode_id: mode.id });
+        return isCurrentScope(scope);
+      });
+      if (!isCurrentScope(scope)) return;
+      setSwitchingScope(null);
+      if (!saved) {
+        setSwitchErrorScope(scope);
+        return;
+      }
+    }
+    setOpen(false);
+    if (mode.id === ADVISOR_LOOP_MODE_ID) setAdvisorSetupOpen(true);
+  };
+
   const selectedMode = canSwitchAdvisor
     ? activeMode
     : availableModes.find((mode) => mode.id === selectedModeId) ??
@@ -168,41 +195,7 @@ export function LoopModeSelector({
               }`}
               key={mode.id}
               disabled={switching}
-              onClick={async () => {
-                if (chatId) {
-                  const requestVersion = exitScopeVersion.current;
-                  const requestScope = {
-                    chatId,
-                    agentId,
-                    version: requestVersion,
-                  };
-                  setSwitchingScope(requestScope);
-                  setSwitchErrorScope(null);
-                  try {
-                    if (canSwitchAdvisor && mode.id !== activeMode?.id) {
-                      await advisorModeApi.exitSession(chatId);
-                      if (!isCurrentScope(requestScope)) return;
-                      useLoopStore.getState().clearActiveMode();
-                    }
-                    await chatApi.updateChat(chatId, { loop_mode_id: mode.id });
-                    if (exitScopeVersion.current !== requestVersion) return;
-                  } catch {
-                    if (exitScopeVersion.current === requestVersion) {
-                      setSwitchErrorScope(requestScope);
-                    }
-                    return;
-                  } finally {
-                    if (exitScopeVersion.current === requestVersion) {
-                      setSwitchingScope(null);
-                    }
-                  }
-                }
-                setSelectedMode(mode.id);
-                setOpen(false);
-                if (mode.id === ADVISOR_LOOP_MODE_ID) {
-                  setAdvisorSetupOpen(true);
-                }
-              }}
+              onClick={() => void selectMode(mode)}
               role="option"
               type="button"
             >

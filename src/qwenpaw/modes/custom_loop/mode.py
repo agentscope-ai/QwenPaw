@@ -14,6 +14,7 @@ from ...runtime.slash_command_registry import CommandSpec
 from ..catalog import LoopModeInfo
 from ..base import AgentMode
 from ..base import find_active_explicit_mode
+from ..goal.helpers import rewrite_user_msg
 
 
 def _system_message(text: str) -> Msg:
@@ -23,15 +24,6 @@ def _system_message(text: str) -> Msg:
         role="system",
         content=[TextBlock(type="text", text=text)],
     )
-
-
-def _rewrite_user_message(ctx: HookContext, text: str) -> None:
-    """Replace the dispatched slash command with its task text."""
-    if not ctx.input_msgs:
-        return
-    message = ctx.input_msgs[-1]
-    if isinstance(message, Msg):
-        message.content = [TextBlock(type="text", text=text)]
 
 
 def _reset_mode_handler(ctx: HookContext, mode_id: str) -> None:
@@ -165,7 +157,7 @@ class DeclarativeLoopMode(AgentMode):
             return _system_message(
                 f"Custom loop mode '{self.config.name}' is active.",
             )
-        _rewrite_user_message(ctx, task)
+        rewrite_user_msg(ctx, task, preserve_non_text=True)
         return None
 
 

@@ -177,6 +177,19 @@ describe("loopStore state transitions (A#85096690)", () => {
     expect(prepareLoopModeMessage("hello")).toBe("hello");
   });
 
+  it("isolates pending writes when switching chats", async () => {
+    const store = useLoopStore.getState();
+    const old = store.saveSelectedMode("mission", async () => true);
+    expect(useLoopStore.getState().pendingSelection).toBe(old);
+    store.resetSessionMode();
+    expect(useLoopStore.getState().pendingSelection).toBeNull();
+    const current = store.saveSelectedMode("goal", async () => true);
+    expect(await old).toBe(false);
+    expect(await current).toBe(true);
+    expect(useLoopStore.getState().pendingSelection).toBeNull();
+    expect(prepareLoopModeMessage("next")).toBe("/goal next");
+  });
+
   it("indicator reflects correct state after rapid transitions", () => {
     // Simulate rapid state changes (e.g., fast loop iterations)
     useLoopStore.getState().setStartingMode(goalMode);
@@ -202,6 +215,13 @@ describe("loopStore state transitions (A#85096690)", () => {
 
   it("leaves default mode messages unchanged", () => {
     expect(prepareLoopModeMessage("hello")).toBe("hello");
+  });
+
+  it("does not turn an attachment-only submission into a help command", () => {
+    useLoopStore.getState().setSelectedMode("goal");
+    expect(beginLoopModeSubmission("")).toBe("");
+    expect(beginLoopModeSubmission("  ")).toBe("  ");
+    expect(beginLoopModeSubmission("inspect this")).toBe("/goal inspect this");
   });
 
   it("does not duplicate a manually entered loop command", () => {

@@ -12,6 +12,7 @@ from agentscope.message import Msg, TextBlock
 
 from ..catalog import LoopModeInfo
 from ..base import AgentMode, find_active_explicit_mode
+from ..goal.helpers import rewrite_user_msg
 from ...app.agent_context import scoped_session_id
 from ...loop.gates.base import StopAction
 from ...runtime.hooks import HookBase, HookContext
@@ -242,7 +243,7 @@ class MissionMode(AgentMode):
             "phase": "prd_generation",
         }
 
-        _rewrite_user_msg(ctx, prompt)
+        rewrite_user_msg(ctx, prompt, preserve_non_text=True)
         logger.info(
             f"Mission started session={session_id}" f" loop_dir={loop_dir}",
         )
@@ -290,17 +291,6 @@ def _info_msg(text: str) -> Msg:
         content=[TextBlock(type="text", text=text)],
         role="system",
     )
-
-
-def _rewrite_user_msg(ctx: "Any", text: str) -> None:
-    """Replace the last user message with *text*."""
-    msgs = getattr(ctx, "input_msgs", None)
-    if not msgs:
-        return
-    last = msgs[-1]
-    if not isinstance(last, Msg):
-        return
-    last.content = [TextBlock(type="text", text=text)]
 
 
 __all__ = ["MissionMode"]

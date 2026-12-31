@@ -68,6 +68,7 @@ const {
   mockOwnershipState,
   mockCopyText,
   mockBeginLoopModeSubmission,
+  mockPendingSelection,
   mockRequiresQwenPawModel,
   mockSdkInput,
   mockResolveChat,
@@ -96,6 +97,7 @@ const {
   mockOwnershipState: { acquire: true },
   mockCopyText: vi.fn().mockResolvedValue(undefined),
   mockBeginLoopModeSubmission: vi.fn((text: string) => text),
+  mockPendingSelection: vi.fn<() => Promise<boolean> | null>(() => null),
   mockRequiresQwenPawModel: vi.fn(() => true),
   mockSdkInput: { loading: false, setSessionLoading: vi.fn() },
   mockResolveChat: vi.fn(),
@@ -434,6 +436,7 @@ vi.mock("@/stores/loopStore", () => ({
     {
       getState: vi.fn(() => ({
         availableModes: [],
+        pendingSelection: mockPendingSelection(),
         selectedMode: null,
         setSelectedMode: vi.fn(),
         resetSessionMode: vi.fn(),
@@ -753,6 +756,7 @@ describe("ChatPage coverage", () => {
     mockOwnershipState.acquire = true;
     mockCopyText.mockClear();
     mockBeginLoopModeSubmission.mockReset();
+    mockPendingSelection.mockReset();
     mockBeginLoopModeSubmission.mockImplementation((text: string) => text);
     mockRequiresQwenPawModel.mockReset();
     mockRequiresQwenPawModel.mockReturnValue(true);
@@ -2522,6 +2526,37 @@ describe("ChatPage coverage", () => {
   });
 
   // ── handleBeforeSubmit: SDK query override ─────────────────────────────
+  it.each([true, false])(
+    "waits for the selector write before submitting (saved=%s)",
+    async (saved) => {
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      let finish!: (success: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+      mockPendingSelection.mockReturnValue(pending);
+      const submission = capturedOptions.sender.beforeSubmit({ query: "next" });
+      await act(async () => {});
+      expect(mockBeginLoopModeSubmission).not.toHaveBeenCalled();
+      mockBeginLoopModeSubmission.mockImplementation(
+        (text: string) => `/goal ${text}`,
+      );
+      finish(saved);
+      if (saved) {
+        expect(await submission).toMatchObject({
+          proceed: true,
+          query: "/goal next",
+        });
+      } else {
+        expect(await submission).toBe(false);
+        expect(mockBeginLoopModeSubmission).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("waits for the session mode before preparing a fast first message", async () => {
     const { fetchActiveLoopMode } = await import("@/stores/loopStore");
     let restore!: () => void;
