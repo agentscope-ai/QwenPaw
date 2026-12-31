@@ -26,12 +26,14 @@ from qwenpaw.app.chats.api import (
     delete_chat,
     get_chat,
     get_chat_messages,
+    get_fork_capability,
     get_chat_user_messages,
     get_chat_user_message_text,
     recover_pending_forks,
 )
-from qwenpaw.app.task_tracker import TaskTracker
-from qwenpaw.app.task_tracker import RunUnavailableError
+from qwenpaw.app.multi_agent_manager import MultiAgentManager
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.registry import RunUnavailableError
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.manager import ChatManager
@@ -44,6 +46,7 @@ from qwenpaw.app.chats.session import (
 )
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.plugins.harnesses import HarnessEvent, HarnessEventKind
 from qwenpaw.schemas import AgentRequest, Message, Role, RunStatus, TextContent
 from qwenpaw.token_usage.turn_usage import TURN_USAGE_META_KEY
 
@@ -295,13 +298,11 @@ def _chat() -> ChatSpec:
 
 
 def _workspace(store) -> SimpleNamespace:
-    tracker = TaskTracker()
-    tracker.get_status = AsyncMock(return_value="running")
     return SimpleNamespace(
         agent_id="test-transcript-api",
         transcript_store=store,
         config=SimpleNamespace(backend="qwenpaw"),
-        task_tracker=tracker,
+        sessions=SessionRegistry(),
     )
 
 
@@ -366,9 +367,6 @@ async def test_get_chat_returns_the_bounded_transcript_page(
     assert history.messages[0].metadata["qwenpaw_turn_state"] == {
         "status": "completed",
     }
-    assert history.steer_scope == (
-        "test-transcript-api:('session-1', 'user-1', 'console')"
-    )
     assert history.history is not None
     assert history.history.has_more is True
     session.get_session_state_dict.assert_not_awaited()
@@ -383,7 +381,6 @@ async def test_get_chat_returns_the_bounded_transcript_page(
     assert [item.content[0].text for item in complete.messages] == [
         f"turn {number}" for number in range(1, 7)
     ]
-    assert complete.steer_scope == history.steer_scope
     store.start_turn(
         session_id="session-1",
         user_id="user-1",
@@ -402,23 +399,6 @@ async def test_get_chat_returns_the_bounded_transcript_page(
             ],
         ),
     )
-    store.accept_steer(
-        session_id="session-1",
-        turn_id="cancel-before-output",
-        client_message_id="failed-file",
-        content=[
-            {
-                "type": "file",
-                "file_url": "/media/probe.txt",
-                "file_name": "probe.txt",
-            },
-        ],
-    )
-    store.fail_steers(
-        session_id="session-1",
-        turn_id="cancel-before-output",
-        reason="cancelled",
-    )
     store.finish_turn(
         session_id="session-1",
         turn_id="cancel-before-output",
@@ -436,36 +416,8 @@ async def test_get_chat_returns_the_bounded_transcript_page(
         workspace=_workspace(store),
     )
     page = await get_chat_messages(**arguments)
-    assert page.steer_scope == history.steer_scope
     assert page.turn_fork_capabilities == {"cancel-before-output": False}
-    assert page.steer["needs_sync"] is False
-    assert page.steer["active_turn_id"] is None
-    page_receipts = page.steer["receipts_by_turn"]["cancel-before-output"]
-    assert len(page_receipts) == 1
-    assert page_receipts[0]["status"] == "failed"
-    assert page_receipts[0]["content"][0]["file_name"] == "probe.txt"
     assert len(page.model_dump_json().encode()) <= 4096
-    oversized = {
-        **page_receipts[0],
-        "content": [
-            {"type": "text", "text": "x" * 8192},
-        ],
-    }
-    with patch.object(
-        store,
-        "history_steers",
-        return_value={
-            "cancel-before-output": [oversized],
-        },
-    ):
-        with pytest.raises(HTTPException) as budget:
-            await get_chat_messages(**arguments)
-        assert budget.value.status_code == 400
-        assert budget.value.detail == "History page byte limit is too small"
-    with patch.object(store, "history_steers", side_effect=OSError("bad")):
-        with pytest.raises(HTTPException) as unavailable:
-            await get_chat_messages(**arguments)
-        assert unavailable.value.status_code == 503
     with patch.object(store, "can_fork_turn", return_value=True) as capability:
         available_page = await get_chat_messages(**arguments)
         assert available_page.turn_fork_capabilities == {
@@ -482,9 +434,6 @@ async def test_get_chat_returns_the_bounded_transcript_page(
     assert page.messages[0].metadata["qwenpaw_turn_state"]["status"] == (
         "canceled"
     )
-    receipt = store.list_steers(session_id="session-1", latest=True)[0]
-    assert receipt["status"] == "failed"
-    assert receipt["content"][0]["file_name"] == "probe.txt"
     store.close()
 
 
@@ -1014,8 +963,7 @@ async def test_legacy_reads_return_before_shared_migration_finishes(
         mgr=SimpleNamespace(get_chat=AsyncMock(return_value=child)),
         workspace=workspace,
     )
-    assert child_page.steer_scope != projected.steer_scope
-    assert child.session_id in child_page.steer_scope
+    assert child_page.messages[0].content == inherited.messages[0].content
 
     page = store.get_page(
         session_id="session-1",
@@ -1078,6 +1026,53 @@ async def test_delete_chat_data_removes_all_persistence(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("missing_channel", [False, True])
+@pytest.mark.parametrize("missing_storage", [False, True])
+async def test_delete_console_preserves_acp(
+    tmp_path,
+    missing_channel,
+    missing_storage,
+):
+    index = tmp_path / "chats.json"
+    manager = ChatManager(repo=JsonChatRepository(index))
+    acp = dict(session_id="shared", user_id="acp_user", channel="")
+    console = dict(acp, channel="console")
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        store.write_runtime_state(**acp, state={"source": "acp"})
+        store.write_runtime_state(**console, state={"source": "console"})
+        acp_path = store._store_path(store.storage_id_for(**acp))
+        owner = store.storage_id_for(**console)
+        console_path = store._store_path(owner)
+        await manager.create_chat(ChatSpec(id=owner, **console))
+
+    raw = json.loads(index.read_bytes())
+    if missing_channel:
+        raw["chats"][0].pop("channel")
+    if missing_storage:
+        raw["chats"][0].pop("storage_id")
+    index.write_text(json.dumps(raw))
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        workspace = _workspace(store)
+        workspace.chat_manager = manager
+        workspace.session = DatabaseSession(
+            catalog=store,
+            legacy_save_dir=str(tmp_path / "sessions"),
+        )
+        with patch(
+            "qwenpaw.app.chats.api.CHECKPOINT_RUNTIME."
+            "delete_session_checkpoints",
+            new_callable=AsyncMock,
+        ):
+            assert await delete_chat(owner, manager, workspace) == {
+                "deleted": True,
+            }
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        assert acp_path.exists() and not console_path.exists()
+        assert store.read_runtime_state(**acp).state == {"source": "acp"}
+        assert store.read_runtime_state(**console) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["checkpoint", "staged"])
 async def test_delete_retry_finishes_original_storage(
     tmp_path,
@@ -1093,14 +1088,21 @@ async def test_delete_retry_finishes_original_storage(
         user_id=chat.user_id,
         channel=chat.channel,
     )
-    workspace = SimpleNamespace(
+
+    class WorkspaceHarness(SimpleNamespace):
+        stream_query = Workspace.stream_query
+        _stream_as_writer = Workspace._stream_as_writer
+        wait_execution_ready = Workspace.wait_execution_ready
+
+    workspace = WorkspaceHarness(
+        config=SimpleNamespace(backend="qwenpaw"),
         transcript_store=store,
         chat_manager=manager,
         session=DatabaseSession(
             catalog=store,
             legacy_save_dir=str(tmp_path / "sessions"),
         ),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     unlink = Path.unlink
     failed = False
@@ -1150,8 +1152,7 @@ async def test_delete_retry_finishes_original_storage(
         assert replacement.id != chat.id
         workspace._manager = None
         workspace._stream_query = Mock()
-        stream = Workspace.stream_query.__wrapped__(
-            workspace,
+        stream = workspace.stream_query(
             AgentRequest(**identity, input=[]),
         )
         with pytest.raises(RunUnavailableError, match="deletion is pending"):
@@ -1164,12 +1165,8 @@ async def test_delete_retry_finishes_original_storage(
         retry.cancel()
         try:
             with pytest.raises(RunUnavailableError):
-                async with workspace.task_tracker.session_execution(
-                    tuple(identity.values()),
-                    owner="probe",
-                    can_start=AsyncMock(return_value=True),
-                ):
-                    pytest.fail("Cleanup released its writer protection")
+                with workspace.sessions.session_execution("probe") as bind:
+                    bind(tuple(identity.values()))
         finally:
             cleanup_release.set()
         with pytest.raises(asyncio.CancelledError):
@@ -1188,7 +1185,10 @@ async def test_delete_retry_finishes_original_storage(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ("copy", "registration"))
+@pytest.mark.parametrize(
+    "phase",
+    ("lookup", "admission", "copy", "registration"),
+)
 async def test_fork_cancellation_waits_for_consistent_finish(
     phase: str,
 ) -> None:
@@ -1199,6 +1199,14 @@ async def test_fork_cancellation_waits_for_consistent_finish(
     release_thread = threading.Event()
     release_async = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    async def lookup(chat_id):
+        if phase == "lookup" or (
+            phase == "admission" and manager.get_chat.await_count == 2
+        ):
+            reached.set()
+            await release_async.wait()
+        return parent
 
     def fork_at_turn(**_kwargs) -> int:
         if phase == "copy":
@@ -1214,17 +1222,21 @@ async def test_fork_cancellation_waits_for_consistent_finish(
 
     store = SimpleNamespace(
         fork_at_turn=fork_at_turn,
+        read_provider_state=Mock(
+            return_value={"binding": None, "boundaries": {}},
+        ),
         delete_session=Mock(),
     )
     manager = SimpleNamespace(
-        get_chat=AsyncMock(return_value=parent),
+        get_chat=AsyncMock(side_effect=lookup),
         create_chat=AsyncMock(side_effect=create_chat),
     )
     workspace = SimpleNamespace(
+        stop=AsyncMock(),
         transcript_store=store,
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
         config=SimpleNamespace(backend="qwenpaw"),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
 
     task = asyncio.create_task(
@@ -1235,14 +1247,31 @@ async def test_fork_cancellation_waits_for_consistent_finish(
             workspace,
         ),
     )
-    await asyncio.wait_for(reached.wait(), 5)
-    task.cancel()
-    release_thread.set()
-    release_async.set()
+    host = MultiAgentManager()
+    try:
+        async with asyncio.timeout(5):
+            await reached.wait()
+            await host._graceful_stop_old_instance(workspace, "agent")
+            workspace.stop.assert_not_awaited()
+            replacement = SimpleNamespace(sessions=workspace.sessions)
+            assert not await replacement.sessions.snapshot_active_tasks(
+                owner=replacement,
+                drain=True,
+            )
+    finally:
+        task.cancel()
+        release_thread.set()
+        release_async.set()
+        async with asyncio.timeout(5):
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.gather(*host._cleanup_tasks)
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
+    assert task.cancelled()
+    workspace.stop.assert_awaited_once_with(final=False)
+    assert not await workspace.sessions.snapshot_active_tasks()
+    if phase in ("admission", "lookup"):
+        manager.create_chat.assert_not_awaited()
+        return
     manager.create_chat.assert_awaited_once()
     created = manager.create_chat.await_args.args[0]
     assert created.meta == {"keep": "value"}
@@ -1271,10 +1300,9 @@ async def test_delete_keeps_shared_session_data(anonymous: bool) -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
-            request_stop=AsyncMock(return_value=False),
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1286,7 +1314,7 @@ async def test_delete_keeps_shared_session_data(anonymous: bool) -> None:
 
     assert result == {"deleted": True}
     store.delete_session.assert_not_called()
-    workspace.task_tracker.request_stop.assert_awaited_once_with(first.id)
+    workspace.sessions.close_chats.assert_called_once_with([first.id])
     manager.delete_chats.assert_awaited_once_with(chat_ids=[first.id])
 
 
@@ -1304,10 +1332,9 @@ async def test_delete_cleanup_failure_keeps_durable_retry_owner() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
     checkpoint_delete = AsyncMock(side_effect=OSError("disk error"))
@@ -1336,7 +1363,10 @@ async def test_delete_cleanup_failure_keeps_durable_retry_owner() -> None:
 
 
 @pytest.mark.asyncio
-async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_native_fork_registration_failure_keeps_provider_owner(
+    confirmed: bool,
+) -> None:
     parent = _chat()
     store = SimpleNamespace(
         fork_at_turn=Mock(return_value=1),
@@ -1358,17 +1388,30 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
         mark_pending_fork_bound=Mock(),
         finish_pending_fork=Mock(),
     )
+    saved = Mock()
+    saved.attach_mock(store.record_provider_fact, "binding")
+    saved.attach_mock(store.mark_pending_fork_bound, "recoverable")
     manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=parent),
         create_chat=AsyncMock(side_effect=OSError("chats.json write failed")),
     )
-    backend_call = AsyncMock(return_value="provider-child-1")
+    # A fork whose account and project were confirmed names all of it.
+    binding = {
+        "external_session_id": "provider-child-1",
+        "namespace": "account",
+        "cwd": "/project",
+        "fork_receipt": "provider-turn-1",
+    }
+    bound = HarnessEvent(HarnessEventKind.SESSION_BOUND, data=binding)
+    backend_call = AsyncMock(
+        return_value=bound if confirmed else "provider-child-1",
+    )
     workspace = SimpleNamespace(
         transcript_store=store,
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
         config=SimpleNamespace(backend="codex", backend_settings={}),
         backend_runtime=SimpleNamespace(call=backend_call),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
 
     with patch(
@@ -1384,6 +1427,7 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
             )
 
     backend_call.assert_awaited_once()
+    assert not await workspace.sessions.snapshot_active_tasks()
     store.record_provider_fact.assert_called_once()
     assert (
         store.record_provider_fact.call_args.kwargs["data"][
@@ -1396,7 +1440,10 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
     store.mark_pending_fork_bound.assert_called_once_with(
         store.begin_pending_fork.call_args.args[0].id,
         "provider-child-1",
+        {**binding, "provider": "codex"} if confirmed else None,
     )
+    # The pending row comes first: recovery registers the fork from it.
+    assert [call[0] for call in saved.mock_calls] == ["recoverable", "binding"]
     store.finish_pending_fork.assert_not_called()
     store.delete_session.assert_not_called()
 
@@ -1431,7 +1478,7 @@ async def test_concurrent_native_forks_keep_live_local_copy(
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
         config=SimpleNamespace(backend="codex", backend_settings={}),
         backend_runtime=SimpleNamespace(call=call),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     tasks = []
     try:
@@ -1469,7 +1516,15 @@ async def test_concurrent_native_forks_keep_live_local_copy(
                 ),
             )
             await asyncio.wait({tasks[1]}, timeout=0.2)
-            assert workspace.task_tracker.native_fork_lock.locked()
+            assert workspace.sessions.native_fork_lock.locked()
+            active = await workspace.sessions.snapshot_active_tasks(
+                owner=workspace,
+                drain=True,
+            )
+            # Native fork shields its writer from cancellation of the caller.
+            assert tasks[1] in active.values()
+            (writer,) = set(active.values()) - {tasks[1]}
+            assert not writer.done()
             assert not tasks[1].done()
             live_copy = (
                 tmp_path / "transcripts" / (children[0].storage_id + ".db")
@@ -1483,6 +1538,8 @@ async def test_concurrent_native_forks_keep_live_local_copy(
                 assert isinstance(results[0], ChatSpec)
             assert isinstance(results[1], ChatSpec)
             assert call.await_count == 2
+            assert writer.done() and not writer.cancelled()
+            assert not await workspace.sessions.snapshot_active_tasks()
             assert not store.pending_forks()
             for child in children:
                 assert await manager.get_chat(child.id) is not None
@@ -1496,7 +1553,19 @@ async def test_concurrent_native_forks_keep_live_local_copy(
 
 
 @pytest.mark.asyncio
-async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
+@pytest.mark.parametrize(
+    "own, replaced",
+    [(True, False), (True, True), (True, "cleared"), (False, False)],
+)
+async def test_history_reads_fork_capability_without_starting_codex(
+    tmp_path,
+    own,
+    replaced,
+):
+    """In a chat that a user opened in the Console. Any other has its
+    imported turns matched on each read, as it always had. A new thread
+    of such a chat does not hold them, and is not read for them. Nor is
+    there one to read once its thread was cleared."""
     store = TranscriptCatalog(tmp_path)
     identity = dict(
         session_id="session-1",
@@ -1521,9 +1590,32 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
         data={
             "provider": "codex",
             "external_session_id": "native-parent",
+            **({"namespace": "account"} if replaced is True else {}),
         },
     )
+    if replaced == "cleared":
+        store.record_provider_fact(
+            **identity,
+            kind="session_bound",
+            data={"provider": "codex", "external_session_id": None},
+        )
+
+    def match(turn_id):
+        store.record_provider_fact(
+            **identity,
+            kind="turn_boundary",
+            turn_id=turn_id,
+            data={
+                "provider": "codex",
+                "external_session_id": "native-parent",
+                "boundary_kind": "turn",
+                "boundary_id": turn_id,
+            },
+        )
+
     call = AsyncMock(return_value=[])
+    chat = _chat() if own else _chat().model_copy(update={"source": "cron"})
+    manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
     workspace = SimpleNamespace(
         transcript_store=store,
         config=SimpleNamespace(backend="codex"),
@@ -1542,57 +1634,69 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
             request_cache = {}
             result = await _history_fork_capabilities(
                 page.messages,
-                _chat(),
-                SimpleNamespace(get_chat=AsyncMock(return_value=_chat())),
+                chat,
+                manager,
                 workspace,
                 native_capabilities=request_cache,
             )
             assert len(result) == 5
-            assert not any(result.values())
-            assert call.await_count == 1
+            # An imported turn of the chat's own thread is matched when a
+            # fork asks. Elsewhere the thread was read, and held none.
+            assert set(result.values()) == {own and not replaced}
+            reads = 0 if own else 1
+            assert call.await_count == reads
             # Budget retries share this request's capability snapshot.
             assert (
                 await _history_fork_capabilities(
                     page.messages,
-                    _chat(),
+                    chat,
                     None,
                     workspace,
                     native_capabilities=request_cache,
                 )
                 == result
             )
-            assert call.await_count == 1
+            assert call.await_count == reads
+            if own:
+                # Asking for one turn reads the imported thread, and so
+                # answers.
+                turn = next(iter(result))
+                asked = (chat.id, turn, manager, workspace)
+                call.side_effect = lambda *_, **__: match(turn) or []
+                reads = 0 if replaced else 1
+                assert await get_fork_capability(*asked) == {
+                    "can_fork": not replaced,
+                    "reason": "This turn has no completed native fork boundary"
+                    if replaced
+                    else None,
+                }
+                assert call.await_count == reads
             for turn_id in result:
-                store.record_provider_fact(
-                    **identity,
-                    kind="turn_boundary",
-                    turn_id=turn_id,
-                    data={
-                        "provider": "codex",
-                        "external_session_id": "native-parent",
-                        "boundary_kind": "turn",
-                        "boundary_id": turn_id,
-                    },
-                )
+                match(turn_id)
             descriptor.capabilities.fork_mode = "latest"
             refreshed = await _history_fork_capabilities(
                 page.messages,
-                _chat(),
+                chat,
                 None,
                 workspace,
             )
             assert sum(refreshed.values()) == 1
             assert refreshed[next(reversed(result))]
-            assert call.await_count == 1
+            assert call.await_count == reads
     finally:
         store.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("already_registered", [False, True])
+@pytest.mark.parametrize(
+    "written",
+    ["binding", "pending row", "thread only", "{thread}", '{"thread": 1}'],
+)
 async def test_pending_native_fork_recovers_from_recorded_binding(
     tmp_path: Path,
     already_registered: bool,
+    written: str,
 ) -> None:
     store = TranscriptCatalog(tmp_path)
     child = ChatSpec(
@@ -1616,16 +1720,32 @@ async def test_pending_native_fork_recovers_from_recorded_binding(
     )
     store.begin_pending_fork(child, "codex")
     store.mark_pending_fork_calling(child.id)
-    store.record_provider_fact(
-        session_id=child.session_id,
-        user_id=child.user_id,
-        channel=child.channel,
-        kind="session_bound",
-        data={
-            "provider": "codex",
-            "external_session_id": "provider-child-1",
-        },
-    )
+    thread = {"provider": "codex", "external_session_id": "provider-child-1"}
+    binding = {
+        **thread,
+        "namespace": "account",
+        "cwd": "/project",
+        "fork_receipt": "turn-1-done",
+    }
+    if written == "binding":
+        # The pending row could not be written after the provider call.
+        store.record_provider_fact(
+            session_id=child.session_id,
+            user_id=child.user_id,
+            channel=child.channel,
+            kind="session_bound",
+            data=binding,
+        )
+    elif written == "pending row":
+        # The binding could not be written after it.
+        store.mark_pending_fork_bound(child.id, "provider-child-1", binding)
+    else:
+        # An older row, or a fork whose account was not confirmed. Its
+        # thread is the one stored, whatever the identity looks like.
+        if written.startswith("{"):
+            thread["external_session_id"] = written
+        store.mark_pending_fork_bound(child.id, thread["external_session_id"])
+        binding = thread
     manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=child if already_registered else None),
         create_chat=AsyncMock(return_value=child),
@@ -1633,7 +1753,7 @@ async def test_pending_native_fork_recovers_from_recorded_binding(
     workspace = SimpleNamespace(
         transcript_store=store,
         chat_manager=manager,
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     try:
         await recover_pending_forks(workspace)
@@ -1642,6 +1762,13 @@ async def test_pending_native_fork_recovers_from_recorded_binding(
         else:
             manager.create_chat.assert_awaited_once_with(child)
         assert store.pending_forks() == []
+        # What the fork was verified with is still there.
+        kept = store.read_provider_state(
+            session_id=child.session_id,
+            user_id=child.user_id,
+            channel=child.channel,
+        )
+        assert kept["binding"] == binding
     finally:
         store.close()
 
@@ -1661,10 +1788,9 @@ async def test_delete_restores_transcript_when_mapping_commit_fails() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1700,10 +1826,9 @@ async def test_delete_catalog_commit_failure_keeps_durable_owner() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1737,10 +1862,9 @@ async def test_delete_recovers_cleanup_after_mapping_was_committed() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1770,10 +1894,9 @@ async def test_delete_stops_running_chat(batch: bool) -> None:
         mark_deleting=AsyncMock(),
     )
     workspace = SimpleNamespace(
-        task_tracker=SimpleNamespace(
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
-            request_stop=AsyncMock(return_value=True),
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1791,7 +1914,7 @@ async def test_delete_stops_running_chat(batch: bool) -> None:
         )
 
     assert result == {"deleted": True}
-    workspace.task_tracker.request_stop.assert_awaited_once_with(chat.id)
+    workspace.sessions.close_chats.assert_called_once_with([chat.id])
     if not batch:
         manager.list_chats.assert_awaited_once_with(archived=None)
     manager.delete_chats.assert_awaited_once_with(chat_ids=[chat.id])
@@ -1863,7 +1986,7 @@ async def test_delete_drains_history_migration_before_staging(
         transcript_store=store,
         session=session,
         chat_manager=manager,
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     entered = threading.Event()
     release = threading.Event()

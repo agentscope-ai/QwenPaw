@@ -53,6 +53,8 @@ interface FrontendPluginInfo {
 export interface PluginLoadSummary {
   loaded: number;
   failed: string[];
+  /** The backend is still activating plugins, or the list request failed. */
+  pending?: boolean;
 }
 
 export class PawAppStartingError extends Error {
@@ -1061,6 +1063,15 @@ export interface PluginCatalog {
    * accepted" from "some list landed before my newer one, which then failed".
    */
   requestId: number;
+  /** Plugin activation was still running when this startup list was taken. */
+  pending?: boolean;
+}
+
+interface CatalogRequestOptions {
+  pawAppId?: string;
+  /** Ask for activation progress alongside the list. */
+  startup?: boolean;
+  signal?: AbortSignal;
 }
 
 /**
@@ -1092,7 +1103,7 @@ function isCatalogPluginFresh(
  */
 async function fetchCatalog(
   expectedEpoch?: number,
-  pawAppId?: string,
+  { pawAppId, startup, signal }: CatalogRequestOptions = {},
 ): Promise<PluginCatalog> {
   const epoch = loaderEpoch;
   const changeSequenceAtStart = changeSequence;
@@ -1104,10 +1115,12 @@ async function fetchCatalog(
   }
   const requestId = latestCatalogRequest + 1;
   latestCatalogRequest = requestId;
-  const query = pawAppId ? `?pawapp_id=${encodeURIComponent(pawAppId)}` : "";
+  let query = startup ? "?startup=1" : "";
+  if (pawAppId) query = `?pawapp_id=${encodeURIComponent(pawAppId)}`;
   const promise = (async (): Promise<PluginCatalog> => {
     const response = await fetch(getApiUrl(`/frontend_plugin${query}`), {
       headers: authHeaders(),
+      ...(startup && { cache: "no-store", signal }),
     });
     if (!response.ok) {
       if (pawAppId && response.status === 503) {
@@ -1118,7 +1131,10 @@ async function fetchCatalog(
       }
       throw new Error(`Failed to list frontend plugins (${response.status})`);
     }
-    const plugins: FrontendPluginInfo[] = await response.json();
+    const data = await response.json();
+    // Ordinary requests and older servers return a plain list.
+    const { plugins, pending }: Pick<PluginCatalog, "plugins" | "pending"> =
+      Array.isArray(data) ? { plugins: data } : data;
     // Only the newest request may rewrite the registry: list responses can
     // arrive out of order, and an older one used to clear the declaration a
     // newer list had just installed, leaving the freshly loaded plugin
@@ -1238,7 +1254,7 @@ async function fetchCatalog(
       // The snapshot is now the reference every later load compares against.
       acceptedCatalogRequestId = requestId;
     }
-    return { plugins, stale, requestId };
+    return { plugins, stale, requestId, pending };
   })();
   latestCatalogRequestInFlight = { requestId, promise };
   return promise;
@@ -1248,7 +1264,7 @@ async function fetchCatalog(
 export async function fetchFrontendPlugins(
   pawAppId?: string,
 ): Promise<PluginCatalog> {
-  return fetchCatalog(undefined, pawAppId);
+  return fetchCatalog(undefined, { pawAppId });
 }
 
 /**
@@ -1747,31 +1763,37 @@ async function executePluginScript(
   return true;
 }
 
-/** Load every installed frontend plugin during Console startup. */
-export async function loadAllPlugins(): Promise<PluginLoadSummary> {
+/**
+ * Load newly available frontends from one Console startup snapshot.
+ *
+ * The caller repeats this while the summary reports `pending`, so each pass
+ * must be safe to run after an earlier one.
+ */
+export async function loadAllPlugins(
+  signal?: AbortSignal,
+): Promise<PluginLoadSummary> {
   watchChanges();
-  let plugins: FrontendPluginInfo[];
-  let superseded = false;
+  let catalog: PluginCatalog;
   const epoch = loaderEpoch;
   try {
-    const catalog = await fetchCatalog(epoch);
-    // A newer list request superseded this one — a hot reload may have already
-    // installed some of these ids from that list. Re-running them would hand
-    // `executePluginScript` an older SDK declaration for the same id and
-    // overwrite the one the reload just registered. Skip exactly those ids and
-    // keep loading the rest: the reload only spoke for the plugin it handled.
-    superseded = catalog.stale;
-    plugins = catalog.plugins;
+    catalog = await fetchCatalog(epoch, { startup: true, signal });
   } catch (error) {
+    if (signal?.aborted) return { loaded: 0, failed: [], pending: false };
     console.warn("[PluginLoader] failed to fetch plugin list:", error);
-    return { loaded: 0, failed: [] };
+    return { loaded: 0, failed: [], pending: true };
   }
 
   // SDK Harness entries require the authoritative active owner snapshot.
   await refreshHarnessCatalog().catch(() => {});
-  const loadable = plugins
-    .filter(canExecute)
-    .filter((plugin) => !(superseded && executedPluginIds.has(plugin.id)));
+  if (signal?.aborted) return { loaded: 0, failed: [], pending: false };
+  // Skip the ids that already ran and keep loading the rest. An earlier
+  // startup pass may have installed them, and running one again would add its
+  // controls twice. A hot reload may also have installed them from a newer
+  // list; re-running those would hand `executePluginScript` an older SDK
+  // declaration and overwrite the one the reload just registered.
+  const loadable = catalog.plugins.filter(
+    (plugin) => canExecute(plugin) && !executedPluginIds.has(plugin.id),
+  );
   const results = await Promise.allSettled(
     loadable.map(async (plugin) => {
       // The generation this startup load is working from. A forced reload that
@@ -1860,7 +1882,11 @@ export async function loadAllPlugins(): Promise<PluginLoadSummary> {
       ? [`${loadable[index].id}: ${result.reason}`]
       : [],
   );
-  return { loaded: loadable.length - failed.length, failed };
+  return {
+    loaded: loadable.length - failed.length,
+    failed,
+    pending: catalog.pending,
+  };
 }
 
 interface LoadPluginOptions {
@@ -1952,10 +1978,9 @@ function loadFrontendPlugin(
       plugin = options.catalogRecord;
       catalogRequestId = acceptedCatalogRequestId;
     } else {
-      const catalog = await fetchCatalog(
-        epoch,
-        options.expectedType === "app" ? pluginId : undefined,
-      );
+      const catalog = await fetchCatalog(epoch, {
+        pawAppId: options.expectedType === "app" ? pluginId : undefined,
+      });
       catalogRequestId = catalog.requestId;
       // Wait for whichever request superseded this one and read its records
       // instead of issuing another list request: a new request here would

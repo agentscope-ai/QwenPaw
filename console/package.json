@@ -27,7 +27,7 @@
     "@agentscope-ai/design": "1.0.29",
     "@ant-design/icons": "^5.0.1",
     "@ant-design/plots": "^2.6.8",
-    "@ant-design/x-markdown": "^2.2.2",
+    "@ant-design/x-markdown": "^2.10.0",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",

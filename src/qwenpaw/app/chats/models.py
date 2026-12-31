@@ -219,6 +219,15 @@ class ChatSpec(BaseModel):
         return self.archived_at is not None
 
 
+def chat_identity(chat: ChatSpec) -> dict[str, str]:
+    """The session of a chat, as its stored history is addressed."""
+    return {
+        "session_id": chat.session_id,
+        "user_id": chat.user_id,
+        "channel": chat.channel,
+    }
+
+
 class ChatUpdate(BaseModel):
     """Mutable chat fields accepted from external clients.
 
@@ -305,8 +314,7 @@ class ChatHistory(BaseModel):
         default="idle",
         description="Conversation status: idle or running",
     )
-    steer_scope: Optional[str] = None
-    steer: dict | None = None
+    run_id: str | None = None
     turn_fork_capabilities: dict[str, bool] = Field(default_factory=dict)
     history: Optional["ChatHistoryMetadata"] = None
     context_state: Optional[ChatContextState] = None
@@ -324,8 +332,6 @@ class ChatHistoryMetadata(BaseModel):
 class ChatMessagePage(ChatHistoryMetadata):
     """One byte-bounded page of durable chat messages."""
 
-    steer_scope: Optional[str] = None
-    steer: dict | None = None
     turn_fork_capabilities: dict[str, bool] = Field(default_factory=dict)
 
     messages: list[Message] = Field(default_factory=list)

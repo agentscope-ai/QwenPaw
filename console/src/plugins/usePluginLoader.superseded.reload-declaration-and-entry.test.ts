@@ -588,8 +588,8 @@ describe("frontend plugin loader: the running build owns the declaration", () =>
     await fetchFrontendPlugins();
     expect(getPluginSdkDeclaration("A")?.version).toBe("1.2.0");
 
-    // A second startup load evaluates 2.0.0 and parks inside the import.
-    const second = loadAllPlugins();
+    // An ordinary re-run evaluates 2.0.0 and parks inside the import.
+    const second = ensureFrontendPlugin("A");
     await secondEntered;
 
     // A reload of the same build (same version and capabilities) finishes.
@@ -598,7 +598,7 @@ describe("frontend plugin loader: the running build owns the declaration", () =>
 
     // The older import now fails. Identical contents are not the same writer.
     releaseSecond();
-    await second;
+    await expect(second).rejects.toThrow("second boom");
     expect(getPluginSdkDeclaration("A")?.version).toBe("2.0.0");
 
     delete (globalThis as typeof globalThis & { __holdSecond?: unknown })

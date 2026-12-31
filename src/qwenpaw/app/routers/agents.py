@@ -22,6 +22,7 @@ from qwenpaw.exceptions import (
 
 from ...agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
 )
 from ...agents.memory.action_provider import MemoryActionProvider
 from ...agents.memory.reme_tags import (
@@ -63,6 +64,7 @@ from ...agents.skill_system import (
     is_installer_owned_skills_entry,
 )
 from ...plugins._harness_http import backend_catalog
+from ...runtime.backends.approval import resolve_approval
 from ...plugins.registry import PluginRegistry
 from ..agent_startup import AgentStartupStatus
 from ..multi_agent_manager import MultiAgentManager
@@ -114,6 +116,10 @@ class AgentSummary(BaseModel):
         "failed",
     ] = "available"
     backend_plugin_id: str | None = None
+    backend_approval_defaults: dict[str, str] = Field(default_factory=dict)
+    backend_model_defaults: dict[str, dict[str, str]] = Field(
+        default_factory=dict,
+    )
     backend_model: str | None = None
     backend_reasoning_effort: str | None = None
     active_model: ModelSlotConfig | None = None
@@ -352,6 +358,9 @@ class CreateAgentRequest(BaseModel):
     mail: AgentMailConfig | None = None
     backend: str = "qwenpaw"
     backend_settings: dict[str, Any] = Field(default_factory=dict)
+    other_backend_settings: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+    )
 
     @model_validator(mode=f"after")
     def validate_thinking_budget(self):
@@ -520,6 +529,13 @@ async def list_agents(request: Request = None) -> AgentListResponse:
     ordered_agent_ids = _display_agent_order(config)
 
     agents = []
+    managed_presets = {
+        desc.id: desc.capabilities.approval_presets
+        for desc in PluginRegistry().backend_registry.descriptors()
+        if desc.capabilities
+        and desc.capabilities.session_handoff
+        and desc.capabilities.approval_presets
+    }
     for agent_id in ordered_agent_ids:
         agent_ref = config.agents.profiles[agent_id]
         enabled = getattr(agent_ref, "enabled", True)
@@ -578,6 +594,25 @@ async def list_agents(request: Request = None) -> AgentListResponse:
                     backend_capabilities=backend_capabilities,
                     backend_status=backend_metadata["status"],
                     backend_plugin_id=backend_metadata["plugin_id"],
+                    backend_approval_defaults={
+                        name: approval.key
+                        for name, presets in managed_presets.items()
+                        if (
+                            approval := resolve_approval(
+                                agent_config,
+                                name,
+                                presets,
+                            )
+                        )
+                    },
+                    backend_model_defaults={
+                        backend_id: {
+                            key: settings[key]
+                            for key in ("model", "reasoning_effort")
+                            if isinstance(settings.get(key), str)
+                        }
+                        for backend_id, settings in agent_config.other_backend_settings.items()
+                    },
                     backend_model=agent_config.backend_settings.get("model"),
                     backend_reasoning_effort=(
                         agent_config.backend_settings.get(
@@ -933,6 +968,11 @@ async def create_agent(
         workspace_dir=str(workspace_dir),
         backend=request.backend,
         backend_settings=request.backend_settings,
+        other_backend_settings={
+            k: v
+            for k, v in request.other_backend_settings.items()
+            if k != request.backend
+        },
         language=language,
         channels=ChannelConfig(),
         mcp=MCPConfig(),
@@ -1298,8 +1338,25 @@ async def update_agent(  # pylint: disable=too-many-statements
         previous_config = deepcopy(existing_config)
         previous_config.workspace_dir = canonical_workspace_dir
 
+        changes = dict(update_data)
+        if "backend" in changes or "other_backend_settings" in changes:
+            target = changes.get("backend", existing_config.backend)
+            others = dict(existing_config.other_backend_settings)
+            if target != existing_config.backend:
+                others[
+                    existing_config.backend
+                ] = existing_config.backend_settings
+                # What was remembered for the Harness comes back only where
+                # the request names no settings. An empty mapping is a choice.
+                if "backend_settings" not in changes:
+                    changes["backend_settings"] = others.get(target, {})
+            others.update(changes.get("other_backend_settings", {}))
+            others.pop(target, None)
+            changes["other_backend_settings"] = {
+                k: v for k, v in others.items() if v
+            }
         requested = AgentProfileConfig.model_validate(
-            {**existing_config.model_dump(), **update_data},
+            {**existing_config.model_dump(), **changes},
         )
         if (
             backend_snapshot is not None
@@ -1348,7 +1405,7 @@ async def update_agent(  # pylint: disable=too-many-statements
                         "can be changed transactionally"
                     ),
                 )
-        for key in update_data:
+        for key in changes:
             if key not in {"id", "workspace_dir"}:
                 setattr(existing_config, key, getattr(requested, key))
         existing_config.id = agentId
@@ -1489,6 +1546,18 @@ async def update_agent_model_settings(
     return updated
 
 
+def _memory_reindex_conflict(
+    exc: MemoryReindexConflictError,
+) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "memory_reindex_conflict",
+            "message": str(exc),
+        },
+    )
+
+
 @router.post(
     "/{agentId}/memory/reindex",
     summary="Rebuild agent memory index",
@@ -1530,11 +1599,11 @@ async def rebuild_agent_memory_index(
         )
     try:
         response = await memory_manager.run_action("reindex", scope=scope)
+    except MemoryReindexConflictError as exc:
+        raise _memory_reindex_conflict(exc) from exc
     except EmbeddingReindexUnavailableError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
-        if str(exc) == "Memory index rebuild is already running":
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if scope == "tag":
             # ReMe 0.4.2.0 raises when the optional tag index cannot be
             # rebuilt.  A bare 500 would reach the Console without a reason.
@@ -1594,11 +1663,11 @@ async def undo_agent_memory_reindex(
         )
     try:
         response = await memory_manager.run_action("undo_reindex")
+    except MemoryReindexConflictError as exc:
+        raise _memory_reindex_conflict(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
-        if str(exc) == "Memory index rebuild is already running":
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if response is None:
         raise HTTPException(

@@ -1,22 +1,13 @@
 # -*- coding: utf-8 -*-
 # pylint: disable=redefined-outer-name,protected-access,unused-argument
 # pylint: disable=use-implicit-booleaness-not-comparison
-"""Unit tests for qwenpaw.app.inbox_trace_store.
-
-Real file IO through a monkeypatched ``_TRACE_DIR`` — no over-mocking.
-Covers: create_trace, append_trace_events (normalization, pydantic
-model_dump, non-dict filtering, default timestamps), flatten_session_messages,
-parse_session_timestamp, read_session_messages (with a fake runner),
-append_trace_from_session_delta (baseline→delta calc), finalize_trace,
-get_trace, delete_trace, and low-level _to_jsonable / _read_trace edges.
-"""
+"""Inbox execution details persisted by trace ID."""
 
 from __future__ import annotations
 
 import json
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,49 +20,6 @@ def trace_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     target = tmp_path / "inbox_traces"
     monkeypatch.setattr(trace_store, "_TRACE_DIR", target)
     return target
-
-
-# ---------------------------------------------------------------------------
-# _to_jsonable
-# ---------------------------------------------------------------------------
-
-
-def test_to_jsonable_primitives_passthrough():
-    assert trace_store._to_jsonable(None) is None
-    assert trace_store._to_jsonable("s") == "s"
-    assert trace_store._to_jsonable(1) == 1
-    assert trace_store._to_jsonable(1.5) == 1.5
-    assert trace_store._to_jsonable(True) is True
-
-
-def test_to_jsonable_list_and_dict_recursive():
-    payload = {"a": [1, {"b": "c"}], "n": None}
-    out = trace_store._to_jsonable(payload)
-    assert out == {"a": [1, {"b": "c"}], "n": None}
-
-
-def test_to_jsonable_dict_keys_stringified():
-    out = trace_store._to_jsonable({1: "a", 2: "b"})
-    assert out == {"1": "a", "2": "b"}
-
-
-def test_to_jsonable_pydantic_like_model_dump():
-    class FakeModel:
-        def model_dump(self, mode: str = "python"):
-            return {"k": "v", "mode": mode}
-
-    out = trace_store._to_jsonable(FakeModel())
-    assert out == {"k": "v", "mode": "json"}
-
-
-def test_to_jsonable_falls_back_to_repr():
-    class _Weird:
-        pass
-
-    out = trace_store._to_jsonable(_Weird())
-    assert isinstance(out, dict)
-    assert "repr" in out
-    assert "_Weird" in out["repr"]
 
 
 # ---------------------------------------------------------------------------
@@ -98,376 +46,6 @@ async def test_create_trace_default_meta_is_empty_dict(trace_dir: Path):
     await trace_store.create_trace("run-2")
     data = json.loads((trace_dir / "run-2.json").read_text(encoding="utf-8"))
     assert data["meta"] == {}
-
-
-# ---------------------------------------------------------------------------
-# append_trace_events
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_append_trace_events_appends_to_existing(trace_dir: Path):
-    await trace_store.create_trace("run-1")
-    await trace_store.append_trace_events(
-        "run-1",
-        [{"at": 1.0, "event": {"text": "first"}}],
-    )
-    await trace_store.append_trace_events(
-        "run-1",
-        [{"at": 2.0, "event": {"text": "second"}}],
-    )
-    data = json.loads((trace_dir / "run-1.json").read_text(encoding="utf-8"))
-    events = data["events"]
-    assert len(events) == 2
-    assert events[0]["event"]["text"] == "first"
-    assert events[1]["event"]["text"] == "second"
-
-
-@pytest.mark.asyncio
-async def test_append_trace_events_creates_trace_if_missing(trace_dir: Path):
-    # _read_trace returns a default payload when the file is missing, so
-    # append_trace_events bootstraps the trace on first call.
-    await trace_store.append_trace_events(
-        "run-bootstrap",
-        [{"at": 1.0, "event": {"x": 1}}],
-    )
-    data = json.loads(
-        (trace_dir / "run-bootstrap.json").read_text(encoding="utf-8"),
-    )
-    assert len(data["events"]) == 1
-
-
-@pytest.mark.asyncio
-async def test_append_trace_events_defaults_at_timestamp(trace_dir: Path):
-    before = time.time()
-    await trace_store.create_trace("run-1")
-    await trace_store.append_trace_events(
-        "run-1",
-        [{"event": {"text": "no-at"}}],
-    )
-    data = json.loads((trace_dir / "run-1.json").read_text(encoding="utf-8"))
-    at = data["events"][0]["at"]
-    assert isinstance(at, float)
-    assert at >= before
-
-
-@pytest.mark.asyncio
-async def test_append_trace_events_filters_non_dict_items(trace_dir: Path):
-    await trace_store.create_trace("run-1")
-    await trace_store.append_trace_events(
-        "run-1",
-        [
-            {"at": 1.0, "event": {"keep": True}},
-            "not-a-dict",
-            42,
-            None,
-        ],
-    )
-    data = json.loads((trace_dir / "run-1.json").read_text(encoding="utf-8"))
-    assert len(data["events"]) == 1
-    assert data["events"][0]["event"] == {"keep": True}
-
-
-@pytest.mark.asyncio
-async def test_append_trace_events_normalizes_pydantic_event(trace_dir: Path):
-    class FakeModel:
-        def model_dump(self, mode: str = "python"):
-            return {"role": "assistant", "content": "hi"}
-
-    await trace_store.create_trace("run-1")
-    await trace_store.append_trace_events(
-        "run-1",
-        [{"at": 1.0, "event": FakeModel()}],
-    )
-    data = json.loads((trace_dir / "run-1.json").read_text(encoding="utf-8"))
-    assert data["events"][0]["event"] == {
-        "role": "assistant",
-        "content": "hi",
-    }
-
-
-@pytest.mark.asyncio
-async def test_append_trace_events_empty_list_is_noop(trace_dir: Path):
-    await trace_store.create_trace("run-1")
-    # Empty input should not raise and should not mutate the file.
-    await trace_store.append_trace_events("run-1", [])
-    data = json.loads((trace_dir / "run-1.json").read_text(encoding="utf-8"))
-    assert data["events"] == []
-
-
-@pytest.mark.asyncio
-async def test_append_trace_events_all_non_dict_is_noop(trace_dir: Path):
-    await trace_store.create_trace("run-1")
-    await trace_store.append_trace_events("run-1", ["x", 1, None])
-    data = json.loads((trace_dir / "run-1.json").read_text(encoding="utf-8"))
-    assert data["events"] == []
-
-
-# ---------------------------------------------------------------------------
-# flatten_session_messages
-# ---------------------------------------------------------------------------
-
-
-def test_flatten_session_messages_non_list_returns_empty():
-    assert trace_store.flatten_session_messages("not a list") == []
-    assert trace_store.flatten_session_messages(None) == []
-    assert trace_store.flatten_session_messages({"a": 1}) == []
-
-
-def test_flatten_session_messages_dicts_kept_as_is():
-    msgs = [{"role": "user", "content": "hi"}, {"role": "assistant"}]
-    assert trace_store.flatten_session_messages(msgs) == msgs
-
-
-def test_flatten_session_messages_nested_list_unwraps_first_dict():
-    # agentscope sometimes returns [[{message}], ...] — unwrap first dict.
-    msgs = [[{"role": "user", "content": "x"}], [{"role": "assistant"}]]
-    flat = trace_store.flatten_session_messages(msgs)
-    assert flat == [{"role": "user", "content": "x"}, {"role": "assistant"}]
-
-
-def test_flatten_session_messages_skips_empty_or_non_dict_inner_lists():
-    msgs = [{"a": 1}, [], [42, "str"], {"b": 2}]
-    flat = trace_store.flatten_session_messages(msgs)
-    # Empty inner list and inner list whose first item isn't a dict are
-    # skipped; bare dicts are kept.
-    assert flat == [{"a": 1}, {"b": 2}]
-
-
-# ---------------------------------------------------------------------------
-# parse_session_timestamp
-# ---------------------------------------------------------------------------
-
-
-def test_parse_session_timestamp_iso():
-    from datetime import datetime
-
-    raw = "2024-01-02T03:04:05"
-    ts = trace_store.parse_session_timestamp(raw)
-    assert ts is not None
-    # Compare against the same naive-datetime interpretation (tz-independent).
-    assert ts == pytest.approx(datetime.fromisoformat(raw).timestamp())
-
-
-def test_parse_session_timestamp_iso_with_fractional():
-    from datetime import datetime
-
-    raw = "2024-01-02T03:04:05.123456"
-    ts = trace_store.parse_session_timestamp(raw)
-    assert ts is not None
-    assert ts == pytest.approx(datetime.fromisoformat(raw).timestamp())
-
-
-def test_parse_session_timestamp_space_separated_with_microseconds():
-    ts = trace_store.parse_session_timestamp("2024-01-02 03:04:05.123456")
-    assert ts is not None
-
-
-def test_parse_session_timestamp_space_separated_seconds():
-    ts = trace_store.parse_session_timestamp("2024-01-02 03:04:05")
-    assert ts is not None
-
-
-def test_parse_session_timestamp_invalid_returns_none():
-    assert trace_store.parse_session_timestamp("not a date") is None
-
-
-def test_parse_session_timestamp_empty_returns_none():
-    assert trace_store.parse_session_timestamp("") is None
-    assert trace_store.parse_session_timestamp("   ") is None
-
-
-def test_parse_session_timestamp_non_string_returns_none():
-    assert trace_store.parse_session_timestamp(None) is None
-    assert trace_store.parse_session_timestamp(123) is None
-
-
-# ---------------------------------------------------------------------------
-# read_session_messages (with a fake runner)
-# ---------------------------------------------------------------------------
-
-
-class _FakeSession:
-    def __init__(self, state: dict | Exception):
-        self._state = state
-
-    async def get_session_state_dict(
-        self,
-        session_id,
-        user_id,
-        channel,
-        *,
-        allow_not_exist,
-    ):
-        if isinstance(self._state, Exception):
-            raise self._state
-        return self._state
-
-
-@pytest.mark.asyncio
-async def test_read_session_messages_no_session_returns_empty(trace_dir: Path):
-    runner = SimpleNamespace(session=None)
-    out = await trace_store.read_session_messages(
-        runner=runner,
-        session_id="s",
-        user_id="u",
-        channel="c",
-    )
-    assert out == []
-
-
-@pytest.mark.asyncio
-async def test_read_session_messages_exception_returns_empty(trace_dir: Path):
-    runner = SimpleNamespace(
-        session=_FakeSession(RuntimeError("session backend down")),
-    )
-    out = await trace_store.read_session_messages(
-        runner=runner,
-        session_id="s",
-        user_id="u",
-        channel="c",
-    )
-    assert out == []
-
-
-@pytest.mark.asyncio
-async def test_read_session_messages_extracts_context_messages(
-    trace_dir: Path,
-):
-    state = {
-        "agent": {
-            "state": {
-                "context": [
-                    {"role": "user", "content": "hi"},
-                    {"role": "assistant", "content": "hello"},
-                ],
-            },
-        },
-    }
-    runner = SimpleNamespace(session=_FakeSession(state))
-    out = await trace_store.read_session_messages(
-        runner=runner,
-        session_id="s",
-        user_id="u",
-        channel="c",
-    )
-    assert len(out) == 2
-    assert out[0]["role"] == "user"
-    assert out[1]["role"] == "assistant"
-
-
-@pytest.mark.asyncio
-async def test_read_session_messages_missing_context_returns_empty(
-    trace_dir: Path,
-):
-    state = {"agent": {"state": {}}}
-    runner = SimpleNamespace(session=_FakeSession(state))
-    out = await trace_store.read_session_messages(
-        runner=runner,
-        session_id="s",
-        user_id="u",
-        channel="c",
-    )
-    assert out == []
-
-
-# ---------------------------------------------------------------------------
-# append_trace_from_session_delta
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_append_trace_from_session_delta_appends_only_new(
-    trace_dir: Path,
-):
-    state = {
-        "agent": {
-            "state": {
-                "context": [
-                    {
-                        "role": "user",
-                        "content": "m1",
-                        "created_at": "2024-01-02T03:04:05",
-                    },
-                    {
-                        "role": "assistant",
-                        "content": "m2",
-                        "created_at": "2024-01-02T03:04:06",
-                    },
-                    {
-                        "role": "user",
-                        "content": "m3",
-                        "created_at": "2024-01-02T03:04:07",
-                    },
-                ],
-            },
-        },
-    }
-    runner = SimpleNamespace(session=_FakeSession(state))
-    await trace_store.create_trace("run-delta")
-    delta = await trace_store.append_trace_from_session_delta(
-        run_id="run-delta",
-        runner=runner,
-        session_id="s",
-        user_id="u",
-        channel="c",
-        baseline_count=1,
-    )
-    # Only the 2 messages beyond the baseline should be returned & appended.
-    assert len(delta) == 2
-    assert delta[0]["content"] == "m2"
-    assert delta[1]["content"] == "m3"
-    data = json.loads(
-        (trace_dir / "run-delta.json").read_text(encoding="utf-8"),
-    )
-    assert len(data["events"]) == 2
-    # Parsed timestamps should be floats, not None (ISO strings are parseable).
-    assert isinstance(data["events"][0]["at"], float)
-
-
-@pytest.mark.asyncio
-async def test_append_trace_from_session_delta_baseline_zero(trace_dir: Path):
-    state = {
-        "agent": {
-            "state": {
-                "context": [
-                    {"role": "user", "content": "only"},
-                ],
-            },
-        },
-    }
-    runner = SimpleNamespace(session=_FakeSession(state))
-    await trace_store.create_trace("run-delta-0")
-    delta = await trace_store.append_trace_from_session_delta(
-        run_id="run-delta-0",
-        runner=runner,
-        session_id="s",
-        user_id="u",
-        channel="c",
-        baseline_count=0,
-    )
-    assert len(delta) == 1
-
-
-@pytest.mark.asyncio
-async def test_append_trace_from_session_delta_negative_baseline_clamped(
-    trace_dir: Path,
-):
-    state = {
-        "agent": {"state": {"context": [{"content": "a"}, {"content": "b"}]}},
-    }
-    runner = SimpleNamespace(session=_FakeSession(state))
-    await trace_store.create_trace("run-neg")
-    delta = await trace_store.append_trace_from_session_delta(
-        run_id="run-neg",
-        runner=runner,
-        session_id="s",
-        user_id="u",
-        channel="c",
-        baseline_count=-5,
-    )
-    # Negative baseline is clamped to 0, so both messages are returned.
-    assert len(delta) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -513,6 +91,16 @@ async def test_finalize_trace_without_error_keeps_field_absent(
 @pytest.mark.asyncio
 async def test_get_trace_returns_none_when_missing(trace_dir: Path):
     assert await trace_store.get_trace("ghost") is None
+
+
+@pytest.mark.asyncio
+async def test_trace_id_cannot_address_a_file_outside_store(trace_dir: Path):
+    trace_dir.mkdir()
+    neighbor = trace_dir.parent / "other.json"
+    neighbor.write_text("{}", encoding="utf-8")
+    assert await trace_store.get_trace("../other") is None
+    assert not await trace_store.delete_trace("../other")
+    assert neighbor.exists()
 
 
 @pytest.mark.asyncio
@@ -563,3 +151,34 @@ async def test_delete_trace_idempotent(trace_dir: Path):
     await trace_store.create_trace("run-1")
     assert await trace_store.delete_trace("run-1") is True
     assert await trace_store.delete_trace("run-1") is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_trace_projects_assistant_text_only(trace_dir: Path):
+    body = "☁️ 多云\n🌡️ 气温 23℃\n💧 湿度 78%"
+    title = "⟦ 杭州天气查询｜完成 ⟧"
+    original = f"{body}\n\n{title}"
+    tool = {"type": "tool_result", "output": [{"type": "text", "text": title}]}
+    entries = [
+        {"role": "assistant", "content": original},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": f"<!-- {title} -->"},
+                {"type": "text", "text": original},
+                tool,
+            ],
+        },
+        {"role": "user", "content": [{"type": "text", "text": title}]},
+    ]
+    path = trace_dir / "old.json"
+    trace_dir.mkdir()
+    raw = json.dumps({"events": [{"event": e} for e in entries]})
+    path.write_text(raw, encoding="utf-8")
+    trace = await trace_store.get_trace("old")
+    plain, blocks, user = [e["event"] for e in trace["events"]]
+    assert plain["content"] == body
+    assert [b["text"] for b in blocks["content"][:2]] == ["", body]
+    assert blocks["content"][2] == tool
+    assert user == entries[2]
+    assert path.read_text(encoding="utf-8") == raw

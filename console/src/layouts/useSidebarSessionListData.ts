@@ -4,7 +4,7 @@ import type { IAgentScopeRuntimeWebUISession } from "@agentscope-ai/chat";
 import type { ChatStatus } from "../api/types/chat";
 import { chatApi } from "../api/modules/chat";
 import sessionApi from "../pages/Chat/sessionApi";
-import { useMessageQueueStore } from "../stores/messageQueueStore";
+import { discardChatQueue } from "../pages/Chat/backgroundQueueRegistry";
 import {
   ContextMenu,
   useContextMenu,
@@ -197,9 +197,8 @@ export function useSessionListData(
       // Clear the message queue for the deleted session so stale items don't
       // linger in storage or get sent after deletion. The queue may be keyed
       // by the local id or the resolved backend id, so clear both.
-      const mq = useMessageQueueStore.getState();
-      mq.clear(sessionId);
-      if (backendId && backendId !== sessionId) mq.clear(backendId);
+      discardChatQueue(sessionId);
+      if (backendId && backendId !== sessionId) discardChatQueue(backendId);
 
       // Everything below mutates the CURRENT view (callbacks, shared list,
       // navigation). A delete that finished after an agent switch must not

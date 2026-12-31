@@ -18,7 +18,7 @@ import runpy
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -462,13 +462,18 @@ class MemorySpace:
 
     def _select(self, sql: str, params: tuple | dict) -> list[dict]:
         """Execute a read query and return capped, dict-shaped rows."""
-        cur = self._conn.execute(sql, params)
+        return self._capped_rows(self._conn.execute(sql, params))
+
+    def _capped_rows(
+        self,
+        matches: Iterable[sqlite3.Row | dict],
+    ) -> list[dict]:
         rows: list[dict] = []
-        for i, row in enumerate(cur):
+        for i, row in enumerate(matches):
             if i >= self._row_cap:
                 rows.append({"_truncated": True, "_row_cap": self._row_cap})
                 break
-            rows.append({k: row[k] for k in row.keys()})
+            rows.append(dict(row))
         return rows
 
     # -- intent-named recall over the read-only history -----------------------
@@ -512,19 +517,72 @@ class MemorySpace:
         ``all_agents=True`` only when you mean to. Returns the matching rows
         oldest-first (typically the call turn followed by its result).
         """
-        where = ["tool_call_id = ?"]
-        params: list = [str(tool_call_id)]
+        # Only the last call is indexed in the turn's scalar columns.
+        # Prefilter serialized blocks before decoding, then match the exact
+        # block id (an argument or text block can also mention the id).
+        tool_call_id = str(tool_call_id)
+        needles = [json.dumps(tool_call_id)]
+        if not tool_call_id.isascii():
+            needles.append(json.dumps(tool_call_id, ensure_ascii=False))
+        contains = " OR ".join("instr(blocks, ?)" for _ in needles)
+        where = [
+            f"(tool_call_id = ? OR (kind = 'model_turn' AND ({contains})))",
+        ]
+        params: list = [tool_call_id, *needles]
         if not all_agents and self._agent_id:
             where.append("agent_id = ?")
             params.append(self._agent_id)
-        rows = self._select(
+        candidates = self._conn.execute(
             "SELECT seq, kind, role, name, tool_input, tool_state, content, "
-            "blocks, metadata, created_at "
+            "blocks, metadata, created_at, tool_call_id "
             "FROM hist.conversation_history "
             "WHERE " + " AND ".join(where) + " ORDER BY seq",
             tuple(params),
         )
+        rows = self._capped_rows(
+            self._matching_tool_rows(candidates, tool_call_id),
+        )
         return self._attach_saved_tool_file_matches(rows, "")
+
+    @staticmethod
+    def _matching_tool_rows(
+        candidates: Iterable[sqlite3.Row],
+        tool_call_id: str,
+    ) -> Iterable[dict]:
+        for candidate in candidates:
+            row = dict(candidate)
+            direct = row.pop("tool_call_id") == tool_call_id
+            if row["kind"] != "model_turn":
+                yield row
+                continue
+            try:
+                blocks = json.loads(row["blocks"] or "[]")
+            except ValueError:
+                blocks = []
+            if not isinstance(blocks, list):
+                blocks = []
+            for block in blocks:
+                if (
+                    not isinstance(block, dict)
+                    or block.get("type") != "tool_call"
+                    or block.get("id") != tool_call_id
+                ):
+                    continue
+                value = block.get("input")
+                if value is not None and not isinstance(value, str):
+                    value = json.dumps(value)
+                row.update(
+                    name=block.get("name"),
+                    tool_input=value,
+                    blocks=json.dumps([block]),
+                    content="",
+                )
+                yield row
+                break
+            else:
+                # Legacy scalar-only history can lack structured blocks.
+                if direct and not blocks:
+                    yield row
 
     def sessions(
         self,

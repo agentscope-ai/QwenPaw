@@ -2341,7 +2341,7 @@ describe("frontend plugin reload lifecycle", () => {
     }
   });
 
-  it.each(["ensure-frontend", "load-all", "load-paw-app"] as const)(
+  it.each(["ensure-frontend", "load-paw-app"] as const)(
     "rolls back only a failed ordinary re-execution's additions (%s)",
     async (mode) => {
       const sources = serveRawEntrySources();
@@ -2407,10 +2407,6 @@ describe("frontend plugin reload lifecycle", () => {
           await expect(ensureFrontendPlugin("A")).rejects.toThrow(
             /re-run entry failed/,
           );
-        } else if (mode === "load-all") {
-          const summary = await loadAllPlugins();
-          expect(summary.failed).toHaveLength(1);
-          expect(summary.failed[0]).toContain("re-run entry failed");
         } else {
           await expect(loadPawApp("A", "/apps/A/detail")).rejects.toThrow(
             /re-run entry failed/,

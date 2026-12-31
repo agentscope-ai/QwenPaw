@@ -1,6 +1,7 @@
 import { setPendingThinking, readPendingThinking } from "./pendingThinking";
 import { beforeEach, expect, it, vi } from "vitest";
 import { request } from "@/api/request";
+import { defaultBackendView, saveBackend } from "./sessionBackend";
 import {
   loadSessionModel,
   resetSessionModel,
@@ -78,6 +79,49 @@ it("keeps the submitted model visible until the allocated chat acknowledges it",
   expect(readPendingModel("agent", "created")).toBeNull();
   expect(withPendingModel({}, "agent", "created")).toEqual({});
 });
+
+const allocated = { sessionId: "created", chatId: "created" };
+const draftHarness = (backend_id: string) =>
+  saveBackend("agent", "created", null, defaultBackendView, { backend_id });
+const requested = () => vi.mocked(request).mock.calls.map(([url]) => url);
+
+it("reads an allocated chat as a draft while its draft selects the built-in agent", async () => {
+  await draftHarness("qwenpaw");
+  // The chat itself still answers for the Agent's default Harness, which
+  // may have no model of this kind.
+  const inherited = { provider_id: "dashscope", model: "glm-5.3" };
+  vi.mocked(request).mockResolvedValue(inherited);
+  expect((await loadSessionModel("agent", allocated)).active_llm).toEqual(
+    inherited,
+  );
+  expect(requested()).toEqual(["/chats/thinking-default?harness=qwenpaw"]);
+  // A preview reports the model it was asked for as the session's. The
+  // first message has still to carry it.
+  const selected = { provider_id: "dashscope", model: "deepseek-v4.1-flash" };
+  vi.mocked(request).mockResolvedValue({
+    ...selected,
+    model_source: "session",
+  });
+  await saveSessionModel("agent", { sessionId: "created" }, selected);
+  vi.mocked(request).mockClear();
+  expect((await loadSessionModel("agent", allocated)).active_llm).toEqual(
+    selected,
+  );
+  expect(requested()).toEqual([
+    "/chats/thinking-default?harness=qwenpaw&provider_id=dashscope&model=deepseek-v4.1-flash",
+  ]);
+  expect(readPendingModel("agent", "created")).toEqual(selected);
+});
+
+it.each([null, "codex"])(
+  "reads an allocated chat's own model while its draft selects %s",
+  async (backend) => {
+    if (backend) await draftHarness(backend);
+    vi.mocked(request).mockResolvedValue({ provider_id: "p", model: "m" });
+    await loadSessionModel("agent", allocated);
+    expect(requested()).toEqual(["/chats/created/thinking"]);
+  },
+);
 
 it.each(["replace", "reset"])(
   "retires the migrated choice after a successful %s",

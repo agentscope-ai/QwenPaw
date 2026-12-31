@@ -1871,6 +1871,33 @@ class TestPublicPluginAndFileContracts:
         assert item["sdk_version"] == "1.2.0"
         assert item["sdk_capabilities"] == ["themeTokens"]
 
+    def test_frontend_startup_tracks_activation_beyond_discovery(self):
+        client = _client()
+        state = client.app.state
+        state.frontend_plugins_pending = True
+        url = "/api/frontend_plugin?startup=1"
+        with patch(
+            "qwenpaw.app.routers.frontend_plugin._disk_frontends",
+            return_value=[],
+        ):
+            assert client.get(url).json() == {"plugins": [], "pending": True}
+
+        state.plugin_loader = _loader_stub([])
+        assert client.get(url).json() == {"plugins": [], "pending": True}
+        record = _record()
+        record.status = "registered"
+        state.plugin_loader = _loader_stub([], record=record)
+        state.pawapp_scan_pending = False
+        snapshot = client.get(url).json()
+        assert snapshot["pending"] is True
+        assert snapshot["plugins"][0]["status"] == "registered"
+
+        record.status = "active"
+        state.frontend_plugins_pending = False
+        plugins = client.get("/api/frontend_plugin").json()
+        assert plugins[0]["status"] == "active"
+        assert client.get(url).json() == {"plugins": plugins, "pending": False}
+
     @pytest.mark.parametrize("endpoint", ["plugins", "frontend_plugin"])
     def test_unknown_plugin_file_is_404(self, endpoint):
         response = _client(_loader_stub([])).get(

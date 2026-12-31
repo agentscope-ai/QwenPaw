@@ -3,7 +3,7 @@
 
 import asyncio
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
 from .replay_message_state import materialize_replay
@@ -19,10 +19,6 @@ class ReplayPrefix:
     header: dict[str, Any]
     messages: list[tuple[int, str]]
     controls: list[str]
-    suffix: list[str] = field(default_factory=list)
-
-    def append(self, event: str) -> None:
-        self.suffix.append(event)
 
     async def __aiter__(self) -> AsyncIterator[str]:
         if self.source is None:
@@ -62,8 +58,6 @@ class ReplayPrefix:
             yield event
         terminal = {**self.header, "output": []}
         yield f"data: {json.dumps(terminal)}\n\n"
-        for event in self.suffix:
-            yield event
 
 
 __all__ = ["ReplayPrefix", "materialize_replay"]

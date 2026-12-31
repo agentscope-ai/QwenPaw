@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import qwenpaw.app.routers.advisor_mode as advisor_router_module
 from qwenpaw.app.routers.advisor_mode import router as advisor_router
 from qwenpaw.app.chats.models import ChatSpec
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.sessions.registry import SessionRegistry
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 
 
@@ -243,7 +243,7 @@ def test_exit_session_keeps_chat_and_ends_advisor_mode(
         agent_id="agent-1",
         config=stored_config,
         chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
         plugins=SimpleNamespace(modes=[mode]),
     )
 
@@ -273,7 +273,7 @@ async def test_exit_session_rejects_a_running_chat(client, monkeypatch):
     workspace = SimpleNamespace(
         agent_id="agent-1",
         chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
         plugins=SimpleNamespace(modes=[mode]),
     )
 
@@ -286,9 +286,10 @@ async def test_exit_session_rejects_a_running_chat(client, monkeypatch):
         get_workspace,
     )
     done = asyncio.Event()
-    task = workspace.task_tracker.start_background_task(
+    task = workspace.sessions.start_background_task(
         chat.id,
         lambda: asyncio.create_task(done.wait()),
+        workspace,
     )
     try:
         response = client.post(

@@ -128,6 +128,32 @@ describe("OfficialPluginList", () => {
     );
   });
 
+  it("keeps a linked category selected when it has no published entries", () => {
+    hoisted.plugins.push(makeEntry("1.0.0"));
+    render(<OfficialPluginList onInstalled={vi.fn()} />, {
+      initialEntries: ["/market?tab=plugins&view=official&category=harness"],
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "pluginManager.kindHarness",
+        pressed: true,
+      }),
+    ).toBeVisible();
+    expect(screen.getByText("harnessSettings.catalogEmpty")).toBeVisible();
+    expect(screen.queryByRole("article")).toBeNull();
+    fireEvent.change(
+      screen.getByPlaceholderText("pluginManager.filterByName"),
+      {
+        target: { value: "Codex" },
+      },
+    );
+    expect(screen.getByText("harnessSettings.catalogEmpty")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "pluginManager.marketAll" }),
+    );
+    expect(screen.getByText("pluginManager.noMatchingPlugins")).toBeVisible();
+  });
+
   it("filters Harness plugins by the linked plugin ID and keeps search editable", () => {
     hoisted.plugins.push(
       makeEntry("1.0.0", {

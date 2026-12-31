@@ -48,21 +48,21 @@ class TestEnsureTzAware:
 class TestIsAgentBusy:
     async def test_busy_when_active_tasks(self):
         tracker = SimpleNamespace(
-            has_active_tasks=lambda: _async_true(),
+            has_active_tasks_excluding=lambda _task: _async_true(),
         )
-        workspace = SimpleNamespace(task_tracker=tracker)
+        workspace = SimpleNamespace(sessions=tracker)
         assert await pu.is_agent_busy(workspace) is True
 
     async def test_not_busy_without_tracker(self):
-        workspace = SimpleNamespace(task_tracker=None)
+        workspace = SimpleNamespace(sessions=None)
         assert await pu.is_agent_busy(workspace) is False
 
     async def test_error_returns_false(self):
-        async def boom():
+        async def boom(_task):
             raise RuntimeError("tracker down")
 
         workspace = SimpleNamespace(
-            task_tracker=SimpleNamespace(has_active_tasks=boom),
+            sessions=SimpleNamespace(has_active_tasks_excluding=boom),
         )
         assert await pu.is_agent_busy(workspace) is False
 

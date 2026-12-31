@@ -1635,10 +1635,11 @@
     max-width: 100%;
   }
 }
-.pickerOverlay {
+.pickerOverlay.pickerOverlay {
   max-width: calc(100vw - 24px);
   :global(.ant-popover-inner),
   :global(.qwenpaw-popover-inner) {
+    max-width: none;
     padding: 12px;
     border-radius: 20px;
     background: var(--app-surface);
@@ -1650,7 +1651,7 @@
 .pickerViewport {
   display: flex;
   flex-direction: column;
-  max-width: calc(100vw - 48px);
+  max-width: 100%;
   min-height: 0;
   > * {
     min-height: 0;

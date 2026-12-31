@@ -66,13 +66,14 @@ class PlatformRuntimeConnection:
         """Stop access locally before contacting the account service."""
         async with self.store.mutation_lock:
             await self.close()
-            self.account.cancel_login()
             try:
-                state = await asyncio.to_thread(self.store.load)
+                state = await self.account.binding_snapshot()
             except RelayNodeStateError:
+                self.account.cancel_login()
                 await run_sync_io(self.store.quarantine)
                 return False
             await run_sync_io(self.store.path.unlink, missing_ok=True)
+            self.account.cancel_login()
         return await self.account.revoke_binding(state)
 
     async def close(self) -> None:

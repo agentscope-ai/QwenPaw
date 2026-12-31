@@ -33,7 +33,7 @@ from ..utils.io_utils import run_async_to_completion
 from .builder import AgentBuilder
 from .envelope import Envelope
 from .executor import AgentExecutor
-from .steer import current_steer
+from .steer import RunInbox
 from .hooks import HookAction, HookContext
 from .message_convert import _get_last_user_text, _request_input_to_msgs
 from .phases import Phase
@@ -55,9 +55,11 @@ class Runtime:
         *,
         workspace: Any,
         app_services: Any,
+        project_harness_history: bool = False,
     ) -> None:
         self.workspace = workspace
         self.app_services = app_services
+        self.project_harness_history = project_harness_history
 
     async def run(self, request: Any) -> AsyncGenerator[Any, None]:
         """Stream one agent turn and release its Provider resources."""
@@ -96,18 +98,64 @@ class Runtime:
                 None  # pylint: disable=protected-access
             )
         ctx = self._build_context(request)
+        if self.project_harness_history:
+            from .backends.handoff import IncomingHistory
+
+            # The builder cuts it for the window of the model the turn runs
+            # with, which it resolves.
+            ctx.extras["harness_handoff"] = await asyncio.to_thread(
+                IncomingHistory.read,
+                self.workspace.transcript_store,
+                dict(
+                    session_id=request.session_id,
+                    user_id=request.user_id or request.session_id,
+                    channel=request.channel,
+                ),
+            )
+
+        async def keep_handoff_pending():
+            """A turn without the agent leaves quoted history for the next.
+
+            Its reply completes the turn's record, so this runs before it.
+            """
+            context = getattr(request, "request_context", None) or {}
+            turn_id = context.get(TRANSCRIPT_TURN_ID_CONTEXT_KEY)
+            if not turn_id or not context.get(TRANSCRIPT_RECORDING_READY_KEY):
+                return
+            # Once marked, this turn has nothing left to pass on.
+            incoming = ctx.extras.pop("harness_handoff", None)
+            if incoming is None:
+                return
+            if incoming.parts is None:
+                # No agent was built. Whether anything is quoted does not
+                # depend on the window.
+                await asyncio.to_thread(incoming.prepare, None)
+            if not incoming.parts:
+                return
+            await asyncio.to_thread(
+                self.workspace.transcript_store.record_delivery,
+                session_id=request.session_id,
+                user_id=request.user_id or request.session_id,
+                channel=request.channel,
+                turn_id=turn_id,
+                phase="unread",
+                data={"harness": "qwenpaw"},
+            )
+
         hooks = self.workspace.plugins.hook_registry
 
-        envelope = Envelope(session_id=ctx.session_id)
-        control = current_steer.get()
-        if control is not None and control.owns_request(request):
-            control.envelope = envelope
+        envelope = Envelope(
+            session_id=ctx.session_id,
+            run_id=getattr(request, "_run_id", None),
+        )
+        inbox = RunInbox.for_request(request)
+        if inbox is not None:
+            inbox.envelope = envelope
             inputs = getattr(request, "input", None) or []
             if inputs:
                 envelope.bind_turn(
-                    control.turn_id,
+                    inbox.turn_id,
                     inputs[-1].id,
-                    control.scope,
                 )
         ctx._envelope = envelope  # pylint: disable=protected-access
         skip_agent = False
@@ -122,12 +170,17 @@ class Runtime:
                 response_completed = True
             return value
 
+        async def reply_without_agent(message):
+            await keep_handoff_pending()
+            async for ev in envelope.from_msg(message):
+                yield observe_completion(ev)
+
         try:
             # --- [phase 1] PRE_DISPATCH ---
             r = await hooks.run(Phase.PRE_DISPATCH, ctx)
             if r.action == HookAction.SHORT_CIRCUIT:
-                async for ev in envelope.from_msg(r.payload):
-                    yield observe_completion(ev)
+                async for ev in reply_without_agent(r.payload):
+                    yield ev
                 return
             if r.action == HookAction.SKIP_AGENT:
                 skip_agent = True
@@ -135,17 +188,19 @@ class Runtime:
             # --- [fixed 1] slash command dispatch ---
             text = _get_last_user_text(ctx.input_msgs)
             cmd_registry = self.workspace.plugins.slash_command_registry
-            cmd_msg = await cmd_registry.dispatch(text or "", ctx)
+            cmd_msg = None
+            if not getattr(request, "_channel_command_parsed", False):
+                cmd_msg = await cmd_registry.dispatch(text or "", ctx)
             if cmd_msg is not None:
-                async for ev in envelope.from_msg(cmd_msg):
-                    yield observe_completion(ev)
+                async for ev in reply_without_agent(cmd_msg):
+                    yield ev
                 skip_agent = True
             else:
                 # --- [phase 2] POST_DISPATCH ---
                 r = await hooks.run(Phase.POST_DISPATCH, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
-                    async for ev in envelope.from_msg(r.payload):
-                        yield observe_completion(ev)
+                    async for ev in reply_without_agent(r.payload):
+                        yield ev
                     skip_agent = True
                 elif r.action == HookAction.SKIP_AGENT:
                     skip_agent = True
@@ -154,8 +209,8 @@ class Runtime:
                 # --- [phase 3] PRE_AGENT_BUILD ---
                 r = await hooks.run(Phase.PRE_AGENT_BUILD, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
-                    async for ev in envelope.from_msg(r.payload):
-                        yield observe_completion(ev)
+                    async for ev in reply_without_agent(r.payload):
+                        yield ev
                     skip_agent = True
                 elif r.action == HookAction.SKIP_AGENT:
                     skip_agent = True
@@ -174,8 +229,8 @@ class Runtime:
                 # --- [phase 5] PRE_EXECUTE ---
                 r = await hooks.run(Phase.PRE_EXECUTE, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
-                    async for ev in envelope.from_msg(r.payload):
-                        yield observe_completion(ev)
+                    async for ev in reply_without_agent(r.payload):
+                        yield ev
                     skip_agent = True
                 elif r.action == HookAction.SKIP_AGENT:
                     skip_agent = True
@@ -185,6 +240,8 @@ class Runtime:
                 # --- [fixed 3] execute agent ---
                 async for ev in envelope.emit_response_created():
                     yield ev
+                if inbox is not None:
+                    inbox.agent = ctx.agent
                 executor = AgentExecutor(ctx.agent, envelope)
                 logger.debug(
                     "Agent input: %s",
@@ -215,6 +272,12 @@ class Runtime:
                         if ev is exhausted:
                             break
                         yield ev
+
+                if inbox is not None and not inbox.closed:
+                    await inbox.close()
+
+            if skip_agent:
+                await keep_handoff_pending()
 
             # --- [phase 6] POST_RESPONSE ---
             await hooks.run(Phase.POST_RESPONSE, ctx)

@@ -21,7 +21,8 @@ from qwenpaw.app.chats.models import ChatSpec, ChatUpdate
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.chats.session import DatabaseSession, SafeJSONSession
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
-from qwenpaw.app.task_tracker import RunUnavailableError, TaskTracker
+from qwenpaw.app.sessions.registry import SessionRegistry
+from qwenpaw.app.chats.loop_mode import idle_loop_chat
 from qwenpaw.modes.goal.goal_mode import GoalMode, GoalSession
 from qwenpaw.modes.advisor import AdvisorMode
 from qwenpaw.config.config import (
@@ -159,7 +160,7 @@ def test_loop_status_reports_chat_execution_phase(
     workspace.chat_manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=chat),
     )
-    workspace.task_tracker = SimpleNamespace(
+    workspace.sessions = SimpleNamespace(
         get_status=AsyncMock(return_value=run_status),
     )
     workspace.session = SimpleNamespace(
@@ -212,7 +213,7 @@ async def test_chat_loop_preference_survives_reload(
     path = tmp_path / "chats.json"
     manager = ChatManager(repo=JsonChatRepository(path))
     workspace.plugins.register_mode(MissionMode(), workspace)
-    workspace.task_tracker = TaskTracker()
+    workspace.sessions = SessionRegistry()
     workspace.session = SimpleNamespace(
         get_session_state_dict=AsyncMock(return_value={}),
     )
@@ -260,7 +261,7 @@ async def test_chat_loop_preference_survives_reload(
 
 @pytest.fixture
 async def chat(workspace, tmp_path, client):
-    workspace.task_tracker = TaskTracker()
+    workspace.sessions = SessionRegistry()
     workspace.session = SafeJSONSession(str(tmp_path))
     workspace.chat_manager = ChatManager(
         repo=JsonChatRepository(tmp_path / "chats.json"),
@@ -434,7 +435,7 @@ async def test_plugin_exit_or_rollback(client, workspace, chat, supports_exit):
 
 
 async def test_switch_excludes_runs_and_session_writers(workspace, chat):
-    tracker = workspace.task_tracker
+    sessions = workspace.sessions
     identity = ("s", "u", "console")
 
     async def choose_goal():
@@ -445,9 +446,10 @@ async def test_switch_excludes_runs_and_session_writers(workspace, chat):
         )
 
     done = asyncio.Event()
-    task = tracker.start_background_task(
+    task = sessions.start_background_task(
         chat.id,
         lambda: asyncio.create_task(done.wait()),
+        workspace,
     )
     try:
         with pytest.raises(HTTPException) as error:
@@ -457,24 +459,17 @@ async def test_switch_excludes_runs_and_session_writers(workspace, chat):
     finally:
         done.set()
         await task
-    async with tracker.session_execution(
-        identity, AsyncMock(return_value=True)
-    ):
+    with sessions.session_execution(workspace) as bind:
+        bind(identity)
         with pytest.raises(HTTPException) as error:
             await choose_goal()
         assert error.value.status_code == 409
-    async with tracker.reserve_idle_session(chat.id, identity):
-        with pytest.raises(RunUnavailableError, match="busy"):
-            await tracker.attach_or_start(chat.id, None, AsyncMock())
-        with pytest.raises(RunUnavailableError):
-            async with tracker.session_execution(
-                identity, AsyncMock(return_value=True)
-            ):
-                pytest.fail("writer admitted during switch")
-        with pytest.raises(RunUnavailableError):
-            tracker.start_background_task(
-                chat.id, lambda: pytest.fail("started")
-            )
+    async with idle_loop_chat(workspace, chat.id):
+        assert sessions.state_writer(identity).locked()
+        with pytest.raises(HTTPException) as error:
+            await choose_goal()
+        assert error.value.status_code == 409
+    assert not sessions.state_writer(identity).locked()
     assert (await choose_goal()).loop_mode_id == "goal"
 
 
@@ -519,7 +514,7 @@ def test_loop_status_restores_stage_one_mission(client, workspace) -> None:
     workspace.chat_manager = SimpleNamespace(
         get_chat=AsyncMock(return_value=chat),
     )
-    workspace.task_tracker = SimpleNamespace(
+    workspace.sessions = SimpleNamespace(
         get_status=AsyncMock(return_value="idle"),
     )
     workspace.session = SimpleNamespace(

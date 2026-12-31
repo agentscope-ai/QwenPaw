@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from jsonschema import ValidationError, validate
 
 from qwenpaw.app.chats import transcript_schema
 from qwenpaw.app.chats.provider_migration import _record_matches, _signature
@@ -19,7 +20,13 @@ from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
+from qwenpaw.runtime.backends.history_reader import (
+    HistoryReadArguments,
+    chat_record_reader,
+    chat_record_tool,
+)
 from qwenpaw.schemas import Message, TextContent
+from tests.unit.app.harness_chat import HarnessChat
 
 
 def _message(message_id: str, text: str) -> Message:
@@ -192,8 +199,26 @@ def test_catalog_initialization_failure_closes_connection(
             connection.close()
 
 
+def test_catalog_preserves_newer_database(tmp_path: Path) -> None:
+    path = tmp_path / "transcript_catalog.db"
+    TranscriptCatalog(tmp_path).close()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA user_version=2")
+
+    with pytest.raises(ValueError, match="unsupported transcript catalog"):
+        TranscriptCatalog(tmp_path)
+
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
 def test_catalog_recovers_pristine_database_after_interrupted_registration(
     tmp_path: Path,
+    legacy: bool,
 ) -> None:
     storage_id = "11111111-1111-4111-8111-111111111111"
     chat = ChatSpec(
@@ -210,6 +235,10 @@ def test_catalog_recovers_pristine_database_after_interrupted_registration(
     )
     database = tmp_path / "transcripts" / f"{storage_id}.db"
     TranscriptStore(database, storage_id=storage_id).close()
+    if legacy:
+        TranscriptCatalog(tmp_path).close()
+        row = dict(id=storage_id, session_id="interrupted", user_id="user-1")
+        (tmp_path / "chats.json").write_text(json.dumps({"chats": [row]}))
 
     catalog = TranscriptCatalog(tmp_path)
     catalog.recover_startup_state()
@@ -276,6 +305,38 @@ def test_catalog_rejects_unregistered_database_with_another_identity(
         )
     finally:
         preserved.close()
+
+
+@pytest.mark.parametrize("chat_id", ["same", "different", None])
+def test_restart_with_missing_legacy_database(tmp_path, chat_id):
+    missing = dict(session_id="missing", user_id="user-1", channel="console")
+    healthy = dict(missing, session_id="healthy")
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        _start(store, "missing")
+        _finish(store, "missing")
+        _start(store, "healthy")
+        _upsert(store, "healthy")
+        _finish(store, "healthy")
+        storage = store.storage_id_for(**missing)
+        path = store._store_path(storage)
+    path.rename(tmp_path / "saved.db")
+    chat = missing.copy()
+    if chat_id:
+        chat["id"] = storage if chat_id == "same" else chat_id
+    index = tmp_path / "chats.json"
+    index.write_text(json.dumps({"chats": [chat, healthy]}), encoding="utf-8")
+
+    expected_id = chat.get("id")
+    for _ in range(2):
+        with closing(TranscriptCatalog(tmp_path)) as store:
+            assert store.storage_id_for(**missing) == storage
+            assert not path.exists()
+            page = store.get_page(**healthy)
+            assert [m.id for m in page.messages] == ["message-healthy"]
+        saved = json.loads(index.read_bytes())["chats"][0]
+        assert saved["storage_id"] == storage
+        expected_id = expected_id or saved["id"]
+        assert saved["id"] == expected_id
 
 
 def test_routes_sessions_to_storage_id_databases(tmp_path: Path) -> None:
@@ -776,11 +837,68 @@ def test_query_catalog_does_not_recover_active_staged_delete(
         owner.close()
 
 
+@pytest.mark.parametrize("wrong_db", [False, True])
+def test_refuse_unverified_legacy_channel(tmp_path, wrong_db):
+    row = dict(session_id="shared", user_id="acp_user")
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        store.write_runtime_state(**row, channel="", state={"acp": True})
+        store.write_runtime_state(**row, channel="console", state={"ui": True})
+        acp = store.storage_id_for(**row, channel="")
+        console = store.storage_id_for(**row, channel="console")
+        path = store._store_path(acp)
+        source = store._store_path(console)
+    if wrong_db:
+        path.write_bytes(source.read_bytes())
+    before = path.read_bytes()
+    row["id"] = acp if wrong_db else "unknown"
+    index = tmp_path / "chats.json"
+    original = json.dumps({"chats": [row]})
+    index.write_text(original)
+    error = "database identity mismatch" if wrong_db else "ambiguous"
+    with pytest.raises(ValueError, match=error):
+        TranscriptCatalog(tmp_path)
+    assert index.read_text() == original
+    assert path.read_bytes() == before
+
+
+def test_stale_catalog_preserves_staged_legacy_chat(tmp_path):
+    identity = dict(session_id="a", user_id="user-1", channel="console")
+    catalog = tmp_path / "transcript_catalog.db"
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        _start(store, "a")
+        _finish(store, "a")
+    old = catalog.read_bytes()
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        assert store.delete_session(**identity)
+        _start(store, "a")
+        _upsert(store, "a")
+        _finish(store, "a")
+        storage = store.storage_id_for(**identity)
+        staged = store._staged_path(store._store_path(storage))
+        assert store.stage_session_deletion(**identity)
+    live = catalog.read_bytes()
+    catalog.write_bytes(old)
+    index = tmp_path / "chats.json"
+    row = dict(id=storage, session_id="a", user_id="user-1")
+    original = json.dumps({"chats": [row]})
+    index.write_text(original)
+    with pytest.raises(ValueError, match="conflicting chat databases"):
+        TranscriptCatalog(tmp_path)
+    assert staged.exists()
+    assert index.read_text() == original
+    catalog.write_bytes(live)
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        assert [m.id for m in store.get_page(**identity).messages] == [
+            "message-a",
+        ]
+
+
 @pytest.mark.parametrize(
     ("catalog_state", "expect_restored"),
     (
         ("deleted", False),
         ("retained", True),
+        ("legacy", True),
         ("missing", True),
         ("invalid", True),
     ),
@@ -814,6 +932,9 @@ def test_restart_recovers_interrupted_staged_delete(
             ),
             encoding="utf-8",
         )
+    elif catalog_state == "legacy":
+        row = dict(id=storage_id, session_id="session-a", user_id="user-1")
+        chats_path.write_text(json.dumps({"chats": [row]}))
     elif catalog_state == "deleted":
         chats_path.write_text(
             json.dumps({"version": 1, "chats": []}),
@@ -903,6 +1024,14 @@ def test_clone_session_copies_completed_history_and_agent_runtime(
     )
     history.close()
     _finish(catalog, "parent")
+    # A clear made after the last turn, outside any turn.
+    catalog.write_runtime_state(
+        session_id="parent",
+        user_id="user-1",
+        channel="console",
+        state={"agent": {"state": {"summary": "cleared"}}},
+        reset_context=True,
+    )
     catalog.replace_runtime_state(
         session_id="parent",
         user_id="user-1",
@@ -983,6 +1112,11 @@ def test_clone_session_copies_completed_history_and_agent_runtime(
         assert connection.execute(
             "SELECT session_id, content FROM conversation_history",
         ).fetchall() == [("child", "recall before clone")]
+        # The clear is copied too, before the state that the chat ended with.
+        assert connection.execute(
+            "SELECT json_extract(payload_json, '$.reason') FROM event_log "
+            "WHERE event_type = 'runtime.committed' ORDER BY seq",
+        ).fetchall() == [("turn_commit",), ("clear",), ("snapshot",)]
     for turn_id, target in [
         ("turn-parent", "grandchild"),
         ("continued", "continued-fork"),
@@ -1192,8 +1326,15 @@ def test_fork_at_completed_turn_rebuilds_boundary_state(
             "SELECT payload_json FROM event_log "
             "WHERE event_type = 'session.forked'",
         ).fetchone()
+        cleared = connection.execute(
+            "SELECT turn_id FROM event_log "
+            "WHERE event_type = 'runtime.committed' "
+            "AND json_extract(payload_json, '$.reason') = 'clear'",
+        ).fetchall()
     finally:
         connection.close()
+    # The turn that cleared the context still does so in the copy.
+    assert cleared == [("turn-2",)]
     assert recalls == [("child", "recall-1"), ("child", "recall-2")]
     assert lineage is not None
     assert json.loads(lineage[0]) == {
@@ -1482,3 +1623,58 @@ def test_reset_preserves_raw_anonymous_identity(
         assert row == ("anonymous", "", channel)
     finally:
         catalog.close()
+
+
+def test_regeneration_promotes_the_new_native_thread_only_after_success(
+    tmp_path,
+):
+    chat = HarnessChat(tmp_path)
+    with closing(chat.catalog):
+        for turn, replaces, terminal in (
+            ("original", None, "completed"),
+            ("interrupted", "original", "cancelled"),
+            ("replacement", "original", "completed"),
+        ):
+            chat.begin(turn, "codex", replaces_turn_id=replaces)
+            chat.bind(turn, "codex", turn + "-receipt", thread=turn)
+            if replaces:
+                binding = chat.resume().binding
+                assert binding["external_session_id"] == "original"
+            chat.end(turn, terminal)
+            current = chat.resume()
+            active = "original" if terminal == "cancelled" else turn
+            assert current.binding["external_session_id"] == active
+            assert current.receipt == active + "-receipt"
+            assert not current.diverged
+
+
+@pytest.mark.asyncio
+async def test_history_tool_rejects_unknown_search_options_with_recovery(
+    tmp_path,
+):
+    schema = HistoryReadArguments.model_json_schema()
+    valid = {"ref": "#12.1.0", "offset": 35527}
+    validate(valid, schema)
+    for invalid in (
+        {"ref": 12},
+        {"ref": ["turn", "message", "block", "version"]},
+        {"query": "heading", "context_lines": 3},
+        {"offset": -1},
+    ):
+        with pytest.raises(ValidationError):
+            validate(invalid, schema)
+    with closing(TranscriptCatalog(tmp_path)) as catalog:
+        reader = chat_record_tool(
+            chat_record_reader(catalog, "empty", "owner", "console"),
+        )
+        assert reader._tool_descriptor.name == "recall_history"
+        for arguments, message in (
+            (
+                {"ref": "#12.1.0", "query": "heading", "context_lines": 3},
+                "same ref with its returned character offset",
+            ),
+            (valid, "unavailable in this chat"),
+        ):
+            response = await reader(**arguments)
+            assert response.state == "error"
+            assert message in response.content[0].text

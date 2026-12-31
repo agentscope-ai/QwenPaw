@@ -15,7 +15,6 @@ from ...runtime.hooks import HookContext
 from ...schemas import AgentRequest
 from ...utils.io_utils import run_async_to_completion
 from ..agent_context import scoped_session_id
-from ..task_tracker import RunUnavailableError
 from .models import ChatSpec, ChatUpdate
 
 logger = logging.getLogger(__name__)
@@ -90,21 +89,19 @@ async def idle_loop_chat(workspace, chat_id: str):
     chat = await mgr.get_chat(chat_id)
     if chat is None:
         raise HTTPException(404, "Chat not found")
-    identity = (chat.session_id, chat.user_id, chat.channel)
-    try:
-        async with workspace.task_tracker.reserve_idle_session(
-            chat_id,
-            identity,
-        ):
+    sessions = workspace.sessions
+    async with sessions.edit_idle_chat(chat) as idle:
+        if not idle:
+            raise HTTPException(409, "Stop the current run before switching")
+        # Register the writer so deletion waits for any in-flight storage
+        # updates, including rollback, before removing the conversation.
+        with sessions.session_execution(workspace) as bind:
+            bind((chat.session_id, chat.user_id, chat.channel))
             # A previous switch may have finished since the first lookup.
             chat = await mgr.get_chat(chat_id)
             if chat is None:
                 raise HTTPException(404, "Chat not found")
             yield chat
-    except RunUnavailableError as exc:
-        raise HTTPException(
-            409, "Stop the current run before switching"
-        ) from exc
 
 
 async def switch_chat_loop(

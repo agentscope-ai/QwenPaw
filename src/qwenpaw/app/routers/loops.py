@@ -63,7 +63,7 @@ async def get_loop_status(
         if chat is not None:
             selected_mode_id = chat.loop_mode_id
             session_id = chat.session_id
-            run_status = await workspace.task_tracker.get_status(chat.id)
+            run_status = await workspace.sessions.get_status(chat.id)
             if run_status == "running":
                 execution_phase = "running"
             session_state = await workspace.session.get_session_state_dict(
