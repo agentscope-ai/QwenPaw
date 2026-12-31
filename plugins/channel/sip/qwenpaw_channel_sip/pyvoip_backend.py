@@ -20,7 +20,6 @@ _NETWORK_ERRORS = {
     errno.ENETDOWN,
     errno.ENETUNREACH,
     errno.EHOSTUNREACH,
-    socket.EAI_AGAIN,
 }
 logger = logging.getLogger(__name__)
 
@@ -135,11 +134,14 @@ class PyVoIPBackend:
         try:
             await run_native(self._phone.start)
         except OSError as exc:
-            if exc.errno == errno.EADDRINUSE or (
+            if isinstance(exc, socket.gaierror):
+                if exc.errno != socket.EAI_AGAIN:
+                    raise
+            elif exc.errno == errno.EADDRINUSE or (
                 f"Address already in use" in str(exc)
             ):
                 raise RuntimeError(f"SIP_PORT_ALREADY_IN_USE") from exc
-            if not isinstance(exc, (ConnectionError, TimeoutError)) and (
+            elif not isinstance(exc, (ConnectionError, TimeoutError)) and (
                 exc.errno not in _NETWORK_ERRORS
             ):
                 raise

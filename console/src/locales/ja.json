@@ -1546,8 +1546,8 @@
       "stages": {
         "probe": "プラグインを確認中",
         "start": "チャンネルを起動中",
-        "register": "チャネルを登録中",
-        "construct": "チャネルを作成中",
+        "register": "チャンネルを登録中",
+        "construct": "チャンネルを作成中",
         "registered": "チャンネルを登録済み",
         "activate_retry": "有効化を再試行中",
         "launch": "プロセスを起動中",

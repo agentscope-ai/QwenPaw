@@ -13,6 +13,7 @@ import importlib
 import inspect
 import json
 from pathlib import Path
+import socket
 import sqlite3
 import sys
 import threading
@@ -788,6 +789,30 @@ async def test_sip_backoff_resets_only_on_registration(monkeypatch):
         await backend.stop()
     for phone in phones:
         phone.stop.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (f"error", f"retry"),
+    [
+        (socket.gaierror(socket.EAI_AGAIN, f"temporary DNS failure"), True),
+        (socket.gaierror(socket.EAI_NONAME, f"unknown host"), False),
+        # On macOS, EAI_AGAIN and ENOENT share the same numeric value.
+        (OSError(socket.EAI_AGAIN, f"unrelated OS error"), False),
+    ],
+)
+async def test_sip_distinguishes_resolver_errors_from_os_errors(error, retry):
+    mod = _import_plugin_module(f"sip", f"qwenpaw_channel_sip.pyvoip_backend")
+    backend = mod.PyVoIPBackend(f"server", 5060, f"user", f"password")
+    phone = Mock()
+    phone.start.side_effect = error
+    backend._new_phone = Mock(return_value=phone)
+    if retry:
+        assert await backend._start_phone() is False
+    else:
+        with pytest.raises(type(error)) as failure:
+            await backend._start_phone()
+        assert failure.value is error
 
 
 @pytest.mark.asyncio
