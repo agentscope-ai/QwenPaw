@@ -160,6 +160,8 @@ The reverse proxy must:
 
 ## Manage users
 
+In **User Management**, administrators can add a private note when creating an account, for example its owner or department. Open the member’s **Account** tab to edit or clear the note. Only Hub administrators see it.
+
 Registration uses `control_plane.registration.mode`: `open`, `invite`, or `closed`. On the first startup after upgrading, Hub automatically migrates legacy database settings while preserving registration policy, users, runtimes, and credentials. YAML files using `registration.enabled` remain readable with a deprecation warning; Hub does not rewrite the file. If both fields appear in the same configuration, `mode` takes precedence.
 
 For an internal team, disable self-registration and create accounts in **User Management**. If trusted members need to register themselves, restrict access to the entry point and enable registration rate limiting. Do not open registration to unknown users.

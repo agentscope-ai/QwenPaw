@@ -715,6 +715,62 @@ def test_runtime_ownership_and_admin_user_management(tmp_path: Path) -> None:
         assert updated.json()["profile"]["workspace_dir"] == "/data/owner"
 
 
+def test_admin_can_manage_private_account_note(hub_client: TestClient) -> None:
+    admin_headers = _headers(_register(hub_client, "owner"))
+    credentials = {"username": "member", "password": "safe-password"}
+    created = hub_client.post(
+        "/api/hub/admin/users",
+        json={**credentials, "admin_note": "  Operations rota  "},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201
+    account = created.json()
+    assert account["admin_note"] == "Operations rota"
+    note_path = f"/api/hub/admin/users/{account['user_id']}"
+
+    login = hub_client.post("/api/auth/login", json=credentials)
+    assert login.status_code == 200
+    assert "admin_note" not in login.json()["user"]
+    assert "admin_note" not in login.json()["user"]["metadata"]
+    user_headers = _headers(login.json()["token"])
+    forbidden = hub_client.patch(
+        note_path,
+        json={"admin_note": "Unauthorized update"},
+        headers=user_headers,
+    )
+    assert forbidden.status_code == 403
+
+    updated = hub_client.patch(
+        note_path,
+        json={"admin_note": "Weekend operations"},
+        headers=admin_headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["admin_note"] == "Weekend operations"
+
+    identity = hub_client.get("/api/hub/me", headers=user_headers)
+    assert identity.status_code == 200
+    assert "admin_note" not in identity.json()
+    assert "admin_note" not in identity.json()["metadata"]
+
+    listed = hub_client.get(
+        "/api/hub/admin/users",
+        headers=admin_headers,
+    ).json()["items"]
+    assert {user["username"]: user["admin_note"] for user in listed} == {
+        "owner": "",
+        "member": "Weekend operations",
+    }
+
+    cleared = hub_client.patch(
+        note_path,
+        json={"admin_note": ""},
+        headers=admin_headers,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["admin_note"] == ""
+
+
 def test_settings_apply_immediately_and_reject_stale_revision(
     tmp_path: Path,
 ) -> None:

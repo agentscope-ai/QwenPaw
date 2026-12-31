@@ -5,6 +5,7 @@ import { addRouterBasename } from "../../utils/navigationMode";
 export interface HubUser {
   user_id: string;
   username: string;
+  admin_note?: string;
   role: "admin" | "user";
   disabled: boolean;
   created_at: string;
@@ -304,14 +305,19 @@ export const hubApi = {
     request<void>(`/hub/runtimes/${runtimeId}`, { method: "DELETE" }),
   listUsers: (params: HubUserListParams = {}) =>
     request<HubPage<HubUser>>(listPath("/hub/admin/users", params)),
-  createUser: (username: string, password: string, role: HubUser["role"]) =>
+  createUser: (
+    username: string,
+    password: string,
+    role: HubUser["role"],
+    admin_note?: string,
+  ) =>
     request<HubUser>("/hub/admin/users", {
       method: "POST",
-      body: JSON.stringify({ username, password, role }),
+      body: JSON.stringify({ username, password, role, admin_note }),
     }),
   updateUser: (
     userId: string,
-    patch: Partial<Pick<HubUser, "role" | "disabled">>,
+    patch: Partial<Pick<HubUser, "role" | "disabled" | "admin_note">>,
   ) =>
     request<HubUser>(`/hub/admin/users/${userId}`, {
       method: "PATCH",
