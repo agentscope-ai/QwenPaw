@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..utils.io_utils import run_sync_io
 from .prompt_manager import PromptManager, SyncPromptContributor
-from .protected_prompt import PROTECTED_EXECUTION_CONTRACT_PROMPT
+from .protected_prompt import build_protected_execution_contract
 
 if TYPE_CHECKING:
     from .hooks import HookContext
@@ -142,7 +142,12 @@ class ProtectedExecutionContractContributor(SyncPromptContributor):
     priority = 5
 
     def contribute_sync(self, ctx: "HookContext") -> str | None:
-        return PROTECTED_EXECUTION_CONTRACT_PROMPT
+        language = getattr(
+            ctx.extras.get("agent_config"),
+            "language",
+            ctx.extras.get("language", "en"),
+        )
+        return build_protected_execution_contract(language)
 
 
 class AgentsMdContributor(SyncPromptContributor):
