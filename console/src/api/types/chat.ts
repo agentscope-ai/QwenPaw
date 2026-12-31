@@ -23,6 +23,7 @@ export interface ChatSpec {
   last_finished_at?: string | null; // Most recent task completion timestamp
   meta?: Record<string, unknown>; // Additional metadata
   status?: ChatStatus; // Conversation status: idle or running
+  loop_mode_id?: string;
   pinned?: boolean; // Whether the chat is pinned to the top
   archived_at?: string | null; // When the chat was archived (ISO 8601), null = active
   archived?: boolean; // Computed: whether the chat is archived
@@ -105,6 +106,7 @@ export interface ChatResolution {
 }
 
 export interface ChatUpdateRequest {
+  loop_mode_id?: string;
   name?: string;
   pinned?: boolean;
   group_id?: string;

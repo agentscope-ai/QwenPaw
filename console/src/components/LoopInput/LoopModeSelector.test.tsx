@@ -11,6 +11,11 @@ import {
 } from "../../stores/loopStore";
 import { LoopModeSelector } from "./LoopModeSelector";
 import { advisorModeApi } from "../../api/modules/advisorMode";
+import { chatApi } from "../../api/modules/chat";
+
+vi.mock("../../api/modules/chat", () => ({
+  chatApi: { updateChat: vi.fn(async () => ({})) },
+}));
 
 const { mockUseIsMobile } = vi.hoisted(() => ({
   mockUseIsMobile: vi.fn(() => false),
@@ -83,6 +88,28 @@ describe("LoopModeSelector", () => {
       catalogLoading: false,
       catalogError: false,
     });
+  });
+
+  it("saves the selected mode for the current chat and retains it on failure", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LoopModeSelector chatId="chat-1" />);
+    const trigger = screen.getByRole("button", { name: "loop.selectorAria" });
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: /loop.modes.goal.name/ }),
+    );
+    expect(chatApi.updateChat).toHaveBeenCalledWith("chat-1", {
+      loop_mode_id: "goal",
+    });
+    expect(prepareLoopModeMessage("next")).toBe("/goal next");
+
+    vi.mocked(chatApi.updateChat).mockRejectedValueOnce(new Error("offline"));
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: /loop.modes.default.name/ }),
+    );
+    expect(await screen.findByText("common.switchError")).toBeInTheDocument();
+    expect(prepareLoopModeMessage("next")).toBe("/goal next");
   });
 
   it("shows localized built-ins and verbatim custom modes", async () => {
@@ -247,7 +274,7 @@ describe("LoopModeSelector", () => {
       screen.getByRole("option", { name: /loop.modes.goal.name/ }),
     );
 
-    expect(await screen.findByText("loop.switchError")).toBeInTheDocument();
+    expect(await screen.findByText("common.switchError")).toBeInTheDocument();
     expect(useLoopStore.getState().activeMode?.id).toBe("advisor");
   });
 

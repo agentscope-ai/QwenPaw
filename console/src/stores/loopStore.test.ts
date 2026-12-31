@@ -13,14 +13,18 @@
  *   - resetSessionMode returns to "idle"
  *   - Each transition updates both sessionState and activeMode
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { request } from "@/api/request";
 import {
   useLoopStore,
   DEFAULT_LOOP_MODE,
   beginLoopModeSubmission,
+  fetchActiveLoopMode,
   prepareLoopModeMessage,
   type LoopModeInfo,
 } from "./loopStore";
+
+vi.mock("@/api/request", () => ({ request: vi.fn() }));
 
 const goalMode: LoopModeInfo = {
   id: "goal",
@@ -119,14 +123,58 @@ describe("loopStore state transitions (A#85096690)", () => {
     expect(useLoopStore.getState().activeMode).toBeNull();
   });
 
-  it("mode selection resets to default after session completes", () => {
+  it("resets the preference when switching chats", () => {
     useLoopStore.getState().setSelectedMode("custom:review");
     useLoopStore.getState().setSessionMode(customMode, "running");
     useLoopStore.getState().resetSessionMode();
 
-    // resetSessionMode resets selectedModeId to default — this is by design
-    // so the next session starts fresh unless the user explicitly picks a mode
     expect(useLoopStore.getState().selectedModeId).toBe("default");
+  });
+
+  it.each([goalMode, missionMode, customMode])(
+    "keeps the selected $id for the next turn without restarting an active loop",
+    async (mode) => {
+      const store = useLoopStore.getState();
+      store.setSelectedMode(mode.id);
+      expect(beginLoopModeSubmission("first")).toBe(
+        `/${mode.slash_command} first`,
+      );
+      store.setSessionMode(mode, "awaiting_user");
+      expect(useLoopStore.getState().selectedModeId).toBe(mode.id);
+      expect(beginLoopModeSubmission("reply")).toBe("reply");
+      vi.mocked(request).mockResolvedValueOnce({ state: "idle", mode: null });
+      await fetchActiveLoopMode({ chatId: "a" });
+      expect(useLoopStore.getState().activeMode).toBeNull();
+      expect(beginLoopModeSubmission("next")).toBe(
+        `/${mode.slash_command} next`,
+      );
+    },
+  );
+
+  it("restores a saved choice separately from a one-off command", async () => {
+    vi.mocked(request).mockResolvedValueOnce({
+      state: "idle",
+      mode: null,
+      selected_mode_id: "goal",
+    });
+    await fetchActiveLoopMode({ chatId: "a" });
+    expect(beginLoopModeSubmission("/mission once")).toBe("/mission once");
+    expect(useLoopStore.getState().activeMode?.id).toBe("mission");
+    useLoopStore.getState().clearActiveMode();
+    expect(beginLoopModeSubmission("next")).toBe("/goal next");
+  });
+
+  it("ignores stale preferences after a selection or navigation", async () => {
+    const status = { state: "idle", mode: null, selected_mode_id: "mission" };
+    vi.mocked(request).mockResolvedValue(status);
+    const old = fetchActiveLoopMode({ chatId: "a" });
+    useLoopStore.getState().setSelectedMode("goal");
+    await old;
+    expect(prepareLoopModeMessage("hello")).toBe("/goal hello");
+    const late = fetchActiveLoopMode({ chatId: "a" });
+    useLoopStore.getState().resetSessionMode();
+    await late;
+    expect(prepareLoopModeMessage("hello")).toBe("hello");
   });
 
   it("indicator reflects correct state after rapid transitions", () => {

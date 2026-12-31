@@ -4381,7 +4381,7 @@
   "loop": {
     "gotoSettings": "Cài đặt Loop Agent",
     "selectorTitle": "Chế độ Loop",
-    "selectorHint": "Chọn cách agent tiếp tục công việc",
+    "selectorHint": "Chế độ này áp dụng cho các tin nhắn tiếp theo trong cuộc trò chuyện này.",
     "selectorAria": "Chọn chế độ Loop",
     "builtInModes": "Tích hợp",
     "customModes": "Tùy chỉnh và plugin",

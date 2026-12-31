@@ -29,10 +29,11 @@ router = APIRouter(prefix="/loops", tags=["loops"])
 
 
 class LoopModeStatus(BaseModel):
-    """Active loop state for one conversation session."""
+    """Active loop and the independent Console choice for the next turn."""
 
     state: Literal["idle", "running", "awaiting_user"]
     mode: LoopModeInfo | None = None
+    selected_mode_id: str = "default"
 
 
 def _session_context_state(
@@ -66,12 +67,14 @@ async def get_loop_status(
     """Return the explicit loop mode active in one session."""
     workspace = await get_agent_for_request(request)
     session_state: dict[str, Any] | None = None
+    selected_mode_id = "default"
     execution_phase: Literal["running", "awaiting_user"] = "awaiting_user"
     if chat_id:
         chat = await workspace.chat_manager.get_chat(chat_id)
         if chat is None and not session_id:
             raise HTTPException(status_code=404, detail="Chat not found")
         if chat is not None:
+            selected_mode_id = chat.loop_mode_id
             session_id = chat.session_id
             run_status = await workspace.task_tracker.get_status(chat.id)
             if run_status == "running":
@@ -86,6 +89,9 @@ async def get_loop_status(
 
     catalog, runtime_modes = build_loop_catalog(workspace)
     by_id = {mode.id: mode for mode in catalog}
+    # A plugin or custom loop may no longer be installed in this workspace.
+    if selected_mode_id not in by_id:
+        selected_mode_id = "default"
     agent_state, mode_state = _session_context_state(session_state)
     ctx = SimpleNamespace(
         session_id=session_id,
@@ -113,14 +119,18 @@ async def get_loop_status(
                     exc_info=True,
                 )
     if not active:
-        return LoopModeStatus(state="idle")
+        return LoopModeStatus(state="idle", selected_mode_id=selected_mode_id)
     if len(active) > 1:
         logger.warning(
             "Multiple loop modes active for session '%s': %s",
             sanitize_log_value(session_id),
             [mode.id for mode in active],
         )
-    return LoopModeStatus(state=execution_phase, mode=active[0])
+    return LoopModeStatus(
+        state=execution_phase,
+        mode=active[0],
+        selected_mode_id=selected_mode_id,
+    )
 
 
 @router.get("/gates/catalog")

@@ -5078,7 +5078,7 @@
   "loop": {
     "gotoSettings": "Pengaturan Loop Agen",
     "selectorTitle": "Mode Loop",
-    "selectorHint": "Pilih cara agen melanjutkan pekerjaan",
+    "selectorHint": "Mode ini berlaku untuk pesan berikutnya dalam percakapan ini.",
     "selectorAria": "Pilih mode Loop",
     "builtInModes": "Bawaan",
     "customModes": "Kustom dan plugin",

@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import { stripRouterBasename } from "../../utils/navigationMode";
 import { getSessionIdFromPath } from "../../utils/sessionRoute";
+import { useLoopStore } from "../../stores/loopStore";
 import {
   DRAFT_STORAGE_KEY_PREFIX,
   getDraftStorageKey,
@@ -110,6 +111,22 @@ afterEach(() => {
 });
 
 describe("useChatInputDraft (#8351)", () => {
+  it("keeps a typed loop command separate from the session preference", () => {
+    const store = useLoopStore.getState();
+    store.setAvailableModes([
+      {
+        id: "goal",
+        name: "Goal",
+        description: "",
+        slash_command: "goal",
+        source: "builtin",
+      },
+    ]);
+    render(<Harness sessionId="session-a" />);
+    typeIntoComposer("/goal one-off");
+    expect(useLoopStore.getState().selectedModeId).toBe("default");
+  });
+
   it("does not restore a legacy per-agent draft on a new chat", () => {
     const legacy = `${DRAFT_STORAGE_KEY_PREFIX}_agent-a`;
     localStorage.setItem(

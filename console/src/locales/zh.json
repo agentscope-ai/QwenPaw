@@ -6198,7 +6198,7 @@
     },
     "gotoSettings": "智能体 Loop 设置",
     "selectorTitle": "Loop 模式",
-    "selectorHint": "选择智能体接下来的工作方式",
+    "selectorHint": "所选模式将用于当前会话的后续消息。",
     "selectorAria": "选择 Loop 模式",
     "builtInModes": "内置",
     "customModes": "自定义与插件",

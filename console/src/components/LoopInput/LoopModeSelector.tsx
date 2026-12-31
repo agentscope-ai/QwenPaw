@@ -19,11 +19,11 @@ import { useNavigate } from "react-router-dom";
 import {
   DEFAULT_LOOP_MODE,
   fetchAvailableLoopModes,
-  selectLoopModeAfterExit,
   type LoopModeInfo,
   useLoopStore,
 } from "../../stores/loopStore";
 import { advisorModeApi } from "../../api/modules/advisorMode";
+import { chatApi } from "../../api/modules/chat";
 import { ADVISOR_LOOP_MODE_ID } from "../../constants/loopMode";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { OsDrawer } from "../../os/OsOverlay";
@@ -169,7 +169,7 @@ export function LoopModeSelector({
               key={mode.id}
               disabled={switching}
               onClick={async () => {
-                if (canSwitchAdvisor && mode.id !== activeMode?.id) {
+                if (chatId) {
                   const requestVersion = exitScopeVersion.current;
                   const requestScope = {
                     chatId,
@@ -179,20 +179,23 @@ export function LoopModeSelector({
                   setSwitchingScope(requestScope);
                   setSwitchErrorScope(null);
                   try {
-                    await advisorModeApi.exitSession(chatId!);
+                    if (canSwitchAdvisor && mode.id !== activeMode?.id) {
+                      await advisorModeApi.exitSession(chatId);
+                      if (!isCurrentScope(requestScope)) return;
+                      useLoopStore.getState().clearActiveMode();
+                    }
+                    await chatApi.updateChat(chatId, { loop_mode_id: mode.id });
                     if (exitScopeVersion.current !== requestVersion) return;
-                    selectLoopModeAfterExit(mode.id);
-                    setOpen(false);
                   } catch {
                     if (exitScopeVersion.current === requestVersion) {
                       setSwitchErrorScope(requestScope);
                     }
+                    return;
                   } finally {
                     if (exitScopeVersion.current === requestVersion) {
                       setSwitchingScope(null);
                     }
                   }
-                  return;
                 }
                 setSelectedMode(mode.id);
                 setOpen(false);
@@ -278,7 +281,7 @@ export function LoopModeSelector({
           </div>
         ) : null}
         {switchError ? (
-          <div className={styles.menuError}>{t("loop.switchError")}</div>
+          <div className={styles.menuError}>{t("common.switchError")}</div>
         ) : null}
       </div>
     </div>

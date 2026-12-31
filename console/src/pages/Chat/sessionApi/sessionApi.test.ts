@@ -27,6 +27,7 @@ import { groupChatsByDate } from "../../../utils/chatGroups";
 import type { ExtendedSession } from "../../../stores/sessionListStore";
 import { useSessionListStore } from "../../../stores/sessionListStore";
 import { sessionSwitch } from "../../../stores/sessionSwitchStore";
+import { useLoopStore } from "../../../stores/loopStore";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -232,6 +233,21 @@ describe("createSession owner-epoch singleflight", () => {
       ).toBeUndefined();
     },
   );
+
+  it("saves the draft mode when creating a chat on first send", async () => {
+    const create = vi
+      .spyOn(api, "createChat")
+      .mockResolvedValue(createdChat("a"));
+    useLoopStore.getState().setSelectedMode("goal");
+    try {
+      await sessionApi.createSession({ name: "first" });
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({ loop_mode_id: "goal" }),
+      );
+    } finally {
+      useLoopStore.getState().resetSessionMode();
+    }
+  });
 
   it("shares concurrent first sends and publishes the created Chat once", async () => {
     const pending = deferred<ChatSpec>();

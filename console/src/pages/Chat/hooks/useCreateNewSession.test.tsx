@@ -32,6 +32,7 @@ import { useCreateNewSession } from "./useCreateNewSession";
 import sessionApi from "../sessionApi";
 import { getDraftStorageKey } from "../chatInputDraft";
 import { useAgentStore } from "../../../stores/agentStore";
+import { useLoopStore } from "../../../stores/loopStore";
 
 describe("useCreateNewSession", () => {
   beforeEach(() => {
@@ -41,6 +42,7 @@ describe("useCreateNewSession", () => {
   });
 
   it("opens the blank composer without allocating a backend session", async () => {
+    useLoopStore.getState().setSelectedMode("goal");
     sessionApi.lastActiveChatId = "previous-chat";
     sessionApi.preferredChatId = "previous-chat";
     const agents = useAgentStore.getState();
@@ -55,6 +57,7 @@ describe("useCreateNewSession", () => {
     expect(mocks.setCurrentSessionId).toHaveBeenCalledWith(undefined);
     expect(mocks.createSession).not.toHaveBeenCalled();
     expect(sessionApi.lastActiveChatId).toBeNull();
+    expect(useLoopStore.getState().selectedModeId).toBe("default");
     expect(sessionApi.preferredChatId).toBeNull();
     expect(
       useAgentStore.getState().getLastChatId(agents.selectedAgent),

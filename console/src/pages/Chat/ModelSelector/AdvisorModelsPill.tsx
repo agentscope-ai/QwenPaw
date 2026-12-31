@@ -18,9 +18,8 @@ import pillStyles from "./AdvisorModelsPill.module.less";
 export function useIsAdvisorConversation(): boolean {
   return useLoopStore(
     (s) =>
-      (s.sessionState !== "idle" &&
-        s.activeMode?.id === ADVISOR_LOOP_MODE_ID) ||
-      s.selectedModeId === ADVISOR_LOOP_MODE_ID,
+      (s.sessionState === "idle" ? s.selectedModeId : s.activeMode?.id) ===
+      ADVISOR_LOOP_MODE_ID,
   );
 }
 

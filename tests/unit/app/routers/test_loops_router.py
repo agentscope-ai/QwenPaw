@@ -12,6 +12,10 @@ from fastapi.testclient import TestClient
 
 from qwenpaw.app.routers.loops import router
 from qwenpaw.app.agent_context import get_current_session_id
+from qwenpaw.app.chats.api import create_chat, update_chat
+from qwenpaw.app.chats.manager import ChatManager
+from qwenpaw.app.chats.models import ChatSpec, ChatUpdate
+from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import (
     CustomLoopModeConfig,
     GateInstanceConfig,
@@ -138,6 +142,7 @@ def test_loop_status_reports_chat_execution_phase(
 
     chat = SimpleNamespace(
         id="chat-a",
+        loop_mode_id="default",
         session_id="session-a",
         user_id="user-a",
         channel="console",
@@ -161,6 +166,7 @@ def test_loop_status_reports_chat_execution_phase(
     assert response.status_code == 200
     assert response.json()["state"] == expected_state
     assert response.json()["mode"]["id"] == "plugin:review"
+    assert response.json()["selected_mode_id"] == "default"
 
 
 def test_loop_status_treats_default_as_idle(client, workspace) -> None:
@@ -181,13 +187,73 @@ def test_loop_status_treats_default_as_idle(client, workspace) -> None:
     )
 
     assert response.status_code == 200
-    assert response.json() == {"state": "idle", "mode": None}
+    assert response.json() == {
+        "state": "idle",
+        "mode": None,
+        "selected_mode_id": "default",
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_loop_preference_survives_reload(
+    client,
+    workspace,
+    tmp_path,
+):
+    """Creation, changes and reset persist independently of active loops."""
+    path = tmp_path / "chats.json"
+    manager = ChatManager(repo=JsonChatRepository(path))
+    workspace.plugins.register_mode(MissionMode(), workspace)
+    workspace.task_tracker = SimpleNamespace(
+        get_status=AsyncMock(return_value="idle"),
+    )
+    workspace.session = SimpleNamespace(
+        get_session_state_dict=AsyncMock(return_value={}),
+    )
+    first = await create_chat(
+        ChatSpec(session_id="a", user_id="u", loop_mode_id="mission"),
+        mgr=manager,
+    )
+    second = await create_chat(
+        ChatSpec(session_id="b", user_id="u"),
+        mgr=manager,
+    )
+
+    def selection(chat):
+        workspace.chat_manager = ChatManager(repo=JsonChatRepository(path))
+        response = client[0].get(
+            "/api/loops/status",
+            params={"chat_id": chat.id},
+        )
+        assert response.status_code == 200
+        assert response.json()["state"] == "idle"
+        assert response.json()["mode"] is None
+        return response.json()["selected_mode_id"]
+
+    assert selection(first) == "mission"
+    assert selection(second) == "default"
+    await update_chat(
+        first.id,
+        ChatUpdate(loop_mode_id="default"),
+        mgr=manager,
+    )
+    await update_chat(
+        second.id,
+        ChatUpdate(loop_mode_id="mission"),
+        mgr=manager,
+    )
+    await update_chat(second.id, ChatUpdate(name="renamed"), mgr=manager)
+    assert selection(first) == "default"
+    assert selection(second) == "mission"
+    workspace.plugins = WorkspacePlugins()
+    assert selection(second) == "default"
 
 
 def test_loop_status_restores_stage_one_mission(client, workspace) -> None:
     """Persisted Mission Stage 1 remains visible after mode reload."""
     chat = SimpleNamespace(
         id="chat-a",
+        loop_mode_id="default",
         session_id="session-a",
         user_id="user-a",
         channel="console",

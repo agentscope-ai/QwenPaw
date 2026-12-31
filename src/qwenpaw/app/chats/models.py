@@ -148,6 +148,12 @@ class ChatSpec(BaseModel):
         default="idle",
         description="Conversation status: idle or running",
     )
+    loop_mode_id: str = Field(
+        default="default",
+        min_length=1,
+        max_length=256,
+        description="Console mode preference, independent of active loops",
+    )
     pinned: bool = Field(
         default=False,
         description="Whether the chat is pinned to the top",
@@ -223,6 +229,11 @@ class ChatUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    loop_mode_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+    )
     name: str | None = Field(
         default=None,
         max_length=CHAT_NAME_MAX_LENGTH,

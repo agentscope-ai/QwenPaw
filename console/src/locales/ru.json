@@ -5326,7 +5326,7 @@
   "loop": {
     "gotoSettings": "Настройки Loop агента",
     "selectorTitle": "Режим Loop",
-    "selectorHint": "Выберите способ продолжения работы агента",
+    "selectorHint": "Выбранный режим будет применяться к следующим сообщениям в этом чате.",
     "selectorAria": "Выбрать режим Loop",
     "builtInModes": "Встроенные",
     "customModes": "Пользовательские и плагины",

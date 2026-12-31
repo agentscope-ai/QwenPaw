@@ -20,6 +20,7 @@ import api, {
 } from "../../../api";
 import { contentToRequestParts } from "../utils";
 import { useAgentStore } from "../../../stores/agentStore";
+import { useLoopStore } from "../../../stores/loopStore";
 import {
   extractTurnUsageFromOutputMessages,
   extractLatestSnapshotFromCards,
@@ -2676,6 +2677,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
             user_id: DEFAULT_USER_ID,
             channel: DEFAULT_CHANNEL,
             name: placeholderName,
+            loop_mode_id: useLoopStore.getState().selectedModeId,
             meta: { console_placeholder_name: placeholderName },
           });
           if (!this.isActiveOwner(owner) || visit !== this.creationVisit) {

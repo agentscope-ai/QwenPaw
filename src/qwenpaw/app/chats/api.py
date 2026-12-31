@@ -1104,6 +1104,7 @@ async def create_chat(
         user_id=request.user_id,
         channel=request.channel,
         meta=request.meta,
+        loop_mode_id=request.loop_mode_id,
         source=request.source,
         group_id=request.group_id,
         parent_session_id=request.parent_session_id,

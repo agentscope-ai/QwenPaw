@@ -5309,7 +5309,7 @@
   "loop": {
     "gotoSettings": "エージェント Loop 設定",
     "selectorTitle": "Loop モード",
-    "selectorHint": "エージェントの進め方を選択",
+    "selectorHint": "選択したモードはこのチャットの今後のメッセージに適用されます。",
     "selectorAria": "Loop モードを選択",
     "builtInModes": "組み込み",
     "customModes": "カスタムとプラグイン",

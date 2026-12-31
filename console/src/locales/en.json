@@ -6183,7 +6183,7 @@
     },
     "gotoSettings": "Agent Loop Settings",
     "selectorTitle": "Loop mode",
-    "selectorHint": "Choose how the agent should continue",
+    "selectorHint": "This mode applies to future messages in this chat.",
     "selectorAria": "Select loop mode",
     "builtInModes": "Built-in",
     "customModes": "Custom and plugins",

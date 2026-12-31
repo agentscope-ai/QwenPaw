@@ -23,6 +23,7 @@ export interface LoopModeInfo {
 interface LoopModeStatusResponse {
   state: "idle" | "running" | "awaiting_user";
   mode: LoopModeInfo | null;
+  selected_mode_id?: string;
 }
 
 export const DEFAULT_LOOP_MODE: LoopModeInfo = {
@@ -35,6 +36,7 @@ export const DEFAULT_LOOP_MODE: LoopModeInfo = {
 
 let catalogRequestId = 0;
 let statusRequestId = 0;
+let selectionRevision = 0;
 
 interface LoopState {
   selectedModeId: string;
@@ -51,6 +53,7 @@ interface LoopState {
     mode: LoopModeInfo,
     state: "running" | "awaiting_user",
   ) => void;
+  clearActiveMode: () => void;
   resetSessionMode: () => void;
   setCatalogLoading: (loading: boolean) => void;
   setCatalogError: (error: boolean) => void;
@@ -64,7 +67,10 @@ export const useLoopStore = create<LoopState>((set, get) => ({
   catalogLoading: false,
   catalogError: false,
 
-  setSelectedMode: (modeId) => set({ selectedModeId: modeId }),
+  setSelectedMode: (modeId) => {
+    selectionRevision += 1;
+    set({ selectedModeId: modeId });
+  },
   setAvailableModes: (modes) => {
     const normalized = normalizeModes(modes);
     const selectedModeId = normalized.some(
@@ -82,17 +88,20 @@ export const useLoopStore = create<LoopState>((set, get) => ({
     }
   },
   setSessionMode: (mode, sessionState) =>
-    set({
-      sessionState,
-      activeMode: mode,
-      selectedModeId: DEFAULT_LOOP_MODE.id,
-    }),
-  resetSessionMode: () =>
+    set({ sessionState, activeMode: mode }),
+  clearActiveMode: () => {
+    statusRequestId += 1;
+    set({ sessionState: "idle", activeMode: null });
+  },
+  // Only a change of conversation or agent resets the user's choice.
+  resetSessionMode: () => {
+    statusRequestId += 1;
     set({
       sessionState: "idle",
       activeMode: null,
       selectedModeId: DEFAULT_LOOP_MODE.id,
-    }),
+    });
+  },
   setCatalogLoading: (loading) => set({ catalogLoading: loading }),
   setCatalogError: (error) => set({ catalogError: error }),
 }));
@@ -177,13 +186,6 @@ export function markLoopModeRunning(): void {
   useLoopStore.getState().setRunningMode();
 }
 
-export function selectLoopModeAfterExit(modeId: string): void {
-  // Ignore a status request started before the server ended the old mode.
-  statusRequestId += 1;
-  useLoopStore.getState().resetSessionMode();
-  useLoopStore.getState().setSelectedMode(modeId);
-}
-
 export async function fetchAvailableLoopModes(
   signal?: AbortSignal,
 ): Promise<void> {
@@ -222,11 +224,12 @@ export async function fetchActiveLoopMode({
   signal,
 }: LoopStatusTarget): Promise<void> {
   const requestId = ++statusRequestId;
+  const revision = selectionRevision;
   const params = new URLSearchParams();
   if (chatId) params.set("chat_id", chatId);
   if (sessionId) params.set("session_id", sessionId);
   if (params.size === 0) {
-    useLoopStore.getState().resetSessionMode();
+    useLoopStore.getState().clearActiveMode();
     return;
   }
   try {
@@ -234,9 +237,13 @@ export async function fetchActiveLoopMode({
       `/loops/status?${params.toString()}`,
       { signal },
     );
-    if (requestId === statusRequestId) {
+    if (requestId === statusRequestId && !signal?.aborted) {
+      // A status read can race a newer choice saved from the selector.
+      if (revision === selectionRevision && status.selected_mode_id) {
+        useLoopStore.getState().setSelectedMode(status.selected_mode_id);
+      }
       if (status.state === "idle") {
-        useLoopStore.getState().resetSessionMode();
+        useLoopStore.getState().clearActiveMode();
       } else if (status.mode) {
         useLoopStore.getState().setSessionMode(status.mode, status.state);
       }

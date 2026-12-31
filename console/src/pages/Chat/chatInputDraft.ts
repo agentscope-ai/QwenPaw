@@ -31,7 +31,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useLoopStore } from "../../stores/loopStore";
 import { setTextareaValue } from "./utils";
 
 export const DRAFT_STORAGE_KEY_PREFIX = "qwenpaw_chat_input_draft";
@@ -329,17 +328,6 @@ export function useChatInputDraft(
       const { value, selectionStart, selectionEnd } =
         target as HTMLTextAreaElement;
       onDraftChange(value, selectionStart, selectionEnd);
-
-      // Minimal loop mode detection: sync indicator with availableModes
-      const val = value.trimStart();
-      const modes = useLoopStore.getState().availableModes;
-      const match = modes.find((m) => {
-        if (!m.slash_command) return false;
-        const prefix = `/${m.slash_command}`;
-        // Match "/cmd" or "/cmd " exactly, avoid "/cmdxxx"
-        return val === prefix || val.startsWith(`${prefix} `);
-      });
-      if (match) useLoopStore.getState().setSelectedMode(match.id);
     };
 
     // Read once, before the input listener, so a session switch cannot save

@@ -2522,6 +2522,30 @@ describe("ChatPage coverage", () => {
   });
 
   // ── handleBeforeSubmit: SDK query override ─────────────────────────────
+  it("waits for the session mode before preparing a fast first message", async () => {
+    const { fetchActiveLoopMode } = await import("@/stores/loopStore");
+    let restore!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      restore = resolve;
+    });
+    vi.mocked(fetchActiveLoopMode).mockReturnValueOnce(pending);
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    const submission = capturedOptions.sender.beforeSubmit({ query: "next" });
+    await act(async () => {});
+    expect(mockBeginLoopModeSubmission).not.toHaveBeenCalled();
+    mockBeginLoopModeSubmission.mockImplementation(
+      (text: string) => `/goal ${text}`,
+    );
+    restore();
+    expect(await submission).toMatchObject({
+      proceed: true,
+      query: "/goal next",
+    });
+  });
+
   it("returns the prepared query after the SDK captures input data", async () => {
     const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
     let acquireOwnership: (() => void) | undefined;
