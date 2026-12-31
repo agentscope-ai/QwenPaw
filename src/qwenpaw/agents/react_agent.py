@@ -19,7 +19,7 @@ import logging
 import re
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from inspect import isasyncgen
 from pathlib import Path
@@ -1227,7 +1227,25 @@ class QwenPawAgent(Agent):
             sink[f"served_formatter"] = None
         return (side, max_bytes)
 
-    def _accept_media_rendition(self) -> None:
+    async def _stream_media_retry(
+        self,
+        stream: AsyncGenerator[Any, None],
+        limits: tuple[int, int],
+    ) -> AsyncGenerator[Any, None]:
+        """Accept the retry only after the serving model finishes streaming."""
+        try:
+            async with aclosing(stream):
+                async for chunk in stream:
+                    yield chunk
+            self._accept_media_rendition(limits)
+        finally:
+            self._media_rendition_pending = None
+            self._media_rendition_formatter = None
+
+    def _accept_media_rendition(
+        self,
+        stream_limits: tuple[int, int] | None = None,
+    ) -> None:
         """Promote a pending rendition once the provider accepted it.
 
         ``_tighten_media_limits`` runs before the request, so the target it
@@ -1283,7 +1301,10 @@ class QwenPawAgent(Agent):
                 bool,
             ):
                 wire_images = wire_count
-            limits = (formatter.max_image_side, formatter.max_bytes)
+            limits = stream_limits or (
+                formatter.max_image_side,
+                formatter.max_bytes,
+            )
         # ``summary`` is only written by a completed ``format`` call, so a
         # list (even an empty one) proves the request was formatted and shows
         # what it carried. Without it there is nothing to prove either way.
@@ -1805,10 +1826,12 @@ class QwenPawAgent(Agent):
                     result = await self._retry_with_refreshed_input(
                         tool_choice,
                     )
-                    # Only a call that completes proves the smaller
-                    # rendition was acceptable; a refusal leaves the
-                    # pending target unused so the next attempt shrinks
-                    # further or drops media.
+                    if isasyncgen(result):
+                        # Snapshot the limits before the finally restores them.
+                        return self._stream_media_retry(
+                            result,
+                            self._active_media_limits(tightened_formatter),
+                        )
                     self._accept_media_rendition()
                     return result
                 finally:

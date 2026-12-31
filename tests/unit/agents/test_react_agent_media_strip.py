@@ -2877,3 +2877,73 @@ async def test_media_retry_only_caches_a_completed_backup_stream(completed):
     if completed:
         agent._accept_media_rendition()
         assert agent._media_rendition_target[0] is formatter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    f"outcome",
+    [f"success", f"closed", f"error", f"fallback"],
+)
+async def test_streaming_media_recovery_reuses_only_accepted_limits(outcome):
+    """Only the original model's completed retry can skip a refused size."""
+    agent = _reasoning_agent()
+    agent.state.context = _current_media_context()
+    agent.model_config = SimpleNamespace(fallback_model=None, max_retries=0)
+    agent._model_call_middlewares = []
+    formatter = _formatter()
+    formatter.max_image_side = 2000
+    formatter.max_bytes = 2 * 1024 * 1024
+    sides = []
+
+    async def prepare():
+        return {f"messages": agent.state.context, f"tools": []}
+
+    async def stream():
+        yield SimpleNamespace(
+            content=[{f"type": f"text", f"text": f"ok"}],
+            metadata={},
+        )
+        if outcome == f"error":
+            raise RuntimeError(f"interrupted")
+
+    def request():
+        sides.append(formatter.max_image_side)
+        formatter._qwenpaw_last_wire_max_image_side = formatter.max_image_side
+        if formatter.max_image_side > 512:
+            return _StatusError(413)
+        if outcome == f"fallback":
+            return _StatusError(503)
+        # The actual byte cap may differ from the initial retry estimate.
+        formatter.max_bytes = 512 * 1024
+        return stream()
+
+    agent._prepare_model_input = prepare
+    primary = _FallbackFormatterModel(f"p", f"a", formatter, request)
+    backup = _FallbackFormatterModel(f"p", f"b", _formatter(), stream)
+    agent.model = FallbackChatModel([primary, backup])
+    install_fallback_notice_sink()
+    response = await agent._call_model(agent.state.context, [])
+    assert sides == [2000, 1000, 512]
+    assert formatter.max_image_side == 2000
+    await anext(response)
+    assert getattr(agent, f"_media_rendition_target", None) is None
+    if outcome == f"closed":
+        await response.aclose()
+    elif outcome == f"error":
+        with pytest.raises(RuntimeError, match=f"interrupted"):
+            await anext(response)
+    else:
+        with pytest.raises(StopAsyncIteration):
+            await anext(response)
+
+    assert agent._media_rendition_pending is None
+    if outcome != f"success":
+        assert getattr(agent, f"_media_rendition_target", None) is None
+        return
+
+    assert agent._media_rendition_target[2] == (512, 512 * 1024)
+    sides.clear()
+    response = await agent._call_model(agent.state.context, [])
+    async for _ in response:
+        pass
+    assert sides == [2000, 512]
