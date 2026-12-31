@@ -1528,6 +1528,8 @@ def _set_path_ace(
     access_mask: int,
     access_mode: int,
     inherit: bool = True,
+    *,
+    handle=None,
 ) -> bool:
     """Sets a single ACE on a filesystem path's DACL.
 
@@ -1537,6 +1539,7 @@ def _set_path_ace(
         access_mask: Access rights bitmask.
         access_mode: SET_ACCESS, GRANT_ACCESS, or DENY_ACCESS.
         inherit: Whether to apply container/object inheritance.
+        handle: Already verified AppContainer target, held by the caller.
 
     Returns:
         True if the ACE was set successfully.
@@ -1552,12 +1555,20 @@ def _set_path_ace(
         return False
 
     advapi32 = _get_advapi32()
+    if handle is None:
+        target = ctypes.c_wchar_p(path)
+        read_acl = advapi32.GetNamedSecurityInfoW
+        write_acl = advapi32.SetNamedSecurityInfoW
+    else:
+        target = handle
+        read_acl = advapi32.GetSecurityInfo
+        write_acl = advapi32.SetSecurityInfo
     kernel32 = _get_kernel32()
 
     p_sd = ctypes.c_void_p()
     p_dacl = ctypes.c_void_p()
-    rc = advapi32.GetNamedSecurityInfoW(
-        ctypes.c_wchar_p(path),
+    rc = read_acl(
+        target,
         _WC.SE_FILE_OBJECT,
         _WC.DACL_SECURITY_INFORMATION,
         None,
@@ -1603,8 +1614,8 @@ def _set_path_ace(
             kernel32.LocalFree(p_sd)
         return False
 
-    rc3 = advapi32.SetNamedSecurityInfoW(
-        ctypes.c_wchar_p(path),
+    rc3 = write_acl(
+        target,
         _WC.SE_FILE_OBJECT,
         _WC.DACL_SECURITY_INFORMATION,
         None,

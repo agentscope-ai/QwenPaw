@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Cleanup script: removes all QwenPaw sandbox ACLs, profiles, users, and state.
+"""Clean up QwenPaw sandbox ACLs, profiles, users, and state.
 
 Run on Windows:
     python scripts/cleanup_windows_sandbox.py
+
+Read-only inventory from the source checkout:
+    python scripts/cleanup_windows_sandbox.py --list-orphans
 
 Administrator privileges are required for elevated sandbox cleanup (user
 accounts, firewall rules, profile directories).  Unelevated and AppContainer
@@ -18,7 +21,8 @@ This script performs cleanup for all three sandbox backends plus deny paths:
 
   B. AppContainer sandboxes (no admin required):
      For each metadata file in ~/.qwenpaw/containers/*.json:
-        1. Removes ACLs (Win32 API) from paths in acl_manifest
+        1. Verifies recorded file IDs and removes ACEs by handle
+           (preserves unverified and legacy records for manual review)
         2. Deletes the AppContainer profile via userenv.dll
         3. Deletes the metadata JSON file
 
@@ -49,10 +53,12 @@ safely — only fully-cleaned entries have their JSON removed.
 Safe to run multiple times (idempotent).
 """
 
+import argparse
 import ctypes
 import ctypes.wintypes
 import json
 import os
+import importlib.util
 import subprocess
 import sys
 import time
@@ -558,79 +564,35 @@ def _remove_profile_dir(username: str, user_sid: str = "") -> bool:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _cleanup_single_container(  # pylint: disable=R0912
-    meta_file: Path,
-) -> None:
-    """Clean up a single AppContainer sandbox.
+def _acl_helper():
+    """Load only the shared stdlib code, never the application."""
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "qwenpaw"
+        / "sandbox"
+        / "_appcontainer_acl.py"
+    )
+    spec = importlib.util.spec_from_file_location("_appcontainer_acl", path)
+    if not spec or not spec.loader:
+        raise OSError("Missing AppContainer cleanup helper")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    Steps: Remove ACLs -> Delete profile -> Delete metadata.
-    """
+
+def _cleanup_single_container(meta_file: Path) -> None:
+    """Retain the original record until verified ACL cleanup succeeds."""
     try:
-        meta = json.loads(meta_file.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as e:
-        print(f"\n  WARNING: Cannot read {meta_file.name}: {e}")
-        try:
+        helper = _acl_helper()
+        with helper.profile_lock(meta_file):
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            helper.cleanup(meta, meta_file)
+            if not _delete_appcontainer_profile(meta["container_name"]):
+                raise OSError("Profile deletion failed")
             meta_file.unlink()
-        except OSError:
-            pass
-        return
-
-    container_name = meta.get("container_name", "")
-    sid = meta.get("sid", "")
-    workspace_dir = meta.get("workspace_dir", "")
-    acl_manifest = meta.get("acl_manifest")
-
-    print(f"\n  Container: {container_name}")
-    print(f"    SID: {sid}")
-
-    # Step 1: Remove ACL entries
-    acl_removed = 0
-    acl_failed = 0
-    if sid:
-        if acl_manifest:
-            all_paths = (
-                acl_manifest.get("grant_paths", [])
-                + acl_manifest.get("deny_paths", [])
-                + acl_manifest.get("inheritance_broken_paths", [])
-            )
-            for path in all_paths:
-                if path and os.path.exists(path):
-                    if _remove_acl_with_retry(path, sid):
-                        acl_removed += 1
-                    else:
-                        acl_failed += 1
-                        print(f"    FAILED to remove ACL from: {path}")
-
-        if workspace_dir and os.path.exists(workspace_dir):
-            if _remove_acl_with_retry(workspace_dir, sid):
-                acl_removed += 1
-            else:
-                acl_failed += 1
-                print(
-                    f"    FAILED to remove ACL from workspace: {workspace_dir}",
-                )
-
-    if acl_removed or acl_failed:
-        print(f"    ACLs: {acl_removed} removed, {acl_failed} failed")
-
-    # Step 2: Delete the AppContainer profile
-    if container_name:
-        ok = _delete_appcontainer_profile(container_name)
-        print(f"    Profile: {'deleted' if ok else 'not found or failed'}")
-
-    # Step 3: Handle metadata file
-    if acl_failed > 0:
-        _move_to_failed(
-            meta_file,
-            _get_state_dir(),
-            f"ACL removal failed for {acl_failed} path(s)",
-        )
-    else:
-        try:
-            meta_file.unlink()
-            print("    Metadata: deleted")
-        except OSError as e:
-            print(f"    WARNING: Failed to delete {meta_file.name}: {e}")
+    except (OSError, ValueError) as exc:
+        print(f"WARNING: Preserving {meta_file.name}: {exc}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1179,10 +1141,53 @@ def _cleanup_state_dirs(state_dir: Path, *, is_admin: bool) -> None:
             )
 
 
+def _has_record(state: Path, name: str) -> bool:
+    return any(
+        any((state / folder).glob(f"{name}*.json"))
+        for folder in ("containers", "sandboxes", "failed_cleanup")
+    )
+
+
+def _list_orphans(state: Path) -> None:
+    """Audit current-user mappings without inferring ownership from a SID."""
+    import winreg
+
+    mappings = (
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows"
+        r"\CurrentVersion\AppContainer\Mappings"
+    )
+    helper = _acl_helper()
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, mappings) as key:
+        for index in range(winreg.QueryInfoKey(key)[0]):
+            sid = winreg.EnumKey(key, index)
+            try:
+                with winreg.OpenKey(key, sid) as profile:
+                    name = winreg.QueryValueEx(profile, "Moniker")[0]
+            except OSError:
+                continue
+            if helper.matches_profile(name, sid) and not _has_record(
+                state,
+                name,
+            ):
+                print(name, sid)
+
+
+def _orphan_recovery(state: Path, args: List[str]) -> None:
+    """Only report potential orphans. A derived SID cannot prove ownership."""
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--list-orphans", action="store_true", required=True)
+    parser.parse_args(args)
+    _list_orphans(state)
+
+
 def main() -> None:  # pylint: disable=R0912,R0915
     if sys.platform != "win32":
         print("ERROR: This script must run on Windows.")
         sys.exit(1)
+
+    if len(sys.argv) > 1:
+        _orphan_recovery(_get_state_dir(), sys.argv[1:])
+        return
 
     is_admin = _is_admin()
 

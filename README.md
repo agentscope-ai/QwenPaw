@@ -383,6 +383,8 @@ QwenPaw includes five core security layers:
 - **Skill Scanner** — Pre-activation scanning with block / warn / off modes and whitelist support. Detects prompt injection, hardcoded secrets, data exfiltration, and more.
 - **Access Policy** — Declarative access rules that allow, deny, or request human approval for each capability call, with tool-level granularity and source-aware matching.
 
+**Windows AppContainer:** Mount a dedicated project directory. Profile, AppData and shared system roots are rejected even for read-only access. For stale permissions, see [AppContainer recovery](website/public/docs/security.en.md) before running cleanup.
+
 See [Security](https://qwenpaw.agentscope.io/docs/security) for details.
 
 ---

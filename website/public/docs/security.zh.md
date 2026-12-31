@@ -532,11 +532,16 @@ bwrap --ro-bind / / --dev /dev --unshare-user --unshare-pid --proc /proc -- /bin
 
 **Windows: AppContainer ACL 设置失败**
 
-AppContainer（`allow_read_all=False`）的 `icacls` ACL 操作需要管理员权限。如果看到 ACL 设置失败的警告：
+如果无法应用 ACL，AppContainer 会停止初始化。只读挂载的权限也会被子目录继承。请将 `Read(~/**)` 等范围过大的规则改为指向专用项目目录。即使以管理员身份运行，QwenPaw 也会拒绝用户配置文件根目录及其上级目录、AppData 根目录以及 `Windows` 和 `Program Files` 等系统共享根目录。
 
-1. 以管理员身份运行 QwenPaw（右键 → 以管理员身份运行）
-2. 确认 `icacls.exe` 在 PATH 中（所有 Windows 版本均自带）
-3. 使用 `scripts/cleanup_windows_sandbox.py` 清理旧的 AppContainer profile 和 ACL
+请使用普通绝对路径。沙箱拒绝 `\\?\` 等设备命名空间，会解析联接点并核实已打开的目标。初始化未完成、目标变化或元数据缺失时会拒绝复用。
+
+写入任何 ACL 前，QwenPaw 会记录每个目标的卷序列号和文件 ID。清理时会先核验所有目标，再通过已核验的句柄操作。目标缺失或被替换、记录损坏、旧记录缺少身份信息时，系统会保留原记录供复核，可能因此阻止复用。
+
+1. 关闭 QwenPaw，保留 `%USERPROFILE%\.qwenpaw` 下的 `containers` 和 `failed_cleanup`。从配套源码目录运行脚本。不带参数运行时会清理多个后端。
+2. 运行 `python scripts/cleanup_windows_sandbox.py --list-orphans` 只读列出当前用户下可能缺少记录的映射。已删除的配置文件可能不再显示。仅凭推导出的 SID 无法确认历史归属。
+3. 请管理员根据可信记录核实配置文件名、完整 SID、原始对象和显式授权。如果目录被重命名，请按记录的卷序列号和文件 ID 找到原对象。若可安全恢复到原位置，再重试清理。请勿换用同名目录或修改记录中的 ID。
+4. 对于已确认归属的旧授权，先备份权限，再通过原对象的 Windows 高级安全设置仅移除已核实的显式条目。变更可能通过继承传播。不要重置整个用户配置文件的 DACL，也不要逐个移除子项的继承条目。归属不明时请保留权限。
 
 **Windows: Restricted_token 用户创建失败**
 
@@ -550,9 +555,6 @@ Restricted_token（`allow_read_all=True`）使用专用本地用户和 WFP 防�
 
 两种 Windows 沙箱后端均需要 Windows 10（build 10240）或更高版本。如果探测输出中出现 `"AppContainer requires Windows 10+"` 消息，说明当前运行的 Windows 版本不受支持。请升级到 Windows 10 或更高版本以使用沙箱隔离。在旧版系统上，QwenPaw 将回退到 `mode=none`（无内核隔离）。
 
-**Windows: 系统目录（如 Program Files）ACL 授权失败**
-
-如果看到 `icacls` 对 `C:\Program Files` 或 `C:\Windows` 等路径报告警告，这是正常现象（仅 AppContainer 模式）。这些目录由 TrustedInstaller 拥有并受 Windows 资源保护（WRP）——即使管理员也无法修改其 ACL。
 **确认沙箱是否激活**
 
 检查治理日志（`qwenpaw.log`）中是否包含：

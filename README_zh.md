@@ -383,6 +383,8 @@ QwenPaw 内置五层核心安全防护：
 - **Skill Scanner** — 激活前扫描，支持 block / warn / off 模式与白名单。检测提示词注入、硬编码密钥、数据外泄等风险。
 - **Access Policy** — 声明式访问策略，对每次能力调用裁定放行(allow)、拒绝(deny)或请求人工审批(ask)，支持工具级粒度和来源感知匹配。
 
+**Windows AppContainer** 请挂载专用项目目录。即使只读访问，也会拒绝用户配置文件、AppData 和系统共享目录的根路径。清理旧权限前请参阅 [AppContainer 恢复说明](website/public/docs/security.zh.md)。
+
 详见 [安全文档](https://qwenpaw.agentscope.io/docs/security)。
 
 ---

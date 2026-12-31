@@ -22,12 +22,15 @@ import logging
 import os
 import subprocess
 import time
+from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 from typing import IO, Any, Dict, List, Optional, Sequence, Tuple
 
+from ..utils.io_utils import run_async_to_completion
 from ..utils.shell_resources import watch_shell_process_async
 
+from . import _appcontainer_acl as acl
 from .config import ExecutionResult, SandboxConfig
 from .windows_unelevated_sandbox import (
     _PROCESS_INFORMATION,
@@ -43,7 +46,6 @@ from .windows_unelevated_sandbox import (
     _is_pid_alive,
     _create_job_object,
     _read_pipe,
-    _remove_acl_with_verify_sync,
     _set_path_ace,
     _sid_to_string,
     _string_to_sid,
@@ -121,8 +123,7 @@ def _create_appcontainer_profile(
 ) -> str:
     """Creates an AppContainer profile and returns its SID string.
 
-    If a profile with the same name already exists, its SID is derived
-    and returned without error.
+    Existing profiles must pass the metadata checks before reuse.
 
     Args:
         container_name: Unique name for the container profile.
@@ -130,7 +131,7 @@ def _create_appcontainer_profile(
         description: Profile description.
 
     Returns:
-        SID string for the created or existing profile.
+        SID string for the new profile.
 
     Raises:
         OSError: If profile creation fails with an unexpected HRESULT.
@@ -156,15 +157,12 @@ def _create_appcontainer_profile(
         )
 
     if hr_unsigned == _HRESULT_ERROR_ALREADY_EXISTS:
-        sid_str = _get_appcontainer_sid(container_name)
-        if sid_str is None:
-            raise OSError("AppContainer profile exists but cannot derive SID")
-        return sid_str
+        raise FileExistsError("AppContainer already exists; check metadata")
 
     try:
         sid_str = _sid_to_string(psid, advapi32)
     finally:
-        ctypes.windll.ole32.CoTaskMemFree(psid)
+        advapi32.FreeSid(psid)
 
     if sid_str is None:
         raise OSError("Unable to convert the AppContainer SID")
@@ -214,7 +212,7 @@ def _get_appcontainer_sid(container_name: str) -> Optional[str]:
         try:
             return _sid_to_string(psid, advapi32)
         finally:
-            ctypes.windll.ole32.CoTaskMemFree(psid)
+            advapi32.FreeSid(psid)
     except OSError:
         return None
 
@@ -236,74 +234,101 @@ _ACL_READ_EXECUTE = _WC.FILE_GENERIC_READ | _WC.FILE_GENERIC_EXECUTE
 _ACL_DENY_ALL = _ACL_FULL_ACCESS | _WC.GENERIC_ALL
 
 
-def _apply_all_acls(config: SandboxConfig, sid: str) -> Dict[str, Any]:
-    """Applies all filesystem ACLs for an AppContainer profile.
+_AclPlan = List[Tuple[str, int, int]]
 
-    Sets inheritable ACEs via Win32 API on workspace, mounts, Python
-    install directory, and deny paths.
 
-    Args:
-        config: Sandbox configuration.
-        sid: AppContainer SID string.
+def _sensitive_roots(state_dir: Path) -> set[Path]:
+    """Protect shared roots, including redirected profile locations."""
+    home = state_dir.parent
+    drive = Path(os.environ.get("SystemDrive", "C:") + "/")
+    roots = {
+        *state_dir.resolve().parents,
+        *state_dir.parents,
+        home / "AppData",
+        home / "AppData" / "Local",
+        home / "AppData" / "Local" / "Programs",
+        home / "AppData" / "LocalLow",
+        home / "AppData" / "Roaming",
+        drive / "Users",
+        drive / "Windows",
+        drive / "Program Files",
+        drive / "Program Files (x86)",
+        drive / "ProgramData",
+    }
+    for key in (
+        "LOCALAPPDATA",
+        "APPDATA",
+        "SystemRoot",
+        "WINDIR",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+    ):
+        if os.environ.get(key):
+            roots.add(Path(os.environ[key]))
+    if os.environ.get("LOCALAPPDATA"):
+        roots.add(Path(os.environ["LOCALAPPDATA"]) / "Programs")
+    return {root.resolve() for root in roots}
 
-    Returns:
-        Manifest dict with ``"grant_paths"`` and ``"deny_paths"`` lists.
-    """
+
+def _plan_acls(config: SandboxConfig, state_dir: Path) -> _AclPlan:
+    """Validate every inheritable target before creating or reusing a SID."""
+    workspace = config.workspace_dir
+    plan = [(workspace, _ACL_FULL_ACCESS, _WC.SET_ACCESS)]
+    for mount in config.mounts:
+        if Path(mount.path) != Path(workspace):
+            mask = _ACL_FULL_ACCESS if mount.writable else _ACL_READ_EXECUTE
+            plan.append((mount.path, mask, _WC.SET_ACCESS))
+
+    python_dir = _get_python_install_dir()
+    if python_dir and os.path.isdir(python_dir):
+        if Path(python_dir) != Path(workspace):
+            plan.append((python_dir, _ACL_READ_EXECUTE, _WC.SET_ACCESS))
+
+    for path in config.deny_paths:
+        expanded = os.path.expanduser(path)
+        if os.path.exists(expanded):
+            plan.append((expanded, _ACL_DENY_ALL, _WC.DENY_ACCESS))
+
+    sensitive = _sensitive_roots(state_dir)
+    resolved: _AclPlan = []
+    for path, mask, mode in plan:
+        # Reject device namespaces before resolution. Extended DOS and UNC
+        # spellings may otherwise compare unequal to ordinary Windows paths.
+        if (
+            os.fspath(path)
+            .replace("/", "\\")
+            .startswith(("\\\\?\\", "\\\\.\\"))
+        ):
+            raise ValueError(f"Refusing sensitive device path {path}")
+        target = Path(path).resolve()
+        if target == target.parent or target in sensitive:
+            raise ValueError(
+                f"Refusing AppContainer ACL on sensitive path {path}. "
+                "Use a dedicated subdirectory.",
+            )
+        resolved.append((str(target), mask, mode))
+    return resolved
+
+
+def _apply_all_acls(plan: _AclPlan, sid: str, handles: dict) -> None:
+    """Apply exactly the entries recorded in the cleanup manifest."""
     kernel32 = _get_kernel32()
     psid = _string_to_sid(sid)
-    grant_paths: List[str] = []
-    deny_paths: List[str] = []
-
     try:
-        grant_paths.append(config.workspace_dir)
-        _set_path_ace(
-            config.workspace_dir,
-            psid,
-            _ACL_FULL_ACCESS,
-            _WC.SET_ACCESS,
-        )
-
-        ws_norm = os.path.normcase(os.path.normpath(config.workspace_dir))
-        for mount in config.mounts:
-            mount_norm = os.path.normcase(os.path.normpath(mount.path))
-            if mount_norm == ws_norm:
-                continue
-            mask = _ACL_FULL_ACCESS if mount.writable else _ACL_READ_EXECUTE
-            grant_paths.append(mount.path)
-            _set_path_ace(mount.path, psid, mask, _WC.SET_ACCESS)
-
-        python_dir = _get_python_install_dir()
-        if python_dir and os.path.isdir(python_dir):
-            python_norm = os.path.normcase(os.path.normpath(python_dir))
-            if python_norm != ws_norm:
-                grant_paths.append(python_dir)
-                _set_path_ace(
-                    python_dir,
-                    psid,
-                    _ACL_READ_EXECUTE,
-                    _WC.SET_ACCESS,
-                )
-                logger.debug(
-                    "Granted RX on Python install dir: %s",
-                    python_dir,
-                )
-
-        for deny_path in config.deny_paths:
-            expanded = os.path.expanduser(deny_path)
-            if os.path.exists(expanded):
-                deny_paths.append(expanded)
-                _set_path_ace(
-                    expanded,
-                    psid,
-                    _ACL_DENY_ALL,
-                    _WC.DENY_ACCESS,
-                )
+        for path, mask, mode in plan:
+            if not _set_path_ace(path, psid, mask, mode, handle=handles[path]):
+                raise OSError(f"Failed to set AppContainer ACL on {path}")
     finally:
         kernel32.LocalFree(psid)
 
+
+def _acl_manifest(plan: _AclPlan) -> Dict[str, List[str]]:
+    """Include even the last attempted write if setup is interrupted."""
     return {
-        "grant_paths": grant_paths,
-        "deny_paths": deny_paths,
+        "grant_paths": [p for p, _, m in plan if m == _WC.SET_ACCESS],
+        "deny_paths": [p for p, _, m in plan if m == _WC.DENY_ACCESS],
     }
 
 
@@ -475,69 +500,67 @@ def _create_process_in_appcontainer(
     stdout_read, stdout_write, stderr_read, stderr_write = _create_stdio_pipes(
         kernel32,
     )
-    (
-        app_container_psid,
-        cap_psids,
-        _sec_cap,
-        attr_list,
-        _attr_list_buffer,
-    ) = _setup_security_capabilities(kernel32, container_sid, capabilities)
+    with ExitStack() as readers, ExitStack() as cleanup:
+        readers.callback(kernel32.CloseHandle, stdout_read)
+        readers.callback(kernel32.CloseHandle, stderr_read)
+        cleanup.callback(kernel32.CloseHandle, stdout_write)
+        cleanup.callback(kernel32.CloseHandle, stderr_write)
+        (
+            app_container_psid,
+            cap_psids,
+            _sec_cap,
+            attr_list,
+            _attr_list_buffer,
+        ) = _setup_security_capabilities(kernel32, container_sid, capabilities)
 
-    si_ex = _STARTUPINFOEXW()
-    si_ex.StartupInfo.cb = ctypes.sizeof(si_ex)
-    si_ex.StartupInfo.dwFlags = _WC.STARTF_USESTDHANDLES
-    si_ex.StartupInfo.hStdInput = None
-    si_ex.StartupInfo.hStdOutput = stdout_write
-    si_ex.StartupInfo.hStdError = stderr_write
-    si_ex.lpAttributeList = attr_list
-
-    env_block = None
-    if env:
-        env_str = "\x00".join(f"{k}={v}" for k, v in env.items()) + "\x00\x00"
-        env_block = ctypes.create_unicode_buffer(env_str)
-
-    pi = _PROCESS_INFORMATION()
-    creation_flags = (
-        _EXTENDED_STARTUPINFO_PRESENT
-        | _WC.CREATE_UNICODE_ENVIRONMENT
-        | _WC.CREATE_NO_WINDOW
-    )
-
-    cmd_line = _build_shell_command_line(cmd, shell_executable)
-
-    success = kernel32.CreateProcessW(
-        None,
-        ctypes.c_wchar_p(cmd_line),
-        None,
-        None,
-        True,
-        creation_flags,
-        ctypes.cast(env_block, ctypes.c_void_p) if env_block else None,
-        ctypes.c_wchar_p(cwd),
-        ctypes.byref(si_ex),
-        ctypes.byref(pi),
-    )
-
-    kernel32.DeleteProcThreadAttributeList(attr_list)
-
-    kernel32.CloseHandle(stdout_write)
-    kernel32.CloseHandle(stderr_write)
-
-    if not success:
-        kernel32.CloseHandle(stdout_read)
-        kernel32.CloseHandle(stderr_read)
-        kernel32.LocalFree(app_container_psid)
+        cleanup.callback(kernel32.LocalFree, app_container_psid)
         for psid in cap_psids:
-            kernel32.LocalFree(psid)
-        raise OSError(
-            f"CreateProcessW failed: error={ctypes.get_last_error()}",
+            cleanup.callback(kernel32.LocalFree, psid)
+        cleanup.callback(kernel32.DeleteProcThreadAttributeList, attr_list)
+
+        si_ex = _STARTUPINFOEXW()
+        si_ex.StartupInfo.cb = ctypes.sizeof(si_ex)
+        si_ex.StartupInfo.dwFlags = _WC.STARTF_USESTDHANDLES
+        si_ex.StartupInfo.hStdInput = None
+        si_ex.StartupInfo.hStdOutput = stdout_write
+        si_ex.StartupInfo.hStdError = stderr_write
+        si_ex.lpAttributeList = attr_list
+
+        env_block = None
+        if env:
+            env_str = (
+                "\x00".join(f"{k}={v}" for k, v in env.items()) + "\x00\x00"
+            )
+            env_block = ctypes.create_unicode_buffer(env_str)
+
+        pi = _PROCESS_INFORMATION()
+        creation_flags = (
+            _EXTENDED_STARTUPINFO_PRESENT
+            | _WC.CREATE_UNICODE_ENVIRONMENT
+            | _WC.CREATE_NO_WINDOW
         )
 
-    kernel32.CloseHandle(pi.hThread)
+        cmd_line = _build_shell_command_line(cmd, shell_executable)
 
-    kernel32.LocalFree(app_container_psid)
-    for psid in cap_psids:
-        kernel32.LocalFree(psid)
+        success = kernel32.CreateProcessW(
+            None,
+            ctypes.c_wchar_p(cmd_line),
+            None,
+            None,
+            True,
+            creation_flags,
+            ctypes.cast(env_block, ctypes.c_void_p) if env_block else None,
+            ctypes.c_wchar_p(cwd),
+            ctypes.byref(si_ex),
+            ctypes.byref(pi),
+        )
+
+        if not success:
+            raise OSError(
+                f"CreateProcessW failed: error={ctypes.get_last_error()}",
+            )
+        kernel32.CloseHandle(pi.hThread)
+        readers.pop_all()
 
     return (pi.dwProcessId, pi.hProcess, stdout_read, stderr_read)
 
@@ -776,25 +799,36 @@ async def _wait_and_read_process(
             kernel32.WaitForSingleObject(process_handle, 5000)
         return timed_out
 
-    timed_out, stdout_data, stderr_data = await asyncio.gather(
-        loop.run_in_executor(None, _wait_process),
-        loop.run_in_executor(None, copy_context().run, _drain_stdout),
-        loop.run_in_executor(None, copy_context().run, _drain_stderr),
-    )
-
-    exit_code = ctypes.wintypes.DWORD(0)
-    kernel32.GetExitCodeProcess(process_handle, ctypes.byref(exit_code))
-
-    kernel32.CloseHandle(stdout_handle)
-    kernel32.CloseHandle(stderr_handle)
-    kernel32.CloseHandle(process_handle)
-
-    return (
-        exit_code.value,
-        _decode_pipe_output(stdout_data),
-        _decode_pipe_output(stderr_data),
-        timed_out,
-    )
+    waiter = loop.run_in_executor(None, _wait_process)
+    stdout = loop.run_in_executor(None, copy_context().run, _drain_stdout)
+    stderr = loop.run_in_executor(None, copy_context().run, _drain_stderr)
+    workers = asyncio.gather(waiter, stdout, stderr, return_exceptions=True)
+    try:
+        try:
+            await asyncio.shield(workers)
+        except asyncio.CancelledError:
+            # Do not close handles out from under the native wait/read calls.
+            if not workers.done():
+                kernel32.TerminateProcess(process_handle, 1)
+                await run_async_to_completion(workers)
+            raise
+        # Propagate errors only once all three workers have relinquished
+        # their handles.
+        timed_out = waiter.result()
+        stdout_data = stdout.result()
+        stderr_data = stderr.result()
+        exit_code = ctypes.wintypes.DWORD(0)
+        kernel32.GetExitCodeProcess(process_handle, ctypes.byref(exit_code))
+        return (
+            exit_code.value,
+            _decode_pipe_output(stdout_data),
+            _decode_pipe_output(stderr_data),
+            timed_out,
+        )
+    finally:
+        kernel32.CloseHandle(stdout_handle)
+        kernel32.CloseHandle(stderr_handle)
+        kernel32.CloseHandle(process_handle)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -845,9 +879,12 @@ def _find_reusable_container(
     """
     try:
         userenv = _get_userenv()
+        sid = _get_appcontainer_sid(container_name)
+        if not sid:
+            return None
         path_ptr = ctypes.c_wchar_p()
         hr = userenv.GetAppContainerFolderPath(
-            ctypes.c_wchar_p(container_name),
+            ctypes.c_wchar_p(sid),
             ctypes.byref(path_ptr),
         )
         if hr != 0:
@@ -855,7 +892,7 @@ def _find_reusable_container(
         ctypes.windll.ole32.CoTaskMemFree(path_ptr)
     except OSError:
         return None
-    return _get_appcontainer_sid(container_name)
+    return sid
 
 
 def _save_container_metadata(
@@ -864,7 +901,9 @@ def _save_container_metadata(
     sid: str,
     workspace_dir: str,
     acl_manifest: Optional[Dict[str, Any]] = None,
-) -> None:
+    *,
+    pending: bool = False,
+) -> Tuple[dict, Path]:
     """Persists AppContainer metadata for the cleanup script.
 
     Args:
@@ -873,6 +912,7 @@ def _save_container_metadata(
         sid: Container SID string.
         workspace_dir: Workspace directory path.
         acl_manifest: Optional dict of granted/denied paths.
+        pending: Whether ACL setup is incomplete.
     """
     containers_dir = state_dir / "containers"
     containers_dir.mkdir(parents=True, exist_ok=True)
@@ -888,8 +928,9 @@ def _save_container_metadata(
         meta["acl_manifest"] = acl_manifest
 
     meta_file = containers_dir / f"{container_name}.json"
-    with open(meta_file, "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=2)
+    meta["acl_pending"] = pending
+    acl.save_record(meta, meta_file, create=pending)
+    return meta, meta_file
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -910,6 +951,10 @@ class WindowsAppContainerSandbox(WindowsSandboxBase):
     Lifecycle:
         ``__aenter__``: Creates or reuses an AppContainer profile and
             applies filesystem ACLs (only on first creation).
+            Shared roots such as the profile and AppData are rejected
+            even for read-only mounts. Use scoped subdirectories instead.
+            Setup errors abort launch and leave incomplete ACL manifests
+            available for cleanup if rollback fails.
         ``execute``: Launches a command with the AppContainer security
             token.
         ``__aexit__`` / ``stop``: Terminates any running child process.
@@ -931,6 +976,8 @@ class WindowsAppContainerSandbox(WindowsSandboxBase):
         self._process_id: Optional[int] = None
         self._container_name: Optional[str] = None
         self._container_sid: Optional[str] = None
+        self._lease = ExitStack()
+        self._commands: set[asyncio.Task] = set()
         self._state_dir = (
             Path(os.environ.get("USERPROFILE", os.path.expanduser("~")))
             / ".qwenpaw"
@@ -944,58 +991,100 @@ class WindowsAppContainerSandbox(WindowsSandboxBase):
                 "Sandbox ACL setup may fail.",
             )
 
+        plan = _plan_acls(self._config, self._state_dir)
         fingerprint = _compute_acl_fingerprint(self._config)
         self._container_name = f"qwenpaw_{fingerprint[:12]}"
 
-        existing_sid = _find_reusable_container(self._container_name)
-        if existing_sid:
-            self._container_sid = existing_sid
-            print(
-                f"[QwenPaw Sandbox] Reusing existing sandbox "
-                f"'{self._container_name}'.",
-            )
-            logger.debug(
-                "Reusing AppContainer '%s' (fingerprint=%s)",
-                self._container_name,
-                fingerprint,
-            )
-        else:
+        metadata = (
+            self._state_dir / "containers" / f"{self._container_name}.json"
+        )
+        created_sid = None
+        if not metadata.exists():
             print(
                 "[QwenPaw Sandbox] Initializing new sandbox "
                 "(first run may take longer due to ACL setup)...",
             )
-            self._container_sid = _create_appcontainer_profile(
-                self._container_name,
+            created_sid = await asyncio.to_thread(
+                self._create_locked,
+                metadata,
+                plan,
+            )
+
+        # Revalidate even after creation: cleanup may have won the interval
+        # between releasing the exclusive lock and acquiring shared access.
+        with ExitStack() as lease:
+            lease.enter_context(acl.profile_lock(metadata, shared=True))
+            sid = created_sid or _find_reusable_container(self._container_name)
+            try:
+                snapshot = metadata.read_bytes()
+                meta = json.loads(snapshot)
+                paths, expected = acl.validate_record(meta, metadata)
+                if not sid or meta["acl_pending"] or meta["sid"] != sid:
+                    raise ValueError("Profile unavailable or pending cleanup")
+                manifest = dict(_acl_manifest(plan), file_ids=expected)
+                if meta["acl_manifest"] != manifest:
+                    raise ValueError("AppContainer ACL plan changed")
+                with acl.open_targets(paths, expected):
+                    # Also detect a non-cooperating legacy writer.
+                    if metadata.read_bytes() != snapshot:
+                        raise ValueError("AppContainer record changed")
+            except ValueError as exc:
+                raise OSError("Incomplete AppContainer ACL setup") from exc
+            self._lease = lease.pop_all()
+            self._container_sid = sid
+        if created_sid:
+            print(
+                f"[QwenPaw Sandbox] Sandbox '{self._container_name}' "
+                "initialized successfully.",
+            )
+        else:
+            print(
+                f"[QwenPaw Sandbox] Reusing existing sandbox "
+                f"'{self._container_name}'.",
+            )
+        logger.debug(
+            "Using AppContainer '%s' (sid=%s, fingerprint=%s)",
+            self._container_name,
+            self._container_sid,
+            fingerprint,
+        )
+        return self
+
+    def _create_locked(self, metadata: Path, plan: _AclPlan) -> str:
+        """Keep the lock in the worker even if the awaiter is cancelled."""
+        with acl.profile_lock(metadata):
+            if metadata.exists():
+                raise FileExistsError("Concurrent AppContainer initialization")
+            sid = _create_appcontainer_profile(
+                metadata.stem,
                 "QwenPaw Sandbox",
                 "Sandboxed execution environment for QwenPaw",
             )
+            self._initialize_acls(plan, sid)
+            return sid
 
-            acl_manifest = await asyncio.to_thread(
-                _apply_all_acls,
-                self._config,
-                self._container_sid,
-            )
-
-            _save_container_metadata(
-                self._state_dir,
-                self._container_name,
-                self._container_sid,
-                self._config.workspace_dir,
-                acl_manifest,
-            )
-
-            print(
-                f"[QwenPaw Sandbox] Sandbox '{self._container_name}' "
-                f"initialized successfully.",
-            )
-            logger.debug(
-                "Created AppContainer '%s' (sid=%s, fingerprint=%s)",
-                self._container_name,
-                self._container_sid,
-                fingerprint,
-            )
-
-        return self
+    def _initialize_acls(self, plan: _AclPlan, sid: str) -> None:
+        """Keep manifest updates, writes and rollback in the same worker."""
+        assert self._container_name is not None
+        record = None
+        try:
+            with acl.open_targets(p for p, _, _ in plan) as (handles, ids):
+                args = (
+                    self._state_dir,
+                    self._container_name,
+                    sid,
+                    plan[0][0],
+                    dict(_acl_manifest(plan), file_ids=ids),
+                )
+                record = _save_container_metadata(*args, pending=True)
+                _apply_all_acls(plan, sid, handles)
+                _save_container_metadata(*args)
+        except Exception:
+            if record is None:
+                _delete_appcontainer_profile(self._container_name)
+            else:
+                _cleanup_locked(*record)
+            raise
 
     async def execute(
         self,
@@ -1009,41 +1098,15 @@ class WindowsAppContainerSandbox(WindowsSandboxBase):
         assert self._container_sid is not None
         start = time.monotonic()
 
-        effective_cwd = cwd or self._config.workspace_dir
-        capabilities = _compute_network_capabilities(self._config)
-        env = self._build_base_env()
-
+        command = asyncio.create_task(
+            self._run_command(cmd, cwd or self._config.workspace_dir),
+        )
+        self._commands.add(command)
         try:
-            (
-                pid,
-                proc_handle,
-                stdout_handle,
-                stderr_handle,
-            ) = await asyncio.to_thread(
-                _create_process_in_appcontainer,
-                cmd,
-                self._container_sid,
-                capabilities,
-                effective_cwd,
-                env,
-                shell_executable=self._config.shell_executable,
-            )
-            self._process_handle = proc_handle
-            self._process_id = pid
-            await watch_shell_process_async(pid)
-
-            (
-                exit_code,
-                stdout,
-                stderr,
-                timed_out,
-            ) = await _wait_and_read_process(
-                proc_handle,
-                stdout_handle,
-                stderr_handle,
-                self._config.timeout_seconds,
-            )
-            self._process_handle = None
+            try:
+                exit_code, stdout, stderr, timed_out = await command
+            finally:
+                self._commands.discard(command)
 
             duration_ms = int((time.monotonic() - start) * 1000)
             violation = self._detect_violation(exit_code, stdout, stderr)
@@ -1056,9 +1119,6 @@ class WindowsAppContainerSandbox(WindowsSandboxBase):
                 duration_ms=duration_ms,
                 sandbox_violation=violation,
             )
-        except asyncio.CancelledError:
-            await self.stop()
-            raise
         except OSError as e:
             duration_ms = int((time.monotonic() - start) * 1000)
             await self.stop()
@@ -1068,6 +1128,65 @@ class WindowsAppContainerSandbox(WindowsSandboxBase):
                 stderr=str(e),
                 duration_ms=duration_ms,
             )
+        except BaseException:
+            await self.stop()
+            raise
+
+    async def _run_command(self, cmd: str, cwd: str):
+        """Keep ownership of a late launch result until it can be disposed."""
+        loop = asyncio.get_running_loop()
+        sid = self._container_sid
+        assert sid is not None
+        capabilities = _compute_network_capabilities(self._config)
+        env = self._build_base_env()
+
+        def launch():
+            return _create_process_in_appcontainer(
+                cmd,
+                sid,
+                capabilities,
+                cwd,
+                env,
+                shell_executable=self._config.shell_executable,
+            )
+
+        # A native CreateProcessW cannot be cancelled. Keep the executor
+        # future itself so even a cancelled awaiter can retrieve its handles.
+        worker = loop.run_in_executor(None, copy_context().run, launch)
+        try:
+            try:
+                pid, proc, stdout, stderr = await run_async_to_completion(
+                    worker,
+                )
+                self._process_handle = proc
+                self._process_id = pid
+                await watch_shell_process_async(pid)
+            except BaseException:
+                if not worker.cancelled() and worker.exception() is None:
+                    _, proc, stdout, stderr = worker.result()
+                    kernel = _get_kernel32()
+                    with ExitStack() as cleanup:
+                        for handle in (proc, stdout, stderr):
+                            cleanup.callback(kernel.CloseHandle, handle)
+                        kernel.TerminateProcess(proc, 1)
+                        await run_async_to_completion(
+                            loop.run_in_executor(
+                                None,
+                                kernel.WaitForSingleObject,
+                                proc,
+                                _INFINITE,
+                            ),
+                        )
+                raise
+            # Ownership transfers to the waiter, which drains before closing.
+            return await _wait_and_read_process(
+                proc,
+                stdout,
+                stderr,
+                self._config.timeout_seconds,
+            )
+        finally:
+            self._process_handle = None
 
     @property
     def container_name(self) -> str:
@@ -1110,14 +1229,18 @@ class WindowsAppContainerSandbox(WindowsSandboxBase):
 
         Does NOT delete the AppContainer profile (preserved for reuse).
         """
-        if self._process_handle is not None:
-            try:
-                kernel32 = _get_kernel32()
-                kernel32.TerminateProcess(self._process_handle, 1)
-                kernel32.CloseHandle(self._process_handle)
-            except OSError:
-                pass
-            self._process_handle = None
+        commands = list(self._commands)
+        for command in commands:
+            command.cancel()
+        try:
+            if commands:
+                await run_async_to_completion(
+                    asyncio.gather(*commands, return_exceptions=True),
+                )
+        finally:
+            if all(task.done() for task in self._commands):
+                self._container_sid = None
+                self._lease.close()
 
     async def __aexit__(self, exc_type, exc, tb):
         await self.stop()
@@ -1147,97 +1270,28 @@ _state_dir = (
 )
 
 
-def _move_to_failed_cleanup(
-    meta: dict,
-    meta_file: Path,
-    reason: str,
-) -> None:
-    """Moves metadata to failed_cleanup/ when cleanup fails."""
-    import datetime
+def _cleanup_single_container(meta: dict, meta_file: Path) -> None:
+    """Keep the original manifest on any identity, ACL or profile failure."""
+    try:
+        with acl.profile_lock(meta_file):
+            # Shutdown may have inspected the owner before acquiring the lock.
+            current = json.loads(meta_file.read_text(encoding="utf-8"))
+            if current != meta:
+                raise ValueError("AppContainer record changed")
+            _cleanup_locked(current, meta_file)
+    except (OSError, ValueError) as exc:
+        logger.warning("Preserving AppContainer record %s: %s", meta_file, exc)
 
-    failed_dir = _state_dir / "failed_cleanup"
-    failed_dir.mkdir(parents=True, exist_ok=True)
-    dest = failed_dir / meta_file.name
-    counter = 1
-    while dest.exists():
-        dest = failed_dir / f"{meta_file.stem}_{counter}.json"
-        counter += 1
-    meta["_cleanup_error"] = {
-        "reason": reason,
-        "timestamp": datetime.datetime.now().isoformat(),
-    }
+
+def _cleanup_locked(meta: dict, meta_file: Path) -> None:
+    """Run cleanup or setup rollback with exclusive profile ownership."""
     try:
-        dest.write_text(
-            json.dumps(meta, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-    except OSError:
-        return
-    try:
+        acl.cleanup(meta, meta_file)
+        if not _delete_appcontainer_profile(meta["container_name"]):
+            raise OSError("Profile deletion failed")
         meta_file.unlink()
-    except OSError:
-        pass
-    logger.info("Cleanup failed, metadata preserved: %s", dest.name)
-
-
-def _cleanup_single_container(  # pylint: disable=R0912
-    meta: dict,
-    meta_file: Path,
-) -> None:
-    """Cleans up a single AppContainer sandbox from its metadata.
-
-    Removes ACLs, deletes the AppContainer profile, and removes the
-    metadata file.  If ACL removal fails, metadata is preserved in
-    ``failed_cleanup/`` for later retry.
-
-    Args:
-        meta: Container metadata dict.
-        meta_file: Path to the metadata JSON file.
-    """
-    container_name = meta.get("container_name", "")
-    sid = meta.get("sid", "")
-    workspace_dir = meta.get("workspace_dir", "")
-    acl_manifest = meta.get("acl_manifest")
-
-    acl_failed = 0
-    if sid:
-        if acl_manifest:
-            all_paths = (
-                acl_manifest.get("grant_paths", [])
-                + acl_manifest.get("deny_paths", [])
-                + acl_manifest.get("inheritance_broken_paths", [])
-            )
-            for path in all_paths:
-                if path:
-                    if not _remove_acl_with_verify_sync(path, sid):
-                        acl_failed += 1
-            if workspace_dir:
-                if not _remove_acl_with_verify_sync(workspace_dir, sid):
-                    acl_failed += 1
-        elif workspace_dir:
-            if not _remove_acl_with_verify_sync(workspace_dir, sid):
-                acl_failed += 1
-
-    if container_name:
-        try:
-            userenv = _get_userenv()
-            userenv.DeleteAppContainerProfile(
-                ctypes.c_wchar_p(container_name),
-            )
-        except OSError:
-            pass
-
-    if acl_failed > 0:
-        _move_to_failed_cleanup(
-            meta,
-            meta_file,
-            f"ACL removal failed for {acl_failed} path(s)",
-        )
-    else:
-        try:
-            meta_file.unlink()
-        except OSError:
-            pass
+    except (OSError, ValueError) as exc:
+        logger.warning("Preserving AppContainer record %s: %s", meta_file, exc)
 
 
 def shutdown_cleanup(*, log_progress: bool = True) -> None:
