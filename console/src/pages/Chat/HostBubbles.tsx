@@ -1,6 +1,10 @@
 import { ResponseExpansionId } from "../../components/Chat/expansionState";
 import { getHistoryContentFragment } from "./sessionApi/historyFragments";
-import { contentToRequestParts, type CopyableResponse } from "./utils";
+import {
+  contentToRequestParts,
+  isPreemptedMessage,
+  type CopyableResponse,
+} from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
 import { HandoffBoundary } from "./HandoffBoundary";
 import { LastResponseId } from "./TurnRegenerateAction";
@@ -630,9 +634,11 @@ function SteerResponseCard(
     if (!timelineEnabled) return [];
     // Stream message-start envelopes can precede their first text delta.
     // They own an ID, but must not leave a visible segment across a steer.
+    // Neither may output the steer replaced, which the stream cannot unsend.
     const output = props.data.output.filter(
       (message) =>
         message.type !== AgentScopeRuntimeMessageType.HEARTBEAT &&
+        !isPreemptedMessage(message) &&
         ((message.type !== AgentScopeRuntimeMessageType.MESSAGE &&
           message.type !== AgentScopeRuntimeMessageType.REASONING) ||
           message.role === "user" ||

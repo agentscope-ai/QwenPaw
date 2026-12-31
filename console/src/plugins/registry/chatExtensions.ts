@@ -18,6 +18,8 @@
  * The registry notifies subscribers on every mutation. ChatPage consumes via
  * `useChatExtensions.ts` which uses `useSyncExternalStore`.
  */
+import type { ComponentType } from "react";
+import type { ChatPanelProps } from "../types/qwenpaw";
 import type {
   ChatActionItem,
   ChatActionSpec,
@@ -135,6 +137,7 @@ export type ChatThemeTokenSnapshot = Partial<
 >;
 
 export interface ChatListSnapshot {
+  panels: ListEntry<ChatSlotItem<ComponentType<ChatPanelProps>>>[];
   "header.rightHeader": ListEntry<ChatNodeItem>[];
   "sender.prefix": ListEntry<ChatNodeItem>[];
   "sender.suggestions": ListEntry<ChatSuggestionsItem>[];
@@ -165,6 +168,7 @@ class ChatExtensionsRegistry {
   private themeTokenStacks = new Map<ThemeTokenKey, ThemeTokenEntry[]>();
   // Each list field: append-only array.
   private listMaps: ChatListSnapshot = {
+    panels: [],
     "header.rightHeader": [],
     "sender.prefix": [],
     "sender.suggestions": [],
@@ -335,6 +339,13 @@ class ChatExtensionsRegistry {
   }
 
   // ── Additive lists ────────────────────────────────────────────────────────
+
+  addPanel(
+    pluginId: string,
+    render: ComponentType<ChatPanelProps>,
+  ): Disposable {
+    return this.addToList("panels", pluginId, { id: pluginId, render });
+  }
 
   addRightHeader(pluginId: string, item: ChatNodeItem): Disposable {
     return this.addToList("header.rightHeader", pluginId, item);
@@ -617,6 +628,7 @@ class ChatExtensionsRegistry {
   private rebuildListSnapshot(field: ChatListField): void {
     // Always rebuild the full snapshot object so consumers can compare by ref.
     this.listSnapshot = {
+      panels: this.listMaps.panels.slice(),
       "header.rightHeader": this.listMaps["header.rightHeader"].slice(),
       "sender.prefix": this.listMaps["sender.prefix"].slice(),
       "sender.suggestions": this.listMaps["sender.suggestions"].slice(),

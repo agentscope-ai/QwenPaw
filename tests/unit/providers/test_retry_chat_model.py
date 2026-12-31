@@ -976,6 +976,51 @@ async def test_deferred_cleanup_allows_recovery_after_quarantine_timeout(
         _limiters.clear()
 
 
+@pytest.mark.parametrize("ending", ["cleanup", "quarantine", "stop"])
+async def test_wait_for_stream_cleanup_is_bounded_by_the_quarantine(
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    monkeypatch.setattr(
+        "qwenpaw.providers.retry_chat_model."
+        "_STREAM_CLEANUP_QUARANTINE_TIMEOUT",
+        0.05 if ending == "quarantine" else 60.0,
+    )
+    model = RetryChatModel(
+        _IdleStreamModel([]),  # type: ignore[arg-type]
+        retry_config=RetryConfig(enabled=False),
+    )
+    finish = asyncio.Event()
+    cleanup = asyncio.ensure_future(finish.wait())
+    model._track_provider_cleanup(cleanup, "abandoned stream")
+    waiting = asyncio.create_task(model.wait_for_stream_cleanup())
+    try:
+        await asyncio.sleep(0.01)
+        # Callers that did not abandon the stream still fail at once.
+        with pytest.raises(StreamCleanupPendingError):
+            model._ensure_provider_available()
+        assert not waiting.done()
+        if ending == "stop":
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            assert not cleanup.done()
+            return
+        if ending == "cleanup":
+            finish.set()
+            await asyncio.wait_for(waiting, timeout=1.0)
+            assert cleanup.done()
+        else:
+            with pytest.raises(StreamCleanupPendingError):
+                await asyncio.wait_for(waiting, timeout=1.0)
+            assert not cleanup.done()
+        # Independent calls still recover after the quarantine expires.
+        model._ensure_provider_available()
+    finally:
+        finish.set()
+        await cleanup
+
+
 @pytest.mark.asyncio
 async def test_first_content_uses_longer_timeout_than_later_chunks() -> None:
     _limiters.clear()

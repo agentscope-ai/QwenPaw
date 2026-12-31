@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import deque
 from dataclasses import dataclass
 from fnmatch import fnmatch
+from inspect import isasyncgen
 from typing import Awaitable, Callable
 
 from agentscope.event import HintBlockEvent
@@ -71,6 +73,7 @@ class PendingInput:
     receipt: InputReceipt
     on_settled: Callable[[], None] | None
     authorize: Callable[[], Awaitable[bool]] | None = None
+    preempt: bool = False
 
     def settle(self, status, reason=None):
         self.receipt.status = status
@@ -182,6 +185,26 @@ def _no_follow_up() -> bool:
     return False
 
 
+async def _abandon_read(read: asyncio.Future[object]) -> None:
+    """Cancel a provider read, and close a stream it already returned."""
+    read.cancel()
+    (result,) = await asyncio.gather(read, return_exceptions=True)
+    if isasyncgen(result):
+        try:
+            await result.aclose()
+        except Exception:
+            # The reason for abandoning the read is what the caller acts on.
+            logger.warning("Closing an abandoned stream failed", exc_info=True)
+
+
+class GenerationPreempted(Exception):
+    """Return control to the same reasoning step with committed inputs."""
+
+    def __init__(self, events: list[HintBlockEvent]):
+        super().__init__("Model generation superseded by user input")
+        self.events = events
+
+
 class RunInbox:
     """Own a run's authored inputs and notice offers."""
 
@@ -191,11 +214,13 @@ class RunInbox:
         self.superseded = False
         self.has_follow_up: Callable[[], bool] = _no_follow_up
         self._commit_lock = asyncio.Lock()
+        self._wake_sampling: Callable[[], None] | None = None
         self.agent = None
         self.envelope = None
         self.closed = False
         self.pending: dict[str, PendingInput] = {}
         self._notices: dict[int, ModelNotice] = {}
+        self._history = deque()
 
     @property
     def turn_id(self):
@@ -246,6 +271,54 @@ class RunInbox:
             authorize,
         )
 
+    def request_preemption(self, input_id: str) -> None:
+        """Wake only a model wait. A tool or approval runs to its boundary."""
+        entry = self.pending.get(input_id)
+        if entry is None:
+            return
+        entry.preempt = True
+        if self._wake_sampling is not None:
+            self._wake_sampling()
+
+    async def wait_for_model(self, operation):
+        """Race one provider read against an admitted, applicable steer."""
+        if self.closed:
+            return await operation
+        read = asyncio.ensure_future(operation)
+
+        def wake():
+            # Preserve a response that was already complete at admission.
+            if not read.done() and not signal.done():
+                signal.set_result(None)
+
+        try:
+            while True:
+                if any(entry.preempt for entry in self.pending.values()):
+                    if not self._can_apply_input(at_text_exit=True):
+                        return await read
+                    events = await self.consume_steer(
+                        at_text_exit=True,
+                        sampling=read,
+                    )
+                    if events:
+                        raise GenerationPreempted(events)
+                    continue
+                signal = asyncio.get_running_loop().create_future()
+                self._wake_sampling = wake
+                await asyncio.wait(
+                    (read, signal),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not signal.done():
+                    return read.result()
+        except GenerationPreempted:
+            raise  # consume_steer() has already abandoned this read.
+        except BaseException:
+            await _abandon_read(read)
+            raise
+        finally:
+            self._wake_sampling = None
+
     def offer_notice(self, envelope, receipt, run_id, authorize):
         """Offer reference data for the next authorized reasoning step."""
         text = _notice_hint(envelope.source, envelope.payload)
@@ -261,11 +334,36 @@ class RunInbox:
         )
         receipt.run_id = run_id
 
+    def append_history(self, message):
+        """Include committed background at the next reasoning boundary."""
+        # Withdrawing the last input must not let this message overtake
+        # earlier inputs. Inputs offered later must not hold it back either.
+        self._history.append((frozenset(self.pending), message))
+
+    def _apply_history(self):
+        if not self._history:
+            return False
+        added = False
+        known = {msg.id for msg in self.agent.state.context}
+        while self._history:
+            earlier, message = self._history[0]
+            if not earlier.isdisjoint(self.pending):
+                break
+            self._history.popleft()
+            if message.id not in known:
+                self.agent.state.context.append(message)
+                added = True
+            self.recorder.applied_context.add(message.id)
+        return added
+
     async def apply_context(self):
         """Enter reasoning with the original user input in the SDK context."""
         self.starting_selection = False
-        if not self._notices or not self._can_apply_input():
+        if not (self._notices or self._history) or not self._can_apply_input():
             return False
+        added = self._apply_history()
+        if not self._notices:
+            return added
         # Allow at most 8 KiB of new data per step. For small models reserve
         # most of the window for the existing conversation, tools and answer.
         limit = min(8192, self.agent.model.context_size // 4)
@@ -294,7 +392,7 @@ class RunInbox:
             notice.receipt.status = "applied"
             del self._notices[key]
             remaining -= notice.size
-        return remaining < limit
+        return added or remaining < limit
 
     def withdraw_offer(self, receipt):
         self._notices.pop(id(receipt), None)
@@ -340,8 +438,10 @@ class RunInbox:
     async def consume_steer(
         self,
         at_text_exit: bool = False,
+        *,
+        sampling: asyncio.Future[object] | None = None,
     ) -> list[HintBlockEvent]:
-        """Claim one batch. At text exit a correction needs a normal step left."""
+        """Apply one batch. At text exit a correction needs a normal step left."""
         async with self._commit_lock:
             if self.closed or not self.pending:
                 return []
@@ -349,18 +449,35 @@ class RunInbox:
                 self.release()
                 return []
             batch = list(self.pending.items())
-            for _, entry in batch:
-                entry.receipt.status = "claimed"
 
-        authorized = await self._prepare_steers(batch)
-        if not authorized:
-            return []
+        # Inputs stay pending while their grants and attachments are checked,
+        # so the user can still withdraw them.
+        prepared = await self._prepare_steers(batch)
         async with self._commit_lock:
             if self.closed:
                 return []
+            authorized = [
+                (entry, messages)
+                for entry, messages in prepared
+                if self.pending.get(entry.receipt.input_id) is entry
+            ]
+            if not authorized or (
+                sampling is not None
+                and not any(entry.preempt for entry, _ in authorized)
+            ):
+                # Only a follow-up that is still usable replaces the read.
+                # Ordinary inputs wait for the natural boundary.
+                return []
+            # From here the batch is committed and can no longer be withdrawn.
+            for entry, _ in authorized:
+                entry.receipt.status = "claimed"
+            if sampling is not None:
+                await _abandon_read(sampling)
             # Once the transaction starts, stop must wait for the transcript,
             # context and receipt to agree before taking a snapshot.
-            return await run_async_to_completion(self._commit(authorized))
+            return await run_async_to_completion(
+                self._commit(authorized, preempted=sampling is not None),
+            )
 
     async def _prepare_steers(self, batch):
         """Read attachments outside the lock and recheck the whole batch."""
@@ -396,14 +513,14 @@ class RunInbox:
                 authorized.append((entry, messages))
         return authorized
 
-    async def _commit(self, batch):
+    async def _commit(self, batch, *, preempted=False):
         """Prepare both projections before committing the authored transcript."""
         state = self.agent.state
-        prefix = [obj async for obj in self.envelope.close_input_segment()]
-        projections = [
-            projection
+        segment = self.envelope.close_input_segment(preempted=preempted)
+        prefix = [obj async for obj in segment]
+        groups = [
+            (entry, list(entry.project(messages, self.envelope)))
             for entry, messages in batch
-            for projection in entry.project(messages, self.envelope)
         ]
         events = [
             HintBlockEvent(
@@ -412,32 +529,44 @@ class RunInbox:
                 source=hint.source,
                 hint=hint.hint,
             )
-            for hint, _, _ in projections
+            for _, group in groups
+            for hint, _, _ in group
         ]
         await self.recorder.apply_steers(
-            [display for _, _, display in projections],
+            [display for _, group in groups for _, _, display in group],
         )
         # Publish synchronously after storage succeeds. A failed write leaves
         # no correction in model context.
-        state.append_context(
-            self.agent.name,
-            [hint for hint, _, _ in projections],
-        )
-        assistant = state.context[-1]
         if prefix:
             self.envelope.publish_input_boundary(events[0].block_id, prefix)
-        authored = dict(authored_corrections(assistant.metadata))
-        for hint, record, display in projections:
-            record["metadata"] = display.metadata
-            authored[hint.id] = record
-            self.envelope.publish_steer(hint.id, display)
-        assistant.metadata = {
-            **(assistant.metadata or {}),
-            STEERING_HISTORY: authored,
-        }
-        for entry, _ in batch:
+        if preempted:
+            # The SDK saves a response only when its model call completes.
+            # Keep what this one had already said in public.
+            published = self.envelope.take_published_text()
+            if published:
+                state.append_context(
+                    self.agent.name,
+                    [TextBlock(text=text) for text in published],
+                )
+        self._apply_history()
+        for entry, group in groups:
+            state.append_context(
+                self.agent.name,
+                [hint for hint, _, _ in group],
+            )
+            assistant = state.context[-1]
+            authored = dict(authored_corrections(assistant.metadata))
+            for hint, record, display in group:
+                record["metadata"] = display.metadata
+                authored[hint.id] = record
+                self.envelope.publish_steer(hint.id, display)
+            assistant.metadata = {
+                **(assistant.metadata or {}),
+                STEERING_HISTORY: authored,
+            }
             del self.pending[entry.receipt.input_id]
             entry.settle("applied")
+            self._apply_history()
         return events
 
     def _reject_input(self, input_id, error):

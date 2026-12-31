@@ -482,6 +482,24 @@ class RetryChatModel(ChatModelBase):
         task.add_done_callback(_clear_quarantine)
         _track_stream_cleanup(task, description)
 
+    async def wait_for_stream_cleanup(self) -> None:
+        """Wait for this wrapper's interrupted stream before resampling."""
+        tasks = self._pending_provider_cleanup_tasks
+        if not tasks:
+            return
+        key = self.model_key
+        deadline = _pending_provider_cleanup_deadlines_by_model.get(key, 0)
+        # Closing the stream can add another cleanup task to this same set.
+        while tasks:
+            _, pending = await asyncio.wait(
+                tuple(tasks),
+                timeout=max(0, deadline - monotonic()),
+            )
+            if pending:
+                # A later independent call can recover after quarantine.
+                # This continuation must not overlap its unfinished request.
+                raise StreamCleanupPendingError(key)
+
     def _ensure_provider_available(self) -> None:
         """Reject calls briefly while deferred cleanup can finish."""
         model_tasks = _pending_provider_cleanup_tasks_by_model.get(

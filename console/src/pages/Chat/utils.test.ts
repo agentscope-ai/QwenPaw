@@ -135,6 +135,27 @@ describe("extractCopyableText", () => {
     expect(extractCopyableText(response)).toBe("");
   });
 
+  it("copies what a stop left but not what a follow-up replaced", () => {
+    const cancelled = (content: string, segment_end?: string) => ({
+      role: "assistant",
+      type: "message",
+      status: "canceled",
+      content,
+      metadata: { segment_end },
+    });
+    const response: CopyableResponse = {
+      output: [
+        cancelled("被追问替代的草稿", "preempted"),
+        cancelled("追问前已公开的文字", "steering"),
+        cancelled("用户停止时已有的内容"),
+      ],
+    };
+
+    expect(extractCopyableText(response)).toBe(
+      "追问前已公开的文字\n\n用户停止时已有的内容",
+    );
+  });
+
   it("does not copy an untyped assistant item", () => {
     const response: CopyableResponse = {
       output: [{ role: "assistant", content: "无法确认其消息类型" }],

@@ -4,8 +4,11 @@
  * Focuses on the sugar/wiring layer in install.ts; the underlying registry
  * mechanics (LIFO, audit, disposeAll) are covered by chatExtensions.test.ts.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
 import type React from "react";
+import { BrowserRouter } from "react-router-dom";
+import { describe, it, expect, beforeEach } from "vitest";
 import { installHostSdk } from "./install";
 import { installHostExternals } from "../hostExternals";
 import { chatExtensions } from "../registry/chatExtensions";
@@ -27,6 +30,15 @@ beforeEach(() => {
   chatExtensions.__resetForTests();
   clearPluginSdkDeclarations();
   auditStore.clear();
+});
+
+it("removes only the unloaded plugin's chat panel", () => {
+  const panel = () => null;
+  window.QwenPaw.chat!.panel("first", panel);
+  window.QwenPaw.chat!.panel("second", () => null);
+  chatExtensions.disposeAll("second");
+  const { panels } = chatExtensions.getListSnapshot();
+  expect(panels.map((entry) => entry.item.render)).toEqual([panel]);
 });
 
 describe("window.QwenPaw.chat.welcome", () => {
@@ -360,6 +372,21 @@ describe("window.QwenPaw.host.* hooks attached", () => {
     expect(typeof window.QwenPaw.host.getSelectedAgentId).toBe("function");
     expect(typeof window.QwenPaw.host.getCurrentSessionId).toBe("function");
     expect(typeof window.QwenPaw.host.fetch).toBe("function");
+  });
+
+  it.each(["", "/console"])("links to a page below %j", (basename) => {
+    window.history.replaceState(null, "", basename + "/plugin-manager");
+    const link = createElement(
+      window.QwenPaw.host.Link!,
+      { to: "/models" },
+      "Models",
+    );
+    render(createElement(BrowserRouter, { basename, children: link }));
+    const anchor = screen.getByRole("link", { name: "Models" });
+    expect(anchor).toHaveAttribute("href", basename + "/models");
+    // The page is not loaded anew, which would end a call.
+    expect(fireEvent.click(anchor)).toBe(false);
+    expect(window.location.pathname).toBe(basename + "/models");
   });
 });
 

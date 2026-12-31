@@ -180,7 +180,31 @@ export type ThemeTokenOverrides = Partial<
   Record<ThemeTokenKey, ThemeTokenValue>
 >;
 
+export interface ChatPanelProps {
+  agentId: string;
+  /** Persistent Chat id. Absent until a new conversation has been saved. */
+  chatId?: string;
+  /** Approval policy that Console applies to new requests in this chat. */
+  approvalLevel?: string;
+  /** Console selection for initiating a request, null while undecided.
+   * A first request must carry the draft before writing chat history. */
+  selection?: {
+    expected_session_backend: string;
+    expected_approval?: string;
+    session_backend?: Record<string, unknown>;
+  } | null;
+  /** Save a new conversation, open it and return its Chat id. */
+  createChat(name: string): Promise<string>;
+  /** Show messages or a run that did not come from the composer. */
+  refreshHistory(): void;
+}
+
 export interface QwenPawChatNamespace {
+  /** Mount a panel above the conversation. */
+  panel(
+    pluginId: string,
+    component: React.ComponentType<ChatPanelProps>,
+  ): Disposable;
   /** @since 1.2.0 No active composer yields null; stale replacement returns false. */
   composer: {
     read(): ComposerSnapshot | null;
@@ -349,6 +373,12 @@ export interface QwenPawChatNamespace {
   disposeAll(pluginId: string): void;
 }
 
+export interface HostLinkProps {
+  /** Path of a Console page, such as "/models". The host adds its base path. */
+  to: string;
+  children?: React.ReactNode;
+}
+
 export interface QwenPawHostNamespace {
   // ── Shared dependencies (attached by hostExternals.ts) ────────────────────
   React: typeof React;
@@ -369,6 +399,10 @@ export interface QwenPawHostNamespace {
   useLocale(): string;
   useSelectedAgent(): HostAgentInfo;
   useCurrentSession(): HostSessionInfo | null;
+
+  // ── Components (render only inside plugin-supplied React components) ──────
+  /** Open a Console page in this tab, or in its own window on the desktop. */
+  Link: React.ComponentType<HostLinkProps>;
 
   // ── Imperative getters (safe outside React render) ────────────────────────
   getSelectedAgentId(): string;

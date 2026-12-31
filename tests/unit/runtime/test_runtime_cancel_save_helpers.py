@@ -24,6 +24,8 @@ from agentscope.message import (
 )
 from agentscope.state import AgentState
 
+from qwenpaw.app.chats.utils import agentscope_msg_to_message
+from qwenpaw.constant import PARTIAL_TEXT_BLOCK_IDS_KEY
 from qwenpaw.runtime.hooks import HookRegistry
 from qwenpaw.runtime.runtime import Runtime
 from qwenpaw.schemas import AgentRequest, AgentResponse, RunStatus
@@ -398,6 +400,44 @@ class TestInjectPartialResponse:
             _envelope(partial=[("text", existing_text)]),
         )
         assert saved == []
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_only_added_text_is_marked_as_unfinished(self, fails):
+        done = TextBlock(text="done")
+        reply = _assistant_msg("TestAgent", [done])
+        reply.metadata = {"other": 1, PARTIAL_TEXT_BLOCK_IDS_KEY: ["before"]}
+        agent = _agent(context=[reply])
+        agent.state.reply_id = reply.id
+
+        def save(blocks):
+            reply.content.extend(blocks)
+            if fails:  # the write to the archive comes after the context
+                raise OSError("archive")
+
+        agent._save_to_context = save
+        partial = [("text", "done"), ("thinking", "why"), ("text", "half")]
+        Runtime._inject_partial_response(agent, _envelope(partial=partial))
+        *_, draft = reply.content
+        assert draft.text == "half"
+        assert reply.metadata == {
+            "other": 1,
+            PARTIAL_TEXT_BLOCK_IDS_KEY: ["before", draft.id],
+        }
+        # The chat still shows the draft, but not how it was marked.
+        shown = agentscope_msg_to_message(reply)
+        assert "half" in str([message.content for message in shown])
+        assert PARTIAL_TEXT_BLOCK_IDS_KEY not in str(shown)
+
+    def test_an_earlier_reply_is_never_marked(self):
+        reply = _assistant_msg("TestAgent", [])
+        agent = _agent(context=[reply])
+        agent.state.reply_id = "another"
+        agent._save_to_context = reply.content.extend
+        Runtime._inject_partial_response(
+            agent,
+            _envelope(partial=[("text", "half")]),
+        )
+        assert not reply.metadata
 
     def test_no_partial_no_save(self):
         saved = []

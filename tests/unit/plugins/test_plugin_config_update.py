@@ -89,6 +89,54 @@ async def _load_with_workspace(
 
 
 @pytest.mark.asyncio
+async def test_patch_merges_config_without_changing_put(
+    tmp_path, fresh_registry, monkeypatch
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from qwenpaw.app.routers.plugins import router
+    from qwenpaw.config.utils import load_config
+
+    path = tmp_path / "config.json"
+    monkeypatch.setattr("qwenpaw.config.utils.get_config_path", lambda: path)
+    monkeypatch.setattr("qwenpaw.constant.WORKING_DIR", tmp_path / "work")
+    prefs = {
+        "realtime_continuity_enabled": False,
+        "realtime_memory_summary_enabled": False,
+        "realtime_continuity_max_items": 3,
+        "realtime_continuity_max_text_length": 200,
+        "other": {"nested": True},
+    }
+    initial = {**prefs, "model": "old"}
+    persist_plugin_settings("cfg", config=initial)
+    loader, _ = await _load_with_workspace(
+        tmp_path, fresh_registry, "cfg", "pass", initial
+    )
+    app = FastAPI()
+    app.state.plugin_loader = loader
+    app.include_router(router)
+    url = f"{router.prefix}/cfg/config"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        values = {"provider_id": "openai", "model": "gpt-live-1.2"}
+        response = await client.patch(url, json={"config": values})
+        assert response.status_code == 200, response.text
+        assert load_config(path).plugins["cfg"] == {
+            **prefs,
+            **values,
+            "enabled": True,
+        }
+        response = await client.put(url, json={"config": {"model": "new"}})
+        assert response.status_code == 200, response.text
+        assert load_config(path).plugins["cfg"] == {
+            "model": "new",
+            "enabled": True,
+        }
+
+
+@pytest.mark.asyncio
 async def test_update_config_success_replaces_slash(
     tmp_path: Path,
     fresh_registry,

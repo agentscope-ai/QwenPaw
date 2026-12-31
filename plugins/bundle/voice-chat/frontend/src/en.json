@@ -1,0 +1,51 @@
+{
+  "title": "Voice chat",
+  "entry": "Start voice chat",
+  "entryHint": "Audio and relevant chat context go to {{provider}} ({{model}}). Charges may apply.",
+  "notConfigured": "Choose a voice model here. After saving, click again to call.",
+  "status": {
+    "connecting": "Connecting…",
+    "live": "Listening",
+    "speaking": "Speaking",
+    "muted": "Muted",
+    "failed": "Disconnected"
+  },
+  "mute": "Mute microphone",
+  "unmute": "Unmute microphone",
+  "stopSpeaking": "Stop speaking",
+  "hangup": "Hang up",
+  "close": "Close",
+  "retry": "Call again",
+  "failure": {
+    "microphone": "Cannot use the microphone. Check browser permission and devices.",
+    "chat": "Could not create a chat. Please try again.",
+    "session": "Could not connect. Check your selected voice model and provider.",
+    "closed": "The voice connection was closed. Work already started continues in this chat."
+  },
+  "user": "You",
+  "assistant": "Assistant",
+  "spoken": "Voice chat",
+  "interrupted": "Voice chat · interrupted",
+  "settings": {
+    "title": "Realtime voice model",
+    "summary": "All agents share this voice model. Text chat models stay the same.",
+    "disclosure": "Your first call checks model access. Calls send audio and some chat context to the selected provider and may incur charges.",
+    "change": "Change voice model",
+    "manage": "Manage providers and models",
+    "choose": "Choose a provider and voice model",
+    "save": "Save",
+    "saved": "Saved for your next call.",
+    "busy": "Voice Chat is in use. End the call before saving.",
+    "error": "Could not save. Check the provider configuration and try again.",
+    "loadError": "Cannot load the voice model. Refresh to try again.",
+    "empty": "No voice models available",
+    "setup": "Enable a provider in Models and enter your API key. You don't need to add these suggested models manually.",
+    "dashscope": "DashScope (Beijing)",
+    "openai": "OpenAI",
+    "gateway": "For a custom gateway, check that it supports GPT-Live WebSocket and add its model or alias in Models.",
+    "useAlias": "Use a GPT-Live alias from a custom gateway",
+    "aliasAvailable": "If your gateway uses a GPT-Live alias, check the box above. You can also set up a provider below.",
+    "aliasHint": "These are other models you've added to your gateways. Choose an alias that supports GPT-Live WebSocket. Chat-only models cannot take calls.",
+    "unavailable": "Your previous model is unavailable. Choose another model."
+  }
+}

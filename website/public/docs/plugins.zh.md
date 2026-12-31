@@ -1416,6 +1416,15 @@ const agent = window.QwenPaw.host.useSelectedAgent(); // { id: string }
 const session = window.QwenPaw.host.useCurrentSession(); // { id: string } | null
 ```
 
+**在 React 组件中链接到控制台页面**
+
+```tsx
+const { Link } = window.QwenPaw.host;
+<Link to="/models">管理模型</Link>;
+```
+
+`Link` 会保留控制台的基础路径，跳转时无需重新加载页面。在桌面模式下，它会打开目标页面对应的窗口。
+
 **命令式获取（可在任意位置调用）：**
 
 ```ts

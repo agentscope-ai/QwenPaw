@@ -17,6 +17,7 @@ from ..._session_signals import (
 )
 from ...runtime.console_turn_state import REGENERATE_FROM, drop_handoff
 from ...runtime.steer import RunInbox
+from ...runtime.message_convert import ModelInput
 from ...schemas import (
     AgentResponse,
     Message,
@@ -91,10 +92,46 @@ class TranscriptRecorder:
         if store is not None:
             request_context[TURN_COMMIT_KEY] = {}
         self._ordinals: dict[str, int] = {}
-        self._next_ordinal = 0
         self._started = False
         self._finished = False
         self._degraded = False
+        self.applied_context: set[str] = set()
+        self._display_rows: set[str] = set()  # stored by record_row
+        # Inputs of this turn whose row another turn already has.
+        self._stored_elsewhere: set[str] = set()
+
+    def _reserve_ordinal(self, message_id: str) -> int:
+        """Keep the first position across retries and display-to-steer changes."""
+        return self._ordinals.setdefault(message_id, len(self._ordinals))
+
+    async def record_row(self, message: Message) -> None:
+        """Reserve a stable position for a display row, even across edits.
+
+        A row that was not stored raises, so that the caller can try again.
+        The turn does not depend on the row and goes on recording.
+        """
+        if not self.ready and message.id not in self._ordinals:
+            raise RuntimeError("transcript_unavailable")
+        ordinal = self._reserve_ordinal(message.id)
+        if not message.content:
+            return
+        await run_sync_io(
+            self._store.upsert_message,
+            session_id=self._session_id,
+            user_id=self._user_id,
+            channel=self._channel,
+            turn_id=self._turn_id,
+            message=message,
+            ordinal=ordinal,
+        )
+        self._display_rows.add(message.id)
+        message.metadata = {
+            **(message.metadata or {}),
+            "qwenpaw_transcript_position": {
+                "turn_id": self._turn_id,
+                "ordinal": ordinal,
+            },
+        }
 
     @property
     def turn_id(self) -> str:
@@ -128,9 +165,17 @@ class TranscriptRecorder:
             raise RuntimeError("transcript_unavailable")
         batch = []
         for message in messages:
-            ordinal = self._next_ordinal
-            self._next_ordinal += 1
-            self._ordinals[message.id] = ordinal
+            ordinal = self._reserve_ordinal(message.id)
+            if (
+                isinstance(message, ModelInput)
+                and message.recorded
+                and message.id not in self._display_rows
+            ):
+                # Reserve its live position before any later typed correction
+                # in this batch. The persistent row stays in its original turn.
+                self._stored_elsewhere.add(message.id)
+                continue
+            # A display row of this turn becomes the correction in its place.
             message.metadata = {
                 **dict(message.metadata or {}),
                 "qwenpaw_transcript_position": {
@@ -197,6 +242,8 @@ class TranscriptRecorder:
         if self._degraded:
             return
         for message in getattr(self._request, "input", None) or []:
+            if isinstance(message, ModelInput) and message.recorded:
+                continue
             if isinstance(message, Message):
                 await self._record_message(message)
         self._request.request_context[
@@ -214,17 +261,17 @@ class TranscriptRecorder:
         if not self._started or self._degraded:
             return
         if isinstance(value, Message):
-            if value.id not in self._ordinals:
-                self._ordinals[value.id] = self._next_ordinal
-                self._next_ordinal += 1
+            ordinal = self._reserve_ordinal(value.id)
             value.metadata = {
                 **dict(value.metadata or {}),
                 "qwenpaw_transcript_position": {
                     "turn_id": self._turn_id,
-                    "ordinal": self._ordinals[value.id],
+                    "ordinal": ordinal,
                     **({"harness": self._harness} if self._harness else {}),
                 },
             }
+            if value.id in self._stored_elsewhere:
+                return  # only the live view needs its place in this turn
             replay_receipt.set(
                 ReplayReceipt(
                     self._store,
@@ -233,7 +280,7 @@ class TranscriptRecorder:
                     self._channel,
                     self._turn_id,
                     value.id,
-                    self._ordinals[value.id],
+                    ordinal,
                     getattr(value, "sequence_number", 0) or 0,
                     False,
                 ),
@@ -252,12 +299,9 @@ class TranscriptRecorder:
                 }
             messages = []
             for message in value.output:
-                if not message.content:
+                if not message.content or message.id in self._stored_elsewhere:
                     continue
-                if message.id not in self._ordinals:
-                    self._ordinals[message.id] = self._next_ordinal
-                    self._next_ordinal += 1
-                messages.append((message, self._ordinals[message.id]))
+                messages.append((message, self._reserve_ordinal(message.id)))
             await self.finish(
                 terminal,
                 messages=messages,
@@ -322,6 +366,12 @@ class TranscriptRecorder:
             # by whichever path the turn staged its context.
             staged = (pending.get("runtime") or {}).get("state") or {}
             drop_handoff(staged.get("agent") or {}, pending["handoff"])
+        runtime = pending.get("runtime")
+        if runtime is not None and self.applied_context:
+            runtime = {
+                **runtime,
+                "applied_context": tuple(self.applied_context),
+            }
         await self._write(
             self._store.commit_turn,
             session_id=self._session_id,
@@ -332,7 +382,7 @@ class TranscriptRecorder:
             error=error,
             finished_at=finished_at,
             messages=messages or [],
-            runtime=pending.get("runtime"),
+            runtime=runtime,
             usage=pending.get("usage"),
             keep_context_usage=discarded,
         )
@@ -347,11 +397,7 @@ class TranscriptRecorder:
     ) -> None:
         if self._store is None or self._degraded:
             return
-        ordinal = self._ordinals.get(message.id)
-        if ordinal is None:
-            ordinal = self._next_ordinal
-            self._ordinals[message.id] = ordinal
-            self._next_ordinal += 1
+        ordinal = self._reserve_ordinal(message.id)
         await self._write(
             self._store.upsert_message,
             session_id=self._session_id,

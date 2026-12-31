@@ -7,6 +7,7 @@ from datetime import datetime, timezone, tzinfo
 from functools import lru_cache
 from typing import List, Optional, Union
 from urllib.parse import unquote, urlparse
+from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agentscope.message import Msg
@@ -34,6 +35,7 @@ from ...utils.media_paths import normalize_windows_verbatim_file_url
 from ...config import load_config
 from ...config.timezone import detect_system_timezone
 from ...constant import (
+    PARTIAL_TEXT_BLOCK_IDS_KEY,
     QWENPAW_MESSAGE_TAG_KEY,
     QWENPAW_USER_CONTENT_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
@@ -194,8 +196,27 @@ def _is_scroll_memory_placeholder(msg: Msg) -> bool:
     )
 
 
-def _is_synthetic_user_message(msg: Msg) -> bool:
-    """Return whether *msg* is a runtime-injected user-role message.
+# A steer replaces the displayed row with the applied input. Only the message
+# ID survives that transition. History and forks must recognize stored IDs.
+_VOICE_ID = "msg_voice_"
+
+
+def voice_scope(agent_id: str, chat_id: str, generation: int) -> str:
+    """Start of the ID of every message spoken in one chat context."""
+    context = json.dumps([agent_id, chat_id, generation])
+    return f"{_VOICE_ID}{uuid5(NAMESPACE_URL, context).hex}_"
+
+
+def voice_message_id(scope: str, key: str) -> str:
+    return f"{scope}{key}_0"
+
+
+def is_voice_message(ident: str) -> bool:
+    return ident.startswith(_VOICE_ID)
+
+
+def is_synthetic_user(role: object, name: object, metadata: object) -> bool:
+    """Return whether a message is a runtime-injected user-role message.
 
     Loop gates, stop handlers, and rubric evaluation append tagged
     ``role="user"`` stubs to keep a turn going; visual compression
@@ -203,17 +224,23 @@ def _is_synthetic_user_message(msg: Msg) -> bool:
     user messages. None of them is user transcript — rendering them as
     user cards made the original instruction appear rewritten after a
     session switch.
+
+    Takes the fields, so that a ``Msg`` and its stored dict share the rule.
     """
-    if msg.role != "user":
+    if role != "user":
         return False
-    if msg.name == "visual_history":
+    if name == "visual_history":
         return True
-    metadata = getattr(msg, "metadata", None)
     return (
         isinstance(metadata, dict)
         and metadata.get(QWENPAW_MESSAGE_TAG_KEY)
         in SYNTHETIC_USER_MESSAGE_TAGS
     )
+
+
+def _is_synthetic_user_message(msg: Msg) -> bool:
+    metadata = getattr(msg, "metadata", None)
+    return is_synthetic_user(msg.role, msg.name, metadata)
 
 
 def parse_legacy_memory_state(
@@ -720,7 +747,12 @@ def agentscope_msg_to_message(
             "metadata": {
                 key: value
                 for key, value in (msg.metadata or {}).items()
-                if key not in (QWENPAW_USER_CONTENT_KEY, STEERING_HISTORY)
+                if key
+                not in (
+                    PARTIAL_TEXT_BLOCK_IDS_KEY,
+                    QWENPAW_USER_CONTENT_KEY,
+                    STEERING_HISTORY,
+                )
             },
             "timestamp": ts_value,
             "finished_at": finished_value or None,

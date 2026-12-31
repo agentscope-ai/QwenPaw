@@ -16,15 +16,20 @@ export {
   migratePendingThinking,
 } from "../session-settings/pendingThinking";
 
+/** Thinking is kept per model: the picked model, else the one last edited. */
+export function pendingThinkingModelKey(agentId: string, sessionId: string) {
+  const model = readPendingModel(agentId, sessionId);
+  return model
+    ? `${model.provider_id}:${model.model}`
+    : readPendingThinkingModelKey(agentId, sessionId);
+}
+
 export function withPendingThinking(
   body: Record<string, unknown>,
   agentId: string,
   sessionId: string,
 ): Record<string, unknown> {
-  const model = readPendingModel(agentId, sessionId);
-  const modelKey = model
-    ? `${model.provider_id}:${model.model}`
-    : readPendingThinkingModelKey(agentId, sessionId);
+  const modelKey = pendingThinkingModelKey(agentId, sessionId);
   const value = readPendingThinking(agentId, sessionId, modelKey);
   if (!value) return body;
   return {

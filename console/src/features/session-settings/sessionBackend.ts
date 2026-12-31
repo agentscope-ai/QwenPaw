@@ -194,7 +194,21 @@ export function withPendingBackend(
   const view = pendingBackend(agent, session);
   if (!view) return body;
   const context = (body.request_context ?? {}) as Record<string, unknown>;
-  const target = view.backend_id ?? context.expected_session_backend;
+  const choice = draftBackendChoice(view, context.expected_session_backend);
+  if (!choice) return body;
+  return {
+    ...body,
+    request_context: { ...context, session_backend: choice },
+  };
+}
+
+/** A first input can come from either the composer or a chat panel. */
+export function draftBackendChoice(
+  view: SessionBackendView,
+  expected: unknown,
+) {
+  if (!isBackendDraft(view)) return;
+  const target = view.backend_id ?? expected;
   const settings =
     typeof target === "string" ? view.settings[target] : undefined;
   const draftSettings = Object.fromEntries(
@@ -204,20 +218,12 @@ export function withPendingBackend(
   );
   const hasActivePreferences = Object.keys(settings ?? {}).length > 0;
   const hasOtherPreferences = Object.keys(draftSettings).length > 0;
-  if (!view.backend_id && !hasActivePreferences && !hasOtherPreferences)
-    return body;
+  if (!view.backend_id && !hasActivePreferences && !hasOtherPreferences) return;
   return {
-    ...body,
-    request_context: {
-      ...context,
-      session_backend: {
-        backend_id: view.backend_id ?? (hasActivePreferences ? target : null),
-        settings,
-        ...(!view.backend_id &&
-          hasActivePreferences && { preferences_only: true }),
-        ...(hasOtherPreferences && { draft_settings: draftSettings }),
-      },
-    },
+    backend_id: view.backend_id ?? (hasActivePreferences ? target : null),
+    settings,
+    ...(!view.backend_id && hasActivePreferences && { preferences_only: true }),
+    ...(hasOtherPreferences && { draft_settings: draftSettings }),
   };
 }
 

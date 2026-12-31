@@ -3,6 +3,7 @@
 
 from ...runtime.steering_history import authored_corrections
 from .context_revisions import read_revision_state, revision_retired
+from .utils import is_voice_message
 
 
 def can_fork_at_turn(
@@ -40,15 +41,19 @@ def can_fork_at_turn(
     ).fetchone()
     if running_prefix is not None:
         return False
+    # Speech is displayed like a correction until application replaces the
+    # row. Older typed inputs could also carry a client-supplied display flag.
     applied_ids = {
-        row[0]
-        for row in connection.execute(
-            "SELECT message_id FROM transcript_messages "
+        ident
+        for ident, display_only in connection.execute(
+            "SELECT message_id, json_type(envelope_json, '$.metadata.display_only') "
+            "FROM transcript_messages "
             "WHERE session_id = ? AND turn_id = ? "
             "AND json_extract(envelope_json, '$.metadata.input_kind') "
             "= 'steer'",
             (session_id, turn_id),
         )
+        if not (display_only == "true" and is_voice_message(ident))
     }
     committed = connection.execute(
         "SELECT 1 FROM event_log WHERE event_type = 'runtime.committed' "
@@ -118,6 +123,10 @@ def can_fork_at_turn(
                 position = (
                     record["metadata"].get("qwenpaw_transcript_position") or {}
                 )
-                if position.get("turn_id") == turn_id:
+                # Older records of speech that this turn had shown before have
+                # no position. Their ID alone names the row in this session.
+                if position.get("turn_id") == turn_id or (
+                    not position and is_voice_message(record["id"])
+                ):
                     preserved.add(record["id"])
     return applied_ids.issubset(preserved)

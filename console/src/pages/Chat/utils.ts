@@ -42,10 +42,18 @@ export function formatBlockquote(text: string) {
     .join("\n");
 }
 
+/** Whether a follow-up replaced this output before the model finished it. */
+export function isPreemptedMessage(message: CopyableMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    message.metadata?.segment_end === "preempted"
+  );
+}
+
 /** Extract copyable text from assistant response. */
 export function extractCopyableText(response: CopyableResponse): string {
   const chunks = (response.output || []).flatMap((item: CopyableMessage) => {
-    if (item.role !== "assistant") return [];
+    if (item.role !== "assistant" || isPreemptedMessage(item)) return [];
 
     // Runtime reasoning, tool calls, and tool results also use the assistant
     // role. Only ordinary assistant messages belong on the clipboard.
