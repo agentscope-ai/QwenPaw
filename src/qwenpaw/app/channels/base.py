@@ -84,6 +84,8 @@ from ..sessions.events import DEFAULT_SUBSCRIBER_QUEUE_MAX
 from ..sessions.runtime import AgentRun, current_run
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...runtime.session_input import InputReceipt, SessionInput, reply_scope
+from ...utils.logging import sanitize_log_value
+from ...utils.quote_context import strip_quote_context_prefix
 
 # Optional callback to enqueue payload (set by manager)
 EnqueueCallback = Optional[Callable[[Any], None]]
@@ -2314,11 +2316,19 @@ class BaseChannel(ABC):
                 yield text
 
     def _extract_query_from_payload(self, payload: Any) -> str:
-        """Only the first nonblank text block can carry a command prefix."""
-        return next(
+        """Only the first nonblank text block can carry a command prefix.
+
+        Channels prepend quoted (replied-to) message context as a
+        ``[quoted ...]`` block before the user's own text. Routing and
+        command classification must see the user's own text, so any
+        leading quote-context blocks are stripped here. The full text
+        still reaches the model.
+        """
+        text = next(
             (text for text in self._command_parts(payload) if text),
             "",
         )
+        return strip_quote_context_prefix(text)
 
     def _debounce_payload(self, payload: Any) -> bool:
         """Apply no-text debounce on payload; return False if buffered."""
