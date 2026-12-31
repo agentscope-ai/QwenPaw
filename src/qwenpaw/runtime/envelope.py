@@ -150,6 +150,7 @@ class Envelope:
         self._steer_events: dict[str, list[schemas.Message]] = {}
         self.input_anchor: str | None = None
         self._seq_counter = 0
+        self._first_seq: dict[str, int] = {}
 
         self._error_text: str | None = None
         self._error_code: str = "error"
@@ -197,7 +198,25 @@ class Envelope:
                 metadata.setdefault("after_user_message_id", self.input_anchor)
             obj.metadata = metadata
         obj.sequence_number = self._next_seq()
+        if isinstance(obj, schemas.Message):
+            self._first_seq.setdefault(obj.id, obj.sequence_number)
         return obj
+
+    def _place_tool_call(self, message: schemas.Message) -> None:
+        """Keep a delayed tool call in its original stream position.
+
+        The model can finish a call after later messages have closed. Move
+        just that call so parallel tool results stay in completion order.
+        """
+        output = self._response.output
+        began = self._first_seq.get(message.id, self._seq_counter)
+        position = len(output)
+        while (
+            position
+            and self._first_seq.get(output[position - 1].id, 0) > began
+        ):
+            position -= 1
+        output.insert(position, message)
 
     # ------------------------------------------------------------------
     # Response lifecycle
@@ -624,7 +643,7 @@ class Envelope:
             )
             state["message"].add_content(new_content=final_content)
             yield self._tag_seq(final_content.completed())
-            self._response.output.append(state["message"])
+            self._place_tool_call(state["message"])
             yield self._tag_seq(state["message"].completed())
 
         # === TOOL RESULT ===
@@ -1211,7 +1230,7 @@ class Envelope:
                 call_message.content = [content.model_copy(deep=True)]
                 call_message.status = status
                 yield self._tag_seq(content)
-                self._response.output.append(call_message)
+                self._place_tool_call(call_message)
                 yield self._tag_seq(call_message)
 
             output_message = state.get("output_message")

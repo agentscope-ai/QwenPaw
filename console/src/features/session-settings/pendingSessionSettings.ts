@@ -99,14 +99,10 @@ export async function savePendingSessionSettings(
 
   // The user may edit the draft both while saving and while waiting
   // for other initializers to finish creating the shared chat.
-  function requireUnchanged() {
+  return function clearSavedDraft() {
     const now = readPendingSessionSettings(agentId, sessionId);
     if (JSON.stringify(now) !== JSON.stringify(saved))
       throw new DOMException("Picks changed", "AbortError");
-  }
-  requireUnchanged();
-  return function clearSavedDraft() {
-    requireUnchanged();
     if (dirs) setPendingProjectDirectory(agentId, sessionId, null);
     if (thinking) setPendingThinking(agentId, sessionId, null, modelKey);
     if (model) clearPendingModel(agentId, sessionId);

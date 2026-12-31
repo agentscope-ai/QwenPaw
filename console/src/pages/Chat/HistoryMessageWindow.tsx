@@ -49,8 +49,8 @@ import {
 } from "./historyMessageWindowStore";
 import styles from "./HistoryMessageWindow.module.less";
 import {
+  forwardBoundary,
   hasHistoryQuestion,
-  historyPagingId,
   historyAnchorId,
   projectLiveHistoryResponse,
 } from "./chatHistoryRefresh";
@@ -499,10 +499,7 @@ export function HistoryMessageWindowCard() {
     );
   }, [turnRows, sdkMessages, liveVisit, currentSessionId, current?.sessionId]);
   const latestUser = current?.userMessages[current.userMessages.length - 1];
-  const lastUser = useMemo(
-    () => [...messages].reverse().find((item) => item.role === "user"),
-    [messages],
-  );
+  const boundary = useMemo(() => forwardBoundary(turnRows.flat()), [turnRows]);
 
   const followBottom = useCallback(() => {
     stopBottomFollowRef.current?.();
@@ -592,13 +589,13 @@ export function HistoryMessageWindowCard() {
     followBottom();
     // A range can end before the transcript does. Read on from its end, page
     // by page, as after a jump in the directory. A new range alone is no
-    // reason to: the next page needs a stored question to start from.
-    const more = !ended && Boolean(historyPagingId(lastUser));
+    // reason to: the next page needs a stored message to start from.
+    const more = !ended && Boolean(boundary?.pagingId);
     pendingBottomRef.current = more
       ? { ...pending, rows: turnRows }
       : undefined;
     scrollIntentRef.current = more ? "newer" : null;
-  }, [current, turnRows, lastUser, portalTarget, followBottom]);
+  }, [current, turnRows, boundary, portalTarget, followBottom]);
 
   const loadNewerHistory = useCallback(
     (fill = false) => {
@@ -607,14 +604,14 @@ export function HistoryMessageWindowCard() {
       // Keep the live response mounted and return to it only at the viewport edge.
       if (
         !current.pendingForwardFill &&
-        (!historyPagingId(lastUser) || current.canLoadNewer === false)
+        (!boundary?.pagingId || current.canLoadNewer === false)
       ) {
         // Reaching the end of a complete historical range does not require
         // remounting the SDK tree. Only a retained stream needs a handoff.
         if (
           current.canLoadNewer === false &&
           !current.livePending &&
-          (current.livePending === false || historyPagingId(lastUser))
+          (current.livePending === false || boundary?.pagingId)
         )
           return;
         const scroll = scrollRef.current;
@@ -625,14 +622,14 @@ export function HistoryMessageWindowCard() {
           current.onReturnToLatest?.();
         return;
       }
-      if (lastUser?.id) {
+      if (boundary?.id) {
         // A directory jump requests one following page. Further prefetching
         // follows the reader's next scroll gesture instead of evicting the
         // target before it can be read.
         scrollIntentRef.current = null;
         current.onNavigateToUserMessage(
           {
-            messageId: lastUser.id,
+            messageId: boundary.id,
             preview: "",
             createdAt: "",
             anchor: "",
@@ -642,7 +639,7 @@ export function HistoryMessageWindowCard() {
         );
       }
     },
-    [current, lastUser],
+    [current, boundary],
   );
 
   const prefetchHistory = useCallback(() => {
@@ -862,10 +859,7 @@ export function HistoryMessageWindowCard() {
                       current.onNavigateToUserMessage(latest, "replace");
                     } else if (scrollRef.current) {
                       followBottom();
-                      if (
-                        current.canLoadNewer === true &&
-                        historyPagingId(lastUser)
-                      ) {
+                      if (current.canLoadNewer === true && boundary?.pagingId) {
                         pendingBottomRef.current = pending;
                         loadNewerHistory();
                       }

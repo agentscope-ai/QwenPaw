@@ -108,6 +108,7 @@ import {
   type PendingHistoryWriter,
   hasPendingLiveTurn,
   hasUncapturedLiveTurn,
+  forwardBoundary,
   historyPagingId,
   userReceipt,
   historyAnchorId,
@@ -5240,13 +5241,12 @@ export default function ChatPage() {
         return;
       const boundaryMessage =
         mode === "append-newer"
-          ? (historyMessageWindow.getSnapshot()?.turnRows ?? [])
-              .flat()
-              .reverse()
-              .find((item) => item.role === "user")
+          ? forwardBoundary(
+              (historyMessageWindow.getSnapshot()?.turnRows ?? []).flat(),
+            )
           : undefined;
       const boundaryMessageId = boundaryMessage?.id;
-      const pagingId = historyPagingId(boundaryMessage);
+      const pagingId = boundaryMessage?.pagingId;
       if (mode === "append-newer" && !pagingId) return;
       historyMessageWindow.setNewerLoadFailed(sessionId, false);
       historyLoadAbortRef.current?.abort();

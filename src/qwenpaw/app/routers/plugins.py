@@ -1054,8 +1054,10 @@ async def update_plugin_config(
     try:
         report = await loader.lifecycle.update_config(
             plugin_id,
-            body.config,
-            merge=getattr(request, "method", None) == "PATCH",
+            # Merge a PATCH under the lifecycle lock to keep concurrent edits.
+            (lambda current: {**current, **body.config})
+            if getattr(request, "method", None) == "PATCH"
+            else body.config,
             confirm_legacy=body.confirm_legacy,
             **_interrupt_options(body.interrupt_tasks),
         )

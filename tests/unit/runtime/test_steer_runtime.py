@@ -22,19 +22,15 @@ from qwenpaw.app.workspace import workspace as workspace_module
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.utils import agentscope_msg_to_message
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
-from qwenpaw.app.voice_history import history_text
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.providers.retry_chat_model import RateLimitConfig, RetryChatModel
 from qwenpaw.runtime.executor import AgentExecutor
-from qwenpaw.runtime.runtime import Runtime
 from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.runtime.steer import GenerationPreempted, RunInbox
 from qwenpaw.runtime.steering_history import authored_corrections
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
-
-from ..plugins.voice_chat_support import load
 
 
 async def submit_steer(control, client_id, content):
@@ -454,68 +450,6 @@ async def test_a_stream_dropped_before_use_frees_its_slot(reason, slow_check):
         "ab",
     ]
     assert provider.requests == 2
-
-
-@pytest.mark.parametrize("stopped", [True, False])
-async def test_only_a_finished_message_is_resumed_by_a_call(stopped):
-    """A stop or an error cuts off the second message of a reply."""
-    waiting = asyncio.Event()
-
-    class Model(StreamingModel):
-        async def __call__(self, *args, **kwargs):
-            self.requests += 1
-            first = self.requests == 1
-
-            async def stream():
-                text = TextBlock(text="Checking." if first else "Half an")
-                yield ChatResponse(content=[text], is_last=False)
-                if first:
-                    call = ToolCallBlock(id="call", name="work", input="{}")
-                    yield ChatResponse(content=[text, call], is_last=True)
-                    return
-                waiting.set()
-                if stopped:
-                    await asyncio.Event().wait()
-                raise ValueError("connection lost")
-
-            return stream()
-
-    async def work():
-        """Do the work."""
-        return ToolResponse(content=[TextBlock(text="done")])
-
-    allowed = PermissionDecision(PermissionBehavior.ALLOW, "test")
-    toolkit = Toolkit(tools=[FunctionTool(work, permission=allowed)])
-    agent = steering_agent(Model("draft"), None, toolkit)
-    envelope = Envelope("s")
-    text = [TextBlock(text="Check it.")]
-    question = Msg(name="user", role="user", content=text)
-
-    async def run():
-        async for _ in AgentExecutor(agent, envelope).run([question]):
-            pass
-
-    task = asyncio.create_task(run())
-    await asyncio.wait_for(waiting.wait(), 5)
-    if stopped:
-        task.cancel()
-    with pytest.raises(asyncio.CancelledError if stopped else ValueError):
-        await task
-    Runtime._inject_partial_response(agent, envelope)
-
-    rows = history_text(
-        {"agent": agent.state_dict()},
-        startup=load("plugin").StartupContext(),
-    )
-    assert [row["content"] for row in rows if row["role"] != "developer"] == [
-        "Check it.",
-        "Checking.",
-    ]
-    # The next model call and the chat still have the draft.
-    reply = agent.state.context[-1]
-    assert reply.get_text_content().endswith("Half an")
-    shown = agentscope_msg_to_message(reply)
-    assert shown[-1].content[0].text == "Half an"
 
 
 @pytest.mark.asyncio

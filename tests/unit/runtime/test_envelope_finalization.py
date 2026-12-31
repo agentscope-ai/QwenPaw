@@ -171,6 +171,18 @@ def _end(call_id: str) -> ToolCallEndEvent:
     return ToolCallEndEvent(tool_call_id=call_id, **REPLY)
 
 
+def _result_start(call_id: str) -> ToolResultStartEvent:
+    return ToolResultStartEvent(
+        tool_call_id=call_id,
+        tool_call_name="w",
+        **REPLY,
+    )
+
+
+def _result_end(call_id: str) -> ToolResultEndEvent:
+    return ToolResultEndEvent(tool_call_id=call_id, state="success", **REPLY)
+
+
 async def _sample(envelope: Envelope, events: list[Any]) -> list[str]:
     """Pass a model call on as the agent does. Return what it completed."""
 
@@ -197,8 +209,8 @@ def _calls(messages: list[Message]) -> list[tuple[Any, ...]]:
 EXCHANGE = [
     *_arguments("p", "{}"),
     _end("p"),
-    ToolResultStartEvent(tool_call_id="p", tool_call_name="w", **REPLY),
-    ToolResultEndEvent(tool_call_id="p", state="success", **REPLY),
+    _result_start("p"),
+    _result_end("p"),
 ]
 MODEL_CALLS = {
     # The second call starts before the first has all of its arguments.
@@ -323,3 +335,104 @@ async def test_a_follow_up_retires_only_what_its_model_call_left_open(
             ["earlier", "public"] if published else ["earlier"],
         ),
     ]
+
+
+THINKING = [
+    _event(EventType.THINKING_BLOCK_DELTA, block_id="r", delta="note"),
+    _event(EventType.THINKING_BLOCK_END, block_id="r"),
+]
+
+
+def _order(messages: list[Message]) -> list[str]:
+    """Name each message by its call, the result of its call, or thinking."""
+    return [
+        "thinking"
+        if m.type == MessageType.REASONING
+        else m.content[0].data["call_id"]
+        + (":out" if m.type == OUTPUT else "")
+        for m in messages
+    ]
+
+
+OPEN_A = _arguments("a", "{}")
+OPEN_B = _arguments("b", "{}")
+A = [*OPEN_A, _end("a")]
+B = [*OPEN_B, _end("b")]
+# The end of a call is held until its model call ends. What started after
+# the call may have finished by then.
+ORDERS = {
+    "thinking-between-calls": (
+        [MODEL_START, *A, *THINKING, *B, MODEL_END],
+        ["a", "thinking", "b"],
+    ),
+    "calls-end-in-reverse": (
+        [MODEL_START, *OPEN_A, *B, _end("a"), MODEL_END],
+        ["a", "b"],
+    ),
+    "thinking-opens-before-call": (
+        [MODEL_START, THINKING[0], *OPEN_A, THINKING[1], _end("a"), MODEL_END],
+        ["thinking", "a"],
+    ),
+    "exchange-after-thinking": (
+        [MODEL_START, *A, *THINKING, *EXCHANGE, *B, MODEL_END],
+        ["a", "thinking", "p", "p:out", "b"],
+    ),
+    # Results keep the order they finished in.
+    "results-end-in-reverse": (
+        [
+            MODEL_START,
+            *A,
+            *B,
+            MODEL_END,
+            _result_start("a"),
+            _result_start("b"),
+            _result_end("b"),
+            _result_end("a"),
+        ],
+        ["a", "b", "b:out", "a:out"],
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", ORDERS)
+async def test_a_tool_call_keeps_the_place_where_it_began(shape):
+    envelope = Envelope(session_id="s")
+    events, expected = ORDERS[shape]
+    completed = await _sample(envelope, events)
+    output = (await _collect(envelope.finalize()))[-1].output
+    assert _order(output) == expected
+    assert sorted(completed) == sorted(m.id for m in output)
+
+
+# The model call never ends. The second call has no end of its own.
+UNFINISHED = [MODEL_START, *A, *THINKING, *OPEN_B]
+CLOSINGS = {
+    "stop": (UNFINISHED, RunStatus.Cancelled, ["a", "thinking", "b"]),
+    "error": (UNFINISHED, RunStatus.Failed, ["a", "thinking", "b"]),
+    # A follow-up drops the calls. The thinking had ended.
+    "follow-up": (UNFINISHED, None, ["thinking"]),
+    # A result can arrive for a call whose end was never passed on.
+    "result-first": (
+        [MODEL_START, *OPEN_A, _result_start("a"), _result_end("a")],
+        RunStatus.Cancelled,
+        ["a", "a:out"],
+    ),
+}
+
+
+@pytest.mark.parametrize("closing", CLOSINGS)
+async def test_a_tool_call_closed_late_keeps_its_place(closing):
+    envelope = Envelope(session_id="s")
+    events, status, expected = CLOSINGS[closing]
+    completed = await _sample(envelope, events)
+    if status is None:
+        await _collect(envelope.close_input_segment(preempted=True))
+        close = envelope.finalize()
+    elif status == RunStatus.Failed:
+        close = envelope.error_envelope("failure")
+    else:
+        close = envelope.cancel_envelope()
+    output = (await _collect(close))[-1].output
+    assert _order(output) == expected
+    calls = [m for m in output if m.type == CALL]
+    assert all(m.status == status and m.id not in completed for m in calls)

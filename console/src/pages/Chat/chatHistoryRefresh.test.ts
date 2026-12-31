@@ -1,6 +1,10 @@
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 import { describe, expect, it } from "vitest";
-import { historyPagingId, preserveLiveBubbleIds } from "./chatHistoryRefresh";
+import {
+  forwardBoundary,
+  historyPagingId,
+  preserveLiveBubbleIds,
+} from "./chatHistoryRefresh";
 
 type Bubble = IAgentScopeRuntimeWebUIMessage;
 
@@ -32,6 +36,49 @@ function user(
 }
 
 const assistant = (id: string): Bubble => ({ id, role: "assistant" });
+
+describe("forwardBoundary", () => {
+  const stored = { turn_id: "t", turn_seq: 3, ordinal: 1 };
+  // Reserved for a turn that is not stored yet.
+  const reserved = { turn_id: "t", ordinal: 1 };
+  const reply = (id: string, position: object, history = true): Bubble => ({
+    ...assistant(`row-${id}`),
+    ...(history ? { history: true } : {}),
+    cards: [
+      {
+        code: "AgentScopeRuntimeResponseCard",
+        data: {
+          output: [
+            { id: `${id}-first`, metadata: {} },
+            { id, metadata: { qwenpaw_transcript_position: position } },
+          ],
+        },
+      },
+    ],
+  });
+  const question = user("row-question", "receipt", true, "question");
+
+  const a = reply("a", stored);
+  it.each<[string, Bubble[], ReturnType<typeof forwardBoundary>]>([
+    ["a stored reply", [a], { id: "row-a", pagingId: "a" }],
+    ["the last reply", [a, reply("b", stored)], { id: "row-b", pagingId: "b" }],
+    ["a question", [question, a], { id: "row-question", pagingId: "question" }],
+    ["a live question", [a, user("live", "receipt")], { id: "live" }],
+    ["no rows", [], undefined],
+    ["a reply on display only", [reply("a", stored, false)], undefined],
+    ["a reserved position", [reply("a", reserved)], undefined],
+    ["a message without an ID", [reply("", stored)], undefined],
+    // An earlier reply never stands in for the last one.
+    ["a last reply on display only", [a, reply("b", stored, false)], undefined],
+    [
+      "a last reply at a reserved position",
+      [a, reply("b", reserved)],
+      undefined,
+    ],
+  ])("reads on from %s", (_name, rows, boundary) => {
+    expect(forwardBoundary(rows)).toEqual(boundary);
+  });
+});
 
 describe("preserveLiveBubbleIds", () => {
   it("matches SDK bubbles to persisted turns by receipt, not order or text", () => {

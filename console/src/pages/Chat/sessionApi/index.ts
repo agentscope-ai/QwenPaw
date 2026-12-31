@@ -1255,9 +1255,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       const range = window.restore();
       return { messages: range.messages, noMore: !range.page?.has_more };
     }
+    // A caller without a question to page from names the last message it
+    // has of the turn being read. No target matches no fragment.
     const fragment =
       mode === "append-newer" &&
-      window.forwardFragment?.boundary === targetMessageId
+      targetMessageId &&
+      (window.forwardFragment?.boundary === targetMessageId ||
+        window.forwardFragment?.after === targetMessageId)
         ? window.forwardFragment
         : undefined;
     const continuation = fragment?.before;

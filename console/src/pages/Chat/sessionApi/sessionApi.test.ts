@@ -17,6 +17,7 @@ import {
   hasPendingLiveTurn,
   reconcileHistorySnapshot,
   preserveLiveBubbleIds,
+  forwardBoundary,
   historyAnchorId,
   historyPagingId,
 } from "../chatHistoryRefresh";
@@ -1880,14 +1881,21 @@ describe("durable transcript pagination", () => {
 
   // A voice handoff starts a turn whose input was stored before it. The
   // store reads one turn here, newest messages first, two to a page.
-  it.each([
+  // The turn before it may hold no question either, only a follow-up that
+  // its reply shows. The caller then has no user message to page from.
+  const longTurns: [string, (number | string)[], boolean][] = [
     ["stored from ordinal 0", [0, 1, 2, 3, 4], false],
     ["whose ordinal 0 was reserved and never stored", [1, 2, 3, 4, 5], false],
     ["whose first message is split", ["head", "tail", 1, 2, 3], false],
     ["the last one, split, stored from ordinal 1", ["head", "tail", 2], true],
-  ])(
-    "pages forward through a long turn without a user message, %s",
-    async (_name, second, last) => {
+  ];
+  it.each(
+    longTurns.flatMap(([name, second, last]) =>
+      ["question", "follow-up"].map((first) => ({ name, second, last, first })),
+    ),
+  )(
+    "pages forward through a long turn without a user message, $name, after a $first",
+    async ({ second, last, first }) => {
       const chatId = "77777777-7777-4777-8777-777777777777";
       // A split message has the ordinal before the first whole one.
       const whole = second.find((part) => typeof part === "number") as number;
@@ -1904,6 +1912,9 @@ describe("durable transcript pagination", () => {
               turn_seq: turn,
               ordinal,
             },
+            ...(turn === 0 && role === "user" && first === "follow-up"
+              ? { input_kind: "steer", display_only: true }
+              : {}),
             ...(slice === undefined
               ? {}
               : {
@@ -1963,12 +1974,11 @@ describe("durable transcript pagination", () => {
       let steps = 0;
       let filling: boolean | undefined;
       for (; steps < 10; steps++) {
-        const user = [...rows].reverse().find((item) => item.role === "user");
         const { messages, pendingForwardFill } =
           await sessionApi.loadHistoryAtAnchor(
             chatId,
             "",
-            historyPagingId(user),
+            forwardBoundary(rows)?.pagingId,
             undefined,
             "append-newer",
           );
@@ -2006,6 +2016,42 @@ describe("durable transcript pagination", () => {
       expect(new Set(asked).size).toBe(asked.length);
     },
   );
+
+  it("matches no split turn when the caller has nothing to page from", async () => {
+    const chatId = "45454545-4545-4545-8545-454545454545";
+    const request = vi
+      .spyOn(api, "getChatMessages")
+      .mockResolvedValueOnce({
+        messages: [
+          msg({
+            id: "tail",
+            role: "assistant",
+            metadata: {
+              qwenpaw_history_fragment: {
+                content_start: 1,
+                content_end: 2,
+                content_total: 2,
+              },
+            },
+          }),
+        ],
+        has_more: true,
+        next_before: "before-tail",
+      })
+      .mockResolvedValueOnce({ messages: [], has_more: false });
+    const load = (target?: string) =>
+      sessionApi.loadHistoryAtAnchor(
+        chatId,
+        "",
+        target,
+        undefined,
+        "append-newer",
+      );
+    expect((await load("question")).pendingForwardFill).toBe(true);
+    // A tail without a stored position records no message to go on after.
+    await load();
+    expect(request.mock.calls[1][1]?.before).toBeUndefined();
+  });
 
   it("continues a split user message and stops at its beginning", async () => {
     const chatId = "44444444-4444-4444-8444-444444444444";

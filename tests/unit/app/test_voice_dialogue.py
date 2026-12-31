@@ -17,7 +17,7 @@ from unittest.mock import call as mock_call
 import pytest
 from agentscope.agent import ReActConfig
 from agentscope.formatter import DashScopeChatFormatter
-from agentscope.message import TextBlock, ThinkingBlock, ToolCallBlock
+from agentscope.message import Msg, TextBlock, ThinkingBlock, ToolCallBlock
 from agentscope.model import ChatModelBase, ChatResponse
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.state import AgentState
@@ -28,6 +28,7 @@ from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
+from qwenpaw.app.chats.utils import agentscope_msg_to_message
 from qwenpaw.app.realtime_voice import VoiceCall
 from qwenpaw.app.sessions.registry import SessionRegistry
 from qwenpaw.app.sessions.runtime import RunRequest
@@ -37,7 +38,7 @@ from qwenpaw.app.sessions.delivery import receive_channel
 from qwenpaw.runtime.session_input import SessionInput
 from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.config.config import AgentProfileConfig
-from qwenpaw.constant import STEERING_HISTORY
+from qwenpaw.constant import PARTIAL_TEXT_BLOCK_IDS_KEY, STEERING_HISTORY
 from qwenpaw.providers import retry_chat_model
 from qwenpaw.providers.fallback_chat_model import FallbackChatModel
 from qwenpaw.providers.rate_limiter import _limiters
@@ -142,6 +143,29 @@ class Model(ChatModelBase):
         return ChatResponse(content=[TextBlock(text=text)], is_last=True)
 
 
+def make_agent(model, work, inbox=None):
+    return QwenPawAgent(
+        name="test",
+        system_prompt="help",
+        model=model,
+        agent_config=AgentProfileConfig(id="test", name="test"),
+        inbox=inbox,
+        toolkit=Toolkit(
+            tools=[
+                FunctionTool(
+                    work,
+                    permission=PermissionDecision(
+                        PermissionBehavior.ALLOW,
+                        "test",
+                    ),
+                ),
+            ],
+        ),
+        middlewares=[],
+        react_config=ReActConfig(max_iters=3),
+    )
+
+
 async def before_run(ws, request):
     """Do what the runtime does between a request and the agent."""
     context = HookContext(
@@ -199,26 +223,7 @@ async def console(tmp_path, monkeypatch):
         if request.input:
             anchor = request.input[-1].id
             envelope.bind_turn(control.turn_id, anchor)
-        agent = QwenPawAgent(
-            name="test",
-            system_prompt="help",
-            model=ws.agent_model,
-            agent_config=AgentProfileConfig(id="test", name="test"),
-            inbox=control,
-            toolkit=Toolkit(
-                tools=[
-                    FunctionTool(
-                        model.work,
-                        permission=PermissionDecision(
-                            PermissionBehavior.ALLOW,
-                            "test",
-                        ),
-                    ),
-                ],
-            ),
-            middlewares=[],
-            react_config=ReActConfig(max_iters=3),
-        )
+        agent = make_agent(ws.agent_model, model.work, control)
         control.agent = agent
         snapshot = store.read_runtime_state(**CHAT.identity)
         if snapshot:
@@ -456,6 +461,73 @@ async def test_reconnect_reads_only_the_selected_speech_window(speaker):
     ]
     assert [r["content"] for r in resumed(speaker, 1)] == ["Success"]
     assert not resumed(speaker, 0)
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+async def test_only_a_finished_message_is_resumed_by_a_call(stopped):
+    """A stop or an error cuts off the second message of a reply."""
+    waiting = asyncio.Event()
+
+    class InterruptedModel(Model):
+        async def __call__(self, *args, **kwargs):
+            first = not self.tool_runs
+
+            async def stream():
+                text = TextBlock(text="Checking." if first else "Half an")
+                yield ChatResponse(content=[text], is_last=False)
+                if first:
+                    call = ToolCallBlock(id="call", name="work", input="{}")
+                    yield ChatResponse(content=[text, call], is_last=True)
+                    return
+                waiting.set()
+                if stopped:
+                    await asyncio.Event().wait()
+                raise ValueError("connection lost")
+
+            return stream()
+
+    model = InterruptedModel()
+    model.release.set()
+    agent = make_agent(model, model.work)
+    envelope = Envelope("s")
+    text = [TextBlock(text="Check it.")]
+    question = Msg(name="user", role="user", content=text)
+
+    async def run():
+        async for _ in AgentExecutor(agent, envelope).run([question]):
+            pass
+
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(waiting.wait(), 5)
+    if stopped:
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if stopped else ValueError):
+        await task
+    Runtime._inject_partial_response(agent, envelope)
+
+    # Only the draft is marked unfinished, and only the finished text
+    # reaches the next call through the plugin's startup context.
+    state = agent.state_dict()
+    saved = state["state"]["context"][-1]
+    texts = {
+        block["id"]: block["text"]
+        for block in saved["content"]
+        if block["type"] == "text"
+    }
+    assert list(texts.values()) == ["Checking.", "Half an"]
+    drafts = saved["metadata"][PARTIAL_TEXT_BLOCK_IDS_KEY]
+    assert [texts[block] for block in drafts] == ["Half an"]
+    rows = history_text({"agent": state}, startup=PLUGIN.StartupContext())
+    assert [row["content"] for row in rows if row["role"] != "developer"] == [
+        "Check it.",
+        "Checking.",
+    ]
+
+    # The next model call and the chat still have the draft.
+    reply = agent.state.context[-1]
+    assert reply.get_text_content().endswith("Half an")
+    shown = agentscope_msg_to_message(reply)
+    assert shown[-1].content[0].text == "Half an"
 
 
 def test_reconnect_checks_each_stored_caption_before_clipping():

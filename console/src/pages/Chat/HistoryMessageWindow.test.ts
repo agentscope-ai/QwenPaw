@@ -370,10 +370,15 @@ describe("history message window store", () => {
     );
   });
 
-  it.each(["live", "projected", "unprojected", "nested"])(
+  it.each(["live", "projected", "unprojected", "nested", "stored-reply"])(
     "requires a stored paging identity for a %s UUID bubble",
     (kind) => {
-      const durable = kind === "projected";
+      const reply = kind === "nested" || kind === "stored-reply";
+      const durable = kind === "projected" || kind === "stored-reply";
+      // A stored message has its place among the turns of the chat.
+      const metadata = kind === "stored-reply" && {
+        qwenpaw_transcript_position: { turn_id: "t1", turn_seq: 1, ordinal: 0 },
+      };
       const id = "5e7cf0d5-9f5c-49e5-8104-28624ff79e3a";
       const navigate = vi.fn();
       const onReturnToLatest = vi.fn();
@@ -383,14 +388,15 @@ describe("history message window store", () => {
         cards: kind === "unprojected" ? [] : storedUser(id).cards,
         // An anchor can hold a follow-up without the question of its turn.
         // The reply that shows it has a display ID, which is no boundary.
-        ...(kind === "nested"
+        // Without a question, reading goes on from a stored message in it.
+        ...(reply
           ? {
               id: "history-turn:t1",
               role: "assistant" as const,
               cards: [
                 {
                   code: "AgentScopeRuntimeResponseCard",
-                  data: { output: [{ id, role: "user" }] },
+                  data: { output: [{ id, role: "user", metadata }] },
                 },
               ],
             }
@@ -424,7 +430,7 @@ describe("history message window store", () => {
       fireEvent.wheel(scroll, { deltaY: 20 });
       if (durable) {
         expect(navigate).toHaveBeenCalledWith(
-          expect.objectContaining({ messageId: id }),
+          expect.objectContaining({ messageId: boundary.id }),
           "append-newer",
           false,
         );
