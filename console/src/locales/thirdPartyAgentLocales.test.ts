@@ -57,10 +57,8 @@ const requiredPaths = [
   "agent.backend.nativeTitle",
   "agent.backend.nativeBadge",
   "agent.backend.nativeDescription",
-  "agent.backend.thirdPartyTitle",
   "agent.backend.thirdPartyBadge",
   "agent.backend.thirdPartyDescription",
-  "agent.backend.providerTitle",
   "agent.backend.providerDescription",
   "agent.backend.detect",
   "agent.backend.model",
@@ -78,7 +76,6 @@ const requiredPaths = [
   "agent.backend.toolAllowlistSupported",
   "agent.backend.policyLimited",
   "agent.backend.chatModelHint",
-  "agent.backend.appliesNextTurn",
   "agent.backend.approvalMode",
   "chat.commands.agents.description",
   "chat.commands.review.description",
@@ -138,7 +135,6 @@ describe("third-party agent locale coverage", () => {
         qoderMessages(localeName),
       ]) {
         for (const key of [
-          "hint",
           "account",
           "binary",
           "binaryHelp",

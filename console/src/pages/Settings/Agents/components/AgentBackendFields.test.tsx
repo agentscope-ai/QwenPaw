@@ -18,6 +18,8 @@ import {
   type HarnessBackendDescriptor,
   type HarnessSettingsProps,
 } from "@/plugins/harnesses";
+import { harnessApi } from "@/api/modules/harness";
+import HarnessSettingsPage from "@/pages/SettingsCenter/HarnessSettingsPage";
 import { renderWithProviders } from "@/test/common_setup";
 import { AgentBackendFields } from "./AgentBackendFields";
 
@@ -136,17 +138,17 @@ describe("AgentBackendFields", () => {
     vi.restoreAllMocks();
   });
 
-  it("offers native creation and installation without probing absent vendors", async () => {
+  it("offers one management link without probing absent vendors", async () => {
     renderWithProviders(<BackendForm />);
-    fireEvent.click(screen.getByText("agent.backend.thirdPartyTitle"));
 
     expect(screen.getByText("agent.backend.nativeTitle")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "agent.backend.installPlugin" }),
-    ).toHaveAttribute(
-      "href",
-      "/market?tab=plugins&view=official&category=harness",
+    fireEvent.click(
+      screen.getByRole("button", { name: /harnessSettings.installedHarness/ }),
     );
+    const manage = screen.getByRole("link");
+    expect(manage).toHaveAccessibleName("harnessSettings.manage");
+    expect(manage).toHaveAttribute("href", "/settings/harness");
+    expect(manage).toHaveAttribute("target", "_blank");
     expect(screen.queryByText("Codex")).not.toBeInTheDocument();
     expect(screen.queryByText("Qoder")).not.toBeInTheDocument();
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
@@ -229,6 +231,75 @@ describe("AgentBackendFields", () => {
   });
 
   it.each([
+    ["chat-level", { session_handoff: true }, {}, false],
+    ["an older default", { session_handoff: true }, { model: "old" }, true],
+    ["Agent-only", {}, {}, true],
+  ])(
+    "offers the Agent model and effort only where chats cannot replace them: %s",
+    async (_, managed, settings, shown) => {
+      const capabilities = {
+        model_selection: true,
+        reasoning_effort: true,
+        ...managed,
+      };
+      rows = [{ ...descriptor("external", "first-owner"), capabilities }];
+      harnessRegistry.syncCatalog(rows);
+      harnessRegistry.register("first-owner", {
+        backendId: "external",
+        SettingsComponent: () => null,
+      });
+      renderWithProviders(
+        <BackendForm backend="external" settings={settings} />,
+      );
+      expect(
+        await screen.findByRole("link", { name: "harnessSettings.manage" }),
+      ).toBeVisible();
+      const fields = [
+        screen.queryByLabelText("agent.backend.model"),
+        screen.queryByLabelText("agent.backend.reasoningEffort"),
+      ];
+      expect(fields.map(Boolean)).toEqual([shown, shown]);
+      expect(currentForm.getFieldValue("backend_settings")).toEqual(settings);
+    },
+  );
+
+  it("submits edits to both backends after switching the default there and back", async () => {
+    rows = [descriptor("codex", "first-owner")];
+    harnessRegistry.syncCatalog(rows);
+    harnessRegistry.register("first-owner", {
+      backendId: "codex",
+      SettingsComponent: ({ value, onChange }) => (
+        <button onClick={() => onChange({ ...value, binary: "/opt/codex" })}>
+          Executable {String(value.binary)}
+        </button>
+      ),
+    });
+    renderWithProviders(<BackendForm settings={{ native: true }} />);
+    const press = (name: RegExp) =>
+      fireEvent.click(screen.getByRole("button", { name }));
+    press(/harnessSettings.installedHarness/);
+    press(/^codex$/);
+    expect(screen.getByRole("link")).toHaveAttribute(
+      "href",
+      "/settings/harness?harness=codex",
+    );
+    press(/Executable/);
+    press(/agent.backend.nativeTitle/);
+    expect(screen.queryByRole("button", { name: /Executable/ })).toBeNull();
+    expect(await currentForm.validateFields()).toEqual({
+      backend: "qwenpaw",
+      backend_settings: { native: true },
+      other_backend_settings: { codex: { binary: "/opt/codex" } },
+    });
+
+    press(/harnessSettings.installedHarness/);
+    press(/^codex$/);
+    expect(
+      screen.getByRole("button", { name: "Executable /opt/codex" }),
+    ).toBeVisible();
+  });
+
+  it.each([
     ["codex", "Codex executable", "Connect with ChatGPT"],
     ["qoder", "Qoder executable", "Connect to Qoder"],
   ])(
@@ -253,7 +324,9 @@ describe("AgentBackendFields", () => {
         signal: expect.any(AbortSignal),
       });
       const edited = { ...saved, binary: `/custom/${backend}` };
-      fireEvent.change(screen.getByRole("textbox", { name: binaryLabel }), {
+      const binaryInput = screen.getByRole("textbox", { name: binaryLabel });
+      expect(binaryInput).toBeVisible();
+      fireEvent.change(binaryInput, {
         target: { value: edited.binary },
       });
       expect(currentForm.getFieldValue("backend_settings")).toEqual(edited);
@@ -266,6 +339,7 @@ describe("AgentBackendFields", () => {
           }),
         ),
       );
+      await waitFor(() => expect(connect).toBeEnabled());
       fireEvent.click(connect);
       await waitFor(() =>
         expect(vendorFetch).toHaveBeenCalledWith(
@@ -280,4 +354,51 @@ describe("AgentBackendFields", () => {
       );
     },
   );
+
+  it("detects and connects without a device executable that was just cleared", async () => {
+    const field = {
+      name: "binary",
+      type: "text" as const,
+      label: "Binary",
+      required: false,
+    };
+    rows = [{ ...descriptor("codex", "first-owner"), config_fields: [field] }];
+    harnessRegistry.syncCatalog(rows);
+    harnessRegistry.register("first-owner", {
+      backendId: "codex",
+      SettingsComponent: vendorSettings.codex,
+    });
+    vi.spyOn(harnessApi, "deviceSettings").mockResolvedValue({
+      fields: [field],
+      settings: { binary: "/saved/codex", other: "kept" },
+    });
+    const save = vi.spyOn(harnessApi, "saveDeviceSettings");
+    vi.spyOn(window, "open").mockReturnValue(null);
+    renderWithProviders(<HarnessSettingsPage />);
+
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    const body = JSON.stringify({
+      settings: { binary: null, other: "kept" },
+      device_code: false,
+      device_preview: true,
+    });
+    const sent = (action: string) =>
+      waitFor(() =>
+        expect(vendorFetch).toHaveBeenLastCalledWith(
+          `/harnesses/codex/${action}`,
+          expect.objectContaining({ body }),
+        ),
+      );
+    fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+    await sent("status");
+    const connect = screen.getByRole("button", {
+      name: "Connect with ChatGPT",
+    });
+    await waitFor(() => expect(connect).toBeEnabled());
+    fireEvent.click(connect);
+    await sent("login");
+    expect(save).not.toHaveBeenCalled();
+  });
 });

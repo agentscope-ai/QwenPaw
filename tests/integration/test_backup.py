@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import zipfile
 
 import pytest
@@ -109,6 +110,56 @@ def _stream_create_backup(app_server, payload: dict) -> dict:
             f"logs: {app_server.logs_tail()}"
         )
         return meta
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires Git")
+def test_delete_chat_and_back_up_again_after_restore(app_server) -> None:
+    """Restoring an empty checkpoint repo must allow chat cleanup."""
+    status = app_server.api_request("GET", "/api/workspace/checkpoints/status")
+    assert status.status_code == 200, app_server.logs_tail()
+    assert not status.json()["has_checkpoints"]
+    chat = app_server.api_request(
+        "POST",
+        "/api/chats",
+        json={
+            "name": "Restore cleanup",
+            "session_id": "console:restore-cleanup",
+            "user_id": "restore-cleanup",
+            "channel": "console",
+        },
+    )
+    assert chat.status_code == 200, app_server.logs_tail()
+    chat_id = chat.json()["id"]
+    scope = {
+        "include_agents": True,
+        "include_global_config": False,
+        "include_skill_pool": False,
+    }
+    payload = {"name": "Before restore", "scope": scope, "agents": ["default"]}
+    first = _stream_create_backup(app_server, payload)
+    try:
+        restored = app_server.api_request(
+            "POST",
+            f"/api/backups/{first['id']}/restore",
+            json={**scope, "agent_ids": ["default"]},
+            timeout=_BACKUP_HTTP_TIMEOUT,
+        )
+        assert restored.status_code == 200, app_server.logs_tail()
+        deleted = app_server.api_request("DELETE", f"/api/chats/{chat_id}")
+        assert deleted.status_code == 200, app_server.logs_tail()
+        assert deleted.json()["deleted"] is True
+
+        # Deletion can return success while checkpoint cleanup is pending.
+        second = _stream_create_backup(
+            app_server,
+            {**payload, "name": "After deletion"},
+        )
+        _delete_backup(app_server, second["id"])
+        assert second["agent_count"] == 1
+    finally:
+        _delete_backup(app_server, first["id"])
 
 
 @pytest.mark.integration

@@ -301,6 +301,9 @@ class AgentRequest(BaseModel):
     # In-process only: the message tag the runtime stamps on request input.
     # Never read from JSON — the validator below strips it from any body.
     _trusted_tag: Optional[str] = PrivateAttr(default=None)
+    # In-process only: the host chose this turn's approval level for a turn
+    # nobody watches, and a chat's saved permission does not replace it.
+    _host_approval: bool = PrivateAttr(default=False)
     _channel_control: bool = PrivateAttr(default=False)
     _channel_command_parsed: bool = PrivateAttr(default=False)
     _run_id: str | None = PrivateAttr(default=None)
@@ -316,6 +319,7 @@ class AgentRequest(BaseModel):
             "_channel_control_state" in value
             or "_channel_actor_unknown" in value
             or "_trusted_tag" in value
+            or "_host_approval" in value
             or "_channel_control" in value
             or "_channel_command_parsed" in value
             or "_background_tool_results" in value
@@ -326,6 +330,7 @@ class AgentRequest(BaseModel):
             value.pop("_channel_control_state", None)
             value.pop("_channel_actor_unknown", None)
             value.pop("_trusted_tag", None)
+            value.pop("_host_approval", None)
             value.pop("_background_tool_results", None)
             value.pop("_run_id", None)
             value.pop("_run_inbox", None)

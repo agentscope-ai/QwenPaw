@@ -131,15 +131,14 @@ let observedSdkSessions: Array<{ agent: string; sessionId?: string }> = [];
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
-vi.mock("../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({
-    message: {
-      success: vi.fn(),
-      error: mockMessageError,
-      warning: mockMessageWarning,
-    },
-  }),
-}));
+vi.mock("../../hooks/useAppMessage", () => {
+  const message = {
+    success: vi.fn(),
+    error: mockMessageError,
+    warning: mockMessageWarning,
+  };
+  return { useAppMessage: () => ({ message }) };
+});
 
 vi.mock("../../contexts/ApprovalContext", () => ({
   useApprovalContext: () => ({
@@ -286,6 +285,15 @@ vi.mock("@/api/modules/chat", () => ({
     resolveChat: mockResolveChat,
     uploadFile: mockUploadFile,
     getChatStatus: mockGetChatStatus,
+    getChatHarness: vi.fn(async () => ({
+      backend_id: null,
+      settings: {},
+      effective_harness: "qwenpaw",
+    })),
+    getHarnessAdmission: vi.fn(async () => ({
+      harness: "qwenpaw",
+      issue: null,
+    })),
     submitChatInput: mockSubmitChatInput,
     filePreviewUrl: mockFilePreviewUrl,
     stopChat: mockStopChat,
@@ -565,10 +573,10 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
   }),
 }));
 
-vi.mock("@/utils/agentBackend", () => ({
+vi.mock("@/utils/agentBackend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/agentBackend")>()),
   requiresQwenPawModel: mockRequiresQwenPawModel,
   supportsAgentAttachments: vi.fn(() => true),
-  useBackendCapabilities: vi.fn(() => undefined),
 }));
 
 vi.mock("@/plugins/registry/useChatExtensions", () => ({
@@ -628,8 +636,8 @@ vi.mock("./components/BackendApprovalToggle", () => ({
   default: () => <div data-testid="harness-approval" />,
 }));
 
-vi.mock("./components/BackendModelSelector", () => ({
-  default: () => <div data-testid="harness-model" />,
+vi.mock("./ModelSelector/SessionModelPicker", () => ({
+  SessionModelPicker: () => <div data-testid="harness-model" />,
 }));
 
 vi.mock("./replayFastForward", () => ({
@@ -3044,7 +3052,7 @@ describe("ChatPage coverage", () => {
       query: "hello",
       fileList: [],
     });
-    expect(finish).toBeDefined();
+    await waitFor(() => expect(finish).toBeDefined());
     expect(
       await capturedOptions.sender.beforeSubmit({
         query: "hello",

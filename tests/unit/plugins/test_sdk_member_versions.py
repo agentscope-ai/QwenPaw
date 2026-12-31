@@ -278,7 +278,7 @@ def test_existing_prompt_text_remains_compatible(tmp_path):
         "1.0",
     )
     assert report.ok, report.findings
-    assert report.rules_version == report.sdk_version == "1.3.0"
+    assert report.rules_version == report.sdk_version == "1.4.0"
 
 
 def test_app_inject_requires_sdk_13(tmp_path):
@@ -293,6 +293,33 @@ def test_app_inject_requires_sdk_13(tmp_path):
         "sdk-version",
     }
     assert package(tmp_path, source, "1.3").ok
+
+
+def test_session_handoff_requires_sdk_14(tmp_path):
+    source = (
+        "from qwenpaw.plugins.harnesses import (\n"
+        "    HarnessCapabilities,\n"
+        "    HarnessRunRequest,\n"
+        "    HarnessThreadBinding,\n"
+        ")\n"
+        "capabilities = HarnessCapabilities(\n"
+        "    session_handoff=True,\n"
+        "    verified_resume=True,\n"
+        ")\n"
+        "def thread(request: HarnessRunRequest, binding: HarnessThreadBinding):\n"
+        "    return request.prepared, binding.thread_id\n"
+    )
+    findings = package(tmp_path, source, "1.3").findings
+    assert {item.code for item in findings} == {"sdk-version"}
+    assert {
+        item.message.split()[0].rpartition(".")[2] for item in findings
+    } == {
+        "HarnessThreadBinding",
+        "session_handoff",
+        "verified_resume",
+        "prepared",
+    }
+    assert package(tmp_path, source, "1.4").ok
 
 
 def test_private_context_remains_forbidden(tmp_path):

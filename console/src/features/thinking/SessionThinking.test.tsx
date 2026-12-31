@@ -9,7 +9,7 @@ import {
 } from "./sessionThinkingApi";
 import { resetSessionModel } from "../session-settings/sessionModel";
 import { dispatchSessionModelChanged } from "../session-settings/sessionModelEvents";
-import { SessionThinking } from "./SessionThinking";
+import { SessionModelPicker as SessionThinking } from "../../pages/Chat/ModelSelector/SessionModelPicker";
 import type { ThinkingView } from "./types";
 
 beforeEach(() => {
@@ -535,9 +535,10 @@ it("surfaces unavailable session overrides with an explicit reset action", async
     <SessionThinking agentId="agent" sessionId="session" chatId="chat" />,
   );
 
-  expect(
-    await screen.findByText("thinkingControl.modelUnavailable"),
-  ).toBeInTheDocument();
+  const trigger = (
+    await screen.findByText("thinkingControl.modelUnavailable")
+  ).closest("button");
+  expect(trigger).toHaveAttribute("title", unavailableView.unavailable_reason);
   expect(
     screen.getByText("thinkingControl.unavailableOverrideTitle"),
   ).toBeInTheDocument();
@@ -559,6 +560,7 @@ it("surfaces unavailable session overrides with an explicit reset action", async
     }),
   );
   expect(await screen.findAllByText("Qwen")).toHaveLength(2);
+  expect(trigger).toHaveAttribute("title", "Qwen");
 });
 
 it("renders unavailable Hub overrides without leaking routing IDs", async () => {

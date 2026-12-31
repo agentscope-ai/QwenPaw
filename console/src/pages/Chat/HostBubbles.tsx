@@ -2,6 +2,8 @@ import { ResponseExpansionId } from "../../components/Chat/expansionState";
 import { getHistoryContentFragment } from "./sessionApi/historyFragments";
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
+import { HandoffBoundary } from "./HandoffBoundary";
+import { LastResponseId } from "./TurnRegenerateAction";
 import { projectTurnTimeline, type TimelineRow } from "./steerTimeline";
 /**
  * pages/Chat/HostBubbles.tsx — host-side response renderer for CoPaw-specific
@@ -919,12 +921,19 @@ export function HostResponseCard(props: {
         data={props.data as unknown as IAgentScopeRuntimeResponse}
       >
         <ResponseExpansionId.Provider value={props.id}>
-          <MemoizedHostResponseCard
-            key={JSON.stringify([props.id, turnId])}
-            {...props}
-          />
+          <LastResponseId.Provider value={props.isLast ? props.id : undefined}>
+            <MemoizedHostResponseCard
+              key={JSON.stringify([props.id, turnId])}
+              {...props}
+            />
+          </LastResponseId.Provider>
         </ResponseExpansionId.Provider>
         <ForkBoundary data={props.data as unknown as CopyableResponse} />
+        <HandoffBoundary
+          id={props.id}
+          data={props.data as unknown as CopyableResponse}
+          isLast={props.isLast}
+        />
       </ToolCallTurnBoundary>
     </MessageWindowStateContext.Provider>
   );

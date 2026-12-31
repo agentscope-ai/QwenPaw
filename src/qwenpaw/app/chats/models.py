@@ -213,6 +213,15 @@ class ChatSpec(BaseModel):
         return self.archived_at is not None
 
 
+def chat_identity(chat: ChatSpec) -> dict[str, str]:
+    """The session of a chat, as its stored history is addressed."""
+    return {
+        "session_id": chat.session_id,
+        "user_id": chat.user_id,
+        "channel": chat.channel,
+    }
+
+
 class ChatUpdate(BaseModel):
     """Mutable chat fields accepted from external clients.
 

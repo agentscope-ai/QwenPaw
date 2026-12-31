@@ -1,3 +1,4 @@
+import type { SessionBackendView } from "@/features/session-settings/sessionBackend";
 import { request } from "../request";
 import { getApiUrl, getApiToken } from "../config";
 import { buildAuthHeaders } from "../authHeaders";
@@ -40,6 +41,9 @@ export interface ConsoleQueueInput {
   text: string;
   attachments: { url: string; name?: string | null; type?: string | null }[];
   approval_level?: string | null;
+  // What the input was written for, in a chat a user opened in the Console.
+  expected_session_backend?: string;
+  expected_approval?: string;
   received_at: string;
 }
 
@@ -49,13 +53,76 @@ export interface ChatStatusResponse {
   run_id?: string | null;
 }
 
+export interface HarnessReplacement {
+  revision: string;
+  project: string;
+}
+
 const FILES_PREVIEW = "/files/preview";
 const chatInputPath = (chatId: string, inputId: string) =>
   `/console/chat/input/${encodeURIComponent(
     chatId,
   )}?input_id=${encodeURIComponent(inputId)}`;
 
+export interface RegenerationInput {
+  effective_harness: string;
+  message_id: string;
+  client_message_id: string | null;
+  content: Array<Record<string, unknown>>;
+}
+
 export const chatApi = {
+  getRegenerationInput: (chatId: string, turnId: string, agentId: string) =>
+    request<RegenerationInput>(
+      `/chats/${encodeURIComponent(
+        chatId,
+      )}/regeneration-input?${new URLSearchParams({ turn_id: turnId })}`,
+      { headers: { "X-Agent-Id": agentId } },
+    ),
+  // With `draft`, the answer also says whether a first choice still applies.
+  getChatHarness: (chatId: string, agentId: string, draft = false) =>
+    request<SessionBackendView>(
+      `/chats/${encodeURIComponent(chatId)}/harness${
+        draft ? "?draft=true" : ""
+      }`,
+      { headers: { "X-Agent-Id": agentId } },
+    ),
+  getHarnessAdmission: (
+    chatId: string,
+    agentId: string,
+    expected: string,
+    approval?: string,
+  ) => {
+    const params = new URLSearchParams({ expected });
+    if (approval) params.set("expected_approval", approval);
+    return request<{
+      harness: string;
+      effective_approval?: string | null;
+      issue: {
+        code: string;
+        message: string;
+        action?:
+          | "update_plugin"
+          | "replace_diverged_thread"
+          | "replace_incomplete_thread";
+        previous_project?: string;
+        replacement?: HarnessReplacement;
+      } | null;
+    }>(`/chats/${encodeURIComponent(chatId)}/harness/admission?${params}`, {
+      headers: { "X-Agent-Id": agentId },
+    });
+  },
+  authorizeHarnessReplacement: (
+    chatId: string,
+    agentId: string,
+    harness: string,
+    replacement: HarnessReplacement,
+  ) =>
+    request<void>(`/chats/${encodeURIComponent(chatId)}/harness/replacement`, {
+      method: "POST",
+      headers: { "X-Agent-Id": agentId },
+      body: JSON.stringify({ harness, ...replacement }),
+    }),
   resolveChat: (
     chatId: string,
     options?: { currentAgentId?: string; signal?: AbortSignal },
@@ -363,6 +430,9 @@ export const chatApi = {
     admission: {
       intent: "auto" | "follow_up" | "steer" | "interrupt";
       approvalLevel?: string;
+      // What the page showed of the chat when the input was written.
+      expectedHarness?: string;
+      expectedApproval?: string;
       duringRunId?: string;
     },
   ) =>
@@ -376,6 +446,8 @@ export const chatApi = {
           ? { expected_run_id: admission.duringRunId }
           : { submitted_during_run_id: admission.duringRunId }),
         approval_level: admission.approvalLevel,
+        expected_session_backend: admission.expectedHarness,
+        expected_approval: admission.expectedApproval,
         input_id: inputId,
         input: [
           {

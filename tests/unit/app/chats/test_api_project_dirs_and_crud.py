@@ -21,7 +21,7 @@ from agentscope.message import Msg, TextBlock
 from agentscope.state import AgentState
 from fastapi import BackgroundTasks, HTTPException
 
-from qwenpaw.app.chats import api as chats_api
+from qwenpaw.app.chats import api as chats_api, harness_settings
 from qwenpaw.app.chats.models import BatchArchiveResult, ChatSpec
 
 
@@ -40,6 +40,35 @@ def _spec(
         channel="console",
         meta=meta if meta is not None else {},
     )
+
+
+async def test_first_turn_validates_model_for_selected_harness(monkeypatch):
+    settings = {"codex": {"model": "agent-model"}}
+    config = SimpleNamespace(
+        backend="qwenpaw",
+        other_backend_settings=settings,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.config.config.load_agent_config_async",
+        AsyncMock(return_value=config),
+    )
+    model = SimpleNamespace(id="chat-model", reasoning_efforts=("low",))
+    supported = SimpleNamespace(model_selection=True, reasoning_effort=True)
+    runtime = SimpleNamespace(
+        require_session_handoff=lambda _: supported,
+        call=AsyncMock(return_value=[model]),
+    )
+    preferences = {"model": "chat-model", "reasoning_effort": "low"}
+    prepared = await harness_settings._prepare_preferences(
+        SimpleNamespace(agent_id="agent-x", backend_runtime=runtime),
+        "codex",
+        harness_settings.SessionHarnessSettings(**preferences),
+    )
+    catalog = prepared.catalog
+    found = harness_settings._preferred_model(catalog, preferences)
+    assert found == (model, True)
+    assert catalog.defaults == settings["codex"]
+    assert prepared.patch == preferences and not prepared.remembered
 
 
 def _mgr(**overrides) -> SimpleNamespace:

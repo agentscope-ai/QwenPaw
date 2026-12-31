@@ -12,7 +12,12 @@ import pytest
 from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
 from qwenpaw.exceptions import LegacyMigrationError
 from qwenpaw.hooks.session.session_hook import SessionLoadHook, SessionSaveHook
-from qwenpaw._session_signals import SESSION_SAVE_SUCCEEDED_KEY
+from qwenpaw.runtime.console_turn_state import CLIENT_ID, REGENERATE_FROM
+from qwenpaw._session_signals import (
+    SESSION_SAVE_SUCCEEDED_KEY,
+    TRANSCRIPT_RECORDING_READY_KEY,
+    TRANSCRIPT_TURN_ID_CONTEXT_KEY,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.p1]
 
@@ -115,6 +120,59 @@ async def test_session_load_failure_stops_agent_lifecycle(error):
 
     with pytest.raises(type(error)):
         await SessionLoadHook().run(ctx)
+
+
+@pytest.mark.parametrize(
+    "own, backend, appended",
+    [
+        (True, None, None),
+        (True, "codex", None),
+        (True, "codex", []),
+        (False, "codex", []),
+    ],
+)
+async def test_a_turn_that_ids_do_not_find_is_not_regenerated(
+    own,
+    backend,
+    appended,
+):
+    """Only a chat that a user opened in the Console, and that ends with a
+    Harness reply, reads the turn. The runtime names a handoff for it.
+
+    A turn that saved its context elsewhere than at the end is refused there
+    too. So is one that saved none, unless a Harness is known to have had it.
+    """
+    asks = own and backend
+    reads = []
+
+    def replaced_append(**turn):
+        reads.append(turn)
+        return appended
+
+    answered = {"third_party_backend": backend} if backend else {}
+    question = {"role": "user", "metadata": {CLIENT_ID: "other"}}
+    context = [question, {"role": "assistant", "metadata": answered}]
+    session = _FakeSession()
+    session.load_payload = {"state": {"context": list(context)}}
+    ctx = _ctx(session, ephemeral=False)
+    ctx.request.channel = "console"
+    if own:
+        ctx.extras["harness_handoff"] = SimpleNamespace()
+    ctx.request.request_context = {
+        REGENERATE_FROM: "receipt",
+        TRANSCRIPT_TURN_ID_CONTEXT_KEY: "turn",
+        TRANSCRIPT_RECORDING_READY_KEY: True,
+    }
+    ctx.workspace.transcript_store = SimpleNamespace(
+        replaced_append=replaced_append,
+        replaces_unsaved_harness_turn=lambda **turn: False,
+    )
+
+    with pytest.raises(ValueError, match="no longer the last turn"):
+        await SessionLoadHook().run(ctx)
+
+    assert len(reads) == (1 if asks else 0)
+    assert ctx.session_state["state"]["context"] == context
 
 
 async def test_console_image_check_keeps_event_loop_responsive(monkeypatch):

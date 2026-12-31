@@ -91,6 +91,8 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
         transcript_store=store,
         session=None,
         app_services=None,
+        chat_manager=None,
+        chat_harness=AsyncMock(return_value="qwenpaw"),
         finalize_turn_usage=AsyncMock(),
     )
     control = request._run_inbox = RunInbox()

@@ -496,6 +496,8 @@ async def test_workspace_stop_at_steer_output_settles_history(
         transcript_store=catalog,
         session=None,
         app_services=None,
+        chat_manager=None,
+        chat_harness=AsyncMock(return_value="qwenpaw"),
         finalize_turn_usage=AsyncMock(),
     )
     identity = dict(session_id="s", user_id="u", channel="console")

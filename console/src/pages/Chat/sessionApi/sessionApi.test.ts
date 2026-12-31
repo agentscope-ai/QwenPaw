@@ -3780,7 +3780,15 @@ describe("issue 9071 phase2: handoff identity regression", () => {
   it("keeps empty failed response beside its user in a complete snapshot", () => {
     const saved = T.convertMessages(
       [
-        raw("u1", "user", 1, { qwenpaw_turn_state: { status: "failed" } }),
+        raw("u1", "user", 1, {
+          qwenpaw_turn_state: { status: "failed" },
+          qwenpaw_transcript_position: {
+            turn_id: "client:r1",
+            turn_seq: 1,
+            ordinal: 0,
+            harness: "claude-agent",
+          },
+        }),
         raw("u2", "user", 2),
         raw("a2", "assistant", 2),
       ],
@@ -3793,6 +3801,7 @@ describe("issue 9071 phase2: handoff identity regression", () => {
       "history-turn:client:r2",
     ]);
     expect(saved[1].cards![0].data.output).toEqual([]);
+    expect(saved[1].cards![0].data.metadata.harness).toBe("claude-agent");
     // A generic carry-over append would move the failed card after turn 2.
     const pendingFailure = { ...saved[1], id: "local-failed", history: false };
     const carried = T.mergeHistoryMessages(

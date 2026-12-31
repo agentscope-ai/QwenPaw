@@ -30,6 +30,10 @@ from ..._session_signals import TURN_COMMIT_KEY
 from ...schemas import AgentRequest, AgentResponse, RunStatus
 from ...tool_calls import CancelReason
 from ...runtime import Runtime
+from ...runtime.backends.session import (
+    own_console_chat,
+    resolve_chat_harness,
+)
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...config.utils import load_config
 from ...constant import WORKING_DIR
@@ -53,6 +57,7 @@ from ..visible_output import VisibleOutput
 from ..sessions import SessionRegistry
 from ..sessions.registry import RunUnavailableError
 from ..sessions.runtime import current_run, foreground_tool_cancellation
+from ..chats.harness_selection import require_usable, resolve_selection
 from ..chats.session import DatabaseSession
 from ..chats.transcript_catalog import TranscriptCatalog
 from ..chats.history_store import TranscriptHistoryStore
@@ -63,7 +68,11 @@ from ..chats.transcript_recorder import (
 from ..chats.utils import session_state_to_messages
 from ..crons.manager import CronManager
 from ..crons.repo.json_repo import JsonJobRepository
-from ...config.config import load_agent_config, load_agent_config_async
+from ...config.config import (
+    agent_backend_settings,
+    load_agent_config,
+    load_agent_config_async,
+)
 from ...utils.logging import sanitize_log_value
 from ...plugins._events import observe_stream as _sdk_observe_stream
 
@@ -476,6 +485,51 @@ class Workspace:  # pylint: disable=too-many-public-methods
         if wait_ready is not None:
             await wait_ready(self)
 
+    async def chat_harness(self, config, chat):
+        """Resolve explicit selection, legacy ownership, then the agent default."""
+        return await resolve_chat_harness(
+            config.backend,
+            chat,
+            self.transcript_store,
+            getattr(self.session, "ensure_legacy_migrated", None),
+        )
+
+    async def harness_project(self, config, chat, harness=None):
+        """Resolve the same primary project for submission and native forks.
+
+        A Harness without handoff runs in the workspace, as it always did:
+        its native sessions are found by the directory they started in.
+        Named here, it stays there whatever project is chosen.
+        """
+        capabilities = harness and self.backend_runtime.approval_capabilities(
+            harness,
+        )
+        if capabilities and not capabilities.session_handoff:
+            return self.workspace_dir
+        # A chat that no user opened in the Console runs in the workspace,
+        # as it always did.
+        if chat is not None and not own_console_chat(chat):
+            return self.workspace_dir
+        from ...services.project_directory import (
+            agent_project_dirs_from_config,
+            resolve_effective_project_dirs,
+            session_project_dirs_raw_from_meta,
+        )
+
+        dirs = await run_sync_io(
+            resolve_effective_project_dirs,
+            self.workspace_dir,
+            agent_project_dirs=agent_project_dirs_from_config(config),
+            session_project_dirs=session_project_dirs_raw_from_meta(
+                chat.meta if chat else None,
+            ),
+        )
+        if not dirs.primary.exists:
+            raise ValueError(
+                f"Project directory unavailable: {dirs.primary_path}",
+            )
+        return dirs.primary_path
+
     async def stream_query(
         self,
         request: Any,
@@ -569,31 +623,130 @@ class Workspace:  # pylint: disable=too-many-public-methods
     @_sdk_observe_stream
     async def _stream_query(self, request: Any) -> AsyncGenerator[Any, None]:
         config = await load_agent_config_async(self.agent_id)
-        backend = config.backend
-        if backend != "qwenpaw":
-            request_context = dict(
-                getattr(request, "request_context", None) or {},
+        request_context = dict(getattr(request, "request_context", None) or {})
+        persistent_console = not is_ephemeral_request(request) and (
+            getattr(request, "channel", None) == "console"
+        )
+        chat = None
+        if persistent_console and self.chat_manager:
+            chat_id = await self.chat_manager.get_chat_id_by_session(
+                request.session_id,
+                request.channel,
+                request.user_id or request.session_id,
             )
+            if chat_id:
+                chat = await self.chat_manager.get_chat(chat_id)
+        # Only a chat a user opened in the Console chooses how it runs.
+        if not own_console_chat(chat):
+            chat = None
+        # A message that waited in a queue is not held to what its page
+        # showed. It runs as the chat is set by now, and what it names of
+        # the chat is only what it was written for.
+        follows = (
+            bool(chat)
+            and request_context.get("follows_chat_selection") is True
+            # A turn the host runs keeps what the host set for it.
+            and not getattr(request, "_host_approval", False)
+        )
+        written = request_context.get("expected_approval")
+        expected = request_context.get("expected_session_backend")
+        backend, approval = await resolve_selection(
+            self,
+            chat,
+            config=config,
+            expected=None if follows else expected,
+            expected_approval=None if follows else written,
+        )
+        require_usable(approval)
+        moved = expected is not None and expected != backend
+        chat_settings = {}
+        resumes = False
+        if chat:
+            chat_settings = (chat.meta or {}).get("runtime_context") or {}
+        if follows and (
+            moved
+            or backend == "qwenpaw"
+            and not approval
+            and written not in (None, "inherited")
+        ):
+            # What it names for another Harness, or for a permission the
+            # chat has cleared since, says nothing to this run: the Agent's
+            # applies where the chat saved none.
+            request_context.pop("approval_level", None)
+            request_context.pop("backend_controls", None)
+            request.request_context = request_context
+        if backend != "qwenpaw":
             if request_context.get("source") == "portability_adaptation":
                 raise PermissionError(
                     "PawPort compatibility workers require the qwenpaw "
                     "backend",
                 )
-            settings = dict(getattr(config, "backend_settings", {}))
-            backend_controls = request_context.pop(
-                "backend_controls",
+            settings = agent_backend_settings(config, backend)
+            saved = (chat_settings.get("harness_settings") or {}).get(
+                backend,
                 {},
             )
-            if isinstance(backend_controls, dict):
-                settings.update(backend_controls)
+            # The Agent's level may not exist on the model this chat selected.
+            if saved.get("model") not in (None, settings.get("model")):
+                settings.pop("reasoning_effort", None)
+            for key in ("model", "reasoning_effort"):
+                if saved.get(key):
+                    settings[key] = saved[key]
+            controls = request_context.get("backend_controls")
+            if approval:
+                settings.update(approval.settings)
+            # What a run names, be it only a model, applies over that. Where
+            # the chat's permission decides, only a turn the host runs does.
+            if (
+                controls
+                and isinstance(controls, dict)
+                and (not approval or getattr(request, "_host_approval", False))
+            ):
+                settings.update(controls)
+            # /new and /clear leave the thread: they need neither its
+            # project nor a check of it. A session without such a chat has
+            # neither.
+            resumes = bool(chat) and not self.backend_runtime.leaves_thread(
+                block
+                for message in request.input or []
+                for block in message.content or []
+            )
+            cwd = (
+                await self.harness_project(config, chat, backend)
+                if resumes
+                else self.workspace_dir
+            )
             stream = self.backend_runtime.stream(
                 backend,
                 request,
                 settings,
-                cwd=self.workspace_dir,
+                cwd=cwd,
             )
         else:
-            rt = Runtime(workspace=self, app_services=self.app_services)
+            # A stale page or queued request cannot override the chat. A turn
+            # nobody watches keeps the level the host set.
+            if approval and not getattr(request, "_host_approval", False):
+                level = approval.key
+                if level == "JEV":
+                    from ...services.session_thinking import (
+                        decision_model_configured,
+                    )
+
+                    if not await run_sync_io(
+                        decision_model_configured,
+                        config,
+                        backend,
+                    ):
+                        level = "STRICT"
+                request.request_context = {
+                    **request_context,
+                    "approval_level": level,
+                }
+            rt = Runtime(
+                workspace=self,
+                app_services=self.app_services,
+                project_harness_history=bool(chat and self.transcript_store),
+            )
             stream = rt.run(request)
         # ACP uses the empty channel to keep its existing storage partition.
         request_channel = str(getattr(request, "channel", "") or "")
@@ -646,10 +799,18 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     exc_info=True,
                 )
                 raise
+            if resumes:
+                await self.backend_runtime.resume_binding(
+                    backend,
+                    identity,
+                    cwd=cwd,
+                    allow_legacy=True,
+                )
         recorder = TranscriptRecorder(
             store=transcript_store,
             request=request,
             legacy_messages=legacy_messages,
+            harness=backend if chat else None,
         )
         del legacy_messages
         inbox = None
@@ -716,6 +877,16 @@ class Workspace:  # pylint: disable=too-many-public-methods
             await recorder.start()
             if backend == "qwenpaw" and recorder.ready:
                 inbox = getattr(request, "_run_inbox", None)
+                if chat:
+                    await run_sync_io(
+                        transcript_store.record_delivery,
+                        session_id=recorder._session_id,
+                        user_id=recorder._user_id,
+                        channel=request_channel,
+                        turn_id=recorder.turn_id,
+                        phase="dispatch",
+                        data={"harness": backend},
+                    )
             if inbox is not None:
                 inbox.recorder = recorder
             output = VisibleOutput()
