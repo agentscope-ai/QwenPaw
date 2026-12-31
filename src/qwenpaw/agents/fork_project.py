@@ -306,6 +306,19 @@ def _fork_finalize_lock(
         yield acquired
 
 
+def _workflow_path(workspace_dir: Path, relative: Path) -> Path:
+    """Use the parent workflow's session, not the spawned child's chat ID."""
+    from ..app.agent_context import get_current_session_id
+
+    path = workspace_dir / relative
+    session = get_current_session_id()
+    if not session:
+        return path
+    # Session IDs may contain path separators and are not safe filenames.
+    key = hashlib.sha256(session.encode("utf-8")).hexdigest()[:24]
+    return path.with_name(f"{path.name}.{key}")
+
+
 def bind_workspace_integration_project(
     workspace_dir: str | Path | None,
     project_dir: str | Path,
@@ -318,7 +331,7 @@ def bind_workspace_integration_project(
         proj = Path(project_dir).expanduser().resolve()
     except OSError:
         return
-    pointer = ws / INTEGRATION_PROJECT_REL
+    pointer = _workflow_path(ws, INTEGRATION_PROJECT_REL)
     try:
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_text(str(proj) + "\n", encoding="utf-8")
@@ -453,7 +466,7 @@ def resolve_integration_project_dir(
         ws = Path(workspace_dir).expanduser().resolve()
     except OSError:
         return None
-    pointer = ws / INTEGRATION_PROJECT_REL
+    pointer = _workflow_path(ws, INTEGRATION_PROJECT_REL)
     if pointer.is_file():
         try:
             raw = pointer.read_text(encoding="utf-8").strip()
@@ -476,7 +489,7 @@ def resolve_integration_project_dir(
 
 
 def _read_active_scope(workspace_dir: Path) -> str:
-    path = workspace_dir / ACTIVE_SCOPE_REL
+    path = _workflow_path(workspace_dir, ACTIVE_SCOPE_REL)
     if not path.is_file():
         return ""
     try:
@@ -486,13 +499,13 @@ def _read_active_scope(workspace_dir: Path) -> str:
 
 
 def _write_active_scope(workspace_dir: Path, scope_id: str) -> None:
-    path = workspace_dir / ACTIVE_SCOPE_REL
+    path = _workflow_path(workspace_dir, ACTIVE_SCOPE_REL)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(scope_id + "\n", encoding="utf-8")
 
 
 def begin_fork_scope(workspace_dir: str | Path | None) -> str:
-    """Start a new fork scope for a workflow run; supersede prior open forks.
+    """Retire only this workspace/session's previous workflow scope.
 
     Call from OMP mode activation so leftover pending/failed entries from
     earlier runs cannot block a fresh ``/ultrawork`` / ``/autopilot`` /
@@ -504,39 +517,32 @@ def begin_fork_scope(workspace_dir: str | Path | None) -> str:
         ws = Path(workspace_dir).expanduser().resolve()
     except OSError:
         return ""
-    # Bind coding-project pointer before supersede/prune so we clear the
-    # same registry the fork API will write to.
-    bind_integration_project_for_workspace(ws)
-    scope_id = uuid.uuid4().hex[:12]
-    _write_active_scope(ws, scope_id)
+    # The previous run may have registered against a different Git root.
     project = resolve_integration_project_dir(ws)
+    current = bind_integration_project_for_workspace(ws)
+    scope_id = uuid.uuid4().hex[:12]
+    project = project or current
     if project is None:
+        _write_active_scope(ws, scope_id)
         return scope_id
     with _registry_lock(project):
+        previous = _read_active_scope(ws)
+        _write_active_scope(ws, scope_id)
+        if not previous:
+            return scope_id
         data = _read_registry_unlocked(project)
         forks = data.setdefault("forks", {})
         for meta in forks.values():
-            if not isinstance(meta, dict):
+            if not isinstance(meta, dict) or meta.get("scope_id") != previous:
                 continue
-            status = str(meta.get("status") or _STATUS_PENDING)
-            if status in _ACTIVE_STATUSES:
-                meta["status"] = _STATUS_SUPERSEDED
-                meta["finalized"] = False
-        # New scope: drop failed/merged/superseded leftovers from prior runs.
-        _prune_statuses_unlocked(
-            data,
-            {
-                _STATUS_FAILED,
-                _STATUS_MERGED,
-                _STATUS_SUPERSEDED,
-            },
-        )
+            meta["status"] = _STATUS_SUPERSEDED
+        _prune_terminal_unlocked(data)
         _write_registry_unlocked(project, data)
     return scope_id
 
 
 def get_active_fork_scope(workspace_dir: str | Path | None) -> str:
-    """Return the workspace's active fork scope id (may be empty)."""
+    """Return the current session's active scope in this workspace, if any."""
     if workspace_dir is None:
         return ""
     try:
@@ -715,47 +721,43 @@ def register_fork(
         )
         return False
     project_dir = project_dir_from_worktree(wt)
-    bind_workspace_integration_project(workspace_dir, project_dir)
     try:
         ws = Path(workspace_dir).expanduser().resolve()
-        pointer = ws / INTEGRATION_PROJECT_REL
-        if not pointer.is_file():
-            logger.error(
-                "register_fork refused: failed to write integration "
-                "project pointer at %s (branch=%s)",
-                pointer,
-                branch,
-            )
-            return False
     except OSError:
         logger.error(
-            "register_fork refused: cannot verify integration pointer "
+            "register_fork refused: cannot resolve workspace "
             "(branch=%s workspace=%s)",
             branch,
             workspace_dir,
             exc_info=True,
         )
         return False
-    if not scope_id:
-        scope_id = get_active_fork_scope(workspace_dir)
     base = _git_stdout(["rev-parse", "HEAD"], wt) or ""
     with _registry_lock(project_dir):
+        active = _read_active_scope(ws)
+        if scope_id and active and scope_id != active:
+            return False
+        scope_id = scope_id or active
         data = _read_registry_unlocked(project_dir)
-        forks = data.setdefault("forks", {})
-        # Drop leftovers from prior scopes so they cannot linger as active.
-        if scope_id:
-            for meta in forks.values():
-                if not isinstance(meta, dict):
-                    continue
-                status = str(meta.get("status") or _STATUS_PENDING)
-                if (
-                    status in _ACTIVE_STATUSES
-                    and str(meta.get("scope_id") or "") != scope_id
-                ):
-                    meta["status"] = _STATUS_SUPERSEDED
-                    meta["finalized"] = False
+        # Other scopes may still be running. Only activation retires a scope.
         _prune_terminal_unlocked(data)
         forks = data.setdefault("forks", {})
+        existing = forks.get(branch)
+        if existing and (existing.get("scope_id") or "") != scope_id:
+            return False
+        # A rejected registration must not redirect this session's gate.
+        bind_workspace_integration_project(ws, project_dir)
+        pointer = _workflow_path(ws, INTEGRATION_PROJECT_REL)
+        if (
+            not pointer.is_file()
+            or resolve_integration_project_dir(ws) != project_dir
+        ):
+            logger.error(
+                "register_fork refused: cannot bind project %s (branch=%s)",
+                project_dir,
+                branch,
+            )
+            return False
         forks[branch] = {
             "worktree": str(wt),
             "branch": branch,

@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from qwenpaw.agents.fork_project import (
     REGISTRY_REL,
     begin_fork_scope,
@@ -23,6 +25,7 @@ from qwenpaw.agents.fork_project import (
     finalize_fork_worktree,
     finalize_fork_worktree_or_fail,
     forks_merged_into_head,
+    get_active_fork_scope,
     mark_fork_failed,
     register_fork,
     resolve_allowed_fork_project_dir,
@@ -30,6 +33,7 @@ from qwenpaw.agents.fork_project import (
     resolve_integration_project_dir,
     update_fork_head,
 )
+from qwenpaw.app.agent_context import scoped_session_id
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _FORK_GUARD = (
@@ -227,6 +231,97 @@ def test_resolve_allowed_fork_project_dir(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+@pytest.mark.parametrize("dual_root", [False, True])
+def test_fork_scope_follows_parent_session(
+    tmp_path: Path,
+    dual_root: bool,
+) -> None:
+    project = tmp_path / "repo"
+    _init_repo(project)
+    workspace = project
+    if dual_root:
+        workspace = tmp_path / "agent"
+        _init_repo(workspace)
+    integrated = _load_fork_guard().forks_integrated
+    state = {"forks_integrated": True}
+    wt = project / ".qwenpaw" / "worktrees" / "a"
+    _git(project, "worktree", "add", str(wt), "-b", "fork/a")
+
+    with scoped_session_id("parent/a"):
+        scope = begin_fork_scope(workspace)
+        assert register_fork(
+            str(wt),
+            "fork/a",
+            session_id="child-a",
+            workspace_dir=workspace,
+        )
+        assert bind_fork_task(
+            str(wt),
+            "fork/a",
+            "task-a",
+            expected_scope=scope,
+        )
+        (wt / "result.txt").write_text("A", encoding="utf-8")
+        with scoped_session_id("parent/b"):
+            assert begin_fork_scope(workspace) != scope
+            # A different session cannot take over an existing branch.
+            assert not register_fork(
+                str(wt),
+                "fork/a",
+                workspace_dir=workspace,
+            )
+            assert resolve_integration_project_dir(workspace) == workspace
+            assert integrated(state, workspace) is True
+
+        assert get_active_fork_scope(workspace) == scope
+        assert integrated(state, workspace) is False
+        assert finalize_fork_for_task("task-a", workspace_dir=workspace)
+        assert integrated(state, workspace) is False
+        _git(project, "merge", "--ff-only", "fork/a")
+        assert integrated(state, workspace) is True
+
+
+@pytest.mark.parametrize("bind_first", [True, False])
+def test_shared_project_preserves_other_workspace_forks(
+    tmp_path: Path,
+    bind_first: bool,
+) -> None:
+    project = tmp_path / "project"
+    _init_repo(project)
+    other = tmp_path / "other"
+    other.mkdir()
+    wt = project / ".qwenpaw" / "worktrees" / "a"
+    wt_b = wt.parent / "b"
+    _git(project, "worktree", "add", str(wt), "-b", "fork/a")
+    _git(project, "worktree", "add", str(wt_b), "-b", "fork/b")
+
+    scope = begin_fork_scope(project)
+    assert register_fork(str(wt), "fork/a", workspace_dir=project)
+    (wt / "result.txt").write_text("A", encoding="utf-8")
+    assert finalize_fork_worktree(str(wt), "fork/a", expected_scope=scope)
+    if bind_first:
+        bind_workspace_integration_project(other, project)
+    other_scope = begin_fork_scope(other)
+    assert not forks_merged_into_head(project, scope_id=scope)
+    assert register_fork(str(wt_b), "fork/b", workspace_dir=other)
+    assert not forks_merged_into_head(project, scope_id=scope)
+
+    # Restarting B must retire its old worker, not A's unmerged commit.
+    begin_fork_scope(other)
+    assert not register_fork(
+        str(wt_b),
+        "fork/b",
+        workspace_dir=other,
+        scope_id=other_scope,
+    )
+    assert not finalize_fork_worktree(
+        str(wt_b),
+        "fork/b",
+        expected_scope=other_scope,
+    )
+    assert not forks_merged_into_head(project, scope_id=scope)
 
 
 def test_failed_fork_blocks_current_scope_not_next(
