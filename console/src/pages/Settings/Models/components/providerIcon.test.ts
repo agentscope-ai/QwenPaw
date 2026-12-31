@@ -20,6 +20,11 @@ describe("providerIcon", () => {
     );
   });
 
+  it("returns the bundled logo for AI API", () => {
+    expect(providerIcon("aiapi-network")).toMatch(/svg/);
+    expect(providerIcon("aiapi-network")).not.toBe(FALLBACK);
+  });
+
   it("returns the fallback url for an unknown provider", () => {
     expect(providerIcon("unknown-provider")).toBe(FALLBACK);
     expect(providerIcon("")).toBe(FALLBACK);

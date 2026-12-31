@@ -150,6 +150,7 @@ Currently supported cloud providers include:
 - Anthropic
 - Google Gemini
 - DeepSeek
+- AI API (aiapi.network)
 - Kimi
 - MiniMax
 - Zhipu

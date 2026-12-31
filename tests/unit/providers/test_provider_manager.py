@@ -158,6 +158,26 @@ def test_builtin_zhipu_providers_registered(isolated_secret_dir) -> None:
         assert len(model_ids) == len(set(model_ids))
 
 
+def test_builtin_aiapi_network_provider_registered(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aiapi-network")
+
+    assert provider is not None
+    assert isinstance(provider, OpenAIProvider)
+    assert provider.name == "AI API (aiapi.network)"
+    assert provider.base_url == "https://api.aiapi.network/v1"
+    assert provider.meta["api_key_url"] == "https://aiapi.network/keys"
+    assert provider.freeze_url is True
+    assert provider.support_model_discovery is True
+    assert [model.id for model in provider.models] == [
+        "deepseek-v4.1-flash",
+        "glm-5.3-flash",
+        "gpt-6.1-terra",
+    ]
+
+
 def test_builtin_restore_preserves_catalog_free_flags() -> None:
     builtin = OpenAIProvider(
         id="catalog-provider",
