@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Select a configured Provider model, and keep the state of its calls.
+"""Select a voice model for a configured provider and track its calls.
 
 The host owns the credentials, the chat and the connections. Nothing here
 does I/O; the provider sessions run in the worker process.
@@ -24,6 +24,9 @@ from qwenpaw.plugins.voice import (
 )
 
 from voice_chat_text import public_answer
+
+
+OPENAI_LIVE_MODEL = "gpt-live-1.2"
 
 
 def live_endpoint(
@@ -54,16 +57,19 @@ def live_endpoint(
             "live:LiveWorker",
             16000,
         )
+    # A custom gateway can expose GPT-Live under a deployment name. Only
+    # the session payload uses that name. The gateway URL stays the same.
+    alias = not re.fullmatch(r"gpt-live(?:-[A-Za-z0-9._-]+)?", model)
     if provider_id in ("openai", "openai-response"):
-        if host != "api.openai.com" or port not in (None, 443):
+        if alias or host != "api.openai.com" or port not in (None, 443):
             return None
-    elif not custom:
-        return None
-    # Custom OpenAI-compatible gateways must implement the Live endpoint.
-    if not re.fullmatch(r"gpt-live(?:-[A-Za-z0-9._-]+)?", model):
+    elif not custom or not model.strip() or not model.isprintable():
         return None
     return LiveEndpoint(
-        url.geturl().rstrip("/"), "gpt_live:OpenAILiveWorker", 24000
+        url.geturl().rstrip("/"),
+        "gpt_live:OpenAILiveWorker",
+        24000,
+        gateway_alias=alias,
     )
 
 
@@ -575,6 +581,11 @@ class Plugin:
             VoiceSpec(
                 id="live",
                 endpoint=live_endpoint,
+                suggested_models={
+                    "dashscope": "qwen-audio-4.0-realtime-preview",
+                    "openai": OPENAI_LIVE_MODEL,
+                    "openai-response": OPENAI_LIVE_MODEL,
+                },
                 provider_id=provider_id,
                 model=model,
                 state=partial(

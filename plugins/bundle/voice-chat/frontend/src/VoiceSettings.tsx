@@ -1,15 +1,39 @@
 import React, { useEffect, useState } from "react";
-import { Alert, App, Button, Select, Space, Spin, Typography } from "antd";
-import { voiceApi, type VoiceModel } from "./api";
+import {
+  Alert,
+  App,
+  Button,
+  Checkbox,
+  Select,
+  Space,
+  Spin,
+  Typography,
+} from "antd";
+import {
+  refreshModel,
+  voiceApi,
+  type VoiceCapabilities,
+  type VoiceModel,
+} from "./api";
 import { useTranslation } from "./locale";
 
-export default function VoiceSettings() {
+export default function VoiceSettings({
+  firstSetup = false,
+  onClose,
+}: {
+  firstSetup?: boolean;
+  onClose?: () => void;
+}) {
   const { t } = useTranslation();
   const { Link } = window.QwenPaw.host;
   const { message } = App.useApp();
-  const [options, setOptions] = useState<VoiceModel[]>();
-  const [selected, setSelected] = useState<number>();
-  const [saved, setSaved] = useState<number>();
+  const [capabilities, setCapabilities] = useState<VoiceCapabilities>();
+  const [useAlias, setUseAlias] = useState(false);
+  const aliases = capabilities?.gateway_aliases;
+  const options = useAlias ? aliases : capabilities?.models;
+  const suggestions = capabilities?.suggested_models;
+  const [selected, setSelected] = useState<VoiceModel>();
+  const [saved, setSaved] = useState<VoiceModel>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -17,16 +41,28 @@ export default function VoiceSettings() {
     let active = true;
     voiceApi
       .capabilities()
-      .then(({ models, provider_id, model }) => {
+      .then((result) => {
         if (!active) return;
-        setOptions(models);
-        const index = models.findIndex(
+        const { configured, models, provider_id, model } = result;
+        if (firstSetup && configured) {
+          // Another tab already chose one. Show it before the next click.
+          refreshModel();
+          onClose?.();
+          return;
+        }
+        setCapabilities(result);
+        const gatewayModels = result.gateway_aliases ?? [];
+        const current = [...models, ...gatewayModels].find(
           (m) => m.provider_id === provider_id && m.model === model,
         );
-        if (index >= 0) {
-          setSaved(index);
-          setSelected(index);
-        } else if (model && models.length) setError("unavailable");
+        const defaultModel =
+          !model && models.length === 1 ? models[0] : undefined;
+        setUseAlias(!!current && gatewayModels.includes(current));
+        setSaved(current);
+        setSelected(current ?? defaultModel);
+        if (model && !current && (models.length || gatewayModels.length)) {
+          setError("unavailable");
+        }
       })
       .catch(() => {
         if (active) setError("loadError");
@@ -34,20 +70,21 @@ export default function VoiceSettings() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [firstSetup, onClose]);
 
   async function save() {
-    if (selected === undefined || !options?.[selected] || saving) return;
+    if (!selected || saving) return;
     setError("");
     setSaving(true);
     try {
-      const result = await voiceApi.saveModel(options[selected]);
+      const result = await voiceApi.saveModel(selected);
       if (!result.ok) {
         setError(result.status === 409 ? "busy" : "error");
         return;
       }
       setSaved(selected);
       void message.success(t("settings.saved"));
+      onClose?.();
     } catch {
       setError("error");
     } finally {
@@ -55,21 +92,48 @@ export default function VoiceSettings() {
     }
   }
 
+  const manage = (
+    <span onClick={onClose}>
+      <Link to="/models">{t("settings.manage")}</Link>
+    </span>
+  );
   return (
     <section style={{ maxWidth: 640 }}>
-      <Typography.Title level={4}>{t("settings.title")}</Typography.Title>
+      {!onClose && (
+        <Typography.Title level={4}>{t("settings.title")}</Typography.Title>
+      )}
       <Typography.Paragraph type="secondary">
-        {t("settings.summary")} <Link to="/models">{t("settings.manage")}</Link>
+        {t("settings.summary")} {options?.length !== 0 && manage}
       </Typography.Paragraph>
       <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+        {!!aliases?.length && (
+          <Checkbox
+            checked={useAlias}
+            disabled={saving}
+            onChange={({ target }) => {
+              const choices = target.checked ? aliases : capabilities?.models;
+              setUseAlias(target.checked);
+              setSelected(
+                saved && choices?.includes(saved) ? saved : undefined,
+              );
+            }}
+          >
+            {t("settings.useAlias")}
+          </Checkbox>
+        )}
+        {useAlias && (
+          <Typography.Text type="secondary">
+            {t("settings.aliasHint")}
+          </Typography.Text>
+        )}
         {options?.length ? (
           <>
             <Select
               aria-label={t("settings.title")}
               placeholder={t("settings.choose")}
               style={{ width: "100%" }}
-              value={selected}
-              onChange={setSelected}
+              value={selected && options.indexOf(selected)}
+              onChange={(index: number) => setSelected(options[index])}
               disabled={saving}
               showSearch
               optionFilterProp="label"
@@ -83,6 +147,9 @@ export default function VoiceSettings() {
                     : item.model),
               }))}
             />
+            <Typography.Text type="secondary">
+              {t("settings.disclosure")}
+            </Typography.Text>
             <Button
               type="primary"
               disabled={selected === undefined || selected === saved}
@@ -93,7 +160,30 @@ export default function VoiceSettings() {
             </Button>
           </>
         ) : options ? (
-          <Alert type="info" showIcon message={t("settings.empty")} />
+          <Alert
+            type="info"
+            showIcon
+            message={t(
+              aliases?.length ? "settings.aliasAvailable" : "settings.empty",
+            )}
+            description={
+              <>
+                {t("settings.setup")}
+                <ul style={{ marginBlock: 8, paddingInlineStart: 20 }}>
+                  {["dashscope", "openai"].map((id) => (
+                    <li key={id}>
+                      {t("settings." + id)}{" "}
+                      {suggestions?.[id] && <code>{suggestions[id]}</code>}
+                    </li>
+                  ))}
+                </ul>
+                <Typography.Paragraph>
+                  {t("settings.gateway")}
+                </Typography.Paragraph>
+                {manage}
+              </>
+            }
+          />
         ) : (
           !error && <Spin />
         )}

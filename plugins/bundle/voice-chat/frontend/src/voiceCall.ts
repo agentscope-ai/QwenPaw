@@ -1,4 +1,9 @@
-import { voiceApi, type VoiceCapabilities, type VoiceSession } from "./api";
+import {
+  voiceApi,
+  type ChatSelection,
+  type VoiceCapabilities,
+  type VoiceSession,
+} from "./api";
 import {
   openMicCapture,
   Pcm16Framer,
@@ -32,6 +37,7 @@ export interface VoiceCallOptions {
   /** Return the open chat, or create one after the microphone is ready. */
   chat(): string | Promise<string>;
   capabilities: VoiceCapabilities;
+  selection?: ChatSelection;
   approvalLevel?: string;
   onHistoryChanged(chatId: string): void;
 }
@@ -71,6 +77,10 @@ export class VoiceCall {
     return () => void this.listeners.delete(listener);
   };
   getState = () => this.state;
+
+  get harness() {
+    return this.options.selection?.expected_session_backend;
+  }
 
   hangup(): void {
     this.finish({ phase: "ended", failure: undefined });
@@ -117,7 +127,9 @@ export class VoiceCall {
         this.options.agentId,
         this.chatId,
         this.options.capabilities,
+        this.options.selection,
       );
+      if (this.options.selection?.session_backend) this.historyChanged();
       if (this.finished) return;
     } catch (error) {
       // The user opened another chat while this one was being created.

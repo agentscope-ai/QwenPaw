@@ -1316,6 +1316,21 @@ describe("ChatPage coverage", () => {
     return mounted;
   }
 
+  it("passes the unsent Harness and its preferences to a chat panel", async () => {
+    onTestFinished(() => sessionStorage.clear());
+    setupCodex();
+    const settings = { model: "chosen", approval_preset: "read-only" };
+    await saveDraft({ backend_id: "codex", settings });
+    const mounted = mountVoicePanel();
+    await openPage("/chat");
+    expect(mounted.panel!.selection).toEqual({
+      expected_session_backend: "codex",
+      expected_approval: "read-only",
+      session_backend: { backend_id: "codex", settings },
+    });
+    expect(mounted.panel!.approvalLevel).toBeUndefined();
+  });
+
   // A panel's first turn sends no typed request that could carry the picks.
   async function openDraftWithPicks(held = false) {
     const model = { provider_id: "openai", model: "gpt-4" };
@@ -1461,6 +1476,11 @@ describe("ChatPage coverage", () => {
       .mockReturnValue({ provider_id: "openai", model });
   it.each([
     ["a model that changed during a save", false, pick("gpt-5")],
+    [
+      "a Harness that changed during a save",
+      false,
+      () => saveDraft({ backend_id: "codex" }),
+    ],
     ["a level that changed with its model", false, pick("other")],
     [
       "directories that were cleared during a save",

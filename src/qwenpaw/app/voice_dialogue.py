@@ -112,6 +112,7 @@ class Conversation:
     session_id: str
     user_id: str
     generation: int
+    expected_approval: str = "inherited"
 
     @property
     def voice_scope(self) -> str:
@@ -754,7 +755,11 @@ class VoiceDialogue:
     async def _start(self, item: Handoff) -> InputReceipt:
         ws, chat_id = self.workspace, self.chat.chat_id
         channel = await ws.channel_manager.get_channel("console")
-        context = {"source": VOICE_SOURCE}
+        context = {
+            "source": VOICE_SOURCE,
+            "expected_session_backend": "qwenpaw",
+            "expected_approval": self.chat.expected_approval,
+        }
         if self.approval_level:
             context["approval_level"] = await self._checked_level()
         shown = Message(
@@ -773,12 +778,16 @@ class VoiceDialogue:
         )
         envelope = SessionInput.from_request(chat_id, request)
         envelope.input_id = item.id
-        work = prepare_channel_run(ws, channel, envelope, request)
+        # This chat can use QwenPaw even if the agent default is external.
+        work = prepare_channel_run(
+            ws, channel, envelope, request, steering=True
+        )
         authorize = work.reauthorize
         chat = self.chat
 
         async def current():
-            return await authorize() and await chat.current(ws) is not None
+            # Console checks the pinned selection last, at registration.
+            return await chat.current(ws) is not None and await authorize()
 
         async def check():
             if not await current():

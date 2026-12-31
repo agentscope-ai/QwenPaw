@@ -7,8 +7,15 @@ All state methods are synchronous. ``VoiceReplies`` routes each agent answer
 using only its message ID.
 """
 
-from dataclasses import dataclass
-from typing import Callable, Collection, Iterable, NamedTuple, Protocol
+from dataclasses import dataclass, field
+from typing import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    NamedTuple,
+    Protocol,
+)
 
 from .extensions import ExtensionPoint
 
@@ -125,6 +132,8 @@ class LiveEndpoint:
     url: str
     worker: str
     input_rate: int
+    # A gateway may rename a model. Keep unverified aliases out of suggestions.
+    gateway_alias: bool = False
 
 
 @dataclass(frozen=True)
@@ -136,6 +145,8 @@ class VoiceSpec:
     model: str
     state: Callable[[], VoiceState]
     endpoint: Callable[[str, str, str, bool], LiveEndpoint | None]
+    # Voice-only suggestions by provider. Selection still requires a save.
+    suggested_models: Mapping[str, str] = field(default_factory=dict)
 
 
 VOICE = ExtensionPoint("qwenpaw.voice", VoiceSpec)

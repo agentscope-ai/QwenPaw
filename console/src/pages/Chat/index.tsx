@@ -36,6 +36,7 @@ import { SessionBackendChoices } from "./ModelSelector/SessionBackendChoices";
 import { useSessionBackend } from "@/features/session-settings/useSessionBackend";
 import {
   previewBackend,
+  draftBackendChoice,
   displayedApproval,
   matchesShown,
   needsApprovalChoice,
@@ -2150,6 +2151,20 @@ export default function ChatPage() {
     }
   }, []);
 
+  const hasPanels = extLists[ChatList.panels].length > 0;
+  const panelSelection = useMemo(() => {
+    if (!hasPanels || selectionHold()) return null;
+    const { expected_session_backend, expected_approval } =
+      captureRequestContext();
+    return {
+      expected_session_backend,
+      expected_approval,
+      session_backend: draftBackendChoice(
+        backendView,
+        expected_session_backend,
+      ),
+    };
+  }, [hasPanels, selectionHold, captureRequestContext, backendView]);
   const createPanelChat = useCallback(
     async (name: string) => {
       // The draft's picks ride on the first typed request. A panel sends
@@ -2180,6 +2195,7 @@ export default function ChatPage() {
   );
   const refreshPanelHistory = useCallback(async () => {
     if (queueVisitRef.current !== queueVisit) return;
+    if (backendDraft) void refreshSelection();
     const sync = activeRunSyncRef.current;
     const recheck = recheckActiveRunRef.current;
     if (recheck && sync.visit === queueVisit) {
@@ -2203,7 +2219,14 @@ export default function ChatPage() {
       isChatActiveRef.current
     )
       applyRefreshedHistory(queueSessionId, session);
-  }, [applyRefreshedHistory, queueKey, queueSessionId, queueVisit]);
+  }, [
+    applyRefreshedHistory,
+    backendDraft,
+    refreshSelection,
+    queueKey,
+    queueSessionId,
+    queueVisit,
+  ]);
   useEffect(() => {
     const sync = activeRunSyncRef.current;
     // The run that just ended may still be settling. Do not resume it.
@@ -7834,8 +7857,11 @@ export default function ChatPage() {
                 <item.render
                   agentId={selectedAgent}
                   chatId={backendChatId}
+                  selection={panelSelection}
                   approvalLevel={
-                    panelApprovalLevel ?? runningConfigApprovalLevel
+                    usesQwenPawBackend
+                      ? panelApprovalLevel ?? runningConfigApprovalLevel
+                      : undefined
                   }
                   createChat={createPanelChat}
                   refreshHistory={refreshPanelHistory}

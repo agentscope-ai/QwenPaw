@@ -141,7 +141,10 @@ async def test_dashscope_runs_in_its_process_on_the_host_agentscope(
     assert not list(directory.iterdir())
 
 
-async def test_gpt_live_runs_in_its_process_on_the_host_agentscope(tmp_path):
+@pytest.mark.parametrize("model", ["gpt-live-1.2", "voice-prod"])
+async def test_gpt_live_runs_in_its_process_on_the_host_agentscope(
+    tmp_path, model
+):
     """Only the network peer is simulated."""
     rules = load("worker")._RULES
     events, commands = asyncio.Queue(), asyncio.Queue()
@@ -211,7 +214,7 @@ async def test_gpt_live_runs_in_its_process_on_the_host_agentscope(tmp_path):
                 {
                     "protocol": 4,
                     "api_key": KEY,
-                    "model": "gpt-live-1.2",
+                    "model": model,
                     "history": history,
                 },
                 timeout=15,
@@ -237,7 +240,7 @@ async def test_gpt_live_runs_in_its_process_on_the_host_agentscope(tmp_path):
                 "input_text",
             ]
             assert session == {
-                "model": "gpt-live-1.2",
+                "model": model,
                 "audio": {
                     "format": {"type": "audio/pcm", "rate": 24000},
                     "output": {"voice": "marin"},

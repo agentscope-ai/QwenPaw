@@ -1,8 +1,8 @@
 {
   "title": "Voice chat",
   "entry": "Start voice chat",
-  "entryHint": "Start a full-duplex call. Audio and relevant chat context go to {{provider}}. Charges may apply.",
-  "notConfigured": "Choose a configured full-duplex model in Settings → Voice Chat.",
+  "entryHint": "Audio and relevant chat context go to {{provider}} ({{model}}). Charges may apply.",
+  "notConfigured": "Choose a voice model here. After saving, click again to call.",
   "status": {
     "connecting": "Connecting…",
     "live": "Listening",
@@ -28,7 +28,9 @@
   "interrupted": "Voice chat · interrupted",
   "settings": {
     "title": "Realtime voice model",
-    "summary": "Choose a full-duplex model from your enabled providers. This applies to all agents without changing text chat models.",
+    "summary": "All agents share this voice model. Text chat models stay the same.",
+    "disclosure": "Your first call checks model access. Calls send audio and some chat context to the selected provider and may incur charges.",
+    "change": "Change voice model",
     "manage": "Manage providers and models",
     "choose": "Choose a provider and voice model",
     "save": "Save",
@@ -36,7 +38,14 @@
     "busy": "Voice Chat is in use. End the call before saving.",
     "error": "Could not save. Check the provider configuration and try again.",
     "loadError": "Cannot load the voice model. Refresh to try again.",
-    "empty": "No full-duplex models available. Configure a provider in Models and add a Qwen Audio Live speech model or an OpenAI GPT-Live model.",
+    "empty": "No voice models available",
+    "setup": "Enable a provider in Models and enter your API key. You don't need to add these suggested models manually.",
+    "dashscope": "DashScope (Beijing)",
+    "openai": "OpenAI",
+    "gateway": "For a custom gateway, check that it supports GPT-Live WebSocket and add its model or alias in Models.",
+    "useAlias": "Use a GPT-Live alias from a custom gateway",
+    "aliasAvailable": "If your gateway uses a GPT-Live alias, check the box above. You can also set up a provider below.",
+    "aliasHint": "These are other models you've added to your gateways. Choose an alias that supports GPT-Live WebSocket. Chat-only models cannot take calls.",
     "unavailable": "Your previous model is unavailable. Choose another model."
   }
 }

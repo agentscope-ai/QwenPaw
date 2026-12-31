@@ -156,7 +156,7 @@ export const capabilities = {
 export function fakeHost(overrides: object = {}, input_rate = 24_000) {
   const fetch = vi.fn(async (path: string, _init?: RequestInit) =>
     Response.json(
-      path.endsWith("/capabilities")
+      path.split("?")[0].endsWith("/capabilities")
         ? capabilities
         : { ...session, input_rate },
     ),

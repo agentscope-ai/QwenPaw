@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 from contextlib import closing
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -1702,6 +1703,53 @@ async def test_voice_does_not_join_an_automated_run(speaker):
     assert len(ws.requests) == 2 and "mine" not in ws.model.inputs[0]
     await speaker.call.refresh()
     assert answered(speaker.call) == [("result", "reply-mine", "answer 2")]
+    await speaker.call.close()
+
+
+@pytest.mark.parametrize("changed", ["harness", "approval", None])
+async def test_voice_rechecks_the_chat_at_registration(speaker, changed):
+    ws = speaker.console
+    # The user chose QwenPaw for this chat despite the agent's default.
+    ws.config.backend = "codex"
+    chat = await ws.chat_manager.get_chat(CHAT.chat_id)
+    chat.source = "chat"
+    runtime = {
+        "backend": "qwenpaw",
+        "harness_settings": {"qwenpaw": {"approval_preset": "STRICT"}},
+    }
+    chat.meta = {"runtime_context": runtime}
+    ws.session = None
+    ws.chat_harness = Workspace.chat_harness.__get__(ws)
+    ws.backend_runtime = SimpleNamespace(approval_capabilities=lambda _: None)
+    speaker.dialogue.chat = replace(CHAT, expected_approval="STRICT")
+    admit = ws.sessions.admit
+    results = []
+
+    async def change_then_admit(work, **kwargs):
+        if changed == "harness":
+            runtime["backend"] = "codex"
+        elif changed == "approval":
+            runtime["harness_settings"]["qwenpaw"]["approval_preset"] = "AUTO"
+        receipt, queue = await admit(work, **kwargs)
+        results.append(receipt)
+        return receipt, queue
+
+    ws.sessions.admit = change_then_admit
+    await speaker.say("important request", handoff=True)
+    (receipt,) = results
+    if changed is None:
+        assert receipt.disposition == "started"
+        await asyncio.wait_for(ws.model.started.wait(), 5)
+        await speaker.say("check the disk too", handoff=True)
+        await speaker.finish()
+        assert results[1].run_id == receipt.run_id
+        assert results[1].status == "applied"
+        (request,) = ws.requests
+        assert request.request_context["expected_session_backend"] == "qwenpaw"
+        assert request.request_context["expected_approval"] == "STRICT"
+    else:
+        assert receipt.reason == "authorization_changed"
+        assert not ws.requests
     await speaker.call.close()
 
 

@@ -186,6 +186,13 @@ export interface ChatPanelProps {
   chatId?: string;
   /** Approval policy that Console applies to new requests in this chat. */
   approvalLevel?: string;
+  /** Console selection for initiating a request, null while undecided.
+   * A first request must carry the draft before writing chat history. */
+  selection?: {
+    expected_session_backend: string;
+    expected_approval?: string;
+    session_backend?: Record<string, unknown>;
+  } | null;
   /** Save a new conversation, open it and return its Chat id. */
   createChat(name: string): Promise<string>;
   /** Show messages or a run that did not come from the composer. */

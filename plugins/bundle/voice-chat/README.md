@@ -5,22 +5,27 @@ English | [中文](README_zh.md)
 Talk in the current Console chat with a full-duplex voice model. The voice model listens and speaks. Your chat agent does the work, with the same model, tools, and approval settings as typed messages.
 
 - Speak while the assistant is speaking. The voice model can pause, continue or answer the new question. Use Stop speaking to clear queued audio.
-- Ask for work, then add to it or correct it while it runs. Later requests join the running turn.
+- Ask for work, then add to it or correct it while it runs. QwenPaw can take follow-ups in the current turn.
 - Type in the chat composer to start work or add to a running turn. Typing leaves playback on. You can read the answer in chat even if the provider does not speak it.
 - Hang up at any time. Work that has started continues, and the answer appears in the same chat.
 - Approve tools on screen. Saying "I agree" never approves a tool.
 
 ## Set up
 
-1. In **Models**, enable a provider, add its API key, and add a full-duplex voice model.
-2. Install the plugin package.
-3. In **Settings → Voice Chat**, choose the voice model and save.
-4. In a chat that uses the QwenPaw backend, click the voice button in the composer and allow microphone access. Headphones reduce echo.
+1. Install the plugin. If you haven't set up a provider yet, enable DashScope (Beijing) or OpenAI in **Models** and enter its API key. The plugin suggests the example models below without adding them to your text chat models.
+2. Choose a provider and voice model in **Settings → Voice Chat** and save. The first click on the voice button in chat also opens this form if you haven't made a choice yet. All agents share this setting. Your text chat models stay the same.
+3. In chat, click the voice button and allow microphone access. Saving never starts a call. The first call checks whether your account can use the model. Headphones reduce echo.
+
+The voice button appears only when the chat or new chat draft uses the built-in QwenPaw Harness. Switching to another Harness ends the call and hides the button. Your voice model selection stays saved. Switch back to QwenPaw to call again.
+
+Once set up, click the voice button to call directly. To switch models, open the plugin settings or hover over the voice button and select **Change voice model**. For other supported models, including GPT-Live on a custom gateway, add the model in **Models** first.
+
+If your custom HTTPS gateway offers GPT-Live under an alias such as `voice-prod`, add it in **Models**. Check **Use a GPT-Live alias from a custom gateway**, select the gateway and alias, and save. The list can include chat-only models. Confirm that the gateway accepts WebSocket connections at its base URL plus `/live/sessions` and supports Bearer authentication.
 
 | Provider | Models | Requests |
 | --- | --- | --- |
 | DashScope (Beijing) | `qwen-audio-*-realtime`, for example `qwen-audio-4.0-realtime-preview` | Uses the conversation since the previous delegation. A summary alone cannot start work. |
-| OpenAI, or a custom HTTPS gateway that implements the Live WebSocket | `gpt-live-*`, for example `gpt-live-1.2` | Uses the transcript available at the delegation event, which can end mid-sentence. Live verification is pending. |
+| OpenAI, or a custom HTTPS gateway that implements the Live WebSocket | `gpt-live-*`, for example `gpt-live-1.2`, or an alias on a custom gateway | Uses the transcript available at the delegation event, which can end mid-sentence. Live verification is pending. |
 
 Voice Chat 0.17.3 uses the host’s session registry for the current chat. Upgrade the host and plugin together. The private worker protocol is version 4. It carries the V3 delegation, transcript and playback events in a single format. Tool approvals use the chat’s existing settings.
 

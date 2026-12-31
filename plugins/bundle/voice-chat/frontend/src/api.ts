@@ -1,3 +1,7 @@
+import type { ChatPanelProps } from "@qwenpaw/plugin-sdk";
+
+export type ChatSelection = NonNullable<ChatPanelProps["selection"]>;
+
 async function request<T>(
   path: string,
   init?: RequestInit,
@@ -34,7 +38,9 @@ export interface VoiceCapabilities {
   provider_id?: string;
   provider_name?: string;
   model?: string;
+  suggested_models?: Record<string, string>;
   models: VoiceModel[];
+  gateway_aliases?: VoiceModel[];
 }
 
 export interface VoiceSession {
@@ -44,10 +50,12 @@ export interface VoiceSession {
 }
 
 export const voiceApi = {
-  capabilities: (agentId?: string) =>
-    request<VoiceCapabilities>("/realtime-voice/capabilities", {
-      headers: agentId ? { "X-Agent-Id": agentId } : {},
-    }),
+  capabilities: (agentId?: string, harness?: string) =>
+    request<VoiceCapabilities>(
+      "/realtime-voice/capabilities" +
+        (harness ? `?harness=${encodeURIComponent(harness)}` : ""),
+      { headers: agentId ? { "X-Agent-Id": agentId } : {} },
+    ),
 
   saveModel: async ({ provider_id, model }: VoiceModel) => {
     const response = await window.QwenPaw.host.fetch(
@@ -67,13 +75,19 @@ export const voiceApi = {
     agentId: string,
     chatId: string,
     { provider_id, model }: VoiceCapabilities,
+    selection?: ChatSelection,
   ) =>
     request<VoiceSession>(
       "/realtime-voice/sessions",
       {
         method: "POST",
         headers: { ...json, "X-Agent-Id": agentId },
-        body: JSON.stringify({ chat_id: chatId, provider_id, model }),
+        body: JSON.stringify({
+          chat_id: chatId,
+          provider_id,
+          model,
+          ...selection,
+        }),
       },
       refreshModel,
     ),

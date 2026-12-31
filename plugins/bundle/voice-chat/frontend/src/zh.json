@@ -1,8 +1,8 @@
 {
   "title": "语音聊天",
   "entry": "开始语音聊天",
-  "entryHint": "开始全双工通话。音频和必要的聊天内容将发给 {{provider}}，可能产生费用。",
-  "notConfigured": "请在「设置 → Voice Chat」选择已配置的全双工语音模型。",
+  "entryHint": "音频和必要的聊天内容将发给 {{provider}}（{{model}}），可能产生费用。",
+  "notConfigured": "点击选择语音模型。保存后再次点击即可通话。",
   "status": {
     "connecting": "正在连接…",
     "live": "正在聆听",
@@ -28,7 +28,9 @@
   "interrupted": "语音聊天 · 已打断",
   "settings": {
     "title": "实时语音模型",
-    "summary": "从已启用的服务商中选择全双工模型。此设置适用于所有智能体，不影响普通聊天模型。",
+    "summary": "所有智能体共用这个语音模型，普通聊天模型保持不变。",
+    "disclosure": "首次通话时验证模型权限。通话会向所选服务商发送音频和部分聊天内容，可能产生费用。",
+    "change": "更换语音模型",
     "manage": "管理服务商和模型",
     "choose": "选择服务商和语音模型",
     "save": "保存",
@@ -36,7 +38,14 @@
     "busy": "语音插件正在使用中，请结束通话后再保存。",
     "error": "保存失败，请检查服务商配置后重试。",
     "loadError": "无法读取语音模型设置，请刷新后重试。",
-    "empty": "没有可用的全双工模型。请先在「模型」中配置服务商并添加 Qwen Audio Live 前台模型或 OpenAI GPT-Live 模型。",
+    "empty": "暂无可选语音模型",
+    "setup": "请在「模型」中启用服务商并填写 API 密钥。以下推荐型号无需手动添加。",
+    "dashscope": "百炼（北京）",
+    "openai": "OpenAI",
+    "gateway": "使用自定义网关时，请确认网关支持 GPT-Live WebSocket，并在「模型」中添加对应的型号或别名。",
+    "useAlias": "使用自定义网关的 GPT-Live 别名",
+    "aliasAvailable": "如果网关使用 GPT-Live 别名，请勾选上方选项。也可以配置以下服务商。",
+    "aliasHint": "下方列出网关中已添加的其他模型。请只选择支持 GPT-Live WebSocket 的别名，仅支持普通聊天接口的模型无法通话。",
     "unavailable": "之前选择的模型已不可用，请重新选择。"
   }
 }

@@ -1,4 +1,5 @@
 import React, {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -6,17 +7,13 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import { Alert, App, Button, Tooltip } from "antd";
+import { Alert, Button, Modal, Popover, Tooltip } from "antd";
 import { AudioLines, Mic, MicOff, PhoneOff, VolumeX, X } from "lucide-react";
 import type { ChatPanelProps } from "@qwenpaw/plugin-sdk";
-import {
-  refreshModel,
-  subscribeModel,
-  voiceApi,
-  type VoiceCapabilities,
-} from "./api";
+import { subscribeModel, voiceApi, type VoiceCapabilities } from "./api";
 import { useTranslation } from "./locale";
 import { VoiceCall } from "./voiceCall";
+import VoiceSettings from "./VoiceSettings";
 import styles from "./VoicePanel.module.less";
 
 // The button lives in the composer, the call and its state in the panel.
@@ -39,16 +36,29 @@ export function VoiceEntry() {
 }
 
 export function VoicePanel(props: ChatPanelProps) {
-  const { agentId, chatId, approvalLevel } = props;
+  // Unmount the whole panel on a switch, including any open setup dialog.
+  const harness = props.selection?.expected_session_backend;
+  if (harness && harness !== "qwenpaw") return null;
+  return <CallPanel {...props} />;
+}
+
+function CallPanel(props: ChatPanelProps) {
+  const { agentId, chatId, approvalLevel, selection } = props;
   const { t } = useTranslation();
-  const { message } = App.useApp();
   const target = useSyncExternalStore(subscribeTarget, () => entryTarget);
   const [capabilities, setCapabilities] = useState<VoiceCapabilities>();
+  const [settings, setSettings] = useState<"first" | "change">();
+  const closeSettings = useCallback(() => setSettings(undefined), []);
   const [call, setCall] = useState<VoiceCall>();
+  // Saving a new chat can temporarily unset its selection. Keep the live
+  // controls until the host has read back the chat's actual Harness.
+  const harness =
+    selection === null ? call?.harness : selection?.expected_session_backend;
   const latest = useRef(props);
   latest.current = props;
   // A -> B -> A is a new visit of A, also if nothing else has changed.
-  const visit = useMemo(() => ({}), [agentId, chatId]);
+  const picks = JSON.stringify(selection);
+  const visit = useMemo(() => ({}), [agentId, chatId, picks]);
   const latestVisit = useRef(visit);
   latestVisit.current = visit;
   // The visit of a call that has no chat yet: it is still setting its
@@ -57,13 +67,15 @@ export function VoicePanel(props: ChatPanelProps) {
 
   // A new selection is only shown. A call keeps the provider that it was
   // started for, and the user has to call again to reach another one.
+  const waiting = selection === null && !harness;
   useEffect(() => {
+    if (waiting) return;
     let current = true;
     let asked = 0;
     let shown = 0;
     const load = () => {
       const order = ++asked;
-      voiceApi.capabilities(agentId).then(
+      voiceApi.capabilities(agentId, harness).then(
         (value) => {
           if (!current || order < shown) return;
           shown = order;
@@ -79,7 +91,7 @@ export function VoicePanel(props: ChatPanelProps) {
       current = false;
       unsubscribe();
     };
-  }, [agentId]);
+  }, [agentId, harness, waiting]);
 
   // A call belongs to one chat. Leaving the chat or the page hangs up.
   useEffect(() => {
@@ -89,12 +101,12 @@ export function VoicePanel(props: ChatPanelProps) {
   useEffect(() => () => call?.hangup(), [call, agentId]);
   useEffect(() => call?.setApprovalLevel(approvalLevel), [call, approvalLevel]);
 
-  if (!capabilities?.enabled) return null;
+  if (!capabilities?.enabled || waiting) return null;
 
   const start = () => {
+    if (selection === null) return;
     if (!capabilities.configured) {
-      void message.warning(t("notConfigured"));
-      refreshModel(); // another tab may have chosen one by now
+      setSettings("first");
       return;
     }
     micVisit.current = visit;
@@ -102,6 +114,7 @@ export function VoicePanel(props: ChatPanelProps) {
       new VoiceCall({
         agentId,
         capabilities,
+        selection,
         approvalLevel,
         // The microphone prompt can outlast the visit it was answered for.
         chat: async () => {
@@ -118,12 +131,42 @@ export function VoicePanel(props: ChatPanelProps) {
   };
   const hint = t(capabilities.configured ? "entryHint" : "notConfigured", {
     provider: capabilities.provider_name ?? "",
+    model: capabilities.model ?? "",
   });
+  const changeModel = () => setSettings("change");
   return (
     <>
       {target &&
-        createPortal(<Entry call={call} hint={hint} onStart={start} />, target)}
-      {call && <CallCard call={call} hint={hint} onRetry={start} />}
+        createPortal(
+          <Entry
+            call={call}
+            hint={hint}
+            onStart={start}
+            onChange={capabilities.configured ? changeModel : undefined}
+          />,
+          target,
+        )}
+      {call && (
+        <CallCard
+          call={call}
+          hint={hint}
+          onRetry={start}
+          onChange={changeModel}
+        />
+      )}
+      {settings && (
+        <Modal
+          open
+          title={t("settings.title")}
+          footer={null}
+          onCancel={closeSettings}
+        >
+          <VoiceSettings
+            firstSetup={settings === "first"}
+            onClose={closeSettings}
+          />
+        </Modal>
+      )}
     </>
   );
 }
@@ -137,10 +180,12 @@ function Entry({
   call,
   hint,
   onStart,
+  onChange,
 }: {
   call?: VoiceCall;
   hint: string;
   onStart: () => void;
+  onChange?: () => void;
 }) {
   const { t } = useTranslation();
   const { subscribe, getState } = call ?? idle;
@@ -148,7 +193,19 @@ function Entry({
   const active = phase === "connecting" || phase === "live";
   const label = t(active ? "hangup" : "entry");
   return (
-    <Tooltip title={active ? label : hint}>
+    <Popover
+      trigger={["hover", "focus"]}
+      content={
+        <div style={{ maxWidth: 280 }}>
+          {active ? label : hint}
+          {!active && onChange && (
+            <Button type="link" size="small" onClick={onChange}>
+              {t("settings.change")}
+            </Button>
+          )}
+        </div>
+      }
+    >
       <button
         type="button"
         className={styles.entry}
@@ -158,7 +215,7 @@ function Entry({
       >
         <AudioLines size={18} aria-hidden />
       </button>
-    </Tooltip>
+    </Popover>
   );
 }
 
@@ -166,10 +223,12 @@ function CallCard({
   call,
   hint,
   onRetry,
+  onChange,
 }: {
   call: VoiceCall;
   hint: string;
   onRetry: () => void;
+  onChange: () => void;
 }) {
   const { t } = useTranslation();
   const state = useCall(call);
@@ -230,11 +289,18 @@ function CallCard({
           showIcon
           message={t(`failure.${state.failure}`)}
           action={
-            <Tooltip title={hint}>
-              <Button size="small" onClick={onRetry}>
-                {t("retry")}
-              </Button>
-            </Tooltip>
+            <>
+              {state.failure === "session" && (
+                <Button type="link" size="small" onClick={onChange}>
+                  {t("settings.change")}
+                </Button>
+              )}
+              <Tooltip title={hint}>
+                <Button size="small" onClick={onRetry}>
+                  {t("retry")}
+                </Button>
+              </Tooltip>
+            </>
           }
         />
       )}

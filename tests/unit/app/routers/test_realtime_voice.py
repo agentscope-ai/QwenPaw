@@ -27,7 +27,9 @@ from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.routers import realtime_voice as routes
 from qwenpaw.app.sessions.registry import SessionRegistry
 from qwenpaw.app.voice_dialogue import Conversation, VoiceDialogue
+from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.plugins.execution.process import CallUnknown
+from qwenpaw.plugins.harnesses import HarnessCapabilities
 from qwenpaw.plugins.loader import PluginLoader
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.openai_provider import OpenAIProvider
@@ -63,8 +65,12 @@ def voice_app(monkeypatch, tmp_path):
     ws = SimpleNamespace(
         agent_id="agent",
         config=SimpleNamespace(backend="qwenpaw", language="en"),
+        backend_runtime=SimpleNamespace(
+            approval_capabilities=Mock(return_value=None),
+        ),
         chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
         transcript_store=SimpleNamespace(
+            legacy_harness=Mock(return_value=None),
             read_current_usage=Mock(return_value=None),
             recent_text_by_prefix=Mock(return_value=[]),
             has_pending_session_deletion=Mock(return_value=False),
@@ -77,6 +83,7 @@ def voice_app(monkeypatch, tmp_path):
         plugins=SimpleNamespace(hook_registry=HookRegistry()),
         sessions=SessionRegistry(),
     )
+    ws.chat_harness = Workspace.chat_harness.__get__(ws)
     ref = SimpleNamespace(
         admit=AsyncMock(),
         activate=AsyncMock(),
@@ -119,6 +126,94 @@ def voice_app(monkeypatch, tmp_path):
     )
 
 
+def test_voice_suggestions_need_a_choice_but_no_chat_model(voice_app):
+    voice_app.provider.extra_models.clear()
+    voice_app.ref.spec = voice_spec("", "")
+    manager = voice_app.app.state.provider_manager
+    for provider_id in ("openai", "openai-response"):
+        manager.builtin_providers[provider_id] = OpenAIProvider(
+            id=provider_id,
+            name=provider_id,
+            base_url="https://api.openai.com/v1",
+            api_key="openai-secret",
+            enabled=True,
+        )
+    manager.custom_providers["gateway"] = OpenAIProvider(
+        id="gateway",
+        name="Gateway",
+        is_custom=True,
+        base_url="https://gateway.example/v1",
+        api_key="gateway-secret",
+        enabled=True,
+    )
+    with TestClient(voice_app.app) as client:
+        choices = client.get(CAPS).json()
+        assert not choices["configured"]
+        assert {(m["provider_id"], m["model"]) for m in choices["models"]} == {
+            ("dashscope", QWEN),
+            ("openai", GPT),
+            ("openai-response", GPT),
+        }
+        assert client.post(PATH, json=voice_app.body).status_code == 409
+        voice_app.ref.spec = voice_spec("dashscope", QWEN)
+        assert client.get(CAPS).json()["configured"]
+        assert (
+            client.post(PATH, json=voice_app.body).json()["input_rate"]
+            == 16000
+        )
+        assert not voice_app.provider.configured_models()
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        {"api_key": ""},
+        {"enabled": False},
+        {"base_url": "https://dashscope-intl.aliyuncs.com/v1"},
+        {"hidden_model_ids": [QWEN]},
+        {"removed_model_ids": [QWEN]},
+        {
+            "discovered_models": [
+                ModelInfo(id=QWEN, name=QWEN, remote_missing=True)
+            ]
+        },
+        {
+            "models": [
+                ModelInfo(id=QWEN, name=QWEN, requires_paid_confirmation=True)
+            ]
+        },
+        {
+            "extra_models": [
+                ModelInfo(
+                    id=QWEN, name=QWEN, availability_status="permission_denied"
+                )
+            ]
+        },
+    ],
+)
+def test_voice_suggestion_cannot_restore_an_excluded_model(
+    voice_app, excluded
+):
+    provider = voice_app.provider
+    provider.extra_models.clear()
+    for field, value in excluded.items():
+        setattr(provider, field, value)
+    with TestClient(voice_app.app) as client:
+        choices = client.get(CAPS).json()
+        assert not choices["configured"] and not choices["models"]
+        assert choices["suggested_models"]["dashscope"] == QWEN
+        assert choices["suggested_models"]["openai"] == GPT
+        assert client.post(PATH, json=voice_app.body).status_code == 409
+
+
+@pytest.mark.parametrize("status", ["incompatible_api", "model_not_found"])
+def test_chat_probe_does_not_decide_live_support(voice_app, status):
+    voice_app.provider.extra_models[0].availability_status = status
+    with TestClient(voice_app.app) as client:
+        assert client.get(CAPS).json()["configured"]
+        assert client.post(PATH, json=voice_app.body).status_code == 200
+
+
 def test_models_are_configured_available_and_bound_to_their_origin(voice_app):
     names = (GPT, "gpt-realtime-2", "gpt-live-hidden", "gpt-live-gone", QWEN)
     openai = OpenAIProvider(
@@ -147,15 +242,70 @@ def test_models_are_configured_available_and_bound_to_their_origin(voice_app):
         response = client.get(CAPS)
         assert "secret" not in response.text
         assert "https://" not in response.text
+        assert len(response.json()["models"]) == 3
         assert {
-            (m["provider_id"], m["model"]) for m in response.json()["models"]
-        } == {("dashscope", QWEN), ("openai", GPT), ("gateway", GPT)}
+            (m["provider_id"], m["model"], m["name"])
+            for m in response.json()["models"]
+        } == {
+            ("dashscope", QWEN, "Voice"),
+            ("openai", GPT, GPT),
+            ("gateway", GPT, GPT),
+        }
+        # Only a custom gateway can rename its deployments. Their names
+        # don't establish Live support, even if they look like voice models.
+        assert {
+            (m["provider_id"], m["model"])
+            for m in response.json()["gateway_aliases"]
+        } == {("gateway", "gpt-realtime-2"), ("gateway", QWEN)}
         assert client.post(PATH, json=voice_app.body).status_code == 409
         assert client.post(PATH, json=body).json()["input_rate"] == 24000
         grant = voice_app.app.state.voice_grants[""]
         assert grant.endpoint.worker == "gpt_live:OpenAILiveWorker"
         openai.base_url = "https://api.openai.com.invalid/v1"
         assert not client.get(CAPS).json()["configured"]
+        assert client.post(PATH, json=body).status_code == 409
+
+
+def test_gateway_alias_requires_a_saved_and_still_configured_model(voice_app):
+    gateway = OpenAIProvider(
+        id="proxy",
+        name="Proxy",
+        is_custom=True,
+        base_url="https://gateway.example/team/v1",
+        enabled=True,
+        api_key="gateway-secret",
+        extra_models=[
+            ModelInfo(id="voice-prod", name="Production"),
+            ModelInfo(id="private", name="Private"),
+            ModelInfo(
+                id="denied",
+                name="Denied",
+                availability_status="permission_denied",
+            ),
+        ],
+        hidden_model_ids=["private"],
+        discovered_models=[ModelInfo(id="other", name="Other")],
+    )
+    state = voice_app.app.state
+    state.provider_manager.custom_providers[gateway.id] = gateway
+    body = {**voice_app.body, "provider_id": gateway.id, "model": "voice-prod"}
+    with TestClient(voice_app.app) as client:
+        choices = client.get(CAPS).json()
+        assert [m["model"] for m in choices["gateway_aliases"]] == [
+            "voice-prod",
+        ]
+        assert client.post(PATH, json=body).status_code == 409
+        voice_app.ref.spec = voice_spec(gateway.id, "voice-prod")
+        assert client.get(CAPS).json()["configured"]
+        assert client.post(PATH, json=body).json()["input_rate"] == 24000
+        grant = state.voice_grants[""]
+        assert grant.endpoint.worker == "gpt_live:OpenAILiveWorker"
+        assert grant.endpoint.url == gateway.base_url
+        assert grant.selection == ("proxy", "voice-prod")
+
+        gateway.removed_model_ids = ["voice-prod"]
+        choices = client.get(CAPS).json()
+        assert not choices["configured"] and not choices["gateway_aliases"]
         assert client.post(PATH, json=body).status_code == 409
 
 
@@ -188,6 +338,69 @@ def test_a_plugin_cannot_redirect_the_provider_key(voice_app):
     with TestClient(voice_app.app) as client:
         assert not client.get(CAPS).json()["configured"]
         assert client.post(PATH, json=voice_app.body).status_code == 409
+
+
+@pytest.mark.parametrize("backend", ["codex", "qoder"])
+def test_voice_rejects_external_chats_and_drafts(voice_app, backend):
+    ws, chat = voice_app.ws, voice_app.chat
+    capabilities = HarnessCapabilities(
+        session_resume=True,
+        session_handoff=backend == "codex",
+        verified_resume=backend == "codex",
+    )
+    ws.backend_runtime.approval_capabilities.return_value = capabilities
+    body = voice_app.body
+    with TestClient(voice_app.app) as client:
+        shown = client.get(CAPS, params={"harness": backend}).json()
+        assert not shown["enabled"]
+        draft = {"backend_id": backend}
+        for selection in (
+            {"expected_session_backend": backend},
+            {"session_backend": draft},
+        ):
+            response = client.post(PATH, json={**body, **selection})
+            assert response.status_code == 409
+        # A stale or older page can still name QwenPaw or omit its selection.
+        chat.meta = {"runtime_context": {"backend": backend}}
+        assert client.post(PATH, json=body).status_code == 409
+        voice_app.ref.admit.assert_not_awaited()
+
+
+def test_voice_uses_the_chat_selection_over_the_agent_default(voice_app):
+    ws, chat = voice_app.ws, voice_app.chat
+    ws.config.backend = "codex"
+    ws.transcript_store.read_provider_state = Mock(
+        return_value={
+            "has_history": False,
+            "binding": None,
+            "has_failed_delivery": False,
+        },
+    )
+
+    async def edit(chat_id, change):
+        assert chat_id == chat.id
+        chat.meta = {"runtime_context": change({})}
+        return chat
+
+    ws.chat_manager.edit_runtime_context = edit
+    with TestClient(voice_app.app) as client:
+        assert not client.get(CAPS).json()["enabled"]
+        assert client.get(CAPS + "?harness=qwenpaw").json()["enabled"]
+        body = {
+            **voice_app.body,
+            "expected_session_backend": "qwenpaw",
+            "session_backend": {"backend_id": "qwenpaw"},
+        }
+        assert client.post(PATH, json=body).status_code == 200
+        state = voice_app.app.state
+        grant = state.voice_grants[""]
+        assert chat.meta["runtime_context"]["backend"] == "qwenpaw"
+        client.portal.call(grant.check, state)
+        ws.config.backend = "qoder"
+        client.portal.call(grant.check, state)
+        chat.meta["runtime_context"]["backend"] = "codex"
+        with pytest.raises(PermissionError):
+            client.portal.call(grant.check, state)
 
 
 def test_grants_are_scoped_single_use_and_replaced(monkeypatch, voice_app):
@@ -450,8 +663,9 @@ CLIP = [
 ]
 
 
-@pytest.mark.parametrize("end", ["stop", "offline", "timeout"])
+@pytest.mark.parametrize("end", ["stop", "offline", "timeout", "switch"])
 async def test_hanging_up_takes_the_last_words_of_the_worker(
+    voice_app,
     connect,
     monkeypatch,
     end,
@@ -490,14 +704,20 @@ async def test_hanging_up_takes_the_last_words_of_the_worker(
         return {}
 
     worker.call.side_effect = finish
-    browser.frames.put_nowait(None if end == "offline" else '{"type": "stop"}')
-    await asyncio.wait_for(task, 2)
+    if end == "switch":
+        voice_app.chat.meta = {"runtime_context": {"backend": "external"}}
+    else:
+        browser.frames.put_nowait(
+            None if end == "offline" else '{"type": "stop"}'
+        )
+    await asyncio.wait_for(task, 3)
     asked = [c.args[0] for c in worker.call.await_args_list]
     assert asked.count("voice.finish") == 1
     assert rows == [("user", "goodbye", False)]
     # Only the chat gets them, and they start no work.
     submit.assert_not_awaited()
-    assert browser.sent.empty() and browser.code == 1000
+    assert browser.sent.empty()
+    assert browser.code == (1011 if end == "switch" else 1000)
     worker.stop.assert_awaited_once()
 
 

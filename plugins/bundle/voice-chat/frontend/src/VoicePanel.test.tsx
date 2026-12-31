@@ -2,7 +2,7 @@ import React from "react";
 import { App } from "antd";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { voiceApi, type VoiceModel } from "./api";
+import { voiceApi, type ChatSelection, type VoiceModel } from "./api";
 import { VoiceEntry, VoicePanel } from "./VoicePanel";
 import VoiceSettings from "./VoiceSettings";
 import { fakeBrowser, fakeHost, session } from "./testFakes";
@@ -13,17 +13,69 @@ const panel = (
   chatId?: string,
   agentId = "agent",
   createChat = async () => "new",
+  selection?: ChatSelection | null,
 ) => (
   <App>
     <VoiceEntry />
     <VoicePanel
       agentId={agentId}
       chatId={chatId}
+      selection={selection}
       createChat={createChat}
       refreshHistory={() => {}}
     />
   </App>
 );
+
+it.each(["codex", "qoder"])("hides voice for %s chats and drafts", (id) => {
+  const { host, fetch } = fakeHost();
+  vi.stubGlobal("QwenPaw", { host });
+  const choice = { expected_session_backend: id };
+  const { rerender } = render(panel(undefined, "agent", undefined, choice));
+  expect(screen.queryByRole("button")).toBeNull();
+  rerender(panel("chat", "agent", undefined, choice));
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses the QwenPaw draft and hangs up when the Harness changes", async () => {
+  const { sockets, track } = fakeBrowser();
+  const { host, fetch } = fakeHost();
+  vi.stubGlobal("QwenPaw", { host });
+  const choice = {
+    expected_session_backend: "qwenpaw",
+    expected_approval: "inherited",
+    session_backend: { backend_id: "qwenpaw" },
+  };
+  const view = (id: string | undefined, selection: ChatSelection | null) =>
+    panel(id, "agent", undefined, selection);
+  const { rerender } = render(view(undefined, choice));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Start voice chat" }),
+  );
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  expect(fetch.mock.calls[0][0]).toContain("?harness=qwenpaw");
+  const request = fetch.mock.calls.find(([path]) => path.endsWith("/sessions"));
+  expect(JSON.parse(String(request![1]!.body))).toMatchObject({
+    chat_id: "new",
+    ...choice,
+  });
+  const [socket] = sockets;
+  act(() => {
+    socket.open();
+    socket.receive({ type: "ready" });
+  });
+  rerender(view("new", null));
+  rerender(view("new", { ...choice, session_backend: undefined }));
+  expect(track.stop).not.toHaveBeenCalled();
+  rerender(view("new", { expected_session_backend: "codex" }));
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(socket.json().at(-1)).toEqual({ type: "stop" });
+  rerender(view("new", { expected_session_backend: "qwenpaw" }));
+  await screen.findByRole("button", { name: "Start voice chat" });
+  expect(sockets).toHaveLength(1);
+});
 
 // Typed text always takes the chat's own send and steer path, even if the
 // voice model could take text.
@@ -188,7 +240,7 @@ async function expectHint(name: string, text: RegExp) {
 
 it.each([
   { name: "another provider", before: bailian, hint: /go to DashScope/ },
-  { name: "the first model", hint: /Choose a configured/ },
+  { name: "the first model", hint: /Choose a voice model here/ },
 ])(
   "calls $name that was saved beside the open chat",
   async ({ before, hint }) => {
@@ -245,11 +297,62 @@ it.each(["before the call", "during the microphone prompt"])(
   },
 );
 
+it("saves the first choice in chat and waits for a separate call click", async () => {
+  const { getUserMedia, sockets } = fakeBrowser();
+  const { state } = selectionHost();
+  render(panel("chat"));
+  fireEvent.click(await button("Start voice chat"));
+  const save = await button("Save");
+  expect(save).toBeDisabled();
+  fireEvent.mouseDown(screen.getByRole("combobox"));
+  fireEvent.click(await screen.findByText(/OpenAI · GPT-Live/));
+  fireEvent.click(save);
+  await expectHint("Start voice chat", /go to OpenAI \(gpt-live-1\.2\)/);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(getUserMedia).not.toHaveBeenCalled();
+  expect(state.calls).toEqual([]);
+  fireEvent.click(await button("Start voice chat"));
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  expect(state.calls).toEqual(["openai"]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps the saved model when a change is dismissed", async () => {
+  const { getUserMedia } = fakeBrowser();
+  const { state } = selectionHost(bailian);
+  render(panel("chat"));
+  fireEvent.mouseEnter(await button("Start voice chat"));
+  fireEvent.click(await button("Change voice model"));
+  fireEvent.mouseDown(await screen.findByRole("combobox"));
+  fireEvent.click(await screen.findByText(/OpenAI · GPT-Live/));
+  fireEvent.click(await button("Close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(getUserMedia).not.toHaveBeenCalled();
+  expect(state.selected).toEqual(bailian);
+});
+
+it("lets the user change a failed destination without redialing", async () => {
+  const { sockets, getUserMedia } = fakeBrowser();
+  const { state } = selectionHost(openai);
+  render(panel("chat"));
+  fireEvent.click(await button("Start voice chat"));
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  act(() => sockets[0].close());
+  fireEvent.click(await button("Change voice model"));
+  fireEvent.mouseDown(await screen.findByRole("combobox"));
+  fireEvent.click(await screen.findByText(/DashScope · Qwen Audio/));
+  fireEvent.click(await button("Save"));
+  await expectHint("Call again", /go to DashScope/);
+  expect(state.calls).toEqual(["openai"]);
+  expect(getUserMedia).toHaveBeenCalledOnce();
+});
+
 it("finds a first model that another tab has configured", async () => {
   const { sockets, getUserMedia } = fakeBrowser();
   const { state } = selectionHost();
   render(panel("chat"));
-  await expectHint("Start voice chat", /Choose a configured/);
+  await expectHint("Start voice chat", /Choose a voice model here/);
   state.selected = openai;
   fireEvent.click(await button("Start voice chat"));
   await expectHint("Start voice chat", /go to OpenAI/);

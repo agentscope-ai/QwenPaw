@@ -1,4 +1,8 @@
-import { migratePendingBackend, withPendingBackend } from "./sessionBackend";
+import {
+  migratePendingBackend,
+  pendingBackend,
+  withPendingBackend,
+} from "./sessionBackend";
 import {
   clearPendingModel,
   migratePendingModel,
@@ -57,6 +61,9 @@ export function withPendingSessionSettings(
 function readPendingSessionSettings(agentId: string, sessionId: string) {
   const modelKey = pendingThinkingModelKey(agentId, sessionId);
   return {
+    // The first panel request carries this choice. Check it didn't change
+    // while creating the chat, alongside the picks saved below.
+    backend: pendingBackend(agentId, sessionId),
     dirs: getPendingProjectDirs(agentId, sessionId)?.dirs ?? null,
     model: readPendingModel(agentId, sessionId),
     thinking: readPendingThinking(agentId, sessionId, modelKey),

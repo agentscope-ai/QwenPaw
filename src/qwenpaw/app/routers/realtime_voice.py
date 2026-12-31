@@ -28,9 +28,15 @@ from pydantic import BaseModel
 from ...plugins.execution import PluginLaunchSpec, PluginProcess
 from ...plugins.execution.bootstrap import _hash_code_root
 from ...plugins.voice import VOICE, LiveEndpoint, VoiceSpec
+from ...providers.model_info import ModelInfo
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ..agent_context import get_agent_for_request
 from ..auth import AuthMiddleware, owns_default_console_chat, verify_token
+from ..chats.harness_settings import (
+    SessionBackendUpdate,
+    check_harness_selection,
+    save_first_choice,
+)
 from ..chats.resolver import is_app_owned_chat
 from ..realtime_voice import VoiceCall
 from ..voice_dialogue import Conversation, VoiceDialogue, context_generation
@@ -56,6 +62,9 @@ STOP_SECONDS = 6
 
 class StartCall(BaseModel):
     chat_id: str
+    expected_session_backend: str = "qwenpaw"
+    expected_approval: str | None = None
+    session_backend: SessionBackendUpdate | None = None
     # The destination shown in the tab. It must match, never override.
     provider_id: str
     model: str
@@ -104,10 +113,25 @@ def _live_endpoint(
 def _available(spec: VoiceSpec, provider: Any):
     if not provider or not provider.enabled or not provider.api_key:
         return
-    for model in provider.configured_models():
+    # Chat model discovery can exclude voice-only models. Offer the plugin's
+    # suggestion without adding it to the user's chat model list.
+    models = {m.id: m for m in provider.configured_models()}
+    suggested = spec.suggested_models.get(provider.id)
+    if suggested and suggested not in models:
+        models[suggested] = (
+            provider.get_model_info(suggested)
+            or provider.get_discovered_model_info(suggested)
+            or ModelInfo(id=suggested, name=suggested)
+        )
+    for model in models.values():
         if (
             model.id not in provider.hidden_model_ids
-            and provider.model_available(model)
+            and model.id not in provider.removed_model_ids
+            and not model.remote_missing
+            and not model.requires_paid_confirmation
+            # A chat-completions probe can report a missing or incompatible
+            # model even when the Live endpoint supports it.
+            and model.availability_status != "permission_denied"
             and (endpoint := _live_endpoint(spec, provider, model.id))
         ):
             yield model, endpoint
@@ -132,6 +156,24 @@ def _extension(state: Any) -> Any:
 
 
 # Grants
+
+
+async def _voice_approval(
+    workspace: Any,
+    chat: Any,
+    expected_approval: str | None,
+) -> str:
+    """Bind the call to the chat's QwenPaw Harness and current permission."""
+    harness, approval = await check_harness_selection(
+        workspace,
+        chat,
+        expected="qwenpaw",
+        expected_approval=expected_approval,
+    )
+    # Chats without their own settings inherit the agent's Harness.
+    if harness != "qwenpaw":
+        raise HTTPException(409, "Voice Chat requires QwenPaw")
+    return approval.key if approval else "inherited"
 
 
 def _owns(chat: Any, username: str) -> bool:
@@ -177,13 +219,15 @@ class Grant:
     async def check(self, state: Any) -> Any:
         """Return the authorized provider for this call or revoke access."""
         ws = state.multi_agent_manager.get_loaded_agent(self.chat.agent_id)
-        if (
-            ws is not self.workspace
-            or ws.config.backend != "qwenpaw"
-            or not self._admitted()
-            or not _owns(await self.chat.current(ws), self.username)
-        ):
+        if ws is not self.workspace or not self._admitted():
             raise PermissionError
+        parent = await self.chat.current(ws)
+        if not _owns(parent, self.username):
+            raise PermissionError
+        try:
+            await _voice_approval(ws, parent, self.chat.expected_approval)
+        except HTTPException as exc:
+            raise PermissionError from exc
         spec = self.ref.spec  # raises if the plugin was unloaded meanwhile
         provider, endpoint = _selection(state, spec)
         selected = (spec.provider_id, spec.model)
@@ -275,7 +319,7 @@ def _attempts(state: Any) -> dict[str, object]:
 
 
 @router.get("/capabilities")
-async def capabilities(request: Request) -> dict:
+async def capabilities(request: Request, harness: str | None = None) -> dict:
     state = request.app.state
     ref = _extension(state)
     disabled = {"enabled": False, "configured": False, "models": []}
@@ -284,24 +328,32 @@ async def capabilities(request: Request) -> dict:
     spec = ref.spec
     provider, endpoint = _selection(state, spec)
     agent = await get_agent_for_request(request)
+    # A gateway's chat model list cannot tell us which deployments speak
+    # Live. Show those names only when the user asks to pick an alias.
+    models, aliases = [], []
+    for item in _providers(state.provider_manager).values():
+        for model, target in _available(spec, item):
+            choices = aliases if target.gateway_alias else models
+            choices.append(
+                {
+                    "provider_id": item.id,
+                    "provider_name": item.name,
+                    "model": model.id,
+                    "name": model.name,
+                },
+            )
     return {
-        # The model is set for every agent. Only this one cannot be called.
-        "enabled": agent.config.backend == "qwenpaw",
+        # A draft can name a Harness before there is a chat to look up.
+        "enabled": (harness or agent.config.backend) == "qwenpaw",
         "configured": endpoint is not None,
         "provider_id": spec.provider_id,
         "provider_name": provider.name if provider else "",
         "model": spec.model,
-        # Configured models only, without remote discovery.
-        "models": [
-            {
-                "provider_id": item.id,
-                "provider_name": item.name,
-                "model": model.id,
-                "name": model.name,
-            }
-            for item in _providers(state.provider_manager).values()
-            for model, _ in _available(spec, item)
-        ],
+        # Setup examples are not selectable until the provider is configured.
+        "suggested_models": spec.suggested_models,
+        # Local choices only. Account access is checked by the first call.
+        "models": models,
+        "gateway_aliases": aliases,
     }
 
 
@@ -316,7 +368,7 @@ async def create(body: StartCall, request: Request) -> dict:
     try:
         ws = await get_agent_for_request(request)
         ref = _extension(state)
-        if ws.config.backend != "qwenpaw" or not ref:
+        if not ref or body.expected_session_backend != "qwenpaw":
             raise HTTPException(409, "Voice Chat is unavailable")
         _, endpoint = _selection(state, ref.spec)
         if endpoint is None or (body.provider_id, body.model) != (
@@ -330,6 +382,13 @@ async def create(body: StartCall, request: Request) -> dict:
         parent = await ws.chat_manager.get_chat(body.chat_id)
         if not _owns(parent, username):
             raise HTTPException(404, "Chat not found")
+        # The first caption already counts as chat history. Save a draft
+        # before it arrives, just as Console does for a first typed input.
+        if body.session_backend:
+            if body.session_backend.backend_id not in (None, "qwenpaw"):
+                raise HTTPException(409, "The chat Harness changed")
+            parent = await save_first_choice(ws, parent, body.session_backend)
+        approval = await _voice_approval(ws, parent, body.expected_approval)
         await ref.admit()
         await ref.activate()
         identity = {
@@ -348,6 +407,7 @@ async def create(body: StartCall, request: Request) -> dict:
                 parent.session_id,
                 parent.user_id,
                 await context_generation(ws, identity),
+                expected_approval=approval,
             ),
             endpoint,
             (body.provider_id, body.model),
