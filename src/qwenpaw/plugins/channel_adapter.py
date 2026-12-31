@@ -437,6 +437,10 @@ class _SharedProbe:
         self.waiters += 1
         try:
             return await asyncio.shield(self.task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            raise RuntimeError(f"CHANNEL_STOPPING") from None
         finally:
             self.waiters -= 1
             if not self.waiters and not self.task.done():

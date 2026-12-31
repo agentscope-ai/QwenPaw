@@ -3542,6 +3542,8 @@
       "stages": {
         "probe": "Đang kiểm tra plugin",
         "start": "Đang khởi động kênh",
+        "register": "Đang đăng ký kênh",
+        "construct": "Đang tạo kênh",
         "registered": "Kênh đã đăng ký",
         "activate_retry": "Đang thử kích hoạt lại",
         "launch": "Đang khởi động tiến trình",
@@ -3553,6 +3555,7 @@
         "process_ready": "Tiến trình sẵn sàng",
         "prepare": "Đang chuẩn bị trình điều khiển",
         "await_driver_prepare": "Đang chờ trình điều khiển",
+        "driver_activated": "Đã kích hoạt trình điều khiển",
         "driver_prepared": "Trình điều khiển sẵn sàng",
         "activate": "Đang kích hoạt trình điều khiển",
         "platform": "Kết nối nền tảng",

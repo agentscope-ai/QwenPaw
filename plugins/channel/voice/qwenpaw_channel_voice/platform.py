@@ -424,12 +424,25 @@ class VoicePlatform:  # pylint: disable=too-many-instance-attributes
         if self._twilio_manager is None:
             raise RuntimeError(f"Voice platform is not prepared")
         phone_number_sid = str(self._config[f"phone_number_sid"])
-        try:
-            await self._twilio_manager.fetch_voice_webhook(phone_number_sid)
-        except TwilioAuthenticationError as exc:
-            raise PlatformAuthenticationError(
-                "Twilio authentication failed",
-            ) from exc
+        # Only the read-only preflight is safe to repeat before ingress.
+        delay = 2.0
+        while True:
+            try:
+                await self._twilio_manager.fetch_voice_webhook(
+                    phone_number_sid,
+                )
+                return
+            except TwilioAuthenticationError as exc:
+                raise PlatformAuthenticationError(
+                    f"Twilio authentication failed",
+                ) from exc
+            except (ConnectionError, TimeoutError) as exc:
+                logger.warning(
+                    f"Twilio verification failed ({type(exc).__name__}), "
+                    f"retrying in {delay:.1f}s",
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2.0, 60.0)
 
     async def prepare(
         self,

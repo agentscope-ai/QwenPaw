@@ -1979,6 +1979,8 @@
       "stages": {
         "probe": "Memeriksa plugin",
         "start": "Memulai saluran",
+        "register": "Mendaftarkan kanal",
+        "construct": "Membuat kanal",
         "registered": "Saluran terdaftar",
         "activate_retry": "Mencoba aktivasi lagi",
         "launch": "Memulai proses",
@@ -1990,6 +1992,7 @@
         "process_ready": "Proses siap",
         "prepare": "Menyiapkan driver",
         "await_driver_prepare": "Menunggu driver",
+        "driver_activated": "Driver diaktifkan",
         "driver_prepared": "Driver siap",
         "activate": "Mengaktifkan driver",
         "platform": "Koneksi platform",

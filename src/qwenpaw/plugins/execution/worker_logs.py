@@ -51,7 +51,8 @@ _LARK_RECORD = re.compile(rb"^\[Lark\] \[[^\]]{1,64}\] \[([A-Z]{1,12})\] ")
 _LEVELS = logging.getLevelNamesMapping()
 _WORKER_LOGGER = f"qwenpaw.plugins.worker"
 _FATAL_STARTUP_EVENT = re.compile(
-    rb'"event": "(?:worker_error|component_failed|component_stop_failed)"',
+    rb'"event": "(?:worker_error|driver_prepare_failed|'
+    rb'component_failed|component_stop_failed)"',
 )
 
 

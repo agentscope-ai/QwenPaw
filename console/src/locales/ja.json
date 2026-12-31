@@ -1546,6 +1546,8 @@
       "stages": {
         "probe": "プラグインを確認中",
         "start": "チャンネルを起動中",
+        "register": "チャネルを登録中",
+        "construct": "チャネルを作成中",
         "registered": "チャンネルを登録済み",
         "activate_retry": "有効化を再試行中",
         "launch": "プロセスを起動中",
@@ -1557,6 +1559,7 @@
         "process_ready": "プロセスの準備完了",
         "prepare": "ドライバーを準備中",
         "await_driver_prepare": "ドライバーを待機中",
+        "driver_activated": "ドライバーの有効化完了",
         "driver_prepared": "ドライバーの準備完了",
         "activate": "ドライバーを有効化中",
         "platform": "プラットフォームへの接続",

@@ -2270,6 +2270,8 @@
       "stages": {
         "probe": "Checking plugin",
         "start": "Starting channel",
+        "register": "Registering channel",
+        "construct": "Creating channel",
         "registered": "Channel registered",
         "activate_retry": "Retrying activation",
         "launch": "Starting process",
@@ -2281,6 +2283,7 @@
         "process_ready": "Process ready",
         "prepare": "Preparing driver",
         "await_driver_prepare": "Waiting for driver",
+        "driver_activated": "Driver activated",
         "driver_prepared": "Driver ready",
         "activate": "Activating driver",
         "platform": "Platform connection",

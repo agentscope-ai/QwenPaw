@@ -3,14 +3,18 @@
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
 import aiohttp
 from multidict import MultiDict
+from requests.exceptions import ConnectTimeout
+from twilio.base.exceptions import TwilioRestException
 from twilio.request_validator import RequestValidator
 from yarl import URL
 import pytest
 import pytest_asyncio
+from qwenpaw.channel_protocol import PlatformAuthenticationError
 from qwenpaw.channel_protocol.models import (
     InboundEvent,
     SendParams,
@@ -408,3 +412,57 @@ async def test_stop_cleans_live_socket_and_listener(voice):
         assert not r.platform._calls and not r.platform._connections
         assert r.tunnel.stops == 1 and r.manager.closed == 1
         await ws.close()
+
+
+async def test_voice_retries_only_remote_preflight(monkeypatch):
+    client = Mock()
+    number = client.incoming_phone_numbers.return_value
+    number.fetch.side_effect = [
+        ConnectTimeout(),
+        TwilioRestException(503, f"/"),
+        Manager().original,
+        TwilioRestException(403, f"/"),
+    ]
+    manager = module(f"voice", f"runner_twilio_manager").RunnerTwilioManager(
+        f"AC-private",
+        AUTH,
+    )
+    manager._client = client
+    platform = VoicePlatform(twilio_manager_factory=lambda *_: manager)
+    await platform.prepare_local(
+        {f"twilio_account_sid": f"AC-private", f"phone_number_sid": f"PN"},
+        {f"twilio_auth_token": AUTH},
+    )
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, f"sleep", sleep)
+    await platform.verify_remote()
+    with pytest.raises(PlatformAuthenticationError):
+        await platform.verify_remote()
+    assert sleep.await_args_list == [call(2), call(4)]
+    number.update.assert_not_called()
+    assert platform.listen_port is None
+    await platform.close()
+
+
+async def test_voice_stop_interrupts_verification_without_writes(monkeypatch):
+    entered = asyncio.Event()
+    manager = Manager()
+
+    async def offline(*args):
+        entered.set()
+        raise TimeoutError()
+
+    monkeypatch.setattr(manager, f"fetch_voice_webhook", offline)
+    platform = VoicePlatform(twilio_manager_factory=lambda *_: manager)
+    await platform.prepare_local(
+        {f"twilio_account_sid": f"AC-private", f"phone_number_sid": f"PN"},
+        {f"twilio_auth_token": AUTH},
+    )
+    task = asyncio.create_task(platform.verify_remote())
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await platform.close()
+    assert manager.closed == 1
+    assert not manager.applied

@@ -25,7 +25,6 @@ from .constants import (
     SLACK_RECONNECT_FACTOR,
     SLACK_RECONNECT_INITIAL_S,
     SLACK_RECONNECT_JITTER,
-    SLACK_RECONNECT_MAX_ATTEMPTS,
     SLACK_RECONNECT_MAX_S,
     SLACK_SOCKET_PING_INTERVAL_S,
     SLACK_TEXT_LIMIT,
@@ -370,8 +369,10 @@ class SlackPlatform:
                     await self._state("failed")
                     return
                 base_delay = min(
-                    2.0 * (2 ** min(self._socket_reconnect_attempt, 5)),
-                    60.0,
+                    SLACK_RECONNECT_INITIAL_S
+                    * SLACK_RECONNECT_FACTOR
+                    ** min(self._socket_reconnect_attempt, 5),
+                    SLACK_RECONNECT_MAX_S,
                 )
                 delay = max(
                     0.0,
@@ -380,7 +381,7 @@ class SlackPlatform:
                         + base_delay
                         * SLACK_RECONNECT_JITTER
                         * (2 * random.random() - 1),
-                        60.0,
+                        SLACK_RECONNECT_MAX_S,
                     ),
                 )
                 self._socket_reconnect_attempt += 1

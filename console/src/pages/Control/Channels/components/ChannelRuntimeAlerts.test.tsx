@@ -76,7 +76,14 @@ it.each([
     /driver prepare failed/,
   ],
   [
-    { needs_restart: true, diagnostics: ["residual worker"] },
+    {
+      needs_restart: true,
+      diagnostics: [
+        "channel_validation_passed",
+        "channel_validation_pending",
+        "residual worker",
+      ],
+    },
     "warning",
     /Restart.*residual worker/,
   ],
@@ -129,6 +136,9 @@ it.each([
     await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
     expect(message[severity]).toHaveBeenCalledWith(
       expect.stringMatching(expected),
+    );
+    expect(message[severity].mock.calls[0][0]).not.toMatch(
+      /channel_validation_/,
     );
     if (severity !== "success") expect(message.success).not.toHaveBeenCalled();
   },

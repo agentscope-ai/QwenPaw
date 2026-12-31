@@ -56,6 +56,7 @@ class DiscordPlatform:
 
             self._media_dir = DEFAULT_MEDIA_DIR
         self._client, self._task = None, None
+        self._reconnect_delay = 2.0
         self._typing_tasks, self._event_tasks = {}, set()
         self._typing_contexts, self._typing_cancel_requests = {}, set()
         self._effect_tasks = set()
@@ -92,6 +93,7 @@ class DiscordPlatform:
             if client is not self._client or self._stopping:
                 return
             self.connected = True
+            self._reconnect_delay = 2.0
             await self.on_state(f"connected")
             logger.info(f"Discord Gateway {event}")
 
@@ -140,7 +142,6 @@ class DiscordPlatform:
     async def _gateway(self):
         import random
 
-        delay = 2.0
         permanent = tuple(
             cls
             for cls in (
@@ -178,8 +179,6 @@ class DiscordPlatform:
                 )
             if self._stopping:
                 return
-            if self.connected:
-                delay = 2.0
             self.connected = False
             self._epoch += 1
             await self.on_state(f"disconnected")
@@ -191,13 +190,14 @@ class DiscordPlatform:
                 )
             if self._client is client:
                 self._client = None
+            delay = self._reconnect_delay
             jittered = max(
                 0.0,
                 min(delay * (1.0 + random.uniform(-0.15, 0.15)), 60.0),
             )
             logger.info(f"Discord Gateway reconnecting in {jittered:.1f}s")
             await asyncio.sleep(jittered)
-            delay = min(delay * 2.0, 60.0)
+            self._reconnect_delay = min(delay * 2.0, 60.0)
             if not self._stopping:
                 self._client = self._build_client()
                 await self.on_state(f"connecting")

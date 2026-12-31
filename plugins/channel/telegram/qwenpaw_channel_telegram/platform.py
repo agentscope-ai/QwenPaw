@@ -881,6 +881,7 @@ class TelegramPlatform:
             raise TelegramDeliveryError(f"TELEGRAM_SDK_UNAVAILABLE")
         proxy = (self.config.get(f"http_proxy") or f"").strip()
         if not proxy:
+            self._proxy = None
             return
         if f"://" not in proxy:
             proxy = f"http://{proxy}"
@@ -944,6 +945,7 @@ class TelegramPlatform:
                 await asyncio.sleep(jittered)
 
     async def start(self):
+        self.prepare_local()
         self._stopping = False
         self._task = asyncio.create_task(self._run_polling())
         logger.debug(f"Telegram polling task created")

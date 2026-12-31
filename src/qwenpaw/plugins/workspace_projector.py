@@ -415,13 +415,14 @@ class WorkspaceProjector:
             retiring is not None and retiring() is workspace
         ):
             return
-        if intent.startup is not None and intent.startup is not batch:
-            if batch is not None:
-                raise ProjectionError(f"Plugin {intent.plugin_id} is updating")
+        if intent.startup is not None and batch is None:
+            # Recheck late workspaces once the activation has settled.
             intent.startup.late[id(workspace)] = workspace
             return
         if not intent.can_apply(workspace):
             return
+        if intent.startup is not None and intent.startup is not batch:
+            raise ProjectionError(f"Plugin {intent.plugin_id} is updating")
         if self._has_binding(intent, workspace):
             if intent.binding_is_current(workspace, intent.bindings[key]):
                 return

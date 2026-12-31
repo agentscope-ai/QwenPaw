@@ -23,7 +23,14 @@ function updateOutcome(
   t: TFunction,
 ): { severity: "success" | "warning" | "error"; text: string } {
   const failed = result.status === "failed" || result.committed === false;
-  const detail = result.diagnostics?.filter(Boolean).join(" · ");
+  const detail = result.diagnostics
+    ?.filter(
+      (item) =>
+        item &&
+        item !== "channel_validation_passed" &&
+        item !== "channel_validation_pending",
+    )
+    .join(" · ");
   const explain = (text: string) => {
     const parts = [text];
     if (result.needs_restart) parts.push(t("channels.update.needsRestart"));

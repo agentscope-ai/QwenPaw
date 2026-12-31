@@ -47,13 +47,14 @@ from qwenpaw.plugins import provision, settings, updates
 from qwenpaw.plugins._channel_worker import WorkerAdapter
 from qwenpaw.plugins.activity import PluginBusyError
 from qwenpaw.plugins.architecture import PluginManifest
+from qwenpaw.plugins.channel_adapter import _SharedProbe
 from qwenpaw.plugins.dependency_gate import admit_shared_dependencies
 from qwenpaw.plugins.execution.dependencies import (
     DependencyReadEvidence,
 )
 from qwenpaw.plugins.discovery import discover_plugins
 from qwenpaw.plugins.execution.diagnostics import StartupDiagnostics
-from qwenpaw.plugins.execution.worker_logs import _clean
+from qwenpaw.plugins.execution.worker_logs import WorkerLogs, _clean
 from qwenpaw.plugins.dependency_maintenance import (
     maintenance_barrier,
     wait_for_readers_clear,
@@ -1224,13 +1225,15 @@ async def test_t8_legacy_protocol_cold_start_cancel_and_rollback(host):
     ws = await host.workspace(f"t8-legacy")
     v1_legacy = host.artifact(f"1.0.0", legacy=True)
     await host.loader.load_plugin_from_path(v1_legacy)
-    _, ident1 = await host.identity(ws)
+    legacy, ident1 = await host.identity(ws)
     assert ident1[f"version"] == f"1.0.0"
 
     # A failed v2 candidate must restore the legacy v1 worker.
     v2_bad = host.artifact(f"2.0.0", fail_start=True)
     report = await host.loader.lifecycle.reload(KEY, new_source=v2_bad)
     assert not report.ok
+    with pytest.raises(RuntimeError, match=f"CHANNEL_NOT_PREPARED"):
+        await legacy.activate()
     _, restored = await host.identity(ws)
     assert restored[f"version"] == f"1.0.0"
     await host.emit(ws, room=f"legacy-restored")
@@ -1830,7 +1833,13 @@ async def test_lost_activate_responses_do_not_leave_consumer(
             return response
 
         monkeypatch.setattr(process._peer, f"call", lose)
-        return await original(process, **options)
+        try:
+            return await original(process, **options)
+        finally:
+            health = process.health_snapshot()
+            assert health[f"last_error"] == f"ACTIVATE_TIMEOUT"
+            assert health[f"failure_stage"] == f"activate"
+            assert health[f"failure_detail"]
 
     monkeypatch.setattr(ChannelProcess, f"activate", lose_replies)
     record = await host.loader.load_plugin_from_path(host.artifact())
@@ -2919,3 +2928,126 @@ async def test_batch_only_releases_its_own_targets(host):
     assert background.prepared == [(manager, KEY, pending)]
     assert manager._channel_targets[KEY].task is None
     assert (await manager.stop_one(KEY)).stopped
+
+
+@pytest.mark.asyncio
+async def test_cancelled_probe_does_not_cancel_waiter():
+    probe = _SharedProbe((), asyncio.create_task(asyncio.Event().wait()))
+    waiter = asyncio.create_task(probe.wait())
+    await asyncio.sleep(0)
+    await probe.cancel()
+    with pytest.raises(RuntimeError, match=f"CHANNEL_STOPPING"):
+        await waiter
+
+
+@pytest.mark.asyncio
+async def test_local_stop_does_not_cancel_foreground_start(host, monkeypatch):
+    ws = await host.workspace(f"foreground-stop")
+    manager = ws.channel_manager
+    await host.loader.load_plugin_from_path(host.artifact())
+    assert (await manager.stop_one(KEY)).stopped
+    entered = asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(IsolatedChannelProxy, f"start_prepare", pause)
+    owner = asyncio.create_task(manager.start_one(KEY, ws._config))
+    await asyncio.wait_for(entered.wait(), 10)
+    assert (await manager.stop_one(KEY)).stopped
+    with pytest.raises(RuntimeError, match=f"CHANNEL_STOPPING"):
+        await owner
+
+
+@pytest.mark.asyncio
+async def test_reload_ignores_unrelated_channel_update():
+    projector = WorkspaceProjector(lambda: [])
+    intent = WorkspaceIntent(
+        f"channel",
+        KEY,
+        KEY,
+        AsyncMock(),
+        AsyncMock(),
+        can_apply=lambda ws: ws.enabled,
+    )
+    projector._intents.append(intent)
+    projector.begin_activation(KEY, ChannelStartupBatch())
+    other = ChannelStartupBatch()
+    ws = SimpleNamespace(agent_id=f"reloading", enabled=False)
+    await projector.project_workspace(ws, batch=other)
+    assert not intent.startup.late
+    await projector.project_workspace(ws)
+    assert intent.startup.late[id(ws)] is ws
+    ws.enabled = True
+    with pytest.raises(RuntimeError, match=f"is updating"):
+        await projector.project_workspace(ws, batch=other)
+    intent.apply.assert_not_awaited()
+    await projector.finish_activation(intent.startup)
+    intent.apply.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_restart_action_for_offline_worker(monkeypatch):
+    health = {f"state": f"ready"}
+    process = SimpleNamespace(health_snapshot=lambda: health)
+    channel = SimpleNamespace(channel_process=process)
+    manager = SimpleNamespace(get_channel=AsyncMock(return_value=channel))
+    agent = SimpleNamespace(
+        channel_manager=manager,
+        config=SimpleNamespace(channels=None),
+    )
+    record = SimpleNamespace(
+        status=f"active",
+        enabled=True,
+        diagnostics=[f"channel_validation_passed"],
+    )
+    loader = SimpleNamespace(get_loaded_plugin=lambda _: record)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(plugin_loader=loader)),
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.app.agent_context.get_agent_for_request",
+        AsyncMock(return_value=agent),
+    )
+    monkeypatch.setattr(
+        config_router,
+        f"get_configurable_channel_catalog_async",
+        AsyncMock(
+            side_effect=lambda _: {KEY: {f"process_mode": f"runner_process"}},
+        ),
+    )
+    for platform in (f"connecting", f"disconnected", f"connected"):
+        health[f"platform_state"] = platform
+        row = (await config_router.list_channel_schemas(request))[KEY]
+        if platform == f"connected":
+            assert f"repair" not in row
+        else:
+            assert row[f"repair"][f"action"] == f"restart"
+    process.auth_required = True
+    health[f"platform_state"] = f"connecting"
+    row = (await config_router.list_channel_schemas(request))[KEY]
+    assert f"repair" not in row
+
+
+@pytest.mark.asyncio
+async def test_expired_prepare_budget_is_nonnegative():
+    process = ChannelProcess()
+    process._state = f"ready"
+    loop = asyncio.get_running_loop()
+    process._prepared = loop.create_future()
+    process._closed_task = loop.create_future()
+    with pytest.raises(RuntimeError, match=r"exceeded 0\.0s budget"):
+        await process.wait_prepared(timeout=-0.25)
+
+
+def test_driver_prepare_failure_is_logged_as_error(monkeypatch):
+    submit = Mock()
+    monkeypatch.setattr(
+        f"qwenpaw.plugins.execution.worker_logs._submit",
+        submit,
+    )
+    spec = SimpleNamespace(plugin_id=KEY, instance_id=f"one", generation=1)
+    logs = WorkerLogs(spec, f"run", channel_clean=_clean)
+    logs.feed(b'startup_diagnostic_error {"event": "driver_prepare_failed"}\n')
+    assert submit.call_args.kwargs[f"level"] == logging.ERROR

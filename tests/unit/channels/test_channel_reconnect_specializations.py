@@ -612,7 +612,14 @@ async def test_telegram_accepts_local_proxy_with_auth():
         AsyncMock(),
         AsyncMock(),
     )
-    platform.prepare_local()
+
+    async def polling():
+        platform._connected_event.set()
+        await asyncio.Event().wait()
+
+    platform._run_polling = polling
+    await platform.start()
+    await platform.stop()
     assert platform._proxy.auth == (f"user", f"password")
     await platform._teardown(platform._build_application())
 
@@ -736,3 +743,65 @@ async def test_cancelled_driver_start_does_not_report_failure():
     with pytest.raises(asyncio.CancelledError):
         await driver.start({})
     driver._context.set_platform_state.assert_awaited_once_with(f"connecting")
+
+
+@pytest.mark.asyncio
+async def test_sip_backoff_resets_only_on_registration(monkeypatch):
+    mod = _import_plugin_module(f"sip", f"qwenpaw_channel_sip.pyvoip_backend")
+    backend = mod.PyVoIPBackend(f"server", 5060, f"user", f"password")
+    phones = [Mock() for _ in range(4)]
+    phones[0].start.side_effect = TimeoutError()
+    phones[1].get_status.side_effect = [f"REGISTERING", f"FAILED"]
+    phones[2].get_status.side_effect = [
+        f"REGISTERING",
+        f"REGISTERED",
+        f"FAILED",
+    ]
+    phones[3].start.side_effect = PermissionError()
+    backend._new_phone = Mock(side_effect=phones)
+    backend.on_state_changed = AsyncMock()
+    sleep = AsyncMock()
+    monkeypatch.setattr(mod, f"ResourceClaim", Mock())
+    monkeypatch.setattr(asyncio, f"sleep", sleep)
+    try:
+        await backend.start()
+        await asyncio.wait_for(backend._watchdog, 3)
+        assert sleep.await_args_list == [
+            call(2),
+            call(1),
+            call(4),
+            call(1),
+            call(1),
+            call(2),
+        ]
+        assert backend.on_state_changed.await_args_list == [
+            call(f"disconnected"),
+            call(f"connecting"),
+            call(f"disconnected"),
+            call(f"connecting"),
+            call(f"connected"),
+            call(f"disconnected"),
+            call(f"connecting"),
+            call(f"failed"),
+        ]
+    finally:
+        await backend.stop()
+    for phone in phones:
+        phone.stop.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_sip_port_conflict_is_not_retried(monkeypatch):
+    mod = _import_plugin_module(f"sip", f"qwenpaw_channel_sip.pyvoip_backend")
+    backend = mod.PyVoIPBackend(f"server", 5060, f"user", f"password")
+    phone = Mock()
+    phone.start.side_effect = OSError(mod.errno.EADDRINUSE, f"busy")
+    backend._new_phone = Mock(return_value=phone)
+    monkeypatch.setattr(mod, f"ResourceClaim", Mock())
+    try:
+        with pytest.raises(RuntimeError, match=f"SIP_PORT_ALREADY_IN_USE"):
+            await backend.start()
+        assert backend._watchdog is None
+    finally:
+        await backend.stop()
+    phone.stop.assert_called_once()

@@ -2265,14 +2265,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         except asyncio.CancelledError:
             if target.status == f"starting":
                 await self._discard_start(target)
-            elif (
-                activation is not None
-                and target.status in {f"stopping", f"residual"}
-                and not asyncio.current_task().cancelling()
-            ):
-                # A local stop must not cancel other workspaces' release.
-                raise RuntimeError(f"CHANNEL_STOPPING") from None
-            raise
+            if asyncio.current_task().cancelling():
+                raise
+            raise RuntimeError(f"CHANNEL_STOPPING") from None
 
     async def _discard_start(self, target: _ChannelTargetState):
         """Retire only this generation without cancelling its caller."""
@@ -2281,7 +2276,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         key = target.key
         handle = target.handle
         assert handle is not None
-        target.task = None
+        # Cleanup runs in a separate task. Never ask it to join its owner.
+        if target.task is asyncio.current_task():
+            target.task = None
         async with self._channel_lifecycle_locks[key]:
             if (
                 self._channel_targets.get(key) is not target

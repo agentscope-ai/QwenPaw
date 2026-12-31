@@ -1811,6 +1811,8 @@
       "stages": {
         "probe": "Verificando o plugin",
         "start": "Iniciando o canal",
+        "register": "Registrando canal",
+        "construct": "Criando canal",
         "registered": "Canal registrado",
         "activate_retry": "Tentando ativar novamente",
         "launch": "Iniciando o processo",
@@ -1822,6 +1824,7 @@
         "process_ready": "Processo pronto",
         "prepare": "Preparando o driver",
         "await_driver_prepare": "Aguardando o driver",
+        "driver_activated": "Driver ativado",
         "driver_prepared": "Driver pronto",
         "activate": "Ativando o driver",
         "platform": "Conexão com a plataforma",

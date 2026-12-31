@@ -424,17 +424,6 @@ async def list_channel_schemas(request: Request) -> dict:
             target = get_target(key) if callable(get_target) else None
             channel = await manager.get_channel(key)
             _attach_channel_runtime(row, channel, target or {})
-            if (
-                key in active_records
-                and row.get(f"availability") in {f"starting", f"failed"}
-                and row.get(f"worker_state") != f"residual"
-                and row.get(f"reason_code") != f"AUTH_REQUIRED"
-            ):
-                row[f"repair"] = {
-                    f"action": f"restart",
-                    f"plugin_id": row.get(f"plugin_id", key),
-                    f"channel_key": key,
-                }
     registry = getattr(loader, "registry", None)
     workspace_dir = getattr(agent, "workspace_dir", None)
     if workspace_dir is not None:
@@ -463,8 +452,26 @@ async def list_channel_schemas(request: Request) -> dict:
             in description.descriptor.capabilities
             and key not in occupied,
         )
-        if row.get("availability") in {"running", "validated"}:
-            row.pop("repair", None)
+        availability = row.get(f"availability")
+        if availability in {f"running", f"validated"}:
+            row.pop(f"repair", None)
+        offline = (
+            availability == f"validated"
+            and row.get(f"worker_state") == f"ready"
+            and row.get(f"runtime_state") in {f"connecting", f"disconnected"}
+        )
+        if (
+            key in active_records
+            and row.get(f"process_mode") == f"runner_process"
+            and (availability in {f"starting", f"failed"} or offline)
+            and row.get(f"worker_state") != f"residual"
+            and row.get(f"reason_code") != f"AUTH_REQUIRED"
+        ):
+            row[f"repair"] = {
+                f"action": f"restart",
+                f"plugin_id": row.get(f"plugin_id", key),
+                f"channel_key": key,
+            }
     return result
 
 

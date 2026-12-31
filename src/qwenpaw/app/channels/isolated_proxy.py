@@ -17,7 +17,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import sys
 import tempfile
 import time
 import uuid
@@ -567,9 +566,10 @@ class IsolatedChannelProxy(BaseChannel):
                     timeout=prepare_timeout,
                 )
             elif not cold_start:
-                await self._wait_connected(
-                    timeout=self._connection_timeout or prepare_timeout,
-                )
+                timeout = self._connection_timeout
+                if prepare_timeout is not None:
+                    timeout = min(timeout or prepare_timeout, prepare_timeout)
+                await self._wait_connected(timeout=timeout)
             self._prepare_completed = True
 
     async def activate(self, *, timeout: float = 5.0):
@@ -577,6 +577,8 @@ class IsolatedChannelProxy(BaseChannel):
         async with self._lifecycle_lock:
             if not self.enabled or self._started:
                 return
+            if self._state_closed or not self._prepare_completed:
+                raise RuntimeError(f"CHANNEL_NOT_PREPARED")
             if self.supports_prepare:
                 # A lost reply does not undo activation in the worker.
                 await self.channel_process.activate(timeout=timeout)

@@ -983,7 +983,7 @@ class PluginProcess(Generic[_Launch]):
                 self._drain_logs(self._process, logs),
             )
             self._tree = ProcessTree(self._process.pid)
-            self.log_startup("worker_spawned")
+            self._enter_startup_stage("worker_spawned")
         except (asyncio.CancelledError, Exception) as exc:
             self._spawn_error = "PROCESS_TREE_UNAVAILABLE"
             self.log_startup("spawn_failed", error=exc)
@@ -1004,7 +1004,7 @@ class PluginProcess(Generic[_Launch]):
             expected_requirements=self._spec.requirements,
         )
         self.observed_hello = dict(hello)
-        self.log_startup(
+        self._enter_startup_stage(
             "hello_received",
             python_abi=hello.get("python_abi"),
             platform_tag=hello.get("platform_tag"),
@@ -1189,11 +1189,14 @@ class PluginProcess(Generic[_Launch]):
             else:
                 await _await()
         except asyncio.TimeoutError:
+            if timeout is None:
+                raise
             self._prepare_state = f"failed"
             self._last_error = f"PREPARE_TIMEOUT"
             self._failure_stage = f"prepare"
+            budget = max(0.0, timeout)
             self._failure_detail = (
-                f"Driver local preparation exceeded {timeout:.1f}s budget"
+                f"Driver local preparation exceeded {budget:.1f}s budget"
             )
             raise self.error_type(
                 f"PREPARE_TIMEOUT",
@@ -1223,6 +1226,15 @@ class PluginProcess(Generic[_Launch]):
             raise self.error_type(f"DRIVER_NOT_PREPARED", stage=f"activate")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError(f"timeout must be positive")
+        try:
+            await self._confirm_activation(spec, timeout)
+        except self.error_type as exc:
+            self._last_error = exc.reason_code
+            self._failure_stage = exc.stage
+            self._failure_detail = exc.detail or exc.reason_code
+            raise
+
+    async def _confirm_activation(self, spec, timeout: float) -> None:
         payload = self._identity(spec).to_mapping()
         # The driver can call the host before the reply reaches us.
         self._activation = f"granted"

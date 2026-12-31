@@ -2078,6 +2078,8 @@
       "stages": {
         "probe": "检查插件",
         "start": "启动渠道",
+        "register": "注册渠道",
+        "construct": "创建渠道实例",
         "registered": "已注册渠道",
         "activate_retry": "重新启用驱动",
         "launch": "启动进程",
@@ -2089,6 +2091,7 @@
         "process_ready": "进程已就绪",
         "prepare": "准备驱动",
         "await_driver_prepare": "等待驱动就绪",
+        "driver_activated": "驱动已启用",
         "driver_prepared": "驱动已就绪",
         "activate": "启用驱动",
         "platform": "连接平台",

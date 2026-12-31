@@ -3375,7 +3375,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             ignored_files,
         )
         swapped: Path | None = None
-        activated_new = False
         old_unloaded = False
         cleanup_errors: list[str] = []
         try:
@@ -3442,7 +3441,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 (not old_enabled and new_record.status == "inactive")
                 or self._reload_already_committed(
                     plugin_id,
-                    False,
                     previous_instance=inst,
                     generation=old_generation + 1,
                 )
@@ -3454,16 +3452,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     plugin_updates.mark_update_committed,
                     plugin_id,
                 )
-            activated_new = True
-            cleanup_errors = await self._finish_committed_reload(
-                plugin_id,
-                swapped,
-            )
         except BaseException as exc:
             occupied = "restart required" in str(exc)
             committed = self._reload_already_committed(
                 plugin_id,
-                activated_new,
                 previous_instance=inst,
                 generation=old_generation + 1,
             )
@@ -3515,37 +3507,37 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     generation=old_generation,
                     dependency_admission=old_admission,
                 )
-            if committed and not isinstance(exc, asyncio.CancelledError):
-                await self._finish_committed_reload(plugin_id, swapped)
             if isinstance(exc, asyncio.CancelledError):
                 raise
             if committed:
+                cleanup_errors.append(str(exc) or type(exc).__name__)
+            else:
+                errors = [str(exc)]
+                needs_restart = occupied
+                if restore is not None:
+                    errors.extend(restore.errors)
+                    outcome = f"restored" if restore.ok else f"not restored"
+                    errors.append(
+                        f"New version was not enabled; previous service "
+                        f"was {outcome}",
+                    )
+                    needs_restart = needs_restart or (
+                        restore.needs_restart or not restore.ok
+                    )
                 return ReloadReport(
                     plugin_id=plugin_id,
-                    ok=True,
-                    needs_restart=True,
-                    errors=[str(exc)],
-                    generation=old_generation + 1,
+                    ok=False,
+                    needs_restart=needs_restart,
+                    rolled_back=restore is not None and restore.ok,
+                    errors=errors,
+                    generation=old_generation,
                 )
-            errors = [str(exc)]
-            needs_restart = occupied
-            if restore is not None:
-                errors.extend(restore.errors)
-                errors.append(
-                    "New version was not enabled; previous service "
-                    + ("was restored" if restore.ok else "was not restored"),
-                )
-                needs_restart = needs_restart or (
-                    restore.needs_restart or not restore.ok
-                )
-            return ReloadReport(
-                plugin_id=plugin_id,
-                ok=False,
-                needs_restart=needs_restart,
-                rolled_back=restore is not None and restore.ok,
-                errors=errors,
-                generation=old_generation,
+        try:
+            cleanup_errors.extend(
+                await self._finish_committed_reload(plugin_id, swapped),
             )
+        except Exception as exc:
+            cleanup_errors.append(str(exc) or type(exc).__name__)
         return ReloadReport(
             plugin_id=plugin_id,
             ok=True,
@@ -3557,14 +3549,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
     def _reload_already_committed(
         self,
         plugin_id: str,
-        activated_new: bool,
         *,
         previous_instance: Any,
         generation: int,
     ) -> bool:
         """Whether the new version is already the committed service."""
-        if activated_new:
-            return True
         instance = self.lifecycle.get_instance(plugin_id)
         current = self._loaded_plugins.get(plugin_id)
         return bool(
