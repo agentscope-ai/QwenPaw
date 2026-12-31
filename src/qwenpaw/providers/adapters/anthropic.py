@@ -76,6 +76,8 @@ class AnthropicModel(AnthropicChatModel):
         )
         self._qp_cached_client = None
         self._qp_cached_client_key = ()
+        self._qp_client_leases: Dict[int, int] = {}
+        self._qp_retired_clients: set[int] = set()
         super().__init__(**kwargs)
 
     def _get_or_create_client(self) -> Any:
@@ -122,8 +124,24 @@ class AnthropicModel(AnthropicChatModel):
         previous_client = self._qp_cached_client
         client = self._get_or_create_client()
         if previous_client is not None and previous_client is not client:
-            await previous_client.close()
+            if self._qp_client_leases.get(id(previous_client), 0) > 0:
+                self._qp_retired_clients.add(id(previous_client))
+            else:
+                await previous_client.close()
         return client
+
+    async def _release_client(self, client: Any) -> None:
+        """Close a leased client once its last in-flight request finishes."""
+        client_id = id(client)
+        remaining = self._qp_client_leases.get(client_id, 0) - 1
+        if remaining > 0:
+            self._qp_client_leases[client_id] = remaining
+            return
+        self._qp_client_leases.pop(client_id, None)
+        retired = client_id in self._qp_retired_clients
+        self._qp_retired_clients.discard(client_id)
+        if self._qp_auth_mode == f"auth_token" or retired:
+            await client.close()
 
     async def _call_api(
         self,
@@ -175,24 +193,28 @@ class AnthropicModel(AnthropicChatModel):
         kw["messages"] = formatted
 
         client = await self._request_client()
+        client_id = id(client)
+        self._qp_client_leases[client_id] = (
+            self._qp_client_leases.get(client_id, 0) + 1
+        )
         start = datetime.now()
-        response = None
+        stream_handed_off = False
         try:
             response = await client.messages.create(**kw)
             if self.stream:
+                stream_handed_off = True
                 return self._owned_stream(start, response, client)
             return await self._parse_anthropic_completion_response(
                 start,
                 response,
             )
         finally:
-            if self._qp_auth_mode == f"auth_token" and (
-                not self.stream or response is None
-            ):
-                await client.close()
+            if not stream_handed_off:
+                await self._release_client(client)
 
     async def _owned_stream(self, start, response, client):
         """Keep the model-owned transport alive until streaming finishes."""
+        chunks = None
         try:
             chunks = self._parse_anthropic_stream_completion_response(
                 start,
@@ -201,5 +223,9 @@ class AnthropicModel(AnthropicChatModel):
             async for chunk in chunks:
                 yield chunk
         finally:
-            if self._qp_auth_mode == f"auth_token":
-                await client.close()
+            try:
+                aclose = getattr(chunks, f"aclose", None)
+                if aclose is not None:
+                    await aclose()
+            finally:
+                await self._release_client(client)
