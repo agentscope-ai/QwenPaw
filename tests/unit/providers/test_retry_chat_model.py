@@ -6,6 +6,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, cast
 
+import httpx
 import pytest
 from agentscope.agent import Agent, InjectionConfig
 from agentscope.message import (
@@ -167,12 +168,13 @@ class _NonCooperativeStreamModel:
     parameters = None
     _provider_id = "unit"
 
-    def __init__(self) -> None:
+    def __init__(self, *, emit_prefix: bool = False) -> None:
         self.calls = 0
         self.active = 0
         self.max_active = 0
         self.release = asyncio.Event()
         self.closed = asyncio.Event()
+        self.emit_prefix = emit_prefix
 
     async def __call__(
         self,
@@ -186,6 +188,11 @@ class _NonCooperativeStreamModel:
         self.active += 1
         self.max_active = max(self.max_active, self.active)
         try:
+            if self.emit_prefix:
+                yield ChatResponse(
+                    content=[TextBlock(text="partial")],
+                    is_last=False,
+                )
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
@@ -717,7 +724,7 @@ async def test_stream_timeout_reads_environment_after_model_creation(
 
 
 @pytest.mark.asyncio
-async def test_stream_idle_timeout_does_not_retry_after_output() -> None:
+async def test_stream_idle_timeout_after_output_with_retries_disabled() -> None:
     _limiters.clear()
     state = {
         "started": asyncio.Event(),
@@ -729,12 +736,7 @@ async def test_stream_idle_timeout_does_not_retry_after_output() -> None:
         )
         model = RetryChatModel(
             inner,  # type: ignore[arg-type]
-            retry_config=RetryConfig(
-                enabled=True,
-                max_retries=2,
-                backoff_base=0.01,
-                backoff_cap=0.01,
-            ),
+            retry_config=RetryConfig(enabled=False),
             rate_limit_config=RateLimitConfig(
                 max_concurrent=1,
                 max_qpm=0,
@@ -766,6 +768,130 @@ async def test_stream_idle_timeout_does_not_retry_after_output() -> None:
         assert _limiters[model.model_key].stats()["current_in_flight"] == 0
     finally:
         _limiters.clear()
+
+
+@pytest.mark.parametrize("disconnect", [False, True], ids=["idle", "remote"])
+async def test_stream_retry_replays_only_unseen_output(
+    disconnect: bool,
+) -> None:
+    """The retry replaces the failed request without repeating its deltas."""
+    first_thinking = ThinkingBlock(id="original-thinking", thinking="Reason")
+    first_text = TextBlock(id="original-text", text="Partial")
+    tool_call = ToolCallBlock(id="call-1", name="lookup", input="{}")
+
+    async def interrupted() -> AsyncGenerator[ChatResponse, None]:
+        yield ChatResponse(content=[first_thinking], is_last=False)
+        yield ChatResponse(content=[first_text], is_last=False)
+        if disconnect:
+            raise httpx.RemoteProtocolError("incomplete chunked read")
+        await asyncio.Event().wait()
+
+    async def recovered() -> AsyncGenerator[ChatResponse, None]:
+        thinking = ThinkingBlock(id="new-thinking", thinking="Reason")
+        text = TextBlock(id="new-text", text="Partial reply")
+        yield ChatResponse(content=[thinking], is_last=False)
+        yield ChatResponse(
+            content=[TextBlock(id=text.id, text="Par")],
+            is_last=False,
+        )
+        yield ChatResponse(
+            content=[TextBlock(id=text.id, text="tial reply"), tool_call],
+            is_last=False,
+        )
+        yield ChatResponse(content=[thinking, text, tool_call], is_last=True)
+
+    inner = _IdleStreamModel([interrupted(), recovered()])
+    model = RetryChatModel(
+        inner,  # type: ignore[arg-type]
+        retry_config=RetryConfig(max_retries=1, backoff_base=0.01),
+        stream_idle_timeout=0.02,
+    )
+    stream = cast(AsyncGenerator[ChatResponse, None], await model(messages=[]))
+    chunks = [chunk async for chunk in stream]
+
+    assert inner.calls == 2
+    deltas = [block for chunk in chunks[:-1] for block in chunk.content]
+    assert deltas == [
+        first_thinking,
+        first_text,
+        chunks[-1].content[1].model_copy(update={"text": " reply"}),
+        tool_call,
+    ]
+    assert chunks[-1].is_last
+    assert [block.id for block in chunks[-1].content] == [
+        first_thinking.id,
+        first_text.id,
+        tool_call.id,
+    ]
+    assert isinstance(chunks[-1].content[1], TextBlock)
+    assert chunks[-1].content[1].text == "Partial reply"
+    assert _limiters[model.model_key].stats()["current_in_flight"] == 0
+
+
+@pytest.mark.parametrize("replayed_text", ["Different answer", "Par"])
+async def test_stream_retry_preserves_partial_output_on_mismatch(
+    replayed_text: str,
+) -> None:
+    async def interrupted() -> AsyncGenerator[ChatResponse, None]:
+        yield ChatResponse(
+            content=[TextBlock(text="Partial")],
+            is_last=False,
+        )
+        raise httpx.RemoteProtocolError("incomplete chunked read")
+
+    async def incompatible() -> AsyncGenerator[ChatResponse, None]:
+        text = TextBlock(text=replayed_text)
+        yield ChatResponse(content=[text], is_last=False)
+        yield ChatResponse(content=[text], is_last=True)
+
+    inner = _IdleStreamModel([interrupted(), incompatible()])
+    model = RetryChatModel(
+        inner,  # type: ignore[arg-type]
+        retry_config=RetryConfig(max_retries=2, backoff_base=0.01),
+    )
+    stream = cast(AsyncGenerator[ChatResponse, None], await model(messages=[]))
+
+    assert (await anext(stream)).content[0].text == "Partial"
+    with pytest.raises(httpx.RemoteProtocolError, match="incomplete"):
+        await anext(stream)
+    assert inner.calls == 2
+    assert _limiters[model.model_key].stats()["current_in_flight"] == 0
+
+
+async def test_stream_retry_stops_at_configured_attempt_limit() -> None:
+    async def interrupted() -> AsyncGenerator[ChatResponse, None]:
+        yield ChatResponse(content=[TextBlock(text="Partial")], is_last=False)
+        raise httpx.RemoteProtocolError("incomplete chunked read")
+
+    inner = _IdleStreamModel([interrupted(), interrupted()])
+    model = RetryChatModel(
+        inner,  # type: ignore[arg-type]
+        retry_config=RetryConfig(max_retries=1, backoff_base=0.01),
+    )
+    stream = cast(AsyncGenerator[ChatResponse, None], await model(messages=[]))
+    assert (await anext(stream)).content[0].text == "Partial"
+    with pytest.raises(httpx.RemoteProtocolError, match="incomplete"):
+        await anext(stream)
+    assert inner.calls == 2
+
+
+async def test_stream_retry_preserves_an_already_published_tool_call() -> None:
+    tool = ToolCallBlock(id="call-1", name="lookup", input='{"query":')
+
+    async def interrupted() -> AsyncGenerator[ChatResponse, None]:
+        yield ChatResponse(content=[tool], is_last=False)
+        raise httpx.RemoteProtocolError("incomplete chunked read")
+
+    inner = _IdleStreamModel([interrupted()])
+    model = RetryChatModel(
+        inner,  # type: ignore[arg-type]
+        retry_config=RetryConfig(max_retries=1),
+    )
+    stream = cast(AsyncGenerator[ChatResponse, None], await model(messages=[]))
+    assert (await anext(stream)).content == [tool]
+    with pytest.raises(httpx.RemoteProtocolError):
+        await anext(stream)
+    assert inner.calls == 1
 
 
 @pytest.mark.asyncio
@@ -843,15 +969,17 @@ async def test_slow_stream_close_continues_in_background(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("emit_prefix", [False, True], ids=["new", "partial"])
 async def test_deferred_cleanup_quarantines_model_without_retry(
     monkeypatch: pytest.MonkeyPatch,
+    emit_prefix: bool,
 ) -> None:
     monkeypatch.setattr(
         "qwenpaw.providers.retry_chat_model._STREAM_CLEANUP_TIMEOUT",
         0.02,
     )
     _limiters.clear()
-    inner = _NonCooperativeStreamModel()
+    inner = _NonCooperativeStreamModel(emit_prefix=emit_prefix)
     model = RetryChatModel(
         inner,  # type: ignore[arg-type]
         retry_config=RetryConfig(
@@ -868,10 +996,13 @@ async def test_deferred_cleanup_quarantines_model_without_retry(
             acquire_timeout=10.0,
         ),
         stream_first_content_timeout=0.05,
+        stream_idle_timeout=0.05,
     )
     try:
         result = await model(messages=[])
         stream = cast(AsyncGenerator[Any, None], result)
+        if emit_prefix:
+            assert (await anext(stream)).content[0].text == "partial"
         with pytest.raises(StreamIdleTimeoutError) as exc_info:
             await anext(stream)
 

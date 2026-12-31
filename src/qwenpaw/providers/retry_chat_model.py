@@ -35,6 +35,7 @@ from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
 from qwenpaw.exceptions import (
     RateLimitExceededException,
+    StreamIdleTimeoutError,
 )
 
 from ..constant import (
@@ -52,9 +53,14 @@ from .error_utils import extract_status_code as _extract_status_code
 from .model_capability_cache import get_capability_cache
 from .model_error_policy import (
     is_retryable_same_model,
+    is_stream_transport_error,
 )
 from .rate_limiter import LLMRateLimiter, get_rate_limiter
-from .stream_progress import has_meaningful_stream_content
+from .stream_progress import (
+    StreamReplay,
+    StreamReplayMismatchError,
+    has_meaningful_stream_content,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,30 +112,6 @@ class _AcquireTimeoutError(RateLimitExceededException):
     ``isinstance`` and raise immediately without calling
     ``report_rate_limit()`` or attempting another retry.
     """
-
-
-class StreamIdleTimeoutError(TimeoutError):
-    """Raised when an LLM stream stops producing content-bearing chunks."""
-
-    def __init__(
-        self,
-        model_key: str,
-        timeout_seconds: float,
-        setting_name: str | None = None,
-        cleanup_deferred: bool = False,
-    ) -> None:
-        self.model_key = model_key
-        self.timeout_seconds = timeout_seconds
-        self.cleanup_deferred = cleanup_deferred
-        setting_hint = (
-            f". Set {setting_name} to adjust this timeout"
-            if setting_name
-            else ""
-        )
-        super().__init__(
-            f"LLM stream for {model_key} produced no content for "
-            f"{timeout_seconds:g}s{setting_hint}",
-        )
 
 
 class StreamCleanupPendingError(TimeoutError):
@@ -1089,8 +1071,9 @@ class RetryChatModel(ChatModelBase):
         acquired_at: float = 0.0,
         first_content_budget: float | None = None,
     ) -> AsyncGenerator[ChatResponse, None]:
-        """Yield chunks from *stream*; on transient failure, retry the full
-        request and yield from the new stream instead.
+        """Yield stream chunks and retry eligible failures within the budget.
+
+        After publication, a retry must extend the output already sent.
 
         Args:
             acquired_at: Timestamp from ``limiter.acquire()``, forwarded to
@@ -1102,7 +1085,8 @@ class RetryChatModel(ChatModelBase):
         pending_stream: AsyncGenerator[ChatResponse, None] | None = stream
         pending_acquired_at = acquired_at
         reasoning_injected = False
-        emitted = False
+        replay = StreamReplay(enabled=attempt < max_attempts)
+        interrupted: Exception | None = None
 
         while True:
             try:
@@ -1114,14 +1098,14 @@ class RetryChatModel(ChatModelBase):
                         first_content_budget,
                     )
                     try:
-                        async for chunk in active_stream:
-                            emitted = emitted or (
-                                has_meaningful_stream_content(chunk.content)
-                            )
+                        async for chunk in replay.consume(
+                            active_stream,
+                            interruption=interrupted,
+                        ):
                             yield chunk
                     finally:
                         await active_stream.aclose()
-                    return  # stream completed without error
+                    return
 
                 acquired = False
                 owns_semaphore = True
@@ -1159,18 +1143,43 @@ class RetryChatModel(ChatModelBase):
                         pending_acquired_at = retry_acquired_at
                         continue
 
-                    yield result
+                    if interrupted is not None:
+                        for resumed_chunk in replay.resume(
+                            result,
+                            interrupted,
+                        ):
+                            yield resumed_chunk
+                    else:
+                        yield result
                     return
                 finally:
                     if owns_semaphore and acquired:
                         limiter.release()
 
+            except StreamReplayMismatchError as mismatch:
+                logger.warning(
+                    "%s for %s",
+                    mismatch,
+                    self.model_key,
+                )
+                raise mismatch.interruption from mismatch
             except Exception as retry_exc:
                 pending_stream = None
-                if emitted:
+                if (
+                    replay.emitted
+                    and interrupted is None
+                    and not (
+                        replay.can_resume
+                        and (
+                            isinstance(retry_exc, StreamIdleTimeoutError)
+                            or is_stream_transport_error(retry_exc)
+                        )
+                    )
+                ):
                     raise
                 if (
-                    not reasoning_injected
+                    not replay.emitted
+                    and not reasoning_injected
                     and _is_missing_reasoning_content_error(retry_exc)
                     and _enable_reasoning_content_fallback(
                         self,
@@ -1197,6 +1206,8 @@ class RetryChatModel(ChatModelBase):
                 if not _is_retryable(retry_exc) or attempt >= max_attempts:
                     raise
 
+                if replay.emitted and interrupted is None:
+                    interrupted = retry_exc
                 retry_delay = _compute_backoff(attempt, self._retry_config)
                 logger.warning(
                     "LLM stream failed (attempt %d/%d): %s. "
