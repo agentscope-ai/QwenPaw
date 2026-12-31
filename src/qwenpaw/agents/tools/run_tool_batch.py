@@ -694,6 +694,8 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
     actions: list[dict[str, Any]],
     stop_on_error: bool = True,
     maxstep: int = DEFAULT_MAX_EXECUTION_STEPS,
+    *,
+    last_only: bool = False,
 ) -> tuple[list[dict[str, Any]], list[Any], list[Any] | None]:
     """Execute a list of actions with simple control flow support."""
     results: list[dict[str, Any]] = []
@@ -888,8 +890,14 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
             break
         result = _response_payload(response)
 
+        stop_after_step = not result.get("ok", True) and step_stop
+        # The first text block is in the step result. Further text can
+        # follow an attachment and belongs to this step, not the file.
+        keep_extra_text = (
+            not last_only or stop_after_step or index == len(actions) - 1
+        )
         step_content = result.pop("_raw_blocks", [])
-        non_text_blocks: list[Any] = []
+        extra_blocks: list[Any] = []
         current_text_block: Any | None = None
         for block in step_content:
             block_type = (
@@ -899,13 +907,13 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
             )
             if block_type == "text" and current_text_block is None:
                 current_text_block = block
-            else:
-                non_text_blocks.append(block)
+            elif block_type != "text" or keep_extra_text:
+                extra_blocks.append(block)
 
         last_text_block = current_text_block
-        all_content_blocks.extend(non_text_blocks)
+        all_content_blocks.extend(extra_blocks)
 
-        files_info = _extract_files_info(non_text_blocks)
+        files_info = _extract_files_info(extra_blocks)
         if files_info:
             result["files"] = files_info
 
@@ -913,7 +921,7 @@ async def _run_steps(  # pylint: disable=too-many-branches,too-many-statements
             {"step": index, "tool_name": tool_name, **result},
         )
 
-        if not result.get("ok", True) and step_stop:
+        if stop_after_step:
             break
 
         await _wait_after_step(step)
@@ -1253,6 +1261,7 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
         actions,
         stop_on_error,
         maxstep=maxstep,
+        last_only=last_only,
     )
     return _build_batch_response(
         actions,
