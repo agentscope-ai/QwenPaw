@@ -545,9 +545,10 @@ class VoiceWorker:
             )
             if self._clock is not None:
                 self._spoken_end = self._clock
-            segment = self._segment(cut=interrupted)
-            self._segments.append(segment)
-            self._ended.update(dict.fromkeys(self._parts, segment))
+            if self.timed:  # match late captions to earlier audio
+                segment = self._segment(cut=interrupted)
+                self._segments.append(segment)
+                self._ended.update(dict.fromkeys(self._parts, segment))
         self._clip = self._phrase = ""
         self._parts = {}
         if not self._items:

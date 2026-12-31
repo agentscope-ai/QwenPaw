@@ -77,6 +77,29 @@ it("uses the QwenPaw draft and hangs up when the Harness changes", async () => {
   expect(sockets).toHaveLength(1);
 });
 
+it("keeps only live controls while the chat selection is pending", async () => {
+  const { sockets } = fakeBrowser();
+  vi.stubGlobal("QwenPaw", fakeHost());
+  const choice = { expected_session_backend: "qwenpaw" };
+  const view = (selection: ChatSelection | null) =>
+    panel("chat", "agent", undefined, selection);
+  const { rerender } = render(view(choice));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Start voice chat" }),
+  );
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  act(() => {
+    sockets[0].open();
+    sockets[0].receive({ type: "ready" });
+  });
+  rerender(view(null));
+  fireEvent.click(screen.getAllByRole("button", { name: "Hang up" })[0]);
+  expect(screen.queryByRole("button")).toBeNull();
+  rerender(view(choice));
+  await screen.findByRole("button", { name: "Start voice chat" });
+  expect(sockets).toHaveLength(1);
+});
+
 // Typed text always takes the chat's own send and steer path, even if the
 // voice model could take text.
 it.each([

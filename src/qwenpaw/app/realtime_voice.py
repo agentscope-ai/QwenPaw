@@ -409,13 +409,18 @@ class VoiceCall:
             if following and self.dialogue.turn is not following:
                 self.dialogue.changed = True
             await self._announce_changes()
-            while self.dialogue.answers:
+            batch_size = len(self.dialogue.answers)
+        # Let controls and audio through between replies. New answers wake
+        # the next refresh instead of extending this one.
+        for _ in range(batch_size):
+            async with self.order:
                 reply, text, phase = self.dialogue.answers.popleft()
                 # Without a reply it was typed: no delegation may take it.
                 kind = "result" if reply else "standalone"
                 # The plugin decides what a phase means.
                 marked = {"phase": phase} if phase else {}
                 await self._feedback(reply, kind, text=text, **marked)
+        async with self.order:
             await self._announce_approvals()
 
     async def _announce_approvals(self) -> None:

@@ -42,6 +42,7 @@ from qwenpaw.providers import retry_chat_model
 from qwenpaw.providers.fallback_chat_model import FallbackChatModel
 from qwenpaw.providers.rate_limiter import _limiters
 from qwenpaw.providers.retry_chat_model import RetryChatModel, RetryConfig
+from qwenpaw.providers.typesafe_provider import TypeSafeEvaluationError
 from qwenpaw.app.voice_dialogue import (
     ChatTurn,
     Conversation,
@@ -1706,21 +1707,58 @@ async def test_voice_does_not_join_an_automated_run(speaker):
     await speaker.call.close()
 
 
-@pytest.mark.parametrize("changed", ["harness", "approval", None])
-async def test_voice_rechecks_the_chat_at_registration(speaker, changed):
-    ws = speaker.console
-    # The user chose QwenPaw for this chat despite the agent's default.
+async def qwenpaw_chat_with_external_default(ws):
     ws.config.backend = "codex"
     chat = await ws.chat_manager.get_chat(CHAT.chat_id)
     chat.source = "chat"
-    runtime = {
-        "backend": "qwenpaw",
-        "harness_settings": {"qwenpaw": {"approval_preset": "STRICT"}},
-    }
-    chat.meta = {"runtime_context": runtime}
+    chat.meta = {"runtime_context": {"backend": "qwenpaw"}}
     ws.session = None
     ws.chat_harness = Workspace.chat_harness.__get__(ws)
     ws.backend_runtime = SimpleNamespace(approval_capabilities=lambda _: None)
+    return chat
+
+
+@pytest.mark.parametrize(
+    "available, expected",
+    [(True, "JEV"), (False, "STRICT")],
+)
+async def test_voice_checks_inherited_approval_on_the_chat_harness(
+    speaker,
+    monkeypatch,
+    available,
+    expected,
+):
+    ws = speaker.console
+    await qwenpaw_chat_with_external_default(ws)
+    ws.agent_id = CHAT.agent_id
+    ws.config.decision_model = None
+    monkeypatch.setattr(
+        "qwenpaw.app.voice_dialogue.load_agent_config",
+        lambda _: ws.config,
+    )
+    resolve = Mock(return_value=(Mock(), "reviewer"))
+    if not available:
+        resolve.side_effect = TypeSafeEvaluationError("No decision model")
+    monkeypatch.setattr(
+        "qwenpaw.services.session_thinking.resolve_decision_model",
+        resolve,
+    )
+    await speaker.call.control(
+        {"type": "session.settings", "approval_level": "JEV"},
+    )
+    await speaker.say("check the disk", handoff=True)
+    await speaker.finish()
+    await speaker.call.close()
+    (request,) = ws.requests
+    assert request.request_context["approval_level"] == expected
+
+
+@pytest.mark.parametrize("changed", ["harness", "approval", None])
+async def test_voice_rechecks_the_chat_at_registration(speaker, changed):
+    ws = speaker.console
+    chat = await qwenpaw_chat_with_external_default(ws)
+    runtime = chat.meta["runtime_context"]
+    runtime["harness_settings"] = {"qwenpaw": {"approval_preset": "STRICT"}}
     speaker.dialogue.chat = replace(CHAT, expected_approval="STRICT")
     admit = ws.sessions.admit
     results = []
@@ -2045,6 +2083,27 @@ async def next_prompt(speaker):
     await speaker.finish()
     await speaker.call.close()
     return speaker.console.model.inputs[-1]
+
+
+async def test_withdrawal_preserves_spoken_order_around_background(speaker):
+    ws = speaker.console
+    _, second = await waiting_corrections(speaker)
+    await speaker.say("the archive is shared")
+    await speaker.chunk()
+    await speaker.say("keep the archive", handoff=True)
+    chat = await ws.chat_manager.get_chat(CHAT.chat_id)
+    ws.sessions.withdraw_console_input(chat, second.input_id, discard=True)
+    await speaker.finish()
+    await speaker.call.close()
+
+    prompt = ws.model.inputs[-1]
+    assert "empty the bin" not in prompt
+    assert prompt.count("the archive is shared") == 1
+    assert (
+        prompt.index("delete the drafts")
+        < prompt.index("the archive is shared")
+        < prompt.index("keep the archive")
+    )
 
 
 @pytest.mark.parametrize("how", ["clear", "delete", "edit", "reversed"])

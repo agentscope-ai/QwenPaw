@@ -1124,6 +1124,10 @@ async def test_gpt_live_events_are_handled_once_and_without_times(gpt):
     assert len(gpt.events("output.start")) == 1
     caption = gpt.events("output.transcript")[-1]
     assert caption["text"] == "All done" and len(caption["parts"]) == 1
+    gpt.worker._end_segment()
+    assert gpt.events("output.end")[-1]["text"] == "All done"
+    # Untimed captions never need to look up an earlier segment.
+    assert not gpt.worker._segments and not gpt.worker._ended
 
 
 @pytest.mark.parametrize("stuck", ["send", "recv"])

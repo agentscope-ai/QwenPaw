@@ -761,7 +761,9 @@ class VoiceDialogue:
             "expected_approval": self.chat.expected_approval,
         }
         if self.approval_level:
-            context["approval_level"] = await self._checked_level()
+            context["approval_level"] = await self._checked_level(
+                context["expected_session_backend"],
+            )
         shown = Message(
             id=item.speech.id,
             role="user",
@@ -807,14 +809,18 @@ class VoiceDialogue:
         )
         return receipt
 
-    async def _checked_level(self) -> str | None:
+    async def _checked_level(self, harness: str) -> str | None:
         """As in Console, a missing decision model must not run unreviewed."""
         if self.approval_level == ToolExecutionLevel.JEV.name:
             config = await run_sync_io(
                 load_agent_config,
                 self.workspace.agent_id,
             )
-            if not await run_sync_io(decision_model_configured, config):
+            if not await run_sync_io(
+                decision_model_configured,
+                config,
+                harness,
+            ):
                 return ToolExecutionLevel.STRICT.name
         return self.approval_level
 

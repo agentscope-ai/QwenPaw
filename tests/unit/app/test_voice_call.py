@@ -787,6 +787,30 @@ async def test_only_the_browser_can_change_the_approval_level(call):
         )
 
 
+async def test_interrupt_can_run_between_answers(call):
+    started, release = asyncio.Event(), asyncio.Event()
+    sent = []
+
+    async def report(method, params, **_):
+        sent.append(params.get("text", method))
+        if len(sent) == 1:
+            started.set()
+            await release.wait()
+
+    call.worker.call.side_effect = report
+    call.dialogue.answers.extend([("r", "first", ""), ("r", "second", "")])
+    refresh = asyncio.create_task(call.refresh())
+    await asyncio.wait_for(started.wait(), 5)
+    call.dialogue.answers.append(("r", "third", ""))
+    # Ask to stop while the worker is still sending the first answer.
+    asyncio.get_running_loop().call_soon(release.set)
+    await call.control({"type": "interrupt"})
+    await refresh
+    assert sent == ["first", "voice.interrupt", "second"]
+    await call.refresh()
+    assert sent == ["first", "voice.interrupt", "second", "third"]
+
+
 async def test_a_phase_is_added_only_to_the_result_that_has_one(call):
     call.dialogue.answers += [
         ("r", "Looking.", "commentary"),

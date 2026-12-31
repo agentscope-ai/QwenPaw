@@ -42,6 +42,8 @@ export function VoicePanel(props: ChatPanelProps) {
   return <CallPanel {...props} />;
 }
 
+const idle = { subscribe: () => () => {}, getState: () => undefined };
+
 function CallPanel(props: ChatPanelProps) {
   const { agentId, chatId, approvalLevel, selection } = props;
   const { t } = useTranslation();
@@ -50,10 +52,16 @@ function CallPanel(props: ChatPanelProps) {
   const [settings, setSettings] = useState<"first" | "change">();
   const closeSettings = useCallback(() => setSettings(undefined), []);
   const [call, setCall] = useState<VoiceCall>();
+  const { subscribe, getState } = call ?? idle;
+  const phase = useSyncExternalStore(subscribe, () => getState()?.phase);
+  const activeCall =
+    phase === "connecting" || phase === "live" ? call : undefined;
   // Saving a new chat can temporarily unset its selection. Keep the live
   // controls until the host has read back the chat's actual Harness.
   const harness =
-    selection === null ? call?.harness : selection?.expected_session_backend;
+    selection === null
+      ? activeCall?.harness
+      : selection?.expected_session_backend;
   const latest = useRef(props);
   latest.current = props;
   // A -> B -> A is a new visit of A, also if nothing else has changed.
@@ -139,9 +147,9 @@ function CallPanel(props: ChatPanelProps) {
       {target &&
         createPortal(
           <Entry
-            call={call}
+            active={!!activeCall}
             hint={hint}
-            onStart={start}
+            onClick={activeCall ? () => activeCall.hangup() : start}
             onChange={capabilities.configured ? changeModel : undefined}
           />,
           target,
@@ -174,23 +182,18 @@ function CallPanel(props: ChatPanelProps) {
 const useCall = (call: VoiceCall) =>
   useSyncExternalStore(call.subscribe, call.getState);
 
-const idle = { subscribe: () => () => {}, getState: () => undefined };
-
 function Entry({
-  call,
+  active,
   hint,
-  onStart,
+  onClick,
   onChange,
 }: {
-  call?: VoiceCall;
+  active: boolean;
   hint: string;
-  onStart: () => void;
+  onClick: () => void;
   onChange?: () => void;
 }) {
   const { t } = useTranslation();
-  const { subscribe, getState } = call ?? idle;
-  const phase = useSyncExternalStore(subscribe, getState)?.phase;
-  const active = phase === "connecting" || phase === "live";
   const label = t(active ? "hangup" : "entry");
   return (
     <Popover
@@ -211,7 +214,7 @@ function Entry({
         className={styles.entry}
         aria-label={label}
         aria-pressed={active}
-        onClick={active ? () => call!.hangup() : onStart}
+        onClick={onClick}
       >
         <AudioLines size={18} aria-hidden />
       </button>

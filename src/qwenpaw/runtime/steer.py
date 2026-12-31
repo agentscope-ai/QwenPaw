@@ -336,16 +336,20 @@ class RunInbox:
 
     def append_history(self, message):
         """Include committed background at the next reasoning boundary."""
-        after = next(reversed(self.pending), None)
-        self._history.append((after, message))
+        # Withdrawing the last input must not let this message overtake
+        # earlier inputs. Inputs offered later must not hold it back either.
+        self._history.append((frozenset(self.pending), message))
 
     def _apply_history(self):
         if not self._history:
             return False
         added = False
         known = {msg.id for msg in self.agent.state.context}
-        while self._history and self._history[0][0] not in self.pending:
-            _, message = self._history.popleft()
+        while self._history:
+            earlier, message = self._history[0]
+            if not earlier.isdisjoint(self.pending):
+                break
+            self._history.popleft()
             if message.id not in known:
                 self.agent.state.context.append(message)
                 added = True
