@@ -467,6 +467,10 @@ def resolve_integration_project_dir(
     except OSError:
         return None
     pointer = _workflow_path(ws, INTEGRATION_PROJECT_REL)
+    return _read_integration_pointer(pointer) or resolve_git_project_dir(ws)
+
+
+def _read_integration_pointer(pointer: Path) -> Path | None:
     if pointer.is_file():
         try:
             raw = pointer.read_text(encoding="utf-8").strip()
@@ -485,11 +489,14 @@ def resolve_integration_project_dir(
                 pointer,
                 exc_info=True,
             )
-    return resolve_git_project_dir(ws)
+    return None
 
 
 def _read_active_scope(workspace_dir: Path) -> str:
-    path = _workflow_path(workspace_dir, ACTIVE_SCOPE_REL)
+    return _read_scope_file(_workflow_path(workspace_dir, ACTIVE_SCOPE_REL))
+
+
+def _read_scope_file(path: Path) -> str:
     if not path.is_file():
         return ""
     try:
@@ -1000,21 +1007,9 @@ def mark_fork_failed_for_task(
     reason: str = "",
 ) -> None:
     """Mark the fork bound to *task_id* as failed, if any."""
-    if not task_id:
-        return
-    project = resolve_integration_project_dir(workspace_dir)
-    if project is None:
-        return
-    with _registry_lock(project):
-        data = _read_registry_unlocked(project)
-        by_task = data.get("by_task") or {}
-        info = by_task.get(task_id) if isinstance(by_task, dict) else None
-        if not isinstance(info, dict):
-            return
-        branch = str(info.get("branch") or "")
-        wt = str(info.get("worktree") or "")
-        scope_id = str(info.get("scope_id") or "")
-    if branch and wt:
+    task = _find_fork_task(task_id, workspace_dir=workspace_dir)
+    if task is not None:
+        wt, branch, scope_id = task
         mark_fork_failed(
             wt,
             branch,
@@ -1482,16 +1477,52 @@ def finalize_fork_for_task(
     registry row so a stale task cannot finalize a newer scope that reused
     the branch.
     """
-    if not task_id:
+    task = _find_fork_task(
+        task_id,
+        project_dir=project_dir,
+        workspace_dir=workspace_dir,
+    )
+    if task is None:
         return False
-    roots: list[Path] = []
+    wt, branch, scope = task
+    return finalize_fork_worktree_or_fail(
+        wt,
+        branch,
+        expected_scope=scope or None,
+    )
+
+
+def _task_roots(
+    workspace_dir: str | Path | None,
+    project_dir: str | Path | None,
+) -> Iterator[tuple[Path, str | None]]:
+    """Only task recovery may consult the pre-upgrade workspace pointer."""
     if project_dir is not None:
-        roots.append(Path(project_dir).expanduser().resolve())
+        yield Path(project_dir).expanduser().resolve(), None
     resolved = resolve_integration_project_dir(workspace_dir)
     if resolved is not None:
-        roots.append(resolved)
+        yield resolved, None
+    if workspace_dir is None:
+        return
+    ws = Path(workspace_dir).expanduser()
+    legacy = _read_integration_pointer(ws / INTEGRATION_PROJECT_REL)
+    if legacy is not None and legacy != resolved:
+        # The legacy project may also host newer sessions. Never infer
+        # ownership from the child chat ID or bind this parent to that repo.
+        yield legacy, _read_scope_file(ws / ACTIVE_SCOPE_REL)
+
+
+def _find_fork_task(
+    task_id: str,
+    *,
+    workspace_dir: str | Path | None,
+    project_dir: str | Path | None = None,
+) -> tuple[str, str, str] | None:
+    """Validate the task binding before either finalizing or marking failed."""
+    if not task_id:
+        return None
     seen: set[Path] = set()
-    for root in roots:
+    for root, legacy_scope in _task_roots(workspace_dir, project_dir):
         if root in seen:
             continue
         seen.add(root)
@@ -1506,25 +1537,27 @@ def finalize_fork_for_task(
             task_scope = str(info.get("scope_id") or "")
             if not branch or not wt:
                 continue
-            _status, meta = _fork_status_unlocked(root, branch)
+            forks = data.get("forks") or {}
+            meta = forks.get(branch) if isinstance(forks, dict) else None
             if not isinstance(meta, dict):
                 continue
             row_scope = str(meta.get("scope_id") or "")
-            # Fail closed: scoped rows need a scoped by_task binding.
-            if row_scope and task_scope != row_scope:
+            if task_scope != row_scope:
+                continue
+            if legacy_scope is not None and (
+                task_scope != legacy_scope or meta.get("task_id") != task_id
+            ):
                 continue
             try:
                 wt_path = Path(wt).expanduser().resolve()
             except OSError:
                 continue
+            if project_dir_from_worktree(wt_path) != root:
+                continue
             if not _worktree_matches_meta(meta, wt_path):
                 continue
-        return finalize_fork_worktree_or_fail(
-            wt,
-            branch,
-            expected_scope=task_scope or None,
-        )
-    return False
+        return wt, branch, task_scope
+    return None
 
 
 def _is_ancestor(project_dir: Path, tip: str) -> bool:

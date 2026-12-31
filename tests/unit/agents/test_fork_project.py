@@ -27,6 +27,7 @@ from qwenpaw.agents.fork_project import (
     forks_merged_into_head,
     get_active_fork_scope,
     mark_fork_failed,
+    mark_fork_failed_for_task,
     register_fork,
     resolve_allowed_fork_project_dir,
     resolve_git_project_dir,
@@ -231,6 +232,81 @@ def test_resolve_allowed_fork_project_dir(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+@pytest.mark.parametrize("outcome", ["failed", "finalized"])
+def test_recover_legacy_dual_root_task(tmp_path: Path, outcome: str) -> None:
+    project = tmp_path / "repo"
+    workspace = tmp_path / "agent"
+    _init_repo(project)
+    workspace.mkdir()
+    wt = project / ".qwenpaw" / "worktrees" / "old"
+    branch = "fork/old"
+    _git(project, "worktree", "add", str(wt), "-b", branch)
+
+    # Pre-upgrade workspaces used unsuffixed scope and project files.
+    with scoped_session_id(""):
+        scope = begin_fork_scope(workspace)
+        assert register_fork(
+            str(wt),
+            branch,
+            session_id="child",
+            workspace_dir=workspace,
+        )
+        assert bind_fork_task(str(wt), branch, "old", expected_scope=scope)
+    (wt / "result.txt").write_text("work", encoding="utf-8")
+
+    with scoped_session_id("parent"):
+        if outcome == "failed":
+            mark_fork_failed_for_task(
+                "old",
+                workspace_dir=workspace,
+                reason="interrupted",
+            )
+        else:
+            assert finalize_fork_for_task("old", workspace_dir=workspace)
+        # Task recovery must not adopt the legacy scope or redirect the gate.
+        assert get_active_fork_scope(workspace) == ""
+        assert resolve_integration_project_dir(workspace) is None
+
+    data = json.loads((project / REGISTRY_REL).read_text(encoding="utf-8"))
+    row = data["forks"][branch]
+    assert row["status"] == outcome
+    assert row["scope_id"] == scope
+    if outcome == "failed":
+        assert row["fail_reason"] == "interrupted"
+        assert (wt / "result.txt").is_file()
+    else:
+        _git(wt, "cat-file", "-e", "HEAD:result.txt")
+
+
+def test_legacy_pointer_cannot_recover_another_session(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "repo"
+    workspace = tmp_path / "agent"
+    _init_repo(project)
+    workspace.mkdir()
+    with scoped_session_id(""):
+        begin_fork_scope(workspace)
+        bind_workspace_integration_project(workspace, project)
+
+    wt = project / ".qwenpaw" / "worktrees" / "new"
+    branch = "fork/new"
+    _git(project, "worktree", "add", str(wt), "-b", branch)
+    with scoped_session_id("a"):
+        scope = begin_fork_scope(workspace)
+        assert register_fork(str(wt), branch, workspace_dir=workspace)
+        assert bind_fork_task(str(wt), branch, "new", expected_scope=scope)
+        (wt / "result.txt").write_text("A", encoding="utf-8")
+
+    with scoped_session_id("b"):
+        mark_fork_failed_for_task("new", workspace_dir=workspace)
+        assert not finalize_fork_for_task("new", workspace_dir=workspace)
+    data = json.loads((project / REGISTRY_REL).read_text(encoding="utf-8"))
+    assert data["forks"][branch]["status"] == "pending"
+    with scoped_session_id("a"):
+        assert finalize_fork_for_task("new", workspace_dir=workspace)
 
 
 @pytest.mark.parametrize("dual_root", [False, True])
