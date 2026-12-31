@@ -11,6 +11,23 @@ def _load_workflow() -> dict:
     return yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
+def test_new_revision_and_closure_cancel_only_the_same_pr_review() -> None:
+    workflow = _load_workflow()
+    trigger = workflow[True]["pull_request_target"]
+    assert {"opened", "synchronize", "reopened", "closed"} <= set(
+        trigger["types"],
+    )
+    assert workflow["concurrency"]["group"] == (
+        "ai-code-review-${{ github.event.pull_request.number }}"
+    )
+    assert workflow["concurrency"]["cancel-in-progress"] is True
+    jobs = workflow["jobs"]
+    assert jobs["review-gate"]["if"] == "github.event.action != 'closed'"
+    assert jobs["review-gate"]["environment"] == "ai-review-approved"
+    assert jobs["close-cleanup"]["if"] == "github.event.action == 'closed'"
+    assert jobs["close-cleanup"]["permissions"] == {}
+
+
 def test_ai_reviewer_and_publisher_have_separate_permissions() -> None:
     workflow = _load_workflow()
     jobs = workflow["jobs"]
@@ -54,6 +71,7 @@ def test_publisher_rejects_a_stale_review_before_writing() -> None:
     assert "context.payload.pull_request.head.sha" in publish_script
     assert "pulls.get" in publish_script
     assert "currentPull.data.head.sha" in publish_script
+    assert "currentPull.data.state !== 'open'" in publish_script
     assert publish_step["env"]["REVIEW_VERDICT"] == (
         "${{ needs.ai-review.outputs.verdict }}"
     )
