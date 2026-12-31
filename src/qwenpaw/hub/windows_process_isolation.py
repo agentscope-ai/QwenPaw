@@ -195,7 +195,12 @@ class WindowsAppContainerIsolator(ProcessIsolator):
             command,
             check=False,
             capture_output=True,
-            text=True,
+            # CheckNetIsolation emits localized console text (GBK on zh-CN
+            # Windows); decoding as UTF-8 killed the reader thread and lost
+            # the output. mbcs always matches the ANSI codepage, and
+            # errors="replace" guarantees no decode exception.
+            encoding="mbcs",
+            errors="replace",
         )
         if check and result.returncode != 0:
             detail = (result.stderr or result.stdout).strip()
