@@ -2057,3 +2057,88 @@ async def test_delete_drains_history_migration_before_staging(
         assert reopened.has_session(**identity) == rollback
     finally:
         reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_get_chat_messages_batches_qwenpaw_fork_capabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = TranscriptCatalog(tmp_path)
+    identity = {
+        "session_id": "session-1",
+        "user_id": "user-1",
+        "channel": "console",
+    }
+    try:
+        for number in range(1, 22):
+            turn_id = f"turn-{number}"
+            store.start_turn(**identity, turn_id=turn_id)
+            store.upsert_message(
+                session_id="session-1",
+                turn_id=turn_id,
+                ordinal=0,
+                message=Message(
+                    id=f"msg-{number}",
+                    role=Role.USER,
+                    content=[TextContent(text=f"turn {number}")],
+                    status=RunStatus.Completed,
+                ),
+            )
+            if number <= 20:
+                store.write_runtime_state(
+                    **identity,
+                    turn_id=turn_id,
+                    state={
+                        "agent": {"state": {"context": []}},
+                        "context": [],
+                    },
+                )
+                store.finish_turn(
+                    session_id="session-1",
+                    turn_id=turn_id,
+                    status="completed",
+                )
+            else:
+                store.finish_turn(
+                    session_id="session-1",
+                    turn_id=turn_id,
+                    status="cancelled",
+                )
+
+        lease_calls = 0
+        init_calls = 0
+        original_lease = store._lease
+        original_init = TranscriptStore.__init__
+
+        def counted_lease(*args, **kwargs):
+            nonlocal lease_calls
+            lease_calls += 1
+            return original_lease(*args, **kwargs)
+
+        def counted_init(self, *args, **kwargs):
+            nonlocal init_calls
+            init_calls += 1
+            return original_init(self, *args, **kwargs)
+
+        monkeypatch.setattr(store, "_lease", counted_lease)
+        monkeypatch.setattr(TranscriptStore, "__init__", counted_init)
+
+        page = await get_chat_messages(
+            chat_id="chat-1",
+            before=None,
+            limit=30,
+            max_bytes=262144,
+            include_app_owned=True,
+            mgr=SimpleNamespace(get_chat=AsyncMock(return_value=_chat())),
+            workspace=_workspace(store),
+        )
+        expected = {
+            **{f"turn-{n}": True for n in range(1, 21)},
+            "turn-21": False,
+        }
+        assert page.turn_fork_capabilities == expected
+        assert lease_calls <= 4
+        assert init_calls <= 4
+    finally:
+        store.close()

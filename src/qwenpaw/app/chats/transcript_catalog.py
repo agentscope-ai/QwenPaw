@@ -1286,6 +1286,9 @@ class TranscriptCatalog:
     def can_fork_turn(self, **kwargs: Any) -> bool:
         return self._write_existing("can_fork_turn", **kwargs)
 
+    def can_fork_turns(self, **kwargs: Any) -> dict[str, bool]:
+        return self._write_existing("can_fork_turns", **kwargs)
+
     def has_applied_input(self, input_id: str, **identity: Any) -> bool:
         with self._lease(create=False, **identity) as handle:
             return handle is not None and handle.store.has_applied_input(
