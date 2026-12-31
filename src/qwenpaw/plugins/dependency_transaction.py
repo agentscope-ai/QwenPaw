@@ -1385,12 +1385,19 @@ async def apply_operation(manager, operation_id, wait_for_readers=False):
             ):
                 for prepared in prepared_consumers:
                     prepared.validate()
+                from .dependency_maintenance import host_process_lease_names
+                from .install_lock import current_observation_leases
+
+                owned_leases = (
+                    current_observation_leases()
+                    | host_process_lease_names(operation[f"payload"][f"sites"])
+                )
                 async with async_lock(
                     maintenance_barrier(
                         operation["payload"]["sites"],
                         operation_id,
                         operation["capability"],
-                        ignore_pid=os.getpid(),
+                        ignore_leases=owned_leases,
                         reader_timeout=5 if wait_for_readers else 0,
                     ),
                     on_acquired=claim_maintenance,

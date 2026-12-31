@@ -27,6 +27,17 @@ describe("channelApi", () => {
     vi.unstubAllGlobals();
   });
 
+  it("restarts the channel key in the selected workspace", async () => {
+    await channelApi.repairChannel(
+      { action: "restart", channel_key: "bot + 1", plugin_id: "plugin" },
+      { agentId: "agent-a" },
+    );
+    expect(request).toHaveBeenCalledWith(
+      "/config/channels/bot%20%2B%201/restart",
+      { method: "POST", headers: { "X-Agent-Id": "agent-a" } },
+    );
+  });
+
   it("updates bundled channel code without changing channel settings", async () => {
     const fetch = vi
       .fn()

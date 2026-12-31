@@ -110,6 +110,20 @@ class ReloadReport:
     errors: list[str] = field(default_factory=list)
     generation: int = 0
     needs_restart: bool = False
+    rolled_back: bool = False
+
+
+class PluginReloadError(RuntimeError):
+    """A failed reinstall with the actual outcome of runtime recovery."""
+
+    def __init__(self, report: ReloadReport, effective_version: str | None):
+        self.report = report
+        self.effective_version = effective_version
+        message = (
+            f"; ".join(report.errors)
+            or f"Reload of '{report.plugin_id}' failed"
+        )
+        super().__init__(message)
 
 
 class _ShutdownChannels:
@@ -633,14 +647,22 @@ class PluginLifecycle:
             activate=activate,
         )
 
-    async def activate(self, plugin_id: str) -> None:
+    async def activate(
+        self,
+        plugin_id: str,
+        *,
+        startup_mode: str = f"transactional",
+    ) -> None:
         """Activate one registered plugin under the loader lock.
 
         The lock lives here; ``PluginLoader.activate_plugin_unlocked``
         is the only commit implementation.
         """
         async with self._loader.plugin_lifecycle(plugin_id):
-            await self._loader.activate_plugin_unlocked(plugin_id)
+            await self._loader.activate_plugin_unlocked(
+                plugin_id,
+                startup_mode=startup_mode,
+            )
 
     async def unload(
         self,
@@ -959,6 +981,7 @@ class PluginLifecycle:
                 errors=list(teardown_report.errors)
                 or ["hosted resources did not go quiescent"],
             )
+        pending_batch = None
         try:
             self._loader.registry.unregister_plugin(plugin_id)
             await self._loader.reregister_unlocked(
@@ -966,15 +989,27 @@ class PluginLifecycle:
                 incoming,
                 dependency_admission=candidate_admission,
             )
-            await self._loader.activate_plugin_unlocked(
+            pending_batch = await self._loader.activate_plugin_unlocked(
                 plugin_id,
                 preserve_instance_on_failure=True,
+                defer_channel_activate=True,
             )
+            if pending_batch is not None:
+                pending_batch.verify()
             await run_sync_io(persist_incoming)
             inst.config = incoming
+            await self._loader.release_prepared_channels(
+                pending_batch,
+                plugin_id=plugin_id,
+            )
         except BaseException as exc:
             if persisted:
                 inst.config = incoming
+                if pending_batch is not None:
+                    await self._loader.release_prepared_channels(
+                        pending_batch,
+                        plugin_id=plugin_id,
+                    )
                 raise
             undo_report = getattr(exc, "plugin_cleanup_report", None)
             if undo_report is None:
@@ -1016,6 +1051,7 @@ class PluginLifecycle:
                 await self._loader.activate_plugin_unlocked(
                     plugin_id,
                     preserve_instance_on_failure=True,
+                    startup_mode=f"restore",
                 )
                 inst.config = previous
                 inst.state = previous_state
@@ -1162,33 +1198,63 @@ class PluginLifecycle:
                     return report
             blocked = plugin_id in self._loader.startup_blocked_plugins
             self._loader.startup_blocked_plugins.discard(plugin_id)
+            pending_batch = None
+            persisted = False
             try:
                 record = await self._loader._load_plugin_unlocked(
                     manifest,
                     source,
                     {**config, "enabled": True},
-                    activate=True,
+                    activate=False,
                     backend_binding=binding,
                     prepared=True,
                 )
+                if record.status == f"registered" and record.enabled:
+                    pending_batch = (
+                        await self._loader.activate_plugin_unlocked(
+                            plugin_id,
+                            defer_channel_activate=True,
+                        )
+                    )
+                    if pending_batch is not None:
+                        pending_batch.verify()
+
+                    def persist_enabled():
+                        nonlocal persisted
+                        persist_plugin_settings(plugin_id, enabled=True)
+                        persisted = True
+
+                    await run_sync_io(persist_enabled)
+                    await run_sync_io(
+                        clear_plugin_intent,
+                        plugin_id,
+                        plugins_dir=self._loader.plugin_dirs[0],
+                    )
+                    await self._loader.release_prepared_channels(
+                        pending_batch,
+                        plugin_id=plugin_id,
+                    )
+                elif blocked:
+                    self._loader.startup_blocked_plugins.add(plugin_id)
+                return record
             except BaseException:
+                if persisted:
+                    if pending_batch is not None:
+                        await self._loader.release_prepared_channels(
+                            pending_batch,
+                            plugin_id=plugin_id,
+                        )
+                    raise
+                if plugin_id in self._loader._loaded_plugins:
+                    await self._unload_unlocked(
+                        plugin_id,
+                        UnloadMode.UNLOAD,
+                        delete_files=False,
+                        interrupt_tasks=interrupt_tasks,
+                    )
                 if blocked:
                     self._loader.startup_blocked_plugins.add(plugin_id)
                 raise
-            if record.status == "active" and record.enabled:
-                await run_sync_io(
-                    persist_plugin_settings,
-                    plugin_id,
-                    enabled=True,
-                )
-                await run_sync_io(
-                    clear_plugin_intent,
-                    plugin_id,
-                    plugins_dir=self._loader.plugin_dirs[0],
-                )
-            elif blocked:
-                self._loader.startup_blocked_plugins.add(plugin_id)
-            return record
 
     async def stop_channels_for_teardown(self, leases, mode):
         """Drain channels for shutdown or retire crashed ones at uninstall."""

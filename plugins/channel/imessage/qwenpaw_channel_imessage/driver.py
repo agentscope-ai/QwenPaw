@@ -28,27 +28,37 @@ class IMessageDriver(SharedResponseDriver):
             IMessageDeliveryError,
         )
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate macOS/imsg availability and restore routes read-only."""
         if self._platform is not None:
             raise RuntimeError("IMESSAGE_RESOURCES_ALREADY_OWNED")
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
+        await self._restore_responses_readonly()
+        if self._config.get(f"enabled", False):
+            platform = IMessagePlatform(
+                self._config,
+                self._message,
+                self._state_changed,
+            )
+            platform.prepare_local()
+            self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
         for snapshot in self._routes.pending_cleanups():
             async with self._lock(snapshot.response_handle):
                 await self._cleanup(snapshot)
-        if not self._config.get("enabled", False):
+        if self._platform is None:
             await self._state_changed("disconnected")
             return
-        self._platform = IMessagePlatform(
-            self._config,
-            self._message,
-            self._state_changed,
-        )
         await self._state_changed("connecting")
         try:
             await self._platform.start()
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

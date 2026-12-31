@@ -684,11 +684,10 @@ class PluginApi:  # pylint: disable=too-many-public-methods
         """Fail loudly when a workspace projection cannot be applied."""
         from .workspace_projector import ProjectionError
 
-        message = f"Projection {kind} failed: {exc}"
+        detail = str(exc) or type(exc).__name__
+        message = f"Projection {kind} failed: {detail}"
         logger.error(
-            "Plugin '%s' %s",
-            self.plugin_id,
-            message,
+            f"Plugin '{self.plugin_id}' {message}",
         )
         if self._instance is not None:
             self._instance.add_diagnostic(message)
@@ -1615,6 +1614,7 @@ class PluginApi:  # pylint: disable=too-many-public-methods
         *,
         runtime_settings=None,
         global_enabled=True,
+        ensure_probed=None,
     ):
         """Record an inactive static Channel with identity-bound cleanup."""
         self._guard_register()
@@ -1626,6 +1626,7 @@ class PluginApi:  # pylint: disable=too-many-public-methods
             runtime_settings=runtime_settings,
             global_enabled=global_enabled,
             dependency_token=self.dependency_token,
+            ensure_probed=ensure_probed,
         )
         if runtime_settings is not None:
             self._project_channel(row.channel_key)
@@ -2324,7 +2325,7 @@ class PluginApi:  # pylint: disable=too-many-public-methods
                     expected=registration,
                 )
 
-        async def apply(workspace):
+        async def apply(workspace, batch=None):
             self._guard_register()
             if (
                 self._registry.get_channel_registration(channel_key)
@@ -2341,8 +2342,11 @@ class PluginApi:  # pylint: disable=too-many-public-methods
                     channel_key,
                     getattr(workspace, "_config", None),
                     expected_registration=registration,
+                    batch=batch,
+                    cold_start=registration is not None
+                    and registration.runtime_settings is not None,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self._projection_failed("channel", exc)
             return handle
 

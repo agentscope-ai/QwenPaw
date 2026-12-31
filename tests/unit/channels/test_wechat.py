@@ -1424,7 +1424,7 @@ async def test_auth_admission_only_checks_held_credentials(
         if False:
             yield request
 
-    async def start(channel):
+    async def start(channel, **_options):
         (claim,) = channel._wechat_auth_claims
         assert owners.resource(claim) == channel._runtime_lease
         started.append(channel)
@@ -1433,7 +1433,7 @@ async def test_auth_admission_only_checks_held_credentials(
         if entry == f"start-failure":
             raise RuntimeError(f"TEST_START_FAILED")
 
-    monkeypatch.setattr(IsolatedChannelProxy, f"start", start)
+    monkeypatch.setattr(IsolatedChannelProxy, f"start_prepare", start)
     config = load_agent_config(f"default")
     if entry == f"env":
         monkeypatch.setenv(f"WECHAT_CHANNEL_ENABLED", f"1")
@@ -1454,7 +1454,7 @@ async def test_auth_admission_only_checks_held_credentials(
         if entry not in {f"config", f"env"}:
             pending = asyncio.create_task(first.start_one(f"wechat", config))
         else:
-            pending = asyncio.gather(*tuple(first._start_tasks))
+            pending = first._channel_targets[f"wechat"].task
         await asyncio.wait_for(entered.wait(), 5)
         if entry in {f"config", f"env"}:
             release.set()

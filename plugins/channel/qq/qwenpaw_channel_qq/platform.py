@@ -269,11 +269,20 @@ class QQPlatform:
         self._card_handler = QQCardHandler(self)
         self.media = QQMedia(self, self.config)
 
-    async def start(self):
+    def prepare_local(self):
+        """Validate credentials and websocket SDK without network I/O."""
         if not self.config.get("app_id") or not self.config.get(
             "client_secret",
         ):
             raise ValueError("QQ_CREDENTIALS_REQUIRED")
+        try:
+            import websocket
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(f"QQ_WEBSOCKET_SDK_REQUIRED") from exc
+        del websocket
+
+    async def start(self):
+        self.prepare_local()
         self._loop = asyncio.get_running_loop()
         self._http = httpx.AsyncClient(timeout=30)
         self._stop_event.clear()
@@ -1365,7 +1374,7 @@ class QQPlatform:
                 min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
             ]
         state.reconnect_attempts += 1
-        maximum = self.config.get("max_reconnect_attempts", 100)
+        maximum = self.config.get(f"max_reconnect_attempts", -1)
         if maximum != -1 and state.reconnect_attempts >= maximum:
             logger.error(f"QQ max reconnect attempts reached ({maximum})")
             return False
@@ -1464,6 +1473,12 @@ class QQPlatform:
                 else f"access token request"
             )
             _log_api_failure(operation, exc.status, exc.data)
+            if exc.path != f"/gateway" and exc.status in {400, 401, 403}:
+                logger.error(
+                    f"QQ credentials rejected during {operation}; "
+                    f"stopping reconnect",
+                )
+                return False
             return self._wait_and_check_reconnect(state)
         except Exception as exc:
             logger.warning(

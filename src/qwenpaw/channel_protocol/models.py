@@ -33,6 +33,7 @@ from .management import ManagementRequest
 from .completed_text import RawCompletedTextSources
 
 JSONRPC_VERSION = "2.0"
+PREPARE_LIFECYCLE_CAPABILITY = f"channel.generic.prepare.v1"
 CONTENT_SOURCE_CAPABILITY = "send.content_source.v1"
 SEMANTIC_PARTS_CAPABILITY = "send.semantic_parts.v1"
 STRUCTURED_PARTS_CAPABILITY = "send.structured_parts.v1"
@@ -1653,6 +1654,47 @@ class HostStateParams(IdentityParams):
         return result
 
 
+@dataclass(frozen=True)
+class DriverFailedParams(IdentityParams):
+    """Report a structured local preparation failure from a worker."""
+
+    stage: str
+    reason_code: str
+    detail: str | None = None
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "DriverFailedParams":
+        """Validate driver preparation failure parameters."""
+        data = _object(value)
+        _closed(
+            data,
+            {*_IDENTITY_FIELDS, f"stage", f"reason_code", f"detail"},
+        )
+        identity = _identity_from_fields(data)
+        stage = _string(data.get(f"stage"), f"stage")
+        reason_code = _string(data.get(f"reason_code"), f"reason_code")
+        detail = _optional_string(data, f"detail")
+        if detail is not None and len(detail) > 1024:
+            detail = detail[:1024]
+        return cls(
+            **identity.__dict__,
+            stage=stage,
+            reason_code=reason_code,
+            detail=detail,
+        )
+
+    def to_mapping(self) -> dict[str, Any]:
+        """Encode driver preparation failure parameters."""
+        result = {
+            **super().to_mapping(),
+            f"stage": self.stage,
+            f"reason_code": self.reason_code,
+        }
+        if self.detail is not None:
+            result[f"detail"] = self.detail
+        return result
+
+
 METHOD_SCHEMAS: dict[str, type[Any]] = {
     "channel.auth.required": AuthRequiredParams,
     "channel.management.execute": ManagementRequest,
@@ -1673,6 +1715,10 @@ METHOD_SCHEMAS: dict[str, type[Any]] = {
     "host.state.delete": HostStateParams,
     "host.receipt.get": HostStateParams,
     "host.receipt.put": HostStateParams,
+    f"shared.activate": IdentityParams,
+    f"shared.driver_prepared": IdentityParams,
+    f"shared.driver_failed": DriverFailedParams,
+    f"shared.stop": IdentityParams,
 }
 
 

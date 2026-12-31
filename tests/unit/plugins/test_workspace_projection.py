@@ -431,7 +431,7 @@ async def test_unload_drains_boot_channel_start(
     api.register_channel(_BootChannel)
     await manager.start_all()
     await channel.entered.wait()
-    start_tasks = set(manager._start_tasks)
+    start_task = manager._channel_targets[channel.channel].task
     try:
         await fresh_registry.projector.project(
             "channel",
@@ -445,16 +445,16 @@ async def test_unload_drains_boot_channel_start(
             assert report.needs_restart
             assert any("startup is still pending" in e for e in report.errors)
             assert manager.channels == [channel]
-            assert start_tasks <= manager._start_tasks
+            assert manager._channel_targets[channel.channel].task is start_task
             assert instance._runtime
             assert channel.stops == 0
         else:
             assert report.clean and report.quiescent
-            assert all(task.done() for task in start_tasks)
+            assert start_task.done()
             assert not manager.channels
             assert channel.stops == 1
         channel.release.set()
-        await asyncio.gather(*start_tasks, return_exceptions=True)
+        await asyncio.gather(start_task, return_exceptions=True)
         if ignore_cancel:
             report = await instance.dispose(UnloadMode.UNLOAD)
             assert report.clean and report.quiescent
@@ -462,7 +462,7 @@ async def test_unload_drains_boot_channel_start(
         assert not channel.alive
     finally:
         channel.release.set()
-        await asyncio.gather(*start_tasks, return_exceptions=True)
+        await asyncio.gather(start_task, return_exceptions=True)
         await manager.stop_all()
 
 

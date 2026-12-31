@@ -297,7 +297,7 @@ async def test_failed_reload_preserves_user_symlinks_and_external_data(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cleanup_fails", [False, True])
+@pytest.mark.parametrize("cleanup_fails", [False, True, f"unexpected"])
 async def test_successful_reload_replaces_source(
     tmp_path: Path,
     fresh_registry,
@@ -317,7 +317,15 @@ async def test_successful_reload_replaces_source(
     await loader.load_plugin(manifest, installed)
     old_instance = loader.lifecycle.get_instance("swap")
     assert old_instance is not None
-    if cleanup_fails:
+    if cleanup_fails == f"unexpected":
+        calls = []
+
+        async def fail_finish(plugin_id, swapped):
+            calls.append(plugin_id)
+            raise RuntimeError(f"unexpected cleanup error")
+
+        monkeypatch.setattr(loader, f"_finish_committed_reload", fail_finish)
+    elif cleanup_fails:
 
         def fail_cleanup(_path):
             raise PermissionError("committed backup is busy")
@@ -334,8 +342,11 @@ async def test_successful_reload_replaces_source(
     new_instance = loader.lifecycle.get_instance("swap")
     assert new_instance is not None and new_instance is not old_instance
     assert new_instance.generation == old_instance.generation + 1
-    assert report.needs_restart is cleanup_fails
-    if cleanup_fails:
+    assert report.needs_restart is bool(cleanup_fails)
+    if cleanup_fails == f"unexpected":
+        assert calls == [f"swap"]
+        assert report.errors == [f"unexpected cleanup error"]
+    elif cleanup_fails:
         assert any("committed backup is busy" in e for e in report.errors)
     assert "register_slash_command" in (installed / "main.py").read_text(
         encoding="utf-8",

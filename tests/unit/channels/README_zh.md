@@ -5,6 +5,7 @@
 公共覆盖分为：
 
 - `test_channel_host.py`：发现、配置、宿主路由与公共生命周期。
+- `test_channel_startup_lifecycle.py` 覆盖跨工作区探针共享、启动取消、Worker 激活、插件更新与回滚。
 - `../plugins/test_plugin_process.py`：worker 执行、进程归属与清理。
 - `../../contract/channels/test_console_contract.py`：内置 Console 的 `BaseChannel` 契约。
 - `../../channel_support/`：保留测试实际使用的公共夹具。
@@ -19,6 +20,7 @@
 ./scripts/check-channels.sh feishu
 ./scripts/check-channels.sh --changed
 ./scripts/check-channels.sh all
+python -m pytest tests/unit/channels/test_channel_startup_lifecycle.py -q
 python -m pytest tests/unit/channels/test_channel_host.py tests/unit/plugins/test_plugin_process.py -q
 ```
 

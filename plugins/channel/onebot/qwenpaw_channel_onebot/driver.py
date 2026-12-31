@@ -44,27 +44,37 @@ class OneBotDriver(SharedResponseDriver):
         self._admissions = OrderedDict()
         self._endpoint_maybe_registered = False
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate OneBot listener config and restore routes without bind."""
         if self._platform is not None:
             raise RuntimeError("ONEBOT_RESOURCES_ALREADY_OWNED")
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
-        if not config.get("enabled", False):
-            await self._state_changed("disconnected")
-            return
-        platform = self._platform = OneBotPlatform()
-        await self._state_changed("connecting")
-        try:
+        await self._restore_responses_readonly()
+        if config.get(f"enabled", False):
+            platform = OneBotPlatform()
             await platform.prepare(
                 self._config,
-                {"access_token": config.get("access_token", "")},
+                {f"access_token": config.get(f"access_token", f"")},
             )
+            self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
+        if self._platform is None:
+            await self._state_changed("disconnected")
+            return
+        platform = self._platform
+        await self._state_changed("connecting")
+        try:
             await platform.start(
                 self._handle_platform_event,
                 self._endpoint_changed,
             )
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 
@@ -131,6 +141,7 @@ class OneBotDriver(SharedResponseDriver):
     async def stop(self):
         self._stopping = True
         self._connected = False
+        self._prepared = False
         self._connection_generation += 1
         failures = []
         if self._platform is not None:
@@ -158,7 +169,8 @@ class OneBotDriver(SharedResponseDriver):
             raise RuntimeError("ONEBOT_STOP_INCOMPLETE") from failures[0]
         self._platform = None
         self._admissions.clear()
-        await self._context.set_platform_state("disconnected")
+        if self._context is not None and self._activated:
+            await self._context.set_platform_state(f"disconnected")
 
     def response_policy(self, response_handle):
         return ResponsePolicy(

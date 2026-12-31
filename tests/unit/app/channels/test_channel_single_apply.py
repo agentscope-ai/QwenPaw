@@ -18,6 +18,7 @@ from qwenpaw.app.channels.config_apply import (
     canonicalize_channel_config,
     classify_channel_change,
 )
+from qwenpaw.app.channels.isolated_proxy import IsolatedChannelProxy
 from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.sessions import SessionRegistry
@@ -784,7 +785,7 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
 
     start_entered = asyncio.Event()
     start_release = asyncio.Event()
-    original_start_one = ws.channel_manager._start_one_unlocked
+    original_start_one = ws.channel_manager.start_one
     start_calls: list[str] = []
     fail_prefixes: set[str] = set()
     gate_prefix = {"value": "[switched] "}
@@ -813,7 +814,7 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
 
     monkeypatch.setattr(
         ws.channel_manager,
-        "_start_one_unlocked",
+        "start_one",
         gated_start_one,
     )
 
@@ -990,8 +991,8 @@ async def test_rejected_save_during_restart_attempts_once(
             await save_beta()
         return await stop()
 
-    async def start_account(candidate):
-        account = candidate._launch_spec.config["app_id"]
+    async def start_account(target):
+        account = target.handle.channel._launch_spec.config[f"app_id"]
         attempts.append(account)
         if account == "beta":
             raise RuntimeError("LOGIN_REJECTED")
@@ -999,7 +1000,7 @@ async def test_rejected_save_during_restart_attempts_once(
             raise RuntimeError("RESTORE_FAILED")
         if phase == "login" and len(attempts) == 1:
             await save_beta()
-        await start(candidate)
+        await start(target)
 
     monkeypatch.setattr(channel, "stop", stop_alpha)
     monkeypatch.setattr(manager, "_start_owned", start_account)
@@ -1162,12 +1163,12 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
     original_start_owned = ws.channel_manager._start_owned
     gated = {"done": False}
 
-    async def gated_start_owned(channel):
-        if channel.channel == KEY and not gated["done"]:
+    async def gated_start_owned(target):
+        if target.key == KEY and not gated["done"]:
             gated["done"] = True
             login_entered.set()
             await login_release.wait()
-        return await original_start_owned(channel)
+        return await original_start_owned(target)
 
     monkeypatch.setattr(ws.channel_manager, "_start_owned", gated_start_owned)
 
@@ -1299,7 +1300,7 @@ async def test_waiting_drain_restart_failed_login_attempts_once_and_rolls_back(
     assert before["config"]["bot_prefix"] == "acct-A:"
 
     start_calls: list[str] = []
-    original_start_one = ws.channel_manager._start_one_unlocked
+    original_start_one = ws.channel_manager.start_one
 
     async def rejecting_start_one(key, config, **kwargs):
         if key == KEY:
@@ -1321,7 +1322,7 @@ async def test_waiting_drain_restart_failed_login_attempts_once_and_rolls_back(
 
     monkeypatch.setattr(
         ws.channel_manager,
-        "_start_one_unlocked",
+        "start_one",
         rejecting_start_one,
     )
 
@@ -1373,3 +1374,115 @@ async def test_waiting_drain_restart_failed_login_attempts_once_and_rolls_back(
     finally:
         turn_release.set()
         await asyncio.gather(restart_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_post_commit_remote_auth_rejection_keeps_saved_config(host):
+    """Post-commit remote auth rejection keeps new config without rollback."""
+    ws = await host.workspace(f"post-commit-remote-reject")
+    cfg_a = load_agent_config(ws.agent_id)
+    getattr(cfg_a.channels, KEY).bot_prefix = f"acct-A:"
+    save_agent_config(ws.agent_id, cfg_a)
+    getattr(ws._config.channels, KEY).bot_prefix = f"acct-A:"
+    getattr(
+        ws.channel_manager._workspace_config.channels,
+        KEY,
+    ).bot_prefix = f"acct-A:"
+
+    source = host.artifact(f"1.0.0")
+    code = source / f"sample.py"
+    code.write_text(
+        code.read_text().replace(
+            f'        if globals().get(f"FAIL_CONNECT"):\n',
+            f"        if config.get('bot_prefix') == 'acct-B:':\n"
+            f"            record('remote_auth_rejected')\n"
+            f"            await self._context.set_platform_state('failed')\n"
+            f"            return\n"
+            f'        if globals().get(f"FAIL_CONNECT"):\n',
+        ),
+        encoding=f"utf-8",
+    )
+    await host.loader.load_plugin_from_path(source)
+    _, before = await host.identity(ws)
+    assert before[f"config"][f"bot_prefix"] == f"acct-A:"
+
+    cfg_b = load_agent_config(ws.agent_id)
+    getattr(cfg_b.channels, KEY).bot_prefix = f"acct-B:"
+    save_agent_config(ws.agent_id, cfg_b)
+    result = await ws.channel_manager.apply_channel_config(
+        KEY,
+        cfg_b,
+        drain_wait_timeout=5.0,
+    )
+    assert result in {f"applied", f"scheduled"}
+    await eventually(
+        lambda: ws.channel_manager.get_config_apply_status(KEY)[f"state"]
+        == f"applied",
+        timeout=15.0,
+    )
+    channel, after = await host.identity(ws)
+    assert after[f"config"][f"bot_prefix"] == f"acct-B:"
+    assert after[f"pid"] != before[f"pid"]
+    await eventually(
+        lambda: channel.channel_process.health_snapshot()[f"platform_state"]
+        == f"failed",
+        timeout=10.0,
+    )
+    status = ws.channel_manager.get_config_apply_status(KEY)
+    assert status[f"state"] == f"applied"
+    assert not status.get(f"rolled_back")
+    assert rows(host.ledger, f"remote_auth_rejected")
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_replacement_runs(monkeypatch):
+    manager, _, _ = _make_fake_manager(monkeypatch, {})
+    replacement = _FakeChannel(f"demo", {}, _dummy_process)
+    spawn = manager._spawn_channel_start_task
+
+    def cancel_on_publish(target):
+        task = spawn(target)
+        asyncio.current_task().cancel()
+        return task
+
+    monkeypatch.setattr(
+        manager,
+        f"_spawn_channel_start_task",
+        cancel_on_publish,
+    )
+    config = SimpleNamespace(channels={f"demo": {f"enabled": True}})
+    with pytest.raises(asyncio.CancelledError):
+        await manager.replace_channel(replacement, config)
+    assert replacement.stopped and not replacement.started
+    assert not manager.has_channel(f"demo")
+
+
+@pytest.mark.asyncio
+async def test_hot_apply_during_same_channel_start(host, monkeypatch):
+    ws = await host.workspace(f"hot-apply")
+    manager = ws.channel_manager
+    await host.loader.install_plugin_files(host.artifact())
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    prepare = IsolatedChannelProxy.start_prepare
+
+    async def pause(proxy, **options):
+        entered.set()
+        await release.wait()
+        await prepare(proxy, **options)
+
+    monkeypatch.setattr(IsolatedChannelProxy, f"start_prepare", pause)
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        channel = await manager.get_channel(KEY)
+        update = _host_channel_update(ws, show_tool_calls=False)
+        assert await manager.apply_channel_config(KEY, update) == f"hot_apply"
+    finally:
+        release.set()
+    await manager._channel_targets[KEY].task
+    assert await manager.get_channel(KEY) is channel
+    assert channel._display_config.show_tool_calls is False
+    assert manager._applied_channel_configs[KEY][f"show_tool_calls"] is False
+    assert await manager.apply_channel_config(KEY, update) == f"noop"

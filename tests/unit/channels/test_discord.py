@@ -288,3 +288,37 @@ def test_chunk_text_preserves_blank_line_at_plain_text_boundary():
 
     assert f"\n".join(chunks) == text
     assert all(len(chunk) <= max_len for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_gateway_backoff_after_disconnect(monkeypatch, tmp_path):
+    native = module(f"discord", f"platform")
+    delays = []
+
+    async def state(_):
+        pass
+
+    platform = native.DiscordPlatform(
+        {f"bot_token": f"token", f"media_dir": tmp_path},
+        None,
+        state,
+    )
+
+    async def start(client, *args, **kwargs):
+        if len(delays) == 2:
+            await client.handlers[f"on_ready"]()
+            await client.handlers[f"on_disconnect"]()
+        raise ConnectionError()
+
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays) == 3:
+            platform._stopping = True
+
+    monkeypatch.setattr(native.discord, f"Client", Client)
+    monkeypatch.setattr(Client, f"start", start)
+    monkeypatch.setattr(asyncio, f"sleep", sleep)
+    monkeypatch.setattr(f"random.uniform", lambda *_: 0)
+    await platform.start()
+    await platform._task
+    assert delays == [2, 4, 2]

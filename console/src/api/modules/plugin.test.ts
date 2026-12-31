@@ -64,7 +64,10 @@ describe("plugin module", () => {
       .mockResolvedValueOnce(
         mockResponse({ ok: true, status: 200, json: installed }),
       );
-    const pending = installPlugin("/plugin.zip", { force: true });
+    const pending = installPlugin("/plugin.zip", {
+      force: true,
+      operationId: "install-1",
+    });
     await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
     expect(fetch).toHaveBeenCalledTimes(1);
     await vi.mocked(Modal.confirm).mock.calls[0][0].onOk?.();
@@ -73,8 +76,13 @@ describe("plugin module", () => {
       .mocked(fetch)
       .mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
     expect(bodies).toEqual([
-      { source: "/plugin.zip", force: true },
-      { source: "/plugin.zip", force: true, interrupt_tasks: true },
+      { source: "/plugin.zip", force: true, operation_id: "install-1" },
+      {
+        source: "/plugin.zip",
+        force: true,
+        operation_id: "install-1-interrupt",
+        interrupt_tasks: true,
+      },
     ]);
   });
 

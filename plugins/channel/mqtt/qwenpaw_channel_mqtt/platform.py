@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import uuid
 
 import paho.mqtt.client as mqtt
@@ -77,6 +78,21 @@ class MQTTPlatform:
         if error is not None:
             logger.warning(f"MQTT callback failed ({type(error).__name__})")
 
+    @staticmethod
+    def _is_auth_rejection(reason_code) -> bool:
+        value = getattr(reason_code, f"value", reason_code)
+        if value in (4, 5, 134, 135):
+            return True
+        text = str(reason_code).lower()
+        return any(
+            marker in text
+            for marker in (
+                f"not authorized",
+                f"bad user name",
+                f"bad username",
+            )
+        )
+
     def _on_connect(
         self,
         client,
@@ -89,6 +105,7 @@ class MQTTPlatform:
             return
         if reason_code != 0:
             logger.error(f"MQTT connect failed: reason={reason_code}")
+            self._auth_rejected = self._is_auth_rejection(reason_code)
             self._schedule(
                 lambda: self._connection_failed(client, self._epoch),
                 client,
@@ -117,7 +134,10 @@ class MQTTPlatform:
     async def _connection_failed(self, client, epoch):
         if not self._owns(client, epoch):
             return
-        await self.on_state("failed")
+        if getattr(self, f"_auth_rejected", False):
+            await self.on_state(f"failed")
+        else:
+            await self.on_state(f"disconnected")
         if self._owns(client, epoch):
             self._ready.set()
 
@@ -149,7 +169,7 @@ class MQTTPlatform:
         logger.warning(f"MQTT disconnected: reason={reason_code}")
         self._epoch += 1
         epoch = self._epoch
-        if self._reconnect_pending is not None:
+        if self._reconnect_pending is not None or not self._ready.is_set():
             # Release a failed replacement's connection wait; the one existing
             # reconnect owner will close it and retry without overlapping.
             self._schedule(
@@ -164,6 +184,9 @@ class MQTTPlatform:
     async def _reconnect(self, client, epoch):
         token = (client, epoch)
         try:
+            if client is None:
+                await self._reconnect_loop(token)
+                return
             if not self._owns(client, epoch):
                 return
             await self.on_state("disconnected")
@@ -181,37 +204,64 @@ class MQTTPlatform:
             if not self._owns(client, epoch):
                 return
             self.client = None
-            delay = 1
-            while not self._stopping and self._reconnect_pending == token:
-                logger.info(f"MQTT reconnecting in {delay}s")
-                await asyncio.sleep(delay)
-                if self.client is not None:
-                    return
-                try:
-                    self._ready.clear()
-                    await self.start()
-                    return
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.warning(
-                        f"MQTT reconnect failed ({type(exc).__name__})",
-                    )
-                    if self.client is not None:
-                        failed = self.client
-                        failed.disconnect()
-                        rc = await asyncio.to_thread(failed.loop_stop)
-                        if (
-                            rc != mqtt.MQTT_ERR_SUCCESS
-                            and getattr(failed, "_thread", None) is not None
-                        ):
-                            raise RuntimeError("MQTT_LOOP_STOP_FAILED")
-                        if self.client is failed:
-                            self.client = None
-                    delay = min(delay * 2, 10)
+            await self._reconnect_loop(token)
+        except Exception:
+            if not self._stopping:
+                await self.on_state(f"failed")
+            raise
         finally:
             if self._reconnect_pending == token:
                 self._reconnect_pending = None
+
+    async def _reconnect_loop(self, token):
+        delay = 2.0
+        while not self._stopping and self._reconnect_pending == token:
+            jittered = max(
+                0.0,
+                min(delay * (1.0 + random.uniform(-0.15, 0.15)), 60.0),
+            )
+            logger.info(f"MQTT reconnecting in {jittered:.1f}s")
+            await asyncio.sleep(jittered)
+            if self._stopping or self.client is not None:
+                return
+            await self.on_state(f"connecting")
+            try:
+                await self._connect_once()
+                return
+            except asyncio.CancelledError:
+                raise
+            except ValueError as exc:
+                if str(exc) == f"MQTT_AUTH_REJECTED":
+                    await self._teardown_failed_client()
+                    await self.on_state(f"failed")
+                    return
+                logger.warning(
+                    f"MQTT reconnect failed ({type(exc).__name__})",
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"MQTT reconnect failed ({type(exc).__name__})",
+                )
+            await self._teardown_failed_client()
+            delay = min(delay * 2.0, 60.0)
+
+    async def _teardown_failed_client(self):
+        if self.client is None:
+            return
+        failed = self.client
+        self._last_mid = getattr(failed, f"_last_mid", self._last_mid)
+        try:
+            failed.disconnect()
+        except Exception:
+            pass
+        rc = await asyncio.to_thread(failed.loop_stop)
+        if (
+            rc != mqtt.MQTT_ERR_SUCCESS
+            and getattr(failed, f"_thread", None) is not None
+        ):
+            raise RuntimeError(f"MQTT_LOOP_STOP_FAILED")
+        if self.client is failed:
+            self.client = None
 
     def _on_message(self, client, userdata, msg):
         if not self._owns(client) or not self.connected:
@@ -256,12 +306,16 @@ class MQTTPlatform:
 
         self._schedule(receive, client, epoch)
 
-    async def start(self):
+    def prepare_local(self):
+        """Validate required MQTT configuration without opening sockets."""
         for key in ("host", "subscribe_topic", "publish_topic"):
             if not self.config.get(key):
                 logger.error(f"MQTT required setting missing: {key}")
-                raise ValueError("MQTT " + key + " is required")
-        self._loop = asyncio.get_running_loop()
+                raise ValueError(f"MQTT {key} is required")
+
+    async def _connect_once(self):
+        self._auth_rejected = False
+        self._ready.clear()
         transport = self.config.get(f"transport")
         if transport in {None, f"", f"mqtt"}:
             transport = f"tcp"
@@ -280,14 +334,16 @@ class MQTTPlatform:
         # durable broker sessions. Never alias a still-unknown old publish.
         c._last_mid = self._last_mid
         if self.config.get("username") and self.config.get("password"):
-            c.username_pw_set(self.config["username"], self.config["password"])
+            c.username_pw_set(
+                self.config[f"username"],
+                self.config[f"password"],
+            )
         if self.config.get("tls_enabled"):
             c.tls_set(
                 ca_certs=self.config.get("tls_ca_certs"),
                 certfile=self.config.get("tls_certfile"),
                 keyfile=self.config.get("tls_keyfile"),
             )
-        c.reconnect_delay_set(min_delay=1, max_delay=10)
         c.on_connect, c.on_disconnect, c.on_message = (
             self._on_connect,
             self._on_disconnect,
@@ -306,15 +362,46 @@ class MQTTPlatform:
                 60,
             )
         except Exception as exc:
-            logger.error(
+            logger.warning(
                 f"MQTT transport connection failed ({type(exc).__name__})",
             )
             raise
         if c.loop_start() != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError("MQTT_LOOP_START_FAILED")
-        await self._ready.wait()
+        connack_timeout = float(self.config.get(f"connack_timeout") or 15.0)
+        await asyncio.wait_for(self._ready.wait(), timeout=connack_timeout)
+        if getattr(self, f"_auth_rejected", False):
+            raise ValueError(f"MQTT_AUTH_REJECTED")
         if not self._owns(c) or not self.connected:
             raise RuntimeError("MQTT_CONNECT_FAILED")
+
+    async def start(self):
+        self.prepare_local()
+        self._loop = asyncio.get_running_loop()
+        try:
+            await self._connect_once()
+        except asyncio.CancelledError:
+            raise
+        except ValueError as exc:
+            if str(exc) == f"MQTT_AUTH_REJECTED":
+                await self._teardown_failed_client()
+                await self.on_state(f"failed")
+                return
+            raise
+        except Exception as exc:
+            if self._stopping:
+                return
+            logger.warning(
+                f"MQTT initial connect failed ({type(exc).__name__}); "
+                f"scheduling recovery",
+            )
+            await self._teardown_failed_client()
+            await self.on_state(f"disconnected")
+            token = (None, self._epoch)
+            self._reconnect_pending = token
+            task = asyncio.create_task(self._reconnect(*token))
+            self._tasks.add(task)
+            task.add_done_callback(self._done)
 
     async def publish_parts(self, sender, parts):
         if not sender:

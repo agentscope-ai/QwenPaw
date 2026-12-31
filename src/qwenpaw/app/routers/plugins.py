@@ -4,6 +4,8 @@
 static files.  Also provides runtime install / uninstall endpoints."""
 
 import asyncio
+from collections import OrderedDict
+import hashlib
 import http.client
 import json
 import logging
@@ -31,6 +33,8 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from ...plugins.errors import SDKRestartRequiredError
+from ...plugins.lifecycle import PluginReloadError
 from ...plugins.archive import find_plugin_root, safe_extract_zip
 from ...plugins.dependency_upgrade import (
     DependencyUpgradeRequired,
@@ -39,7 +43,7 @@ from ...plugins.dependency_upgrade import (
 from ...plugins.dependency_gate import SharedDependencyError
 from ...market.registry import MarketProviderBusyError
 from ...installation_origin import read_plugin_origin
-from ...utils.io_utils import run_sync_io
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...plugins.activity import PluginBusyError
 from ...plugins.registry import MemoryBackendInUseError
 
@@ -499,6 +503,192 @@ class InstallPluginRequest(BaseModel):
     source: str
     force: bool = False
     interrupt_tasks: bool = False
+    operation_id: Optional[str] = None
+
+
+_MAX_CORRELATED_OPERATIONS = 256
+
+
+def _install_operation_store(app) -> OrderedDict[str, dict[str, Any]]:
+    store = getattr(app.state, f"_plugin_install_operations", None)
+    if store is None:
+        store = OrderedDict()
+        app.state._plugin_install_operations = store
+    return store
+
+
+def _trim_operation_store(store: OrderedDict[str, dict[str, Any]]) -> None:
+    while len(store) > _MAX_CORRELATED_OPERATIONS:
+        for key, entry in store.items():
+            if entry[f"status"] != f"running":
+                del store[key]
+                break
+        else:
+            return
+
+
+async def _build_install_payload(
+    record: Any,
+    *,
+    operation_id: str,
+) -> dict[str, Any]:
+    diagnostics = list(record.diagnostics or [])
+    return {
+        **({f"operation_id": operation_id} if operation_id else {}),
+        f"id": record.manifest.id,
+        f"name": record.manifest.name,
+        f"version": record.manifest.version,
+        f"effective_version": record.manifest.version,
+        f"installation_origin": await run_sync_io(
+            read_plugin_origin,
+            record.source_path.parent,
+            record.manifest.id,
+        ),
+        f"description": record.manifest.description,
+        f"author": record.manifest.author,
+        f"loaded": record.status == f"active",
+        f"status": record.status,
+        f"enabled": record.enabled,
+        f"committed": record.status != f"failed",
+        f"rolled_back": False,
+        f"needs_restart": getattr(record, f"needs_restart", False),
+        f"activation_failed": getattr(record, f"activation_failed", False),
+        f"diagnostics": diagnostics,
+        f"message": (
+            f"Plugin '{record.manifest.name}' installation: {record.status}."
+        ),
+    }
+
+
+async def _run_correlated_install(
+    app: Any,
+    operation_id: str | None,
+    runner,
+    *,
+    fingerprint: tuple,
+) -> dict[str, Any]:
+    """Attach duplicate requests with the same operation_id to one install."""
+    op_id = (operation_id or f"").strip()
+
+    async def _execute() -> dict[str, Any]:
+        try:
+            record = await runner()
+            return await _build_install_payload(record, operation_id=op_id)
+        except HTTPException:
+            raise
+        except (DependencyUpgradeRequired, SharedDependencyError) as exc:
+            raise dependency_http_error(exc) from exc
+        except PluginBusyError as exc:
+            raise HTTPException(status_code=409, detail=exc.detail) from exc
+        except (ValueError, MarketProviderBusyError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (PluginReloadError, SDKRestartRequiredError) as exc:
+            reload_error = (
+                exc if isinstance(exc, PluginReloadError) else exc.__cause__
+            )
+            if not isinstance(reload_error, PluginReloadError):
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            report = reload_error.report
+            detail = {
+                f"code": f"PLUGIN_RELOAD_FAILED",
+                **({f"operation_id": op_id} if op_id else {}),
+                f"id": report.plugin_id,
+                f"status": f"failed",
+                f"message": str(exc),
+                f"committed": False,
+                f"rolled_back": report.rolled_back,
+                f"needs_restart": report.needs_restart,
+                f"effective_version": reload_error.effective_version,
+                f"diagnostics": report.errors,
+            }
+            raise HTTPException(status_code=400, detail=detail) from exc
+        except (FileNotFoundError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception(f"Plugin install failed")
+            detail = f"Plugin installation failed: {exc}"
+            raise HTTPException(status_code=500, detail=detail) from exc
+
+    if not op_id:
+        return await run_async_to_completion(_execute())
+
+    store = _install_operation_store(app)
+    existing = store.get(op_id)
+    if existing is not None:
+        if existing[f"fingerprint"] != fingerprint:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Operation ID already used for a different install",
+            )
+        task = existing.get(f"task")
+        if task is not None:
+            return await asyncio.shield(task)
+        if existing.get(f"status") == f"succeeded":
+            return dict(existing[f"result"])
+        raise HTTPException(
+            status_code=existing.get(f"http_status") or 500,
+            detail=existing.get(f"error") or f"Plugin installation failed",
+        )
+
+    entry: dict[str, Any] = {
+        f"operation_id": op_id,
+        f"status": f"running",
+        f"fingerprint": fingerprint,
+        f"http_status": None,
+        f"result": None,
+        f"error": None,
+    }
+    store[op_id] = entry
+
+    task = asyncio.create_task(_execute())
+
+    def finished(done: asyncio.Task[Any]) -> None:
+        # A failed task retains its traceback, including the uploaded ZIP.
+        entry.pop(f"task")
+        try:
+            payload = done.result()
+        except asyncio.CancelledError:
+            entry.update(status=f"failed", error=f"Installation cancelled")
+        except HTTPException as error:
+            entry.update(
+                status=f"failed",
+                http_status=error.status_code,
+                error=error.detail,
+            )
+        else:
+            entry.update(status=f"succeeded", http_status=200, result=payload)
+        _trim_operation_store(store)
+
+    task.add_done_callback(finished)
+    entry[f"task"] = task
+    _trim_operation_store(store)
+    return await asyncio.shield(task)
+
+
+@router.get(
+    "/operations/{operation_id}",
+    summary="Query correlated plugin install operation status",
+)
+async def get_plugin_operation(operation_id: str, request: Request):
+    """Return status and outcome of a recent in-memory install operation."""
+    store = _install_operation_store(request.app)
+    operation_id = operation_id.strip()
+    entry = store.get(operation_id)
+    if entry is None:
+        return {
+            f"operation_id": operation_id,
+            f"status": f"unknown",
+            f"http_status": None,
+            f"result": None,
+            f"error": None,
+        }
+    return {
+        f"operation_id": entry[f"operation_id"],
+        f"status": entry[f"status"],
+        f"http_status": entry[f"http_status"],
+        f"result": entry[f"result"],
+        f"error": entry[f"error"],
+    }
 
 
 async def install_plugin_source(
@@ -646,50 +836,17 @@ async def install_plugin(
             detail="Plugin loader is not ready yet. Try again shortly.",
         )
 
-    try:
-        record = await install_plugin_source(
+    return await _run_correlated_install(
+        request.app,
+        body.operation_id,
+        lambda: install_plugin_source(
             body.source,
             app=request.app,
             force=body.force,
             **_interrupt_options(body.interrupt_tasks),
-        )
-    except HTTPException:
-        raise
-    except (DependencyUpgradeRequired, SharedDependencyError) as exc:
-        raise dependency_http_error(exc) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except PluginBusyError as exc:
-        raise HTTPException(status_code=409, detail=exc.detail) from exc
-    except MarketProviderBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (FileNotFoundError, RuntimeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.error(f"Plugin install failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Plugin installation failed: {exc}",
-        ) from exc
-    return {
-        "id": record.manifest.id,
-        "name": record.manifest.name,
-        "version": record.manifest.version,
-        "installation_origin": await run_sync_io(
-            read_plugin_origin,
-            record.source_path.parent,
-            record.manifest.id,
         ),
-        "description": record.manifest.description,
-        "author": record.manifest.author,
-        "loaded": record.status == "active",
-        "status": record.status,
-        "enabled": record.enabled,
-        "diagnostics": list(record.diagnostics or []),
-        "message": (
-            f"Plugin '{record.manifest.name}' installation: {record.status}."
-        ),
-    }
+        fingerprint=(body.source.strip(), body.force, body.interrupt_tasks),
+    )
 
 
 @router.post(
@@ -707,6 +864,7 @@ async def upload_plugin(
     file: UploadFile = File(..., description="Plugin ZIP archive"),
     force: bool = False,
     interrupt_tasks: bool = False,
+    operation_id: Optional[str] = None,
 ):
     """Install and hot-load a plugin from an uploaded ZIP file."""
     loader = getattr(request.app.state, "plugin_loader", None)
@@ -722,63 +880,36 @@ async def upload_plugin(
             detail="Only .zip archives are accepted.",
         )
 
-    temp_dir = Path(await asyncio.to_thread(tempfile.mkdtemp))
-    try:
-        content = await file.read()
-        source_path = await asyncio.to_thread(
-            _extract_plugin_zip_bytes,
-            content,
-            temp_dir,
-        )
+    content = await file.read()
 
-        # Load + post-load setup share one lifecycle lock.
-        record = await _load_plugin_with_optional_force_reinstall(
-            loader,
-            request,
-            source_path,
-            force=force,
-            **_interrupt_options(interrupt_tasks),
-        )
-    except HTTPException:
-        raise
-    except (DependencyUpgradeRequired, SharedDependencyError) as exc:
-        raise dependency_http_error(exc) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except PluginBusyError as exc:
-        raise HTTPException(status_code=409, detail=exc.detail) from exc
-    except MarketProviderBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (FileNotFoundError, RuntimeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.error(f"Plugin upload failed: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Plugin installation failed: {exc}",
-        ) from exc
-    finally:
-        await loader.cleanup_preparation_source(temp_dir)
+    async def _run_upload():
+        temp_dir = Path(await asyncio.to_thread(tempfile.mkdtemp))
+        try:
+            source_path = await asyncio.to_thread(
+                _extract_plugin_zip_bytes,
+                content,
+                temp_dir,
+            )
+            return await _load_plugin_with_optional_force_reinstall(
+                loader,
+                request,
+                source_path,
+                force=force,
+                **_interrupt_options(interrupt_tasks),
+            )
+        finally:
+            await loader.cleanup_preparation_source(temp_dir)
 
-    return {
-        "id": record.manifest.id,
-        "name": record.manifest.name,
-        "version": record.manifest.version,
-        "installation_origin": await run_sync_io(
-            read_plugin_origin,
-            record.source_path.parent,
-            record.manifest.id,
+    return await _run_correlated_install(
+        request.app,
+        operation_id,
+        _run_upload,
+        fingerprint=(
+            hashlib.sha256(content).digest() if operation_id else None,
+            force,
+            interrupt_tasks,
         ),
-        "description": record.manifest.description,
-        "author": record.manifest.author,
-        "loaded": record.status == "active",
-        "status": record.status,
-        "enabled": record.enabled,
-        "diagnostics": list(record.diagnostics or []),
-        "message": (
-            f"Plugin '{record.manifest.name}' installation: {record.status}."
-        ),
-    }
+    )
 
 
 @router.delete(

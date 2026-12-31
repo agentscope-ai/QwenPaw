@@ -65,15 +65,24 @@ class IMessagePlatform:
         self._last_rowid = 0
         self._stopping = False
 
-    async def start(self):
-        if self._conn is not None or self._watcher is not None:
-            raise RuntimeError("IMESSAGE_RESOURCES_ALREADY_OWNED")
+    @staticmethod
+    def _is_transient_db_lock(exc: sqlite3.Error) -> bool:
+        name = str(getattr(exc, f"sqlite_errorname", f"")).upper()
+        if name in {f"SQLITE_BUSY", f"SQLITE_LOCKED"}:
+            return True
+        text = str(exc).lower()
+        return f"locked" in text or f"busy" in text
+
+    def prepare_local(self):
+        """Validate macOS runtime and imsg binary without opening polling."""
         if sys.platform != "darwin":
             raise RuntimeError("IMESSAGE_MACOS_REQUIRED")
         self._imsg_path = shutil.which("imsg")
         if not self._imsg_path:
             raise RuntimeError("IMESSAGE_EXECUTABLE_NOT_FOUND: imsg")
-        try:
+
+    def _open_db(self) -> None:
+        if self._conn is None:
             self._conn = sqlite3.connect(
                 self.db_path.absolute().as_uri() + "?mode=ro",
                 uri=True,
@@ -81,22 +90,41 @@ class IMessagePlatform:
             )
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA query_only=ON")
-            self._last_rowid = self._conn.execute(
-                "SELECT IFNULL(MAX(ROWID),0) FROM message",
-            ).fetchone()[0]
-            self._conn.execute(_QUERY, (self._last_rowid,)).fetchall()
+        self._last_rowid = self._conn.execute(
+            f"SELECT IFNULL(MAX(ROWID),0) FROM message",
+        ).fetchone()[0]
+        self._conn.execute(_QUERY, (self._last_rowid,)).fetchall()
+        self._db_initialized = True
+
+    async def start(self):
+        if self._conn is not None or self._watcher is not None:
+            raise RuntimeError(f"IMESSAGE_RESOURCES_ALREADY_OWNED")
+        self.prepare_local()
+        self._db_initialized = False
+        transient_locked = False
+        try:
+            self._open_db()
         except sqlite3.Error as exc:
             reason = getattr(exc, f"sqlite_errorname", type(exc).__name__)
-            logger.warning(f"iMessage database setup failed: {reason}")
-            # Keep any opened connection for explicit stop/retry custody.
-            raise RuntimeError(
-                "IMESSAGE_DATABASE_UNREADABLE: check Messages database "
-                "path, schema and read permission",
-            ) from exc
+            if self._is_transient_db_lock(exc):
+                transient_locked = True
+                logger.warning(
+                    f"iMessage database transiently locked ({reason}); "
+                    f"recovering in watcher",
+                )
+            else:
+                logger.warning(f"iMessage database setup failed: {reason}")
+                # Keep any opened connection for explicit stop/retry custody.
+                raise RuntimeError(
+                    f"IMESSAGE_DATABASE_UNREADABLE: check Messages database "
+                    f"path, schema and read permission",
+                ) from exc
         self.media.start()
         self._http = httpx.AsyncClient(timeout=30, follow_redirects=True)
         self._stopping = False
-        await self.on_state("connected")
+        await self.on_state(
+            f"connecting" if transient_locked else f"connected",
+        )
         logger.info(
             f"iMessage database watcher started: interval_s={self.poll_sec:g}",
         )
@@ -121,6 +149,20 @@ class IMessagePlatform:
     async def _poll_once(self):
         if self._stopping:
             return
+        if not getattr(self, f"_db_initialized", True):
+            try:
+                self._open_db()
+            except sqlite3.Error as exc:
+                reason = getattr(exc, f"sqlite_errorname", type(exc).__name__)
+                if self._is_transient_db_lock(exc):
+                    logger.warning(
+                        f"iMessage database still locked ({reason}); retrying",
+                    )
+                    await self.on_state(f"connecting")
+                    return
+                logger.warning(f"iMessage database setup failed: {reason}")
+                await self.on_state(f"failed")
+                raise RuntimeError(f"IMESSAGE_DATABASE_UNREADABLE") from exc
         if self._pending is not None:
             await self.on_state("connected")
             await self.on_event(self._pending)
@@ -130,6 +172,12 @@ class IMessagePlatform:
             rows = self._conn.execute(_QUERY, (self._last_rowid,)).fetchall()
         except sqlite3.Error as exc:
             reason = getattr(exc, f"sqlite_errorname", type(exc).__name__)
+            if self._is_transient_db_lock(exc):
+                logger.warning(
+                    f"iMessage database transiently locked: {reason}",
+                )
+                await self.on_state(f"connecting")
+                return
             logger.warning(f"iMessage database read failed: {reason}")
             await self.on_state("failed")
             raise RuntimeError("IMESSAGE_DATABASE_READ_FAILED") from exc

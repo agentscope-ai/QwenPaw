@@ -22,22 +22,31 @@ class MQTTDriver(SharedResponseDriver):
     def __init__(self):
         super().__init__("mqtt", "mqtt.shared.responses", MQTTDeliveryError)
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate MQTT settings and restore routes without connecting."""
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
-        for snapshot in self._routes.pending_cleanups():
-            async with self._lock(snapshot.response_handle):
-                await self._cleanup(snapshot)
-        self._platform = MQTTPlatform(
+        await self._restore_responses_readonly()
+        platform = MQTTPlatform(
             self._config,
             self._message,
             self._state_changed,
         )
+        platform.prepare_local()
+        self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
+        for snapshot in self._routes.pending_cleanups():
+            async with self._lock(snapshot.response_handle):
+                await self._cleanup(snapshot)
         await self._state_changed("connecting")
         try:
             await self._platform.start()
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

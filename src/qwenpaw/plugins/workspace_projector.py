@@ -9,21 +9,63 @@ import asyncio
 import inspect
 import logging
 import weakref
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Collection
 
-from .lifecycle import QuiescenceError
+from .lifecycle import QuiescenceError, REGISTER_WALL_CLOCK_SECONDS
 from .ownership import RuntimeStopReceipt
 
 logger = logging.getLogger(__name__)
 
-ApplyFn = Callable[[Any], Any]
+ApplyFn = Callable[..., Any]
 RevokeFn = Callable[..., Any]
 PROJECTION_DRAIN_TIMEOUT = 5.0
 
 
 class ProjectionError(RuntimeError):
     """A workspace projection failed and must fail the load transaction."""
+
+
+@dataclass
+class ChannelStartupBatch:
+    """One activation, shared by the projected channel targets."""
+
+    background: bool = False
+    deadline: float | None = field(default=None, init=False)
+    prepared: list[tuple[Any, str, Any]] = field(default_factory=list)
+    late: dict[int, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not self.background:
+            self.deadline = (
+                asyncio.get_running_loop().time() + REGISTER_WALL_CLOCK_SECONDS
+            )
+
+    def verify(self) -> None:
+        """Recheck every candidate immediately before the owner commits."""
+        if not self.background:
+            for manager, key, handle in self.prepared:
+                manager.verify_prepared_channel(key, handle)
+
+    async def release(self) -> list[str]:
+        """Release every committed target, isolating individual failures."""
+        errors = []
+        for manager, key, handle in self.prepared:
+            try:
+                if self.background:
+                    manager.schedule_registered_start(key, handle)
+                else:
+                    await manager.activate_prepared_channel(key, handle)
+            except Exception as exc:
+                detail = str(exc) or type(exc).__name__
+                message = (
+                    f"post-commit channel activation failed ({key}): {detail}"
+                )
+                logger.error(message)
+                errors.append(message)
+        self.prepared.clear()
+        return errors
 
 
 @dataclass
@@ -46,6 +88,7 @@ class WorkspaceIntent:
     retiring: dict[str, Callable[[], Any]] = field(default_factory=dict)
     revoking: bool = False
     active: bool = True
+    startup: ChannelStartupBatch | None = None
 
 
 @dataclass
@@ -71,6 +114,52 @@ class WorkspaceProjector:
         self._live = live_workspaces or default_live_workspaces
         self._preparing: dict[int, Any] = {}
 
+    @contextmanager
+    def suspend_channel_starts(self, plugin_id):
+        """Close admission during unload, including the shutdown hooks."""
+        active = [
+            intent
+            for intent in self._intents
+            if intent.plugin_id == plugin_id
+            and intent.kind == f"channel"
+            and intent.active
+        ]
+        for intent in active:
+            intent.active = False
+        try:
+            yield
+        finally:
+            # Rejected unloads retain their intents. Revoke owns teardown.
+            for intent in active:
+                intent.active = True
+
+    def channel_active(self, registration):
+        intent = self._find(
+            f"channel",
+            registration.channel_key,
+            registration.plugin_id,
+        )
+        return intent is not None and intent.active and not intent.revoking
+
+    def begin_activation(self, plugin_id: str, batch: ChannelStartupBatch):
+        """Bind the operation to its intents across hook task boundaries."""
+        for intent in self._intents:
+            if intent.plugin_id == plugin_id and intent.kind == f"channel":
+                intent.startup = batch
+
+    async def finish_activation(self, batch: ChannelStartupBatch):
+        """Project workspaces created after the activation snapshot."""
+        intents = [i for i in self._intents if i.startup is batch]
+        for intent in intents:
+            intent.startup = None
+        for workspace in batch.late.values():
+            for intent in intents:
+                try:
+                    await self._project_one(intent, workspace)
+                except Exception:
+                    logger.exception(f"Late projection failed: {intent.name}")
+        batch.late.clear()
+
     def track_workspace(self, workspace):
         """Publish preparing resources before any startup can suspend."""
         self._preparing[id(workspace)] = workspace
@@ -90,13 +179,18 @@ class WorkspaceProjector:
         workspace,
         *,
         kinds: Collection[str] | None = None,
+        batch: ChannelStartupBatch | None = None,
     ):
         for intent in list(self._intents):
             if kinds is not None and intent.kind not in kinds:
                 continue
-            await self._project_one(intent, workspace)
+            await self._project_one(
+                intent,
+                workspace,
+                batch=batch if intent.kind == f"channel" else None,
+            )
 
-    def start_allowed(self, kind, name, plugin_id, workspace):
+    def start_allowed(self, kind, name, plugin_id, workspace, *, batch=None):
         key = _workspace_key(workspace)
         return not any(
             intent.kind == kind
@@ -104,6 +198,8 @@ class WorkspaceProjector:
             and intent.plugin_id == plugin_id
             and (
                 intent.revoking
+                or (kind == f"channel" and not intent.active)
+                or (intent.startup is not None and intent.startup is not batch)
                 or (
                     key in intent.retiring
                     and intent.retiring[key]() is workspace
@@ -216,9 +312,19 @@ class WorkspaceProjector:
                 return intent
         return None
 
-    async def project(self, kind: str, name: str, plugin_id: str) -> None:
+    async def project(
+        self,
+        kind: str,
+        name: str,
+        plugin_id: str,
+        *,
+        batch: ChannelStartupBatch | None = None,
+    ) -> None:
         intent = self._find(kind, name, plugin_id)
         if intent is None:
+            return
+        if kind == f"channel":
+            await self._project_channel_intent(intent, batch or intent.startup)
             return
         errors: list[str] = []
         for workspace in self.workspaces():
@@ -226,12 +332,57 @@ class WorkspaceProjector:
             try:
                 await self._project_one(intent, workspace)
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"{key}:{exc}")
+                detail = str(exc) or type(exc).__name__
+                errors.append(f"{key}:{detail}")
                 continue
         if errors:
             raise ProjectionError(
                 f"{kind} {name!r} failed: {'; '.join(errors)}",
             )
+
+    async def _project_channel_intent(
+        self,
+        intent: WorkspaceIntent,
+        batch: ChannelStartupBatch | None,
+    ) -> None:
+        """Prepare siblings concurrently. Only explicit changes are atomic."""
+        background = batch is not None and batch.background
+
+        async def project_target(workspace):
+            try:
+                await self._project_one(
+                    intent,
+                    workspace,
+                    batch=batch,
+                    owned_start=True,
+                )
+            except Exception as exc:
+                detail = str(exc) or type(exc).__name__
+                message = (
+                    f"channel {intent.name!r} failed: "
+                    f"{_workspace_key(workspace)}:{detail}"
+                )
+                if not background:
+                    raise ProjectionError(message) from exc
+                logger.warning(message)
+
+        tasks = [
+            asyncio.create_task(project_target(ws)) for ws in self.workspaces()
+        ]
+        try:
+            async with asyncio.timeout_at(batch.deadline if batch else None):
+                await asyncio.gather(*tasks)
+        except TimeoutError as exc:
+            raise ProjectionError(
+                f"channel {intent.name!r} local preparation timed out",
+            ) from exc
+        finally:
+            # gather propagates the first failure before its siblings finish.
+            pending = [task for task in tasks if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     async def project_one(
         self,
@@ -254,17 +405,24 @@ class WorkspaceProjector:
         workspace: Any,
         *,
         owned_start: bool = False,
+        batch: ChannelStartupBatch | None = None,
     ) -> None:
         key = _workspace_key(workspace)
         retiring = intent.retiring.get(key)
         if intent not in self._intents or not intent.active:
             return
-        if (
-            intent.revoking
-            or (retiring is not None and retiring() is workspace)
-            or not intent.can_apply(workspace)
+        if intent.revoking or (
+            retiring is not None and retiring() is workspace
         ):
             return
+        if intent.startup is not None and batch is None:
+            # Recheck late workspaces once the activation has settled.
+            intent.startup.late[id(workspace)] = workspace
+            return
+        if not intent.can_apply(workspace):
+            return
+        if intent.startup is not None and intent.startup is not batch:
+            raise ProjectionError(f"Plugin {intent.plugin_id} is updating")
         if self._has_binding(intent, workspace):
             if intent.binding_is_current(workspace, intent.bindings[key]):
                 return
@@ -274,7 +432,7 @@ class WorkspaceProjector:
         if task is None:
 
             async def apply() -> None:
-                token = await self._apply(intent, workspace)
+                token = await self._apply(intent, workspace, batch)
                 if token is not None:
                     self._remember(intent, workspace, token)
 
@@ -286,15 +444,17 @@ class WorkspaceProjector:
             task = asyncio.create_task(apply())
             intent.pending[key] = task
             task.add_done_callback(finished)
-            if owned_start:
-                # An unpublished candidate's owner waits for rollback.
+            if owned_start or batch is not None:
                 await task
                 return
         # A cancelled workspace hook must not abandon a starting resource.
         await asyncio.shield(task)
 
     @staticmethod
-    async def _drain(intent: WorkspaceIntent, key: str | None = None) -> None:
+    async def _drain(
+        intent: WorkspaceIntent,
+        key: str | None = None,
+    ) -> None:
         tasks = [
             task
             for workspace_key, task in intent.pending.items()
@@ -322,6 +482,7 @@ class WorkspaceProjector:
         if intent is None or (expected is not None and intent is not expected):
             return
         intent.revoking = True
+        intent.startup = None
         await self._drain(intent)
         errors: list[str] = []
         failed_stop: RuntimeStopReceipt | None = None
@@ -390,6 +551,8 @@ class WorkspaceProjector:
                 if resolve() is not None
             }
             intent.retiring[key] = _workspace_ref(workspace)
+            if intent.startup is not None:
+                intent.startup.late.pop(id(workspace), None)
         for intent in intents:
             try:
                 await self._drain(intent, key)
@@ -445,8 +608,10 @@ class WorkspaceProjector:
         intent.bindings[key] = token
         intent.workspaces[key] = _hold_workspace(workspace)
 
-    async def _apply(self, intent: WorkspaceIntent, workspace: Any) -> Any:
+    async def _apply(self, intent, workspace, batch=None):
         try:
+            if batch is not None:
+                return await intent.apply(workspace, batch)
             return await _run(intent.apply, workspace)
         except BaseException as exc:
             # Partial channel/mode startup can fail while cleanup also fails.

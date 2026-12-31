@@ -27,26 +27,36 @@ class AzureBotDriver(SharedResponseDriver):
         )
         self._endpoint_registered = self._endpoint_attempted = False
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate Azure Bot config and restore routes without binding."""
         if self._platform is not None:
             raise RuntimeError("AZURE_RESOURCES_ALREADY_OWNED")
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
-        if not config.get("enabled", False):
+        await self._restore_responses_readonly()
+        if config.get(f"enabled", False):
+            platform = AzureBotPlatform(
+                self._config,
+                self._message,
+                self._endpoint,
+                self._state_changed,
+                self._diagnostic,
+            )
+            platform.prepare_local()
+            self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
+        if self._platform is None:
             await self._state_changed("disconnected")
             return
-        self._platform = AzureBotPlatform(
-            self._config,
-            self._message,
-            self._endpoint,
-            self._state_changed,
-            self._diagnostic,
-        )
         await self._state_changed("connecting")
         try:
             await self._platform.start()
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

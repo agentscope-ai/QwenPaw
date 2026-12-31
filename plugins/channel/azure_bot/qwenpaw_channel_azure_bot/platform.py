@@ -124,12 +124,18 @@ class AzureBotPlatform:
     async def _thread(self, operation, *args):
         return await self._owned(asyncio.to_thread(operation, *args))
 
-    async def start(self):
+    def prepare_local(self):
+        """Validate Azure Bot credentials and listener port without binding."""
         if not self.config.get("app_id") or not self.config.get(
             "app_password",
         ):
             logger.warning(f"Azure Bot app credentials are missing")
             raise ValueError("AZURE_CREDENTIALS_REQUIRED")
+        if not isinstance(self.port, int) or not (0 <= self.port <= 65535):
+            raise ValueError(f"AZURE_PORT_INVALID")
+
+    async def start(self):
+        self.prepare_local()
         try:
             self.store.begin()
         except Exception as exc:
@@ -151,16 +157,30 @@ class AzureBotPlatform:
         self.watchdog = asyncio.create_task(self._watchdog())
 
     async def _listen(self):
+        import errno as errno_mod
+
         site = web.TCPSite(self.runner, self.host, self.port)
         self.site = site
         try:
             await site.start()
         except OSError as exc:
-            logger.warning(
-                f"Azure Bot listener could not bind: errno={exc.errno}",
-            )
             await site.stop()
             self.site = None
+            in_use = exc.errno in {
+                errno_mod.EADDRINUSE,
+                48,
+                98,
+                10048,
+            }
+            if not in_use:
+                logger.error(
+                    f"Azure Bot listener config/bind error: "
+                    f"errno={exc.errno}",
+                )
+                raise
+            logger.warning(
+                f"Azure Bot listener port busy: errno={exc.errno}",
+            )
             await self.on_endpoint("degraded", False)
             await self.on_state("connecting")
             return
@@ -169,7 +189,19 @@ class AzureBotPlatform:
         sockets = site._server.sockets
         if sockets:
             self.port = sockets[0].getsockname()[1]
-        await self.on_endpoint("ready", False)
+        try:
+            await self.on_endpoint(f"ready", False)
+        except Exception as exc:
+            logger.error(
+                f"Azure Bot endpoint registration failed "
+                f"({type(exc).__name__})",
+            )
+            self.accepting = self.connected = False
+            await site.stop()
+            self.site = None
+            await self.on_diagnostic(f"AZURE_ENDPOINT_UPDATE_FAILED")
+            await self.on_state(f"connecting")
+            return
         self.accepting = self.connected = True
         await self.on_state("connected")
         logger.info(f"Azure Bot listener started on port {self.port}")
@@ -204,20 +236,27 @@ class AzureBotPlatform:
                     f"will retry binding",
                 )
                 self.accepting = self.connected = False
-                await self.on_endpoint("degraded", False)
-                await self.on_state("connecting")
                 if self.site is not None:
                     await self.site.stop()
                     self.site = None
+                try:
+                    await self.on_endpoint(f"degraded", False)
+                except Exception:
+                    await self.on_diagnostic(f"AZURE_ENDPOINT_UPDATE_FAILED")
+                await self.on_state(f"connecting")
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 logger.error(
                     f"Azure Bot endpoint recovery failed "
                     f"({type(exc).__name__})",
                 )
                 self.accepting = self.connected = False
-                await self.on_state("failed")
+                if self.site is not None:
+                    await self.site.stop()
+                    self.site = None
                 await self.on_diagnostic("AZURE_ENDPOINT_UPDATE_FAILED")
-                raise
+                await self.on_state(f"connecting")
 
     async def stop(self):
         self._stopping = True

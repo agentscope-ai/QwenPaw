@@ -9,8 +9,10 @@ from pathlib import Path
 
 from .errors import ArtifactValidationError
 
-# Written by the host after installation commits; never plugin source code.
-_HOST_METADATA_FILES = frozenset({".plugin-install-commit.json"})
+# Written by the host around installation commits; never plugin source code.
+_HOST_METADATA_FILES = frozenset(
+    {f".plugin-install-commit.json", f".plugin-install-pending.json"},
+)
 
 
 def _error(message: str, *path: str | int) -> ArtifactValidationError:

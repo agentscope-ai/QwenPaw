@@ -1708,7 +1708,11 @@ class MultiAgentManager:
                 agent_id,
                 asyncio.Lock(),
             )
-            switching = getattr(old_manager, "switching_channels", set)
+            switching = getattr(
+                old_manager,
+                f"active_switch_channels",
+                getattr(old_manager, f"switching_channels", set),
+            )
             while owns_preparation():
                 # Let sibling deliveries proceed during login and rollback.
                 active = switching()
@@ -1760,9 +1764,13 @@ class MultiAgentManager:
             if new_manager is not None:
                 new_manager._defer_channel_start = False
                 await new_manager.start_all()
+            from ..plugins.workspace_projector import ChannelStartupBatch
+
+            channel_batch = ChannelStartupBatch()
             await PluginRegistry().projector.project_workspace(
                 new_instance,
                 kinds={"channel"},
+                batch=channel_batch,
             )
             if self._config_generations.get(agent_id, 0) != generation:
                 raise RuntimeError(
@@ -1791,6 +1799,7 @@ class MultiAgentManager:
                 elif not owns_preparation():
                     discard_reason = "stale"
                 else:
+                    channel_batch.verify()
                     if prepared_driver is not None:
                         prepared_driver.check_reload()
                     old_instance = self.agents[agent_id]
@@ -1873,6 +1882,7 @@ class MultiAgentManager:
         # request is cancelled while capturing outgoing tasks.
         async def finish_handoff():
             try:
+                await channel_batch.release()
                 # Keep rejected reusable services owned by the outgoing
                 # instance until its in-flight requests finish.
                 self._mark_rejected_reusable_services_for_cleanup(

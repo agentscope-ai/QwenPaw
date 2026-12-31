@@ -51,20 +51,41 @@ class Driver(SharedResponseDriver):
         context.peer.register_method("sample.identity", self.identity)
         context.peer.register_method("sample.emit", self.emit)
 
-    async def start(self, config):
+    async def prepare(self, config):
         if globals().get("FAIL_START"):
             record("start_failed")
             raise RuntimeError("sample startup failure")
         self._config = dict(config)
+        await self._restore_responses_readonly()
+        record(f"prepared", config=config)
+
+    async def start(self, config):
+        if globals().get(f"LEGACY_MODE"):
+            if globals().get(f"FAIL_START"):
+                record(f"start_failed")
+                raise RuntimeError(f"sample startup failure")
+            self._config = dict(config)
+            self._connected, self._platform = True, self
+            self._connection_generation += 1
+            await self._restore_responses()
+            record(f"connected", config=config)
+            await self._context.set_platform_state(f"connected")
+            return
+        if globals().get(f"FAIL_CONNECT"):
+            record(f"connect_failed")
+            await self._context.set_platform_state(f"failed")
+            return
+        self._config = dict(config)
         self._connected, self._platform = True, self
         self._connection_generation += 1
-        await self._restore_responses()
+        await self._flush_restored_responses()
         record("connected", config=config)
         await self._context.set_platform_state("connected")
 
     async def stop(self):
         self._stopping = True
-        await self._checkpoint()
+        if self._connected or globals().get(f"LEGACY_MODE"):
+            await self._checkpoint()
         self._connected = False
         record("stopped")
 

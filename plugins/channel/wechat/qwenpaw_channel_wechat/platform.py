@@ -11,6 +11,7 @@ from itertools import chain
 import json
 import logging
 from pathlib import Path
+import random
 import time
 
 import httpx
@@ -20,6 +21,7 @@ from qwenpaw.app.channels.utils import (
     materialize_data_url,
     split_text,
 )
+from qwenpaw.exceptions import ChannelError
 from qwenpaw.utils.io_utils import write_text_atomic_async
 
 from .client import ILinkClient, _DEFAULT_BASE_URL, response_codes
@@ -94,7 +96,36 @@ class WeChatPlatform:
         except OSError:
             logger.warning("WeChat context cache could not be saved")
 
+    def prepare_local(self):
+        """Validate WeChat local configuration without network or disk I/O."""
+        base_url = str(self._config.get(f"base_url") or f"").strip()
+        if base_url and not base_url.startswith((f"http://", f"https://")):
+            raise ValueError(f"WECHAT_BASE_URL_INVALID")
+
+    async def _request_login_code(self):
+        delay = 2.0
+        while True:
+            try:
+                data = await self._client.get_bot_qrcode()
+            except (httpx.HTTPError, OSError) as exc:
+                if isinstance(exc, httpx.HTTPStatusError):
+                    status = exc.response.status_code
+                    if status < 500 and status not in (408, 429):
+                        raise
+                wait = min(delay * random.uniform(0.85, 1.15), 60.0)
+                logger.warning(
+                    f"WeChat QR request failed ({type(exc).__name__}), "
+                    f"retrying in {wait:.1f}s",
+                )
+                await self._on_state(f"disconnected")
+                await asyncio.sleep(wait)
+                await self._on_state(f"connecting")
+                delay = min(delay * 2, 60.0)
+            else:
+                return data
+
     async def start(self):
+        self.prepare_local()
         self._stopping = False
         self._starting_task = asyncio.current_task()
         token = self._config.get("bot_token") or ""
@@ -119,14 +150,17 @@ class WeChatPlatform:
         try:
             await self._client.start()
             if not token:
+                data = await self._request_login_code()
                 login_pending = True
-                data = await self._client.get_bot_qrcode()
                 code = data.get("qrcode", "")
                 if not code:
                     raise ValueError("QRCODE_UNAVAILABLE")
                 scan_url = data.get("qrcode_img_content", "")
                 if not scan_url.startswith("http"):
-                    scan_url = f"https://liteapp.weixin.qq.com/q/7GiQu1?qrcode={code}&bot_type=3"
+                    scan_url = (
+                        f"https://liteapp.weixin.qq.com/q/7GiQu1"
+                        f"?qrcode={code}&bot_type=3"
+                    )
                 logger.info(f"WeChat login requires QR scan")
                 if self._on_auth_required is not None:
                     await self._on_auth_required(scan_url)
@@ -156,6 +190,14 @@ class WeChatPlatform:
                 self._poll(),
                 name="wechat-poll",
             )
+        except (TimeoutError, ChannelError):
+            if login_pending:
+                logger.warning(f"WeChat QR login expired. Request a new code")
+                await self._close_clients()
+                await self._on_state(f"failed")
+                return
+            await self._close_clients()
+            raise
         except BaseException as exc:
             if login_pending and isinstance(exc, Exception):
                 logger.warning(

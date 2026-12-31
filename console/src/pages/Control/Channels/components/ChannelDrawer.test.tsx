@@ -267,7 +267,16 @@ it.each(["success", "failure", "cancel", "absent"])(
       install.mockRejectedValue(new Error("update failed"));
     else
       install.mockResolvedValue(
-        (outcome === "cancel" ? null : { id: "matrix" }) as never,
+        (outcome === "cancel"
+          ? null
+          : {
+              id: "matrix",
+              version: "0.1.0",
+              effective_version: "0.1.0",
+              status: "active",
+              committed: true,
+              loaded: true,
+            }) as never,
       );
     const { form } = renderDrawer({
       activeKey: "matrix",
@@ -289,6 +298,7 @@ it.each(["success", "failure", "cancel", "absent"])(
     expect(form.getFieldValue("enabled")).toBe(false);
     expect(submit).not.toHaveBeenCalled();
     expect(refresh).toHaveBeenCalledTimes(outcome === "success" ? 1 : 0);
+    if (outcome === "success") expect(mockMessage.success).toHaveBeenCalled();
     if (outcome === "failure") expect(mockMessage.error).toHaveBeenCalled();
   },
 );

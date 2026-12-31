@@ -3,6 +3,7 @@
 """Central plugin registry."""
 
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Type
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 import logging
 
@@ -136,6 +137,7 @@ class ChannelRegistration:
     global_enabled: bool = True
     dependency_token: Any = None
     owns_dependency_token: bool = False
+    ensure_probed: Any = None
 
 
 @dataclass
@@ -220,6 +222,9 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         self._prompt_sections: List[PromptSectionRegistration] = []
         self._prompt_section_names: set = set()
         self._workspace_manager: Optional[Any] = None
+        self._plugin_lifecycle_waiter: (
+            Callable[[str], Awaitable[None]] | None
+        ) = None
         self._backend_registry = None
         from .workspace_projector import WorkspaceProjector
 
@@ -587,6 +592,19 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             RuntimeHelpers instance or None
         """
         return self._runtime_helpers
+
+    def set_plugin_lifecycle_waiter(
+        self,
+        waiter: Callable[[str], Awaitable[None]],
+    ) -> None:
+        """Register an async waiter for in-flight plugin transactions."""
+        self._plugin_lifecycle_waiter = waiter
+
+    async def wait_plugin_lifecycle(self, plugin_id: str) -> None:
+        """Wait for an in-flight plugin update/rollback if one is active."""
+        waiter = self._plugin_lifecycle_waiter
+        if waiter is not None:
+            await waiter(plugin_id)
 
     def set_workspace_manager(self, manager) -> None:
         """Set the workspace manager reference.
@@ -1194,6 +1212,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         runtime_settings=None,
         global_enabled: bool = True,
         dependency_token=None,
+        ensure_probed=None,
     ) -> ChannelRegistration:
         """Register host-owned static metadata without loading a driver."""
         from ..app.channels.registry import BUILTIN_CHANNEL_KEYS
@@ -1231,6 +1250,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             runtime_settings=runtime_settings,
             global_enabled=global_enabled,
             dependency_token=dependency_token,
+            ensure_probed=ensure_probed,
         )
         if (
             global_enabled

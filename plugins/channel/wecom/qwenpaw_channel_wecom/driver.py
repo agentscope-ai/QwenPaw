@@ -42,23 +42,32 @@ class WeComDriver(SharedResponseDriver):
 
         return await manage(request)
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate WeCom credentials and SDK without opening connections."""
         from .platform import WeComPlatform
 
         if self._platform is not None:
             raise RuntimeError("PLATFORM_ALREADY_STARTED")
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
-        self._platform = WeComPlatform(
+        await self._restore_responses_readonly()
+        platform = WeComPlatform(
             config,
             self._message,
             self._state_changed,
         )
+        platform.prepare_local()
+        self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
         await self._state_changed("connecting")
         try:
             await self._platform.start()
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

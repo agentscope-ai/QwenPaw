@@ -69,6 +69,34 @@ def owned_io(method):
 class DingTalkPlatform:
     """Platform half of the channel; all resources belong to this instance."""
 
+    def prepare_local(self) -> None:
+        """Validate required fields and SDK imports without network or disk."""
+        if not self.enabled:
+            return
+        if not self.client_id or not self.client_secret:
+            self._state = f"start_failed"
+            raise ChannelError(
+                channel_name=f"dingtalk",
+                message=f"DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET "
+                f"are required when channel is enabled",
+            )
+        try:
+            from . import sdk
+            from .handler import DingTalkChannelHandler
+        except ModuleNotFoundError as exc:
+            self._state = f"start_failed"
+            self._last_error = f"Missing package: {exc.name}"
+            raise RuntimeError(
+                f"DingTalk requires missing package: {exc.name}",
+            ) from exc
+        self._sdk = sdk
+        del DingTalkChannelHandler
+
+    def is_stream_alive(self) -> bool:
+        """Return whether the SDK stream thread is currently running."""
+        thread = getattr(self, f"_stream_thread", None)
+        return bool(thread is not None and thread.is_alive())
+
     async def start(self) -> None:
         async with self._lifecycle_lock:
             if not self.enabled or self._active:
@@ -87,23 +115,11 @@ class DingTalkPlatform:
                 )
             self._state = "starting"
             self._last_error = None
-            if not self.client_id or not self.client_secret:
-                self._state = "start_failed"
-                raise ChannelError(
-                    channel_name="dingtalk",
-                    message="DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET "
-                    "are required when channel is enabled",
-                )
-            try:
-                from . import sdk
-                from .handler import DingTalkChannelHandler
-            except ModuleNotFoundError as exc:
-                self._state = "start_failed"
-                self._last_error = f"Missing package: {exc.name}"
-                raise RuntimeError(
-                    f"DingTalk requires missing package: {exc.name}",
-                ) from exc
-            self._sdk = sdk
+            if self._sdk is None:
+                self.prepare_local()
+            from .handler import DingTalkChannelHandler
+
+            sdk = self._sdk
             self._cleanup_task = None
             self._loop = asyncio.get_running_loop()
             self._generation += 1

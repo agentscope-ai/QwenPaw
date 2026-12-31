@@ -28,16 +28,26 @@ class SIPDriver(SharedResponseDriver):
     def __init__(self):
         super().__init__("sip", "sip.shared.responses", SIPPlatformError)
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate SIP mode and backend requirements without binding."""
         if self._platform is not None:
             raise RuntimeError("SIP_RESOURCES_ALREADY_OWNED")
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
-        if not self._config.get("enabled", False):
+        await self._restore_responses_readonly()
+        if self._config.get(f"enabled", False):
+            platform = SIPPlatform()
+            platform.prepare_local(self._config)
+            self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
+        if self._platform is None:
             await self._state_changed("disconnected")
             return
-        self._platform = SIPPlatform()
         await self._state_changed("connecting")
         try:
             await self._platform.start(
@@ -46,7 +56,7 @@ class SIPDriver(SharedResponseDriver):
                 self._state_changed,
                 self._diagnostic,
             )
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

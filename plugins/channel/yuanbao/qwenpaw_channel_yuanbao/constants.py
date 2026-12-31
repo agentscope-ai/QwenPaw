@@ -23,7 +23,7 @@ HEARTBEAT_INTERVAL = 5
 
 # Reconnect delays (seconds) — exponential backoff
 RECONNECT_DELAYS = [1, 2, 5, 10, 30, 60]
-MAX_RECONNECT_ATTEMPTS = 100
+MAX_RECONNECT_ATTEMPTS = -1
 
 # Close codes that should NOT trigger reconnection
 NO_RECONNECT_CLOSE_CODES = {

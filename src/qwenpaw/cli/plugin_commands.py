@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Optional
@@ -41,15 +42,47 @@ logger = logging.getLogger(__name__)
 
 def _echo_install_result(body, fallback):
     name = body.get("name", fallback)
+    version = body.get(f"effective_version") or body.get(f"version")
+    ver_suffix = f" v{version}" if version else f""
     if "status" in body:
         click.echo(
-            f"Plugin '{name}' installation: {body['status']}; "
+            f"Plugin '{name}'{ver_suffix} installation: {body['status']}; "
             f"enabled={body.get('enabled', 'unknown')}.",
         )
     else:
-        click.echo(f"✅ Plugin '{name}' installed and loaded (hot reload).")
+        click.echo(
+            f"Plugin '{name}'{ver_suffix} installed and loaded (hot reload).",
+        )
+    if body.get(f"rolled_back"):
+        click.echo(
+            f"Update rolled back; previous version remains active.",
+            err=True,
+        )
+    if body.get(f"activation_failed"):
+        click.echo(
+            f"Installation committed, but channel activation failed. "
+            f"Check channel status and retry activation.",
+            err=True,
+        )
+    if body.get(f"needs_restart"):
+        click.echo(
+            f"Backend restart is required to finish applying this change.",
+        )
     for diagnostic in body.get("diagnostics") or []:
         click.echo(f"  {diagnostic}")
+
+
+def _report_pending_operation(operation_id: str, exc: Exception) -> bool:
+    """Report an interrupted hot-install without retrying or falling back."""
+    msg = (
+        f"Installation result is pending confirmation ({type(exc).__name__}). "
+        f"Do not resubmit blindly or fall back to offline install. "
+        f"Check status with: qwenpaw plugin operation {operation_id}"
+    )
+    click.echo(msg, err=True)
+    if os.environ.get(f"QWENPAW_RUNTIME_ID"):
+        raise click.ClickException(msg) from exc
+    return False
 
 
 def _echo_dependency_operation(operation):
@@ -83,6 +116,13 @@ def _report_install_http_error(
         detail = str(exc)
     if isinstance(detail, dict):
         code = detail.get("code", "")
+        if code == f"PLUGIN_RELOAD_FAILED":
+            lines = [detail[f"message"]]
+            if version := detail.get(f"effective_version"):
+                lines.append(f"Current version: {version}")
+            if detail.get(f"needs_restart"):
+                lines.append(f"Backend restart required.")
+            raise click.ClickException(f"\n".join(lines)) from exc
         operation = detail.get("operation")
         if code == "DEPENDENCY_UPGRADE_REQUIRED" and isinstance(
             operation,
@@ -121,7 +161,12 @@ def _get_api_base() -> Optional[str]:
     )
 
 
-def _api_install_plugin(source: str, force: bool = False) -> bool:
+def _api_install_plugin(
+    source: str,
+    force: bool = False,
+    *,
+    operation_id: str | None = None,
+) -> bool:
     """Send a hot-install request to the running QwenPaw API.
 
     Authenticates to the current managed runtime when required.
@@ -129,6 +174,7 @@ def _api_install_plugin(source: str, force: bool = False) -> bool:
     Args:
         source: Local directory path or HTTP(S) URL of the plugin
         force: Unload existing plugin first if already loaded
+        operation_id: Optional caller-supplied correlation identifier
 
     Returns:
         ``True`` for installation or a pending upgrade, ``False`` on failure
@@ -138,32 +184,47 @@ def _api_install_plugin(source: str, force: bool = False) -> bool:
         click.echo("Running backend endpoint is unavailable.", err=True)
         return False
 
+    op_id = operation_id or uuid.uuid4().hex
     try:
         with api_client(base, timeout=120) as client:
             response = client.post(
                 "plugins/install",
-                json={"source": source, "force": force},
+                json={
+                    f"source": source,
+                    f"force": force,
+                    f"operation_id": op_id,
+                },
                 follow_redirects=True,
             )
             response.raise_for_status()
             body = response.json()
         _echo_install_result(body, source)
-        return body.get("status") != "failed"
+        return body.get(f"status") != f"failed" and not body.get(
+            f"rolled_back",
+        )
     except httpx.HTTPStatusError as exc:
         return _report_install_http_error(exc, "install")
+    except httpx.RequestError as exc:
+        return _report_pending_operation(op_id, exc)
     except Exception as exc:
         if os.environ.get("QWENPAW_RUNTIME_ID"):
             raise click.ClickException(str(exc)) from exc
-        click.echo(f"❌ API request failed: {exc}", err=True)
+        click.echo(f"API request failed: {exc}", err=True)
         return False
 
 
-def _api_upload_plugin(zip_path: Path, force: bool = False) -> bool:
+def _api_upload_plugin(
+    zip_path: Path,
+    force: bool = False,
+    *,
+    operation_id: str | None = None,
+) -> bool:
     """Send a ZIP file to the running QwenPaw API for hot-install.
 
     Args:
         zip_path: Path to the plugin .zip archive
         force: Unload existing plugin first if already loaded
+        operation_id: Optional caller-supplied correlation identifier
 
     Returns:
         ``True`` for installation or a pending upgrade, ``False`` on failure
@@ -173,6 +234,7 @@ def _api_upload_plugin(zip_path: Path, force: bool = False) -> bool:
         click.echo("Running backend endpoint is unavailable.", err=True)
         return False
 
+    op_id = operation_id or uuid.uuid4().hex
     # Build a minimal multipart/form-data body by hand so we avoid
     # depending on the ``requests`` library.
     boundary = "----QwenPawPluginUpload"
@@ -193,25 +255,29 @@ def _api_upload_plugin(zip_path: Path, force: bool = False) -> bool:
         with api_client(base, timeout=120) as client:
             response = client.post(
                 "plugins/upload",
-                params={"force": force_param},
+                params={f"force": force_param, f"operation_id": op_id},
                 content=body,
                 follow_redirects=True,
                 headers={
                     "Content-Type": (
-                        "multipart/form-data; " f"boundary={boundary}"
+                        f"multipart/form-data; boundary={boundary}"
                     ),
                 },
             )
             response.raise_for_status()
             result = response.json()
         _echo_install_result(result, zip_path.name)
-        return result.get("status") != "failed"
+        return result.get(f"status") != f"failed" and not result.get(
+            f"rolled_back",
+        )
     except httpx.HTTPStatusError as exc:
         return _report_install_http_error(exc, "upload")
+    except httpx.RequestError as exc:
+        return _report_pending_operation(op_id, exc)
     except Exception as exc:
         if os.environ.get("QWENPAW_RUNTIME_ID"):
             raise click.ClickException(str(exc)) from exc
-        click.echo(f"❌ API request failed: {exc}", err=True)
+        click.echo(f"API request failed: {exc}", err=True)
         return False
 
 
@@ -543,14 +609,17 @@ def install(source: str, force: bool):
     ):
         _echo_dependency_operation(record)
         return
+    version = getattr(record.manifest, f"version", None)
+    ver_suffix = f" (v{version})" if version else f""
     click.echo(
-        f"\n✅ Plugin '{record.manifest.name}' installed successfully!",
+        f"\nPlugin '{record.manifest.name}'{ver_suffix} files installed "
+        f"successfully (offline; not started in live workspaces).",
     )
     click.echo(f"Location: {record.source_path}")
     for diagnostic in record.diagnostics:
         click.echo(diagnostic)
     click.echo("\nNext steps:")
-    click.echo("   1. Start QwenPaw to load the plugin")
+    click.echo(f"   1. Start QwenPaw to load and activate the plugin")
     click.echo("   2. Configure the plugin in the web UI")
 
 
@@ -875,3 +944,81 @@ def dependency_upgrade_apply(operation_id):
 @click.argument("operation_id")
 def dependency_upgrade_cancel(operation_id):
     _dependency_operation("cancel", operation_id)
+
+
+@plugin.command("operation")
+@click.argument("operation_id")
+@click.option(
+    "--plugin-id",
+    default=None,
+    help="Optional plugin ID to verify local receipt if host restarted.",
+)
+def plugin_operation_status(operation_id: str, plugin_id: Optional[str]):
+    """Query status of a correlated hot-install operation without retrying."""
+    base = _get_api_base()
+    if base is not None:
+        try:
+            with api_client(base, timeout=30) as client:
+                response = client.get(f"plugins/operations/{operation_id}")
+                response.raise_for_status()
+                payload = response.json()
+        except httpx.HTTPError as exc:
+            raise click.ClickException(
+                f"Failed to query operation {operation_id}: {exc}",
+            ) from exc
+        status = payload.get(f"status")
+        if status == f"running":
+            click.echo(
+                f"Operation {operation_id} is still running; "
+                f"query again shortly.",
+            )
+            return
+        if status == f"succeeded" and isinstance(payload.get(f"result"), dict):
+            _echo_install_result(payload[f"result"], operation_id)
+            return
+        if status == f"failed":
+            detail = payload.get(f"error") or f"Plugin operation failed."
+            if isinstance(detail, dict):
+                detail = detail.get(f"message") or detail.get(f"code")
+            raise click.ClickException(
+                f"Operation {operation_id} failed: {detail}",
+            )
+    if plugin_id:
+        from ..plugins.install_receipts import (
+            has_install_commit,
+            has_uncommitted_install,
+        )
+        from ..plugins.updates import update_is_committed
+
+        plugin_dir = config_utils.get_plugins_dir() / plugin_id
+        if has_uncommitted_install(plugin_dir):
+            click.echo(
+                f"Operation {operation_id} is not in host memory and plugin "
+                f"'{plugin_id}' still has an uncommitted pending install.",
+                err=True,
+            )
+            raise click.exceptions.Exit(1)
+        committed = has_install_commit(plugin_dir, plugin_id)
+        if committed or update_is_committed(plugin_id):
+            version = f"unknown"
+            manifest_path = plugin_dir / f"plugin.json"
+            if manifest_path.is_file():
+                try:
+                    version = (
+                        json.loads(
+                            manifest_path.read_text(encoding=f"utf-8"),
+                        ).get(f"version")
+                        or f"unknown"
+                    )
+                except (OSError, ValueError):
+                    version = f"unknown"
+            click.echo(
+                f"Operation {operation_id} is unknown. Current state shows "
+                f"verified committed plugin '{plugin_id}' "
+                f"v{version} from install/update evidence.",
+            )
+            return
+    click.echo(
+        f"Operation {operation_id} status is unknown (host may have "
+        f"restarted); inspect installed plugins with `qwenpaw plugin list`.",
+    )

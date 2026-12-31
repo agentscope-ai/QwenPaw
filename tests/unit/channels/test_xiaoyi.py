@@ -690,6 +690,12 @@ async def test_worker_uses_configured_reply_mode(
     running = None
     try:
         await proxy.start()
+        await eventually(
+            lambda: (
+                proxy.channel_process.health_snapshot()[f"platform_state"]
+                == f"connected"
+            ),
+        )
         await connections[f"primary"].send_json(inbound())
         payload = await asyncio.wait_for(queued.get(), 3)
 

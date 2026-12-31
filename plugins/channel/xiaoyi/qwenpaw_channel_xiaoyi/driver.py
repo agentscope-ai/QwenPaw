@@ -52,21 +52,31 @@ class XiaoYiDriver(SharedResponseDriver):
         )
         self._working: dict[str, asyncio.Task] = {}
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate XiaoYi config and restore routes without network I/O."""
         if self._platform is not None:
             raise RuntimeError("XIAOYI_RESOURCES_ALREADY_OWNED")
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
-        if not self._config.get("enabled", False):
+        await self._restore_responses_readonly()
+        if self._config.get(f"enabled", False):
+            platform = XiaoYiPlatform(
+                self._config,
+                self._message,
+                self._state_changed,
+            )
+            platform.prepare_local()
+            self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
+        if self._platform is None:
             logger.debug(f"XiaoYi startup skipped: channel disabled")
             await self._state_changed("disconnected")
             return
-        self._platform = XiaoYiPlatform(
-            self._config,
-            self._message,
-            self._state_changed,
-        )
         try:
             await self._platform.start()
         except Exception:

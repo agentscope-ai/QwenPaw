@@ -1166,7 +1166,11 @@ def read_dependency_inventory(
     )
 
 
-def validate_driver(component: Any) -> None:
+def validate_driver(
+    component: Any,
+    *,
+    require_prepare: bool = False,
+) -> None:
     """Check ordinary Driver calls without constructing or invoking it."""
     if not inspect.isclass(component):
         raise dependency_error("ENTRYPOINT_INVALID")
@@ -1174,11 +1178,14 @@ def validate_driver(component: Any) -> None:
         inspect.signature(component).bind()
     except (TypeError, ValueError):
         raise dependency_error("ENTRYPOINT_INVALID") from None
-    for name, arguments in (
+    required = [
         ("bind", (None, None)),
-        ("start", (None, {})),
+        (f"start", (None, {})),
         ("stop", (None,)),
-    ):
+    ]
+    if require_prepare:
+        required.append((f"prepare", (None, {})))
+    for name, arguments in required:
         method = getattr(component, name, None)
         if not callable(method):
             raise dependency_error("ENTRYPOINT_INVALID")
@@ -1186,7 +1193,7 @@ def validate_driver(component: Any) -> None:
             inspect.signature(method).bind(*arguments)
         except (TypeError, ValueError):
             raise dependency_error("ENTRYPOINT_INVALID") from None
-        if name in {"start", "stop"} and not inspect.iscoroutinefunction(
-            method,
+        if name in {f"prepare", f"start", f"stop"} and not (
+            inspect.iscoroutinefunction(method)
         ):
             raise dependency_error("ENTRYPOINT_INVALID")

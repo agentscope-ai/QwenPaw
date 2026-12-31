@@ -11,7 +11,10 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..channel_protocol.models import InboundEvent
+from ..channel_protocol.models import (
+    InboundEvent,
+    PREPARE_LIFECYCLE_CAPABILITY,
+)
 from ..channel_protocol.response_lifecycle import ResponseResourceRef
 from ..channel_protocol.response_policy import (
     ResponsePolicy as NativePolicy,
@@ -84,6 +87,7 @@ def prepare_driver(driver_class, packet, *, capabilities=None):
     ):
         return driver_class
     for name, count in (
+        (f"prepare", 2),
         ("start", 2),
         ("stop", 2),
         ("send", 3),
@@ -110,6 +114,15 @@ def prepare_driver(driver_class, packet, *, capabilities=None):
         or driver_class.send is ChannelDriver.send
     ):
         raise ValueError("ChannelDriver must implement start and send")
+    if (
+        capabilities is not None
+        and PREPARE_LIFECYCLE_CAPABILITY in capabilities
+        and driver_class.prepare is ChannelDriver.prepare
+    ):
+        raise ValueError(
+            f"ChannelDriver declaring {PREPARE_LIFECYCLE_CAPABILITY} "
+            f"must implement prepare",
+        )
     inspect.signature(driver_class).bind()
     management = inspect.getattr_static(driver_class, "manage")
     management_parameters = (
@@ -270,8 +283,7 @@ class WorkerAdapter(SharedResponseDriver):
         self._admitting = {}
         self._stop_lock = asyncio.Lock()
         self._target_lock = asyncio.Lock()
-        self._started = False
-        self._driver_stopped = False
+        self._driver_needs_stop = False
         self.delivery = DeliveryBridge(self)
         from ._channel_runs import RunNotifications
 
@@ -373,9 +385,20 @@ class WorkerAdapter(SharedResponseDriver):
             self._connected = connected
         await self._context.set_platform_state(state)
 
+    async def prepare(self, config):
+        del config
+        await self._restore_responses_readonly()
+        self._driver_needs_stop = True
+        await self.driver.prepare(self.ch)
+        self._prepared = True
+
     async def start(self, config):
-        await self._restore_responses()
-        self._started = True
+        del config
+        if self._prepared:
+            await self._flush_restored_responses()
+        else:
+            await self._restore_responses()
+        self._driver_needs_stop = True
         await self.driver.start(self.ch)
 
     async def stop(self):
@@ -392,22 +415,24 @@ class WorkerAdapter(SharedResponseDriver):
                 )
             await self.runs.quiesce()
             errors = []
-            if self._started and not self._driver_stopped:
+            if self._driver_needs_stop:
                 try:
                     await self.driver.stop(self.ch)
-                    self._driver_stopped = True
+                    self._driver_needs_stop = False
                 except Exception as exc:
                     errors.append(exc)
-            try:
-                await self.ch.resources.close()
-            except Exception as exc:
-                errors.append(exc)
+            if self.ch is not None:
+                try:
+                    await self.ch.resources.close()
+                except Exception as exc:
+                    errors.append(exc)
             if errors:
                 raise ResourceError(
                     "Channel resources did not finish stopping",
                 ) from errors[0]
-            await self._checkpoint()
-            await self._context.set_platform_state("disconnected")
+            if self._activated:
+                await self._checkpoint()
+                await self._context.set_platform_state(f"disconnected")
 
     def response_policy(self, response_handle):
         saved = self._route_attrs(response_handle).get("policy")

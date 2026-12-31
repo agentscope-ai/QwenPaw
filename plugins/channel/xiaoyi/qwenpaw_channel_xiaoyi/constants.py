@@ -16,7 +16,7 @@ WORKING_MAX_SECONDS = 3600
 
 # Reconnect delays (seconds)
 RECONNECT_DELAYS = [1, 2, 5, 10, 30, 60]
-MAX_RECONNECT_ATTEMPTS = 50
+MAX_RECONNECT_ATTEMPTS = -1
 RECONNECT_STABLE_SECONDS = 10
 
 # Connection timeout (seconds)

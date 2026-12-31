@@ -82,6 +82,10 @@ class SharedResponseDriver:
         self._inflight_admissions = {}
         self._connected = False
         self._stopping = False
+        self._prepared = False
+        self._activated = False
+        self._pending_archive_receipts = []
+        self._pending_restore_checkpoint = False
         self._connection_generation = 0
         self._rpc_pressure_reasons = frozenset(
             (
@@ -97,11 +101,13 @@ class SharedResponseDriver:
     async def _stop_platform(self):
         self._stopping = True
         self._connected = False
+        self._prepared = False
         self._connection_generation += 1
         if self._platform is not None:
             await self._platform.stop()
             self._platform = None
-        await self._context.set_platform_state("disconnected")
+        if self._context is not None and self._activated:
+            await self._context.set_platform_state(f"disconnected")
 
     def _check_connection(self, generation):
         if self._stopping or generation != self._connection_generation:
@@ -117,11 +123,14 @@ class SharedResponseDriver:
             "core_batch_retry_total": self._core_batch_retry_total,
         }
 
-    async def _restore_responses(self):
+    async def _restore_responses_readonly(self):
+        """Parse, validate, and restore routes in memory without writes."""
         rows = (await self._state("get", self._state_key))["value"] or []
         if not isinstance(rows, list) or len(rows) > _MAX_ROUTES:
             raise ValueError("RESPONSE_STATE_INVALID")
         migrated = False
+        pending_archive = []
+        restored = ResponseRouteAggregate(max_entries=_MAX_ROUTES)
         for row in rows:
             snapshot = ResponseRouteSnapshot.from_mapping(row)
             compact = self._compact_stream_attempts(snapshot)
@@ -136,16 +145,39 @@ class SharedResponseDriver:
                 if compact != snapshot:
                     snapshot = replace(compact, version=snapshot.version + 1)
                 if not self._evictable(snapshot):
-                    await self._receipt(
-                        "put",
-                        snapshot.response_handle,
-                        snapshot,
-                    )
+                    pending_archive.append(snapshot)
                     migrated = True
                     continue
-            self._routes.restore(snapshot)
-        if migrated:
+            restored.restore(snapshot)
+        self._routes = restored
+        self._pending_archive_receipts = pending_archive
+        self._pending_restore_checkpoint = migrated
+
+    async def _flush_restored_responses(self):
+        """Archive deferred receipts and checkpoint once activation commits."""
+        pending = list(self._pending_archive_receipts)
+        needs_checkpoint = self._pending_restore_checkpoint
+        for index, snapshot in enumerate(pending):
+            try:
+                await self._receipt(
+                    f"put",
+                    snapshot.response_handle,
+                    snapshot,
+                )
+            except Exception:
+                if await self._archived(snapshot.response_handle) != snapshot:
+                    self._pending_archive_receipts = pending[index:]
+                    raise
+        self._pending_archive_receipts = []
+        if needs_checkpoint:
             await self._checkpoint()
+            self._pending_restore_checkpoint = False
+        # Stop may replace the checkpoint only after receipts are durable.
+        self._activated = True
+
+    async def _restore_responses(self):
+        await self._restore_responses_readonly()
+        await self._flush_restored_responses()
 
     async def _persist_route(self, handle, attrs):
         # Serialize opening against archive publication and removal. A stale

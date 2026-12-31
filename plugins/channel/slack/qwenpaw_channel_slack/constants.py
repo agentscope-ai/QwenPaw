@@ -33,16 +33,13 @@ SLACK_SSRF_ALLOWED_SUFFIXES: tuple[str, ...] = (
 SLACK_RECONNECT_INITIAL_S: float = 2.0
 
 # Maximum backoff delay (seconds) after repeated failures
-SLACK_RECONNECT_MAX_S: float = 30.0
+SLACK_RECONNECT_MAX_S: float = 60.0
 
 # Exponential backoff multiplier
-SLACK_RECONNECT_FACTOR: float = 1.8
+SLACK_RECONNECT_FACTOR: float = 2.0
 
 # Jitter fraction (0.25 = ±25% randomness to avoid thundering herd)
 SLACK_RECONNECT_JITTER: float = 0.25
-
-# Maximum reconnection attempts before giving up
-SLACK_RECONNECT_MAX_ATTEMPTS: int = 12
 
 # Socket Mode WebSocket keep-alive ping interval (seconds)
 SLACK_SOCKET_PING_INTERVAL_S: int = 10

@@ -36,22 +36,31 @@ class WeChatDriver(SharedResponseDriver):
 
         return await manage(request)
 
-    async def start(self, config):
+    async def prepare(self, config):
+        """Validate WeChat config and restore routes without network I/O."""
         from .platform import WeChatPlatform
 
         self._config = dict(config)
         self._stopping = False
-        await self._restore_responses()
-        self._platform = WeChatPlatform(
+        await self._restore_responses_readonly()
+        platform = WeChatPlatform(
             self._config,
             self._message,
             self._state_changed,
             on_auth_required=self._context.notify_auth_required,
         )
+        platform.prepare_local()
+        self._platform = platform
+        self._prepared = True
+
+    async def start(self, config):
+        if not self._prepared:
+            await self.prepare(config)
+        await self._flush_restored_responses()
         await self._state_changed("connecting")
         try:
             await self._platform.start()
-        except BaseException:
+        except Exception:
             await self._state_changed("failed")
             raise
 

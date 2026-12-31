@@ -579,6 +579,9 @@ class ChannelDriver:
             unsupported=True,
         )
 
+    async def prepare(self, ch: ChannelWorkerContext) -> None:
+        """Validate config and build local non-connecting runtime state."""
+
     async def start(self, ch: ChannelWorkerContext) -> None:
         raise NotImplementedError
 

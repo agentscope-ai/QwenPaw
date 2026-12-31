@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .architecture import PluginManifest
+from .install_receipts import PAWPORT_MARKER, has_uncommitted_install
 from .sdk_version import validate_sdk
 from .settings import read_plugin_intent
 
 logger = logging.getLogger(__name__)
-PAWPORT_MARKER = ".qwenpaw-pawport.json"
 
 
 @dataclass(frozen=True)
@@ -39,8 +39,10 @@ class DiscoveryResult:
 
 
 def is_disabled_plugin_dir(path: Path) -> bool:
-    """Exclude hidden, renamed-disabled and uncommitted PawPort sources."""
+    """Exclude hidden, renamed-disabled and uncommitted install sources."""
     if path.name.startswith(".") or path.name.endswith(".disabled"):
+        return True
+    if has_uncommitted_install(path):
         return True
     try:
         marker = json.loads((path / PAWPORT_MARKER).read_text())

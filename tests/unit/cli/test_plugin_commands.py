@@ -18,6 +18,7 @@ from functools import partial
 
 import httpx
 import pytest
+from click import ClickException
 from click.testing import CliRunner
 
 import qwenpaw.cli.plugin_commands as pc
@@ -159,6 +160,25 @@ def _patch_base(monkeypatch, base="http://h:1/api"):
 
 
 class TestApiInstallPlugin:
+    def test_failed_restore_keeps_version_and_restart(self, monkeypatch):
+        _patch_base(monkeypatch)
+        detail = {
+            f"code": f"PLUGIN_RELOAD_FAILED",
+            f"message": f"activation rejected",
+            f"effective_version": f"1.0.0",
+            f"needs_restart": True,
+            f"rolled_back": False,
+        }
+        _patch_transport(
+            monkeypatch,
+            lambda req: httpx.Response(400, json={f"detail": detail}),
+        )
+        with pytest.raises(ClickException) as error:
+            pc._api_install_plugin(f"src")
+        assert f"activation rejected" in str(error.value)
+        assert f"1.0.0" in str(error.value)
+        assert f"restart" in str(error.value)
+
     def test_no_api_base_returns_false(self, monkeypatch):
         monkeypatch.setattr(pc, "_get_api_base", lambda: None)
         assert pc._api_install_plugin("/some/dir") is False
@@ -178,10 +198,11 @@ class TestApiInstallPlugin:
         )
         assert pc._api_install_plugin("https://x/p.zip", force=True) is True
         assert captured["url"].endswith("/plugins/install")
-        assert json.loads(captured["body"]) == {
-            "source": "https://x/p.zip",
-            "force": True,
-        }
+        payload = json.loads(captured["body"])
+        assert payload["source"] == "https://x/p.zip"
+        assert payload["force"] is True
+        assert isinstance(payload.get("operation_id"), str)
+        assert payload["operation_id"]
 
     def test_http_error_with_json_detail(self, monkeypatch, capsys):
         _patch_base(monkeypatch)

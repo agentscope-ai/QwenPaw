@@ -21,7 +21,10 @@ from ...plugins.execution.process import (  # pylint: disable=unused-import
     CallUnknown,
     StopResult as _StopResult,
 )
-from ...channel_protocol.models import IdentityParams
+from ...channel_protocol.models import (
+    IdentityParams,
+    PREPARE_LIFECYCLE_CAPABILITY,
+)
 from ...channel_protocol.outbound_budget import (
     DEFAULT_SEND_TIMEOUT,
     OUTBOUND_METHODS,
@@ -67,6 +70,7 @@ class LaunchSpec:
     sdk_media_root: Path | None = None
     sdk_workspace_id: str | None = None
     verify_source_digest: bool = True
+    enforce_startup_timeout: bool = True
 
     def __post_init__(self):
         validate_send_timeout(self.send_timeout)
@@ -82,7 +86,7 @@ ChannelCallUnknown = CallUnknown
 StopResult = _StopResult
 
 
-class ChannelProcess(PluginProcess):
+class ChannelProcess(PluginProcess[LaunchSpec]):
     """Preserve Channel identity, platform states and shared v2 wire data."""
 
     identity_type = IdentityParams
@@ -94,6 +98,23 @@ class ChannelProcess(PluginProcess):
     connecting_state = "connecting"
     component_states = {"connecting", "connected", "disconnected", "failed"}
     failed_reason = "PLATFORM_START_FAILED"
+    auth_required = False
+
+    async def _control(self, params, notification):
+        await super()._control(params, notification)
+        if self._platform == f"connected":
+            self.auth_required = False
+
+    def _supports_prepare_spec(self, spec: Any) -> bool:
+        descriptor = getattr(spec, f"descriptor", None)
+        if descriptor is None:
+            return False
+        return PREPARE_LIFECYCLE_CAPABILITY in descriptor.capabilities
+
+    @property
+    def supports_prepare(self) -> bool:
+        """Whether this channel supports preparation before activation."""
+        return self._supports_prepare_spec(self._spec)
 
     def _stop_rpc_budget(self, budget: float) -> float:
         """Allow serial driver cleanup and reserve time to reap the tree."""
@@ -385,5 +406,6 @@ class ChannelProcess(PluginProcess):
         self.observed_hello = (
             hello.to_mapping() if hasattr(hello, "to_mapping") else dict(hello)
         )
+        self.auth_required = False
         self._endpoint_hello_binding = (self._peer, self._ready)
         return {"accepted": True}

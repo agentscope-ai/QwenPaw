@@ -123,6 +123,7 @@ class RunnerTwilioManager:
         phone_number_sid: str,
     ) -> VoiceWebhookSnapshot:
         """Fetch the exact webhook fields managed by Voice."""
+        from requests import exceptions as http
         from twilio.base.exceptions import TwilioRestException
 
         client = self._get_client()
@@ -132,7 +133,13 @@ class RunnerTwilioManager:
 
         try:
             resource = await self._settled_sync(_fetch)
+        except http.SSLError:
+            raise
+        except (http.ConnectionError, http.Timeout) as exc:
+            raise ConnectionError(f"Twilio unavailable") from exc
         except TwilioRestException as exc:
+            if exc.status in {408, 429} or 500 <= exc.status < 600:
+                raise ConnectionError(f"Twilio HTTP {exc.status}") from exc
             if exc.status not in _AUTHENTICATION_FAILURE_STATUSES:
                 raise
             raise TwilioAuthenticationError(

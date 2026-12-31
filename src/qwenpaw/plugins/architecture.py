@@ -393,3 +393,5 @@ class PluginRecord:
         repr=False,
     )
     global_enabled: Optional[bool] = None
+    needs_restart: bool = False
+    activation_failed: bool = False

@@ -4,10 +4,12 @@
 from __future__ import annotations
 import asyncio
 from collections import OrderedDict
+from datetime import timedelta
 import html
 import json
 import logging
 from pathlib import Path
+import random
 import re
 import time
 from typing import Any, Optional
@@ -608,8 +610,7 @@ class TelegramPlatform:
         self.on_callback = on_callback
         self._bot_token = config.get("bot_token") or ""
         self._base_url = (config.get("base_url") or "").strip().rstrip("/")
-        self._http_proxy = config.get("http_proxy") or ""
-        self._http_proxy_auth = config.get("http_proxy_auth") or ""
+        self._proxy = None
         workspace = config.get("workspace_dir")
         media = config.get("media_dir")
         if not media and not workspace:
@@ -653,11 +654,11 @@ class TelegramPlatform:
             self._polling_conflict_count += 1
             self._polling_network_error_count = 0
             attempt = self._polling_conflict_count
-            return attempt, min(5 * 1.8 ** (attempt - 1), 31.0)
+            return attempt, min(5 * 1.8 ** min(attempt - 1, 4), 31.0)
         self._polling_network_error_count += 1
         self._polling_conflict_count = 0
         attempt = self._polling_network_error_count
-        return attempt, min(5 * 2 ** (attempt - 1), 60.0)
+        return attempt, min(5 * 2 ** min(attempt - 1, 4), 60.0)
 
     def _own_task(self, task):
         self._tasks.add(task)
@@ -674,18 +675,11 @@ class TelegramPlatform:
             )
 
     def _build_application(self):
-        proxy = self._http_proxy.strip() or None
-        if proxy:
-            if "://" not in proxy:
-                proxy = "http://" + proxy
-            if self._http_proxy_auth and "@" not in proxy:
-                scheme, rest = proxy.split("://", 1)
-                proxy = scheme + "://" + self._http_proxy_auth + "@" + rest
         requests = [
-            TelegramRequest(self._poll_success, proxy=proxy),
+            TelegramRequest(self._poll_success, proxy=self._proxy),
             TelegramRequest(
                 self._poll_success,
-                proxy=proxy,
+                proxy=self._proxy,
                 read_timeout=_GET_UPDATES_READ_TIMEOUT_S,
                 connect_timeout=10,
             ),
@@ -877,9 +871,35 @@ class TelegramPlatform:
         self._application = None
         self._requests = []
 
+    def prepare_local(self):
+        """Validate local credentials, proxy settings, and SDK imports."""
+        if not self._bot_token:
+            logger.warning(f"Telegram bot token is missing")
+            raise TelegramDeliveryError(f"BOT_TOKEN_MISSING")
+        _telegram_base_urls(self._base_url)
+        if Application is None:
+            raise TelegramDeliveryError(f"TELEGRAM_SDK_UNAVAILABLE")
+        proxy = (self.config.get(f"http_proxy") or f"").strip()
+        if not proxy:
+            self._proxy = None
+            return
+        if f"://" not in proxy:
+            proxy = f"http://{proxy}"
+        auth = self.config.get(f"http_proxy_auth")
+        if auth and f"@" not in proxy:
+            scheme, rest = proxy.split(f"://", 1)
+            proxy = f"{scheme}://{auth}@{rest}"
+        try:
+            parsed = httpx.Proxy(proxy)
+        except (httpx.InvalidURL, ValueError):
+            raise TelegramDeliveryError(f"INVALID_HTTP_PROXY") from None
+        if not parsed.url.host:
+            raise TelegramDeliveryError(f"INVALID_HTTP_PROXY")
+        self._proxy = parsed
+
     async def _run_polling(self):
-        delay = 2.0
         while not self._stopping:
+            retry_after = 0.0
             try:
                 app = self._build_application()
             except Exception as exc:
@@ -887,6 +907,7 @@ class TelegramPlatform:
                     f"Telegram application initialization failed "
                     f"({type(exc).__name__})",
                 )
+                await self.on_state(f"failed")
                 raise
             self._application = app
             try:
@@ -901,6 +922,10 @@ class TelegramPlatform:
                 raise
             except Exception as exc:
                 await self.on_state("disconnected")
+                _, delay = self._plan_polling_reconnect(f"network")
+                retry_after = getattr(exc, f"retry_after", None) or 0.0
+                if isinstance(retry_after, timedelta):
+                    retry_after = retry_after.total_seconds()
                 logger.warning(
                     f"Telegram polling connection failed "
                     f"({type(exc).__name__})",
@@ -909,14 +934,18 @@ class TelegramPlatform:
                 await self._teardown(app)
             if not self._stopping:
                 await self.on_state("connecting")
-                logger.info(f"Telegram reconnecting in {delay:g}s")
-                await asyncio.sleep(delay)
-                delay = min(delay * 1.8, 30.0)
+                jittered = max(
+                    retry_after,
+                    min(
+                        delay * (1.0 + random.uniform(-0.15, 0.15)),
+                        60.0,
+                    ),
+                )
+                logger.info(f"Telegram reconnecting in {jittered:.1f}s")
+                await asyncio.sleep(jittered)
 
     async def start(self):
-        if not self._bot_token:
-            logger.warning(f"Telegram bot token is missing")
-            raise TelegramDeliveryError("BOT_TOKEN_MISSING")
+        self.prepare_local()
         self._stopping = False
         self._task = asyncio.create_task(self._run_polling())
         logger.debug(f"Telegram polling task created")

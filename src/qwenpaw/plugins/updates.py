@@ -102,14 +102,17 @@ def mark_update_restored(plugin_id: str) -> None:
 
 
 def mark_update_committed(plugin_id: str) -> None:
-    """Persist committed before leftover backups are deleted."""
+    """A directory swap can commit only with a readable update marker."""
     path = marker_path(plugin_id)
-    if not path.is_file():
-        return
-    try:
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
+    data = json.loads(path.read_text(encoding=f"utf-8"))
+    if (
+        not isinstance(data, dict)
+        or data.get(f"plugin_id") != plugin_id
+        or data.get(f"status") not in (STATUS_PREPARED, STATUS_UPDATING)
+        or not data.get(f"backup_path")
+        or not data.get(f"target_path")
+    ):
+        raise ValueError(f"Invalid update marker for '{plugin_id}'")
     data["status"] = STATUS_COMMITTED
     data["activate_committed"] = True
     write_json_atomic(path, data)
@@ -124,8 +127,10 @@ def update_is_committed(plugin_id: str) -> bool:
         data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    status = str(data.get("status") or "").strip()
-    return _is_committed(status, data)
+    return isinstance(data, dict) and _is_committed(
+        str(data.get(f"status") or f"").strip(),
+        data,
+    )
 
 
 def _is_committed(status, data) -> bool:

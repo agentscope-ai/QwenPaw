@@ -17,7 +17,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import sys
 import tempfile
 import time
 import uuid
@@ -35,6 +34,7 @@ from qwenpaw.channel_protocol.host import (
 from qwenpaw.channel_protocol.rpc import JSONRPC_INTERNAL_ERROR
 from qwenpaw.channel_protocol.normalization import normalize_inbound_event
 from qwenpaw.channel_protocol.completed_text import project_completed_text
+from ...channel_protocol.outbound_budget import remaining_send_timeout
 from ...channel_protocol.targets import (
     decode_reply_target,
     encode_reply_target,
@@ -44,6 +44,7 @@ from qwenpaw.channel_protocol.response_policy import (
     SendFormatPolicy,
 )
 from qwenpaw.channel_protocol.models import (
+    PREPARE_LIFECYCLE_CAPABILITY,
     CONTENT_SOURCE_CAPABILITY,
     SEMANTIC_PARTS_CAPABILITY,
     STRUCTURED_PARTS_CAPABILITY,
@@ -225,7 +226,10 @@ class IsolatedChannelProxy(BaseChannel):
 
     @property
     def _ingress_open(self):
-        return self._endpoint_ingress_open
+        return (
+            self._endpoint_ingress_open
+            and not self.channel_process.activation_pending
+        )
 
     @_ingress_open.setter
     def _ingress_open(self, value):
@@ -338,6 +342,7 @@ class IsolatedChannelProxy(BaseChannel):
         self._accepted = OrderedDict()
         self._admission_denials = OrderedDict()
         self._enqueue_async = None
+        self._prepare_completed = False
         self._ingress_open = True
         self.last_stop_result = None
         self._owner_registry = None
@@ -439,6 +444,11 @@ class IsolatedChannelProxy(BaseChannel):
             display_config=display_config,
         )
 
+    @property
+    def supports_prepare(self) -> bool:
+        """Whether this channel descriptor uses prepare-then-activate."""
+        return PREPARE_LIFECYCLE_CAPABILITY in self.descriptor.capabilities
+
     def _identity(self):
         snapshot = self.channel_process.health_snapshot()
         return IdentityParams(
@@ -461,7 +471,26 @@ class IsolatedChannelProxy(BaseChannel):
         ):
             raise ValueError("STALE_GENERATION")
 
-    async def start(self):
+    async def start(
+        self,
+        *,
+        cold_start: bool = False,
+        prepare_timeout: float | None = None,
+    ):
+        await self.start_prepare(
+            cold_start=cold_start,
+            prepare_timeout=prepare_timeout,
+        )
+        if self.enabled:
+            await self.activate()
+
+    async def start_prepare(
+        self,
+        *,
+        cold_start: bool = False,
+        prepare_timeout: float | None = None,
+    ):
+        """Prepare the worker before opening business I/O."""
         async with self._lifecycle_lock:
             if self._state_closed:
                 result = self.last_stop_result
@@ -469,7 +498,7 @@ class IsolatedChannelProxy(BaseChannel):
                     raise RuntimeError("HOST_STATE_IO_PENDING")
                 if result is None or not self._stop_complete(result):
                     raise RuntimeError("CHANNEL_STOP_INCOMPLETE")
-            if self._started or not self.enabled:
+            if self._prepare_completed or not self.enabled:
                 return
             if self._text_merge:
                 raise RuntimeError("TEXT_MERGE_CLEANUP_PENDING")
@@ -486,6 +515,7 @@ class IsolatedChannelProxy(BaseChannel):
             runtime_spec = replace(
                 self._launch_spec,
                 verify_source_digest=False,
+                enforce_startup_timeout=False,
             )
             try:
                 if self._owner_registry is not None:
@@ -517,6 +547,7 @@ class IsolatedChannelProxy(BaseChannel):
                                 else ()
                             ),
                         ),
+                        read_only=True,
                     )
                 self.last_stop_result = None
                 self._state_closed = False
@@ -530,15 +561,44 @@ class IsolatedChannelProxy(BaseChannel):
                         self._runtime_lease,
                         self.channel_process.dependency_snapshot,
                     )
-            self._started = True
-            await self._wait_connected()
+            if self.supports_prepare:
+                await self.channel_process.wait_prepared(
+                    timeout=prepare_timeout,
+                )
+            elif not cold_start:
+                timeout = self._connection_timeout
+                if prepare_timeout is not None:
+                    timeout = min(timeout or prepare_timeout, prepare_timeout)
+                await self._wait_connected(timeout=timeout)
+            self._prepare_completed = True
 
-    async def _wait_connected(self):
-        timeout = (
-            self._launch_spec.startup_timeout
-            if self._connection_timeout is None
-            else self._connection_timeout
-        )
+    async def activate(self, *, timeout: float = 5.0):
+        """Authorize host writes, ingress, and network startup after commit."""
+        async with self._lifecycle_lock:
+            if not self.enabled or self._started:
+                return
+            if self._state_closed or not self._prepare_completed:
+                raise RuntimeError(f"CHANNEL_NOT_PREPARED")
+            if self.supports_prepare:
+                # A lost reply does not undo activation in the worker.
+                await self.channel_process.activate(timeout=timeout)
+            self._started = True
+
+    async def _wait_connected(self, *, timeout: float | None = None):
+        if timeout is None:
+            remaining = remaining_send_timeout()
+            if remaining is not None:
+                timeout = remaining
+            else:
+                timeout = (
+                    self._launch_spec.startup_timeout
+                    if self._connection_timeout is None
+                    else self._connection_timeout
+                )
+        if timeout <= 0:
+            raise TimeoutError(
+                f"Channel '{self.channel}' connection wait budget exhausted",
+            )
         started = time.monotonic()
         diagnostic = getattr(self.channel_process, "log_startup", None)
 
@@ -573,6 +633,12 @@ class IsolatedChannelProxy(BaseChannel):
                 while True:
                     snapshot = self.channel_process.health_snapshot()
                     if (
+                        self.channel_process.activation_pending
+                        and snapshot[f"state"] == f"ready"
+                    ):
+                        failed(f"not_activated")
+                        raise RuntimeError(f"CHANNEL_NOT_CONNECTED")
+                    if (
                         snapshot["state"] == "ready"
                         and snapshot["platform_state"] == "connected"
                     ):
@@ -586,9 +652,12 @@ class IsolatedChannelProxy(BaseChannel):
                         failed("state")
                         raise RuntimeError("CHANNEL_NOT_CONNECTED")
                     await asyncio.sleep(0.01)
-        except TimeoutError:
+        except TimeoutError as exc:
             failed("timeout")
-            raise
+            raise TimeoutError(
+                f"Channel '{self.channel}' did not connect within "
+                f"{timeout:.1f}s",
+            ) from exc
 
     async def apply_host_config_async(
         self,
@@ -665,6 +734,11 @@ class IsolatedChannelProxy(BaseChannel):
                     self.endpoint_service,
                     timeout=self._launch_spec.shutdown_timeout,
                 )
+            unactivated_candidate = self.channel_process.activation_pending
+            if unactivated_candidate:
+                # Unactivated candidates must never overwrite persisted state
+                # during teardown, even if a driver's stop() attempts writes.
+                self._state_closed = True
             try:
                 result = await self.channel_process.stop()
             finally:
@@ -684,8 +758,14 @@ class IsolatedChannelProxy(BaseChannel):
                     ),
                 )
             self.last_stop_result = result
-            if not self._stop_complete(result):
+            stop_ok = (
+                result.exited and not result.residual
+                if unactivated_candidate
+                else self._stop_complete(result)
+            )
+            if not stop_ok:
                 raise RuntimeError("CHANNEL_STOP_INCOMPLETE")
+            self._prepare_completed = False
             self._started = False
             return result
 
@@ -706,7 +786,11 @@ class IsolatedChannelProxy(BaseChannel):
             ),
             **snapshot,
             "error": snapshot["last_error"],
-            "last_diagnostic": self._last_diagnostic,
+            "last_diagnostic": (
+                f"AUTH_REQUIRED"
+                if self.channel_process.auth_required
+                else self._last_diagnostic
+            ),
         }
 
     async def _diagnostic(self, params, notification):
@@ -745,10 +829,10 @@ class IsolatedChannelProxy(BaseChannel):
             or snapshot["platform_state"] != "connecting"
         ):
             return
-        print(
-            f"{self.channel} login: scan {params.scan_url}",
-            file=sys.stderr,
-            flush=True,
+        self.channel_process.auth_required = True
+        logger.info(
+            f"{self.channel} login requires QR authorization "
+            f"(scan URL redacted from logs)",
         )
 
     def _record_diagnostic(self, reason, *, request_id=None):
@@ -835,6 +919,15 @@ class IsolatedChannelProxy(BaseChannel):
                         ),
                     )
                     continue
+                if self.channel_process.activation_pending:
+                    rejected.append(
+                        RejectedEvent(
+                            event.event_id,
+                            f"CHANNEL_NOT_ACTIVATED",
+                            True,
+                        ),
+                    )
+                    continue
                 if not self._ingress_open:
                     rejected.append(
                         RejectedEvent(
@@ -869,6 +962,15 @@ class IsolatedChannelProxy(BaseChannel):
                             event.event_id,
                             "STALE_GENERATION",
                             False,
+                        ),
+                    )
+                    continue
+                if self.channel_process.activation_pending:
+                    rejected.append(
+                        RejectedEvent(
+                            event.event_id,
+                            f"CHANNEL_NOT_ACTIVATED",
+                            True,
                         ),
                     )
                     continue
@@ -940,10 +1042,16 @@ class IsolatedChannelProxy(BaseChannel):
         ).hexdigest()
         return self._workspace_dir / "channel_state" / (scope + ".json")
 
-    def _check_state_open(self, params):
+    def _check_state_open(self, params, *, write: bool = False):
         self._check_identity(params)
         if self._state_closed:
             raise ValueError("CHANNEL_STOPPING")
+        if write and self.channel_process.activation_pending:
+            raise RpcError(
+                RPC_LIFECYCLE_ERROR,
+                f"Host state write rejected before activation",
+                data={f"reason_code": f"STATE_WRITE_FORBIDDEN"},
+            )
 
     async def _host_state(self, operation, params):
         params = (
@@ -951,9 +1059,10 @@ class IsolatedChannelProxy(BaseChannel):
             if isinstance(params, HostStateParams)
             else HostStateParams.from_mapping(params)
         )
-        self._check_state_open(params)
+        write = operation in {f"put", f"delete"}
+        self._check_state_open(params, write=write)
         async with self._state_lock:
-            self._check_state_open(params)
+            self._check_state_open(params, write=write)
             return await run_sync_io(
                 self._state_operation,
                 operation,
@@ -966,11 +1075,12 @@ class IsolatedChannelProxy(BaseChannel):
             if isinstance(params, HostStateParams)
             else HostStateParams.from_mapping(params)
         )
-        self._check_state_open(params)
+        write = operation == f"put"
+        self._check_state_open(params, write=write)
         if params.schema_version != 1 or operation not in {"get", "put"}:
             raise ValueError("RESPONSE_RECEIPT_VERSION")
         async with self._state_lock:
-            self._check_state_open(params)
+            self._check_state_open(params, write=write)
             return await run_sync_io(
                 self._receipt_operation,
                 operation,
