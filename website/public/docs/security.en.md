@@ -554,11 +554,16 @@ If user namespaces are disabled (Docker containers, some hardened kernels), Qwen
 
 **Windows: AppContainer ACL setup failed**
 
-AppContainer (`allow_read_all=False`) requires administrator privileges for `icacls` ACL operations. If you see warnings about failed ACL setup:
+AppContainer stops setup if an ACL cannot be applied. Even read-only mounts grant access to descendants. Replace broad rules like `Read(~/**)` with a dedicated project directory. QwenPaw rejects the profile root, its ancestors, AppData roots and shared system roots such as `Windows` and `Program Files`, even when running as administrator.
 
-1. Run QwenPaw as administrator (right-click → Run as administrator)
-2. Verify `icacls.exe` is on your PATH (ships with all Windows editions)
-3. Use `scripts/cleanup_windows_sandbox.py` to remove stale AppContainer profiles and ACLs
+Use ordinary absolute paths. Device namespaces such as `\\?\` are refused. ACL setup resolves junctions and verifies the opened target. Incomplete setup, changed targets or missing metadata block reuse.
+
+Before writing any ACL, QwenPaw records each target's volume serial and file ID. Cleanup verifies all targets and uses the verified handles. Missing or replaced targets, malformed records and older records without identities require review. The record is kept and may block reuse.
+
+1. Close QwenPaw. Preserve `containers` and `failed_cleanup` under `%USERPROFILE%\.qwenpaw`. Run the script from a matching source checkout. Without flags it cleans multiple backends.
+2. For a read-only inventory, run `python scripts/cleanup_windows_sandbox.py --list-orphans`. It lists possible current-user mappings without records. Deleted profiles may be absent. A derived SID cannot establish historical ownership.
+3. Ask an administrator to verify the profile name, full SID, original object and explicit grant against trusted records. For a renamed directory, locate the original by its recorded volume and file ID. If it can safely be restored to the original location, retry cleanup. Do not substitute another directory or edit the IDs.
+4. For a confirmed legacy grant, back up permissions and use Windows Advanced Security Settings on the original object to remove only the verified explicit entry. Inheritance may propagate this change. Do not reset the profile DACL or remove entries from inheriting children. Leave permissions unchanged if ownership is uncertain.
 
 **Windows: Restricted_token user provisioning failed**
 
@@ -571,10 +576,6 @@ Restricted_token (`allow_read_all=True`) uses dedicated local user accounts and 
 **Windows: Minimum version not met**
 
 Both Windows sandbox backends require Windows 10 (build 10240) or later. If you see `"AppContainer requires Windows 10+"` in the probe output, you are running an unsupported Windows version. Upgrade to Windows 10 or later to use sandbox isolation. On older systems, QwenPaw falls back to `mode=none` (no kernel isolation).
-
-**Windows: ACL grant fails on system directories (e.g. Program Files)**
-
-If you see `icacls` warnings for paths like `C:\Program Files` or `C:\Windows`, this is expected (AppContainer mode only). These directories are owned by TrustedInstaller and protected by Windows Resource Protection — even administrators cannot modify their ACLs.
 
 **Verifying sandbox is active**
 
