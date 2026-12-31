@@ -395,6 +395,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         def unregister(plugin_id):
             return self.registry.unregister_plugin(plugin_id)
 
+        def channel_active(row):
+            registry = self.registry
+            current = registry.get_channel_catalog_entry(row.channel_key)
+            return current is row and registry.projector.channel_active(row)
+
         def channel_registration(plugin_id):
             return next(
                 (
@@ -427,7 +432,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 release_preparation=self._finish_preparation,
                 acquire_wheels=self._acquire_dependency_wheels,
                 dependency_usage=lambda: self.registry.dependency_usage,
-                workspaces=lambda: self.registry.projector.workspaces(),
+                channel_active=channel_active,
                 registration=channel_registration,
                 record=self.get_loaded_plugin,
             ),
@@ -3454,14 +3459,6 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 plugin_id,
                 swapped,
             )
-            live = self.lifecycle.get_instance(plugin_id)
-            if live is not None:
-                for item in live.diagnostics:
-                    if (
-                        item.startswith("post-commit cleanup:")
-                        and item not in cleanup_errors
-                    ):
-                        cleanup_errors.append(item)
         except BaseException as exc:
             occupied = "restart required" in str(exc)
             committed = self._reload_already_committed(
@@ -3605,7 +3602,12 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         from .provision import commit_prepared_migrations
         from .updates import clear_updating_marker, preserved_update_backup
 
-        errors: list[str] = []
+        live = self.lifecycle.get_instance(plugin_id)
+        errors = [
+            item
+            for item in (live.diagnostics if live is not None else ())
+            if item.startswith(f"post-commit cleanup:")
+        ]
         try:
             await run_sync_io(commit_prepared_migrations, plugin_id)
         except Exception as exc:  # noqa: BLE001
@@ -5214,15 +5216,16 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         ):
             market_registry.begin_unload(plugin_id)
             try:
-                return await self._unload_plugin_reserved(
-                    plugin_id,
-                    delete_files,
-                    mode=mode,
-                    instance=instance,
-                    skip_legacy=skip_legacy,
-                    shutdown_channels=shutdown_channels,
-                    ignored_files=ignored_files,
-                )
+                with self.registry.projector.suspend_channel_starts(plugin_id):
+                    return await self._unload_plugin_reserved(
+                        plugin_id,
+                        delete_files,
+                        mode=mode,
+                        instance=instance,
+                        skip_legacy=skip_legacy,
+                        shutdown_channels=shutdown_channels,
+                        ignored_files=ignored_files,
+                    )
             except BaseException:
                 memory_registry.cancel_owner_unload(plugin_id)
                 raise

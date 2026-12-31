@@ -9,6 +9,7 @@ import asyncio
 import inspect
 import logging
 import weakref
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Collection
 
@@ -112,6 +113,33 @@ class WorkspaceProjector:
         self._intents: list[WorkspaceIntent] = []
         self._live = live_workspaces or default_live_workspaces
         self._preparing: dict[int, Any] = {}
+
+    @contextmanager
+    def suspend_channel_starts(self, plugin_id):
+        """Close admission during unload, including the shutdown hooks."""
+        active = [
+            intent
+            for intent in self._intents
+            if intent.plugin_id == plugin_id
+            and intent.kind == f"channel"
+            and intent.active
+        ]
+        for intent in active:
+            intent.active = False
+        try:
+            yield
+        finally:
+            # Rejected unloads retain their intents. Revoke owns teardown.
+            for intent in active:
+                intent.active = True
+
+    def channel_active(self, registration):
+        intent = self._find(
+            f"channel",
+            registration.channel_key,
+            registration.plugin_id,
+        )
+        return intent is not None and intent.active and not intent.revoking
 
     def begin_activation(self, plugin_id: str, batch: ChannelStartupBatch):
         """Bind the operation to its intents across hook task boundaries."""

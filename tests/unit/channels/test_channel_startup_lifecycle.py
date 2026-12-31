@@ -2133,6 +2133,34 @@ async def test_stop_cancels_pending_activation(host, monkeypatch):
     assert not rows(host.ledger, f"connected")
 
 
+@pytest.mark.asyncio
+async def test_caller_cancel_during_activation(host, monkeypatch):
+    ws = await host.workspace(f"cancel-activation")
+    manager = ws.channel_manager
+    await host.loader.load_plugin_from_path(host.artifact())
+    assert (await manager.stop_one(KEY)).stopped
+    handle = await manager.start_one(
+        KEY,
+        ws._config,
+        batch=ChannelStartupBatch(),
+    )
+    entered = asyncio.Event()
+
+    async def pause(self):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(IsolatedChannelProxy, f"activate", pause)
+    caller = asyncio.create_task(
+        manager.activate_prepared_channel(KEY, handle),
+    )
+    await asyncio.wait_for(entered.wait(), 10)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert await manager.get_channel(KEY) is None
+
+
 def test_probe_stage_precedes_idle_process():
     row = {}
     config_router._attach_channel_runtime(
@@ -2454,6 +2482,218 @@ async def test_disabled_swap_retains_committed_record(host):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(f"loaded", [True, False])
+async def test_swap_reports_migration_cleanup(host, monkeypatch, loaded):
+    await host.loader.load_plugin_from_path(host.artifact())
+    if not loaded:
+        assert (await host.loader.unload_plugin(KEY)).clean
+    commit = provision.commit_migrations
+
+    def fail_cleanup(plugin_id):
+        commit(plugin_id)
+        raise provision.PostCommitCleanupError([f"backup busy"])
+
+    monkeypatch.setattr(provision, f"commit_migrations", fail_cleanup)
+    record = await host.loader.load_plugin_from_path(
+        host.artifact(f"2.0.0"),
+        force=True,
+    )
+    assert record.status == f"active"
+    assert record.manifest.version == f"2.0.0"
+    assert record.needs_restart
+    assert record.diagnostics.count(f"post-commit cleanup: backup busy") == 1
+
+
+@pytest.mark.asyncio
+async def test_foreground_timeout_leaves_cold_probe_running(host, monkeypatch):
+    ws = await host.workspace(f"cold")
+    other = await host.workspace(f"foreground")
+    other._defer_channel_start = True
+    await host.loader.install_plugin_files(host.artifact())
+    entered, release = asyncio.Event(), asyncio.Event()
+    probe = ChannelProcess.probe
+
+    async def pause(*args):
+        entered.set()
+        await release.wait()
+        return await probe(*args)
+
+    monkeypatch.setattr(ChannelProcess, f"probe", pause)
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    await asyncio.wait_for(entered.wait(), 10)
+    other._defer_channel_start = False
+    backend = host.loader._channel_backend
+    budget = asyncio.timeout(None)
+
+    async def foreground():
+        async with budget:
+            await other.channel_manager.start_one(KEY, other._config)
+
+    task = asyncio.create_task(foreground())
+    try:
+        await eventually(
+            lambda: task.done() or backend._inflight_probes[KEY].waiters == 2,
+        )
+        assert not task.done()
+        budget.reschedule(0)
+        with pytest.raises(TimeoutError):
+            await task
+    finally:
+        release.set()
+    await host.activated_channel(ws)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"unload", [False, True])
+async def test_cold_start_during_probe_cleanup(host, monkeypatch, unload):
+    first = await host.workspace(f"first")
+    await host.loader.install_plugin_files(host.artifact())
+    entered, cleaning = asyncio.Event(), asyncio.Event()
+    release, joined = asyncio.Event(), asyncio.Event()
+    backend = host.loader._channel_backend
+    retry = AsyncMock(wraps=ChannelProcess.probe)
+    shared_probe = backend._shared_probe
+
+    async def pause(*args):
+        if entered.is_set():
+            return await retry(*args)
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    async def observe(*args):
+        if cleaning.is_set():
+            joined.set()
+        return await shared_probe(*args)
+
+    monkeypatch.setattr(ChannelProcess, f"probe", pause)
+    monkeypatch.setattr(backend, f"_shared_probe", observe)
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    await asyncio.wait_for(entered.wait(), 10)
+    stop = asyncio.create_task(first.channel_manager.stop_one(KEY))
+    try:
+        await asyncio.wait_for(cleaning.wait(), 10)
+        second = await host.workspace(f"second")
+        await host.registry.projector.project_workspace(second)
+        await asyncio.wait_for(joined.wait(), 10)
+        if unload:
+            removal = asyncio.create_task(host.loader.unload_plugin(KEY))
+            row = host.registry.get_channel_registration(KEY)
+            await eventually(lambda: not backend.services.channel_active(row))
+    finally:
+        release.set()
+        assert (await stop).stopped
+    if unload:
+        assert (await removal).clean
+        retry.assert_not_awaited()
+        assert await second.channel_manager.get_channel(KEY) is None
+    else:
+        await host.activated_channel(second)
+        retry.assert_awaited_once()
+        assert (await host.loader.unload_plugin(KEY)).clean
+    assert not backend._inflight_probes
+
+
+@pytest.mark.asyncio
+async def test_different_probe_sources_take_turns(host, monkeypatch):
+    backend = host.loader._channel_backend
+    first, second = host.artifact(), host.artifact(f"2.0.0")
+    entered, release = asyncio.Event(), asyncio.Event()
+    waiting = asyncio.Event()
+    probe = ChannelProcess.probe
+    shared_probe = backend._shared_probe
+    inspected = []
+
+    async def pause(process, spec):
+        inspected.append(spec.code_root)
+        entered.set()
+        await release.wait()
+        return await probe(process, spec)
+
+    async def observe(*args):
+        if entered.is_set():
+            waiting.set()
+        return await shared_probe(*args)
+
+    def prepare(source):
+        manifest = host.loader.read_source_manifest(source)[1]
+        return backend.prepare(
+            backend.describe(source, manifest),
+            allow_install=False,
+            probe=True,
+        )
+
+    monkeypatch.setattr(ChannelProcess, f"probe", pause)
+    monkeypatch.setattr(backend, f"_shared_probe", observe)
+    a = asyncio.create_task(prepare(first))
+    await asyncio.wait_for(entered.wait(), 10)
+    b = asyncio.create_task(prepare(second))
+    try:
+        await asyncio.wait_for(waiting.wait(), 10)
+        assert inspected == [first]
+    finally:
+        release.set()
+    await asyncio.gather(a, b)
+    assert inspected == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_unload_closes_start_before_shutdown_hooks(host, monkeypatch):
+    await host.loader.install_plugin_files(host.artifact())
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    hooks = host.loader._run_shutdown_hooks
+    late = None
+
+    async def during_shutdown(*args, **kwargs):
+        nonlocal late
+        late = await host.workspace(f"late")
+        await host.registry.projector.project_workspace(late)
+        assert late.channel_manager.get_channel_target_status(KEY) is None
+        await hooks(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host.loader, f"_run_shutdown_hooks", during_shutdown)
+        report = await host.loader.unload_plugin(KEY)
+    assert report.clean
+    await host.loader.load_all_plugins()
+    await host.loader.activate_all_loaded()
+    await host.activated_channel(late)
+
+
+@pytest.mark.asyncio
+async def test_foreground_join_distinguishes_local_stop(host, monkeypatch):
+    ws = await host.workspace(f"join-stop")
+    manager = ws.channel_manager
+    await host.loader.load_plugin_from_path(host.artifact())
+    assert (await manager.stop_one(KEY)).stopped
+    entered = asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(IsolatedChannelProxy, f"start_prepare", pause)
+    await manager.start_one(KEY, ws._config, cold_start=True)
+    await asyncio.wait_for(entered.wait(), 10)
+    caller = asyncio.create_task(manager.start_one(KEY, ws._config))
+    await asyncio.sleep(0)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    join = asyncio.create_task(manager.start_one(KEY, ws._config))
+    await asyncio.sleep(0)
+    assert (await manager.stop_one(KEY)).stopped
+    with pytest.raises(RuntimeError, match=f"not running"):
+        await join
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(f"cancel_first", [False, True])
 async def test_probe_evidence_and_lease_ownership(
     host,
@@ -2492,7 +2732,7 @@ async def test_probe_evidence_and_lease_ownership(
     )
     try:
         await eventually(
-            lambda: next(iter(backend._inflight_probes.values())).waiters == 2,
+            lambda: backend._inflight_probes[KEY].waiters == 2,
         )
         if cancel_first:
             first.cancel()

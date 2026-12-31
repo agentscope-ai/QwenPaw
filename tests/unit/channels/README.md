@@ -5,6 +5,7 @@ Each official channel has one `test_<channel>.py` file covering its core startup
 Shared coverage lives in:
 
 - `test_channel_host.py`: discovery, configuration, host routing and shared channel lifecycle.
+- `test_channel_startup_lifecycle.py` covers shared probes, cancellation, worker activation, plugin updates and rollback.
 - `../plugins/test_plugin_process.py`: worker execution, process ownership and cleanup.
 - `../../contract/channels/test_console_contract.py`: the built-in Console channel's `BaseChannel` contract.
 - `../../channel_support/`: shared fixtures used by the retained tests.
@@ -19,6 +20,7 @@ From the repository root, with project test dependencies installed:
 ./scripts/check-channels.sh feishu
 ./scripts/check-channels.sh --changed
 ./scripts/check-channels.sh all
+python -m pytest tests/unit/channels/test_channel_startup_lifecycle.py -q
 python -m pytest tests/unit/channels/test_channel_host.py tests/unit/plugins/test_plugin_process.py -q
 ```
 

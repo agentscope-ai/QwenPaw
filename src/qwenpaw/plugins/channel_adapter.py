@@ -394,7 +394,7 @@ class ChannelServices:
     release_preparation: Callable
     acquire_wheels: Callable
     dependency_usage: Callable
-    workspaces: Callable
+    channel_active: Callable
     registration: Callable
     record: Callable
 
@@ -425,13 +425,28 @@ def _probe_witness(roots, snapshot):
     return _path_stamps(roots), _path_stamps(metadata)
 
 
+@dataclass
 class _SharedProbe:
     """In-flight shared probe deduplicated across sibling workspaces."""
 
-    def __init__(self, plugin_id: str, task) -> None:
-        self.plugin_id = plugin_id
-        self.task = task
-        self.waiters = 0
+    key: tuple
+    task: asyncio.Task
+    waiters: int = 0
+
+    async def wait(self):
+        self.waiters += 1
+        try:
+            return await asyncio.shield(self.task)
+        finally:
+            self.waiters -= 1
+            if not self.waiters and not self.task.done():
+                await self.cancel()
+
+    async def cancel(self):
+        """Let an already cancelling inspection finish releasing its lease."""
+        if not self.task.cancelling():
+            self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
 
 
 class ChannelBackend:
@@ -444,20 +459,14 @@ class ChannelBackend:
         self.services = services
         self._prepared = {}
         self._preparation_scopes = {}
-        self._inflight_probes: dict[tuple[Any, ...], _SharedProbe] = {}
+        self._inflight_probes: dict[str, _SharedProbe] = {}
 
     async def cancel_probes(self, plugin_id: str) -> None:
-        """Invalidate preparation and cancel the shared probes."""
+        """Invalidate preparation and drain this plugin's probe."""
         self._prepared.pop(plugin_id, None)
-        tasks = [
-            shared.task
-            for shared in self._inflight_probes.values()
-            if shared.plugin_id == plugin_id and not shared.task.done()
-        ]
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        shared = self._inflight_probes.get(plugin_id)
+        if shared is not None:
+            await shared.cancel()
 
     @asynccontextmanager
     async def preparation_scope(self, plugin_id):
@@ -474,8 +483,9 @@ class ChannelBackend:
             finally:
                 del self._preparation_scopes[task]
 
-    async def _probe_once(self, description, inspect, *, cold_start=False):
+    async def _probe_once(self, description, registration=None):
         from ..utils.io_utils import run_sync_io
+        from .lifecycle import REGISTER_WALL_CLOCK_SECONDS
         from .install_lock import (
             environment_read_observation,
             owned_observation,
@@ -487,11 +497,9 @@ class ChannelBackend:
         prepared = await self.prepare_dependency_targets(description)
         roots = prepared.targets
         key = (
-            description.manifest.id,
             description.source_identity,
             description.requirements,
             tuple(sorted(map(str, roots))),
-            bool(cold_start),
         )
 
         # Each waiter protects the read until completion or cancellation.
@@ -515,12 +523,17 @@ class ChannelBackend:
                         == description.dependency_declaration()
                     ):
                         return cached[1]
-            snapshot, witness = await self._shared_probe(
-                key,
-                description,
-                prepared,
-                inspect,
+            # Registered starts already run under the manager's deadline.
+            timeout = (
+                REGISTER_WALL_CLOCK_SECONDS if registration is None else None
             )
+            async with asyncio.timeout(timeout):
+                snapshot, witness = await self._shared_probe(
+                    key,
+                    description,
+                    prepared,
+                    registration,
+                )
             prepared.validate()
             if scope is not None and witness is not None:
                 if key not in scope[1]:
@@ -530,36 +543,35 @@ class ChannelBackend:
                 scope[1][key] = (witness, snapshot)
             return snapshot
 
-    async def _shared_probe(self, key, description, prepared, inspect):
-        shared = self._inflight_probes.get(key)
-        if shared is None or shared.task.done():
-            task = asyncio.create_task(
-                self._execute_probe(description, prepared, inspect),
-            )
-            shared = _SharedProbe(description.manifest.id, task)
-            self._inflight_probes[key] = shared
+    async def _shared_probe(self, key, description, prepared, registration):
+        plugin_id = description.manifest.id
+        while True:
+            if registration is not None and not self.services.channel_active(
+                registration,
+            ):
+                raise RuntimeError(f"CHANNEL_STOPPING")
+            shared = self._inflight_probes.get(plugin_id)
+            if shared is None or shared.task.done():
+                task = asyncio.create_task(
+                    self._execute_probe(description, prepared),
+                )
+                shared = _SharedProbe(key, task)
+                self._inflight_probes[plugin_id] = shared
 
-            def _cleanup_shared(_done, _key=key, _shared=shared):
-                if self._inflight_probes.get(_key) is _shared:
-                    self._inflight_probes.pop(_key, None)
+                def cleanup(done):
+                    if self._inflight_probes.get(plugin_id) is shared:
+                        self._inflight_probes.pop(plugin_id)
 
-            task.add_done_callback(_cleanup_shared)
+                task.add_done_callback(cleanup)
+                break
+            if shared.key == key and not shared.task.cancelling():
+                break
+            # One preparation lease per plugin. Wait for release only.
+            await asyncio.wait({shared.task})
 
-        shared.waiters += 1
-        try:
-            return await asyncio.shield(shared.task)
-        except asyncio.CancelledError:
-            if shared.waiters <= 1 and not shared.task.done():
-                shared.task.cancel()
-                try:
-                    await shared.task
-                except (asyncio.CancelledError, Exception):
-                    pass
-            raise
-        finally:
-            shared.waiters -= 1
+        return await shared.wait()
 
-    async def _execute_probe(self, description, prepared, inspect):
+    async def _execute_probe(self, description, prepared):
         """Return uniform evidence and an optional reusable witness."""
         from ..utils.io_utils import run_sync_io
         from .execution.dependencies import (
@@ -569,8 +581,12 @@ class ChannelBackend:
 
         roots = prepared.targets
         before = await run_sync_io(_path_stamps, roots)
-        observed = await inspect()
-        snapshot = getattr(observed, "snapshot", observed)
+        async with self._dependency_inspection(
+            description.payload,
+            shared=True,
+        ) as values:
+            process, spec, _, _ = values
+            snapshot = (await process.probe(spec)).snapshot
         prepared.validate()
         fresh = await run_sync_io(
             self.describe,
@@ -801,7 +817,7 @@ class ChannelBackend:
         probe,
         wheels=(),
         owns_dependency_env=True,
-        cold_start=False,
+        registration=None,
     ):
         # Static discovery must not inspect/import an unselected platform SDK.
         if not allow_install and not probe:
@@ -812,33 +828,15 @@ class ChannelBackend:
         ):
             return
         self.require_selection(description)
-
-        async def inspect():
-            return await self.services.prepare_candidate(
+        if not wheels and (not allow_install or not description.requirements):
+            snapshot = await self._probe_once(description, registration)
+        else:
+            prepared = await self.services.prepare_candidate(
                 description.payload,
                 allow_install=allow_install and owns_dependency_env,
                 probe=probe,
                 wheels=wheels if owns_dependency_env else (),
-                cold_start=cold_start,
             )
-
-        if not wheels and (not allow_install or not description.requirements):
-            # Empty declarations have no installation work, even on explicit install.
-            async def read():
-                return await self.services.prepare_candidate(
-                    description.payload,
-                    allow_install=False,
-                    probe=probe,
-                    cold_start=cold_start,
-                )
-
-            snapshot = await self._probe_once(
-                description,
-                read,
-                cold_start=cold_start,
-            )
-        else:
-            prepared = await inspect()
             snapshot = getattr(prepared, f"snapshot", prepared)
         self._prepared[description.manifest.id] = (description, snapshot)
         record = self.services.record(description.manifest.id)
@@ -911,12 +909,7 @@ class ChannelBackend:
                 description.payload,
                 settings,
                 enabled,
-                ensure_probed=(
-                    lambda *, cold_start=False: self.ensure_probed(
-                        description,
-                        cold_start=cold_start,
-                    )
-                ),
+                ensure_probed=lambda: self.ensure_probed(description),
             ),
             enabled=enabled
             and bool(settings or description.manifest.entry.backend),
@@ -949,15 +942,8 @@ class ChannelBackend:
         if marker not in record.diagnostics:
             record.diagnostics.append(marker)
 
-    async def ensure_probed(
-        self,
-        description,
-        *,
-        cold_start: bool = False,
-    ):
+    async def ensure_probed(self, description):
         """Run a shared read-only probe once for the current registration."""
-        from .dependency_usage import admission_context
-
         plugin_id = description.manifest.id
         record = self.services.record(plugin_id)
         if record is None or not record.enabled:
@@ -969,23 +955,12 @@ class ChannelBackend:
             raise RuntimeError(
                 f"DEPENDENCY_PLAN_UNVERIFIED: admission source mismatch",
             )
-        context = admission_context.set(
-            (
-                self.services.dependency_usage(),
-                row.dependency_token,
-                asyncio.current_task(),
-                description,
-            ),
+        return await self.prepare(
+            description,
+            allow_install=False,
+            probe=True,
+            registration=row,
         )
-        try:
-            return await self.prepare(
-                description,
-                allow_install=False,
-                probe=True,
-                cold_start=cold_start,
-            )
-        finally:
-            admission_context.reset(context)
 
     async def before_activate(self, description):
         """Validate global registration and scope; per-workspace checks happen
@@ -1051,7 +1026,7 @@ class ChannelBackend:
         self,
         description,
         *,
-        cold_start: bool = False,
+        shared: bool = False,
     ):
         """Own only this inspection child; never stop another preparation."""
         from uuid import uuid4
@@ -1108,7 +1083,7 @@ class ChannelBackend:
                 shutdown_timeout=settings.shutdown_timeout,
                 enforce_startup_timeout=False,
             )
-            timeout = None if cold_start else REGISTER_WALL_CLOCK_SECONDS
+            timeout = None if shared else REGISTER_WALL_CLOCK_SECONDS
             async with asyncio.timeout(timeout):
                 yield process, spec, token, usage
         finally:
@@ -1130,7 +1105,6 @@ class ChannelBackend:
         token,
         snapshot=None,
         read_only=True,
-        cold_start=False,
     ):
         from .dependency_gate import admit_shared_dependencies
 
@@ -1138,21 +1112,8 @@ class ChannelBackend:
             usage.refine(token, None)
             return None
         prepared = await self.prepare_dependency_targets(description)
-
-        async def inspect_existing():
-            async with self._dependency_inspection(
-                description.payload,
-                cold_start=cold_start,
-            ) as values:
-                process, spec, _token, _usage = values
-                return (await process.probe(spec)).snapshot
-
         return await admit_shared_dependencies(
-            lambda: self._probe_once(
-                description,
-                inspect_existing,
-                cold_start=cold_start,
-            ),
+            lambda: self._probe_once(description),
             plugin_id=description.manifest.id,
             requirements_file=None,
             usage_registry=usage,
@@ -1168,7 +1129,6 @@ class ChannelBackend:
         description,
         *,
         read_only=True,
-        cold_start=False,
     ):
         """Fence configured roots; the child still verifies actual sites."""
         from .install_lock import (
@@ -1186,7 +1146,6 @@ class ChannelBackend:
             prepared.validate()
             async with self._dependency_inspection(
                 description.payload,
-                cold_start=cold_start,
             ) as values:
                 process, spec, _token, _usage = values
                 observed = (await process.audit(spec)).snapshot
@@ -1200,7 +1159,6 @@ class ChannelBackend:
         wheels=(),
         probe=True,
         allow_install=False,
-        cold_start=False,
     ):
         """One check/install/probe boundary for activation and C5 staging."""
         from .dependency_gate import (
@@ -1217,10 +1175,7 @@ class ChannelBackend:
         ) as requirements_path:
             if allow_install or wheels:
                 await self.services.stop_preparation(description.plugin_id)
-            async with self._dependency_inspection(
-                description,
-                cold_start=cold_start,
-            ) as values:
+            async with self._dependency_inspection(description) as values:
                 process, spec, token, usage = values
                 admission = current_admission_token(
                     usage,

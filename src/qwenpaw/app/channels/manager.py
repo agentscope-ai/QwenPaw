@@ -1600,7 +1600,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             )
             if callable(ensure_probed):
                 target.stage = f"probe"
-                await ensure_probed(cold_start=cold_start)
+                await ensure_probed()
             if (
                 self._stopping
                 or key in self._prepared_stop_channels
@@ -2107,7 +2107,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 return handle
             if target.task is not None:
                 async with asyncio.timeout_at(deadline):
-                    await asyncio.shield(target.task)
+                    try:
+                        await asyncio.shield(target.task)
+                    except asyncio.CancelledError:
+                        if asyncio.current_task().cancelling():
+                            raise
             # A retained handle can belong to a failed stop. Only its owner
             # may release an uncommitted pending or prepared target.
             current = self._channel_targets.get(key)
@@ -2261,10 +2265,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         except asyncio.CancelledError:
             if target.status == f"starting":
                 await self._discard_start(target)
-            elif activation is not None and target.status in {
-                f"stopping",
-                f"residual",
-            }:
+            elif (
+                activation is not None
+                and target.status in {f"stopping", f"residual"}
+                and not asyncio.current_task().cancelling()
+            ):
                 # A local stop must not cancel other workspaces' release.
                 raise RuntimeError(f"CHANNEL_STOPPING") from None
             raise
