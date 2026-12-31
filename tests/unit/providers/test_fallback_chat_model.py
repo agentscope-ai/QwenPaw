@@ -1251,6 +1251,7 @@ async def test_cooldown_preserves_ready_recoverable_error_over_cooling_tail(
     )
     model = FallbackChatModel([primary, fallback])
     assert model._request_plan() == (1, 0)
+    sink = install_fallback_notice_sink()
 
     with pytest.raises(HttpError) as exc_info:
         if mode == f"structured":
@@ -1262,6 +1263,8 @@ async def test_cooldown_preserves_ready_recoverable_error_over_cooling_tail(
 
     assert exc_info.value is ready_error
     assert (primary.calls, fallback.calls) == (1, 1)
+    assert sink[f"events"] == []
+    assert sink[f"actual_model"] is None
     assert model_cooldown.is_on_cooldown(f"p-main:primary") is True
     assert model_cooldown.is_on_cooldown(f"p-small:fallback") is False
 
@@ -1283,6 +1286,7 @@ async def test_cooldown_keeps_post_output_stream_error_from_cooling_model() -> N
     )
     model = FallbackChatModel([primary, fallback])
 
+    sink = install_fallback_notice_sink()
     response = await model(messages=[], tools=[])
     seen: list[ChatResponse] = []
     with pytest.raises(HttpError) as exc_info:
@@ -1291,6 +1295,8 @@ async def test_cooldown_keeps_post_output_stream_error_from_cooling_model() -> N
 
     assert len(seen) == 1
     assert exc_info.value is mid_stream_error
+    assert sink[f"events"] == seen[0].metadata[f"qwenpaw_model_fallbacks"]
+    assert sink[f"actual_model"][f"model_id"] == f"primary"
 
 
 @pytest.mark.parametrize(
@@ -1417,8 +1423,11 @@ async def test_cooldown_allows_overflow_recovery_retry_to_succeed(
         return cast(ChatResponse, result)
 
     # First turn falls back to backup and cools primary when cooldown is on.
+    sink = install_fallback_notice_sink()
     first = await invoke([f"short"])
     assert first.content[0][f"text"] == f"recovered"
+    prior_events = list(sink[f"events"])
+    prior_model = sink[f"actual_model"]
 
     # Second turn overflows backup; overflow recovery compacts and retries.
     compacted = 0
@@ -1427,6 +1436,8 @@ async def test_cooldown_allows_overflow_recovery_retry_to_succeed(
         nonlocal compacted
         if not QwenPawAgent._is_context_overflow_error(exc):
             raise exc
+        assert sink[f"events"] == prior_events
+        assert sink[f"actual_model"] == prior_model
         compacted += 1
         return await model(messages=[f"compacted"], tools=[])
 
@@ -1450,6 +1461,11 @@ async def test_cooldown_allows_overflow_recovery_retry_to_succeed(
 
     assert compacted == 1
     assert final.content[0][f"text"] == f"recovered"
+    assert sink[f"events"] == [
+        *prior_events,
+        *final.metadata[f"qwenpaw_model_fallbacks"],
+    ]
+    assert sink[f"actual_model"][f"model_id"] == f"backup"
 
 
 @pytest.mark.parametrize(

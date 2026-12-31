@@ -397,6 +397,17 @@ class FallbackChatModel(ChatModelBase):
         """Run *invoke* across the request plan with fallback and cooldown."""
         errors: dict[int, Exception] = {}
         fallback_events: list[dict[str, str]] = []
+        # Recovery retries share the sink with earlier successful calls.
+        sink = get_fallback_notice_sink()
+        if sink is not None:
+            event_count = len(sink[f"events"])
+            previous_model = sink[f"actual_model"]
+
+        def restore_notices() -> None:
+            if sink is not None:
+                del sink[f"events"][event_count:]
+                sink[f"actual_model"] = previous_model
+
         token: Token | None
         token, plan = self._begin_request()
         try:
@@ -446,6 +457,7 @@ class FallbackChatModel(ChatModelBase):
                         stream_token,
                         errors,
                         attempt_seq,
+                        restore_notices,
                     )
                 self._record_success(index, attempt_seq)
                 return self._annotate_response(
@@ -454,6 +466,9 @@ class FallbackChatModel(ChatModelBase):
                     model,
                 )
             raise AssertionError(f"Unreachable fallback loop exit")
+        except Exception:
+            restore_notices()
+            raise
         finally:
             if token is not None:
                 self._end_request(token)
@@ -479,14 +494,15 @@ class FallbackChatModel(ChatModelBase):
         reset_token: Token,
         errors: dict[int, Exception],
         attempt_seq: int,
+        restore_notices: Callable[[], None],
     ) -> AsyncGenerator[ChatResponse, None]:
+        emitted = False
         try:
             current = stream
             current_position = position
             current_index = plan[position]
             current_model = self._models[current_index]
             current_attempt_seq = attempt_seq
-            emitted = False
             while True:
                 fallback_error: Exception | None = None
                 fallback_decision: ModelErrorDecision | None = None
@@ -553,6 +569,10 @@ class FallbackChatModel(ChatModelBase):
                     )
                     return
                 current = response
+        except Exception:
+            if not emitted:
+                restore_notices()
+            raise
         finally:
             self._end_request(reset_token)
 
