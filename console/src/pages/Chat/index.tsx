@@ -20,7 +20,14 @@ import {
 import { ChatWelcome } from "./components/ChatWelcome";
 import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
 import { useAdvisorDecisionAvailability } from "./hooks/useAdvisorDecisionAvailability";
-import { loadSessionModel } from "../../features/session-settings/sessionModel";
+import {
+  clearPendingModel,
+  loadSessionModel,
+} from "../../features/session-settings/sessionModel";
+import {
+  dispatchSessionModelChanged,
+  isMutatingModelSlashCommand,
+} from "../../features/session-settings/sessionModelEvents";
 import {
   migratePendingSessionSettings,
   withPendingSessionSettings,
@@ -4908,6 +4915,8 @@ export default function ChatPage() {
         sessionApi.triggerResolve(localIdToResolve);
       }
 
+      const shouldRefreshSessionModel =
+        usesQwenPawBackend && isMutatingModelSlashCommand(rewrittenInput);
       return wrapChatResponseUsageStream(
         batchLiveChatDeltas(
           wrapReplayFastForward(response, 0, () => {
@@ -4925,7 +4934,16 @@ export default function ChatPage() {
         chatRef,
         usageTurn,
         usesQwenPawBackend
-          ? () => document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT))
+          ? () => {
+              document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
+              if (shouldRefreshSessionModel && projectSessionId) {
+                clearPendingModel(
+                  requestSnapshot.agentId,
+                  sessionApi.getEffectiveSessionId(projectSessionId),
+                );
+                dispatchSessionModelChanged();
+              }
+            }
           : undefined,
       );
     },

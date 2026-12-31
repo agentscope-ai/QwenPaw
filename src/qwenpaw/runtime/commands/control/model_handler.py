@@ -140,6 +140,18 @@ class ModelCommandHandler(BaseControlCommandHandler):
         selected, source = await self._conversation_model(context)
         if selected:
             return selected, source
+        return await self._default_model(
+            context,
+            validate_hub=validate_hub,
+        )
+
+    @staticmethod
+    async def _default_model(
+        context: ControlContext,
+        *,
+        validate_hub: bool = True,
+    ) -> tuple[ModelSlotConfig | None, str]:
+        """Return the model inherited by a conversation without an override."""
         active = context.workspace.config.active_model
 
         def _resolve_agent_or_global():
@@ -184,6 +196,46 @@ class ModelCommandHandler(BaseControlCommandHandler):
 
         return await run_sync_io(_resolve_agent_or_global)
 
+    @staticmethod
+    async def _unavailable_reason(
+        slot: ModelSlotConfig,
+    ) -> str | None:
+        """Return why a saved session model cannot run, or None if usable."""
+
+        def _check() -> str | None:
+            is_hub = hub_mode()
+            if is_hub and slot.provider_id == PROVIDER_ID:
+                try:
+                    managed_slot(slot, explicit=True)
+                except HubModelUnavailableError as exc:
+                    return exc.message or str(exc)
+                return None
+            manager = ProviderManager.get_instance()
+            get_provider = getattr(manager, f"get_provider", None)
+            if not callable(get_provider):
+                return None
+            try:
+                provider = get_provider(slot.provider_id)
+            except ProviderError as exc:
+                return exc.message or str(exc)
+            if provider is None:
+                return f"Provider `{slot.provider_id}` not found."
+            if not getattr(provider, f"enabled", True):
+                return f"Provider `{slot.provider_id}` is disabled."
+            validator = getattr(
+                provider,
+                f"validate_chat_model_override",
+                None,
+            ) or getattr(provider, f"validate_chat_model", None)
+            if callable(validator):
+                try:
+                    validator(slot.model)
+                except (ModelNotFoundException, ProviderError) as exc:
+                    return exc.message or str(exc)
+            return None
+
+        return await run_sync_io(_check)
+
     async def _show_current_model(self, context: ControlContext) -> str:
         """Show the current model for this conversation.
 
@@ -201,6 +253,19 @@ class ModelCommandHandler(BaseControlCommandHandler):
                 "Use `/model list` to see available models, "
                 "then use `/model <provider>:<model>` to select one."
             )
+
+        if source == f"session override":
+            reason = await self._unavailable_reason(active_model)
+            if reason:
+                return (
+                    f"**Current Model** ({source})\n\n"
+                    f"Provider: `{active_model.provider_id}`\n"
+                    f"Model: `{active_model.model}`\n\n"
+                    f"**Status:** Unavailable — {reason}\n\n"
+                    f"Use `/model reset` to restore the default model, "
+                    f"or `/model list` and `/model <provider>:<model>` "
+                    f"to switch."
+                )
 
         return (
             f"**Current Model** ({source})\n\n"
@@ -233,13 +298,18 @@ class ModelCommandHandler(BaseControlCommandHandler):
                 provider_info.removed_model_ids,
             )
             extra_models = list(provider_info.extra_models)
-            available_models = [
-                model
-                for model in list(provider_info.models) + extra_models
-                if model.model_type == f"chat"
-                and model.id not in excluded
-                and provider_info.model_available(model)
-            ]
+            seen_ids: set[str] = set()
+            available_models = []
+            for model in list(provider_info.models) + extra_models:
+                if model.id in seen_ids:
+                    continue
+                if (
+                    model.model_type == f"chat"
+                    and model.id not in excluded
+                    and provider_info.model_available(model)
+                ):
+                    seen_ids.add(model.id)
+                    available_models.append(model)
             if not available_models:
                 continue
             available_providers.append(
@@ -411,7 +481,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
             else f"This conversation already inherits the default model."
         )
         try:
-            model, source = await self._current_model(context)
+            model, source = await self._default_model(context)
         except ProviderError as exc:
             return f"{summary}\n\nCould not verify the default model: {exc}"
         if not (model and model.provider_id and model.model):
@@ -427,7 +497,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
         model: ModelSlotConfig | None,
     ) -> bool:
         """Write to the request's chat, creating it only for a selection."""
-        manager = context.workspace.chat_manager
+        manager = getattr(context.workspace, f"chat_manager", None)
         if manager is None or not (context.session_id and context.user_id):
             raise ValueError(f"Missing current conversation identity")
 
@@ -455,6 +525,16 @@ class ModelCommandHandler(BaseControlCommandHandler):
                 channel,
             )
             chat_id = chat.id
+        elif model is None:
+            existing = await manager.get_chat(chat_id)
+            if existing is None:
+                return False
+            runtime = (existing.meta or {}).get(f"runtime_context") or {}
+            has_override = runtime.get(f"model") is not None or bool(
+                runtime.get(f"thinking"),
+            )
+            if not has_override:
+                return False
         updated = await manager.set_session_model(
             chat_id,
             model.model_dump() if model is not None else None,

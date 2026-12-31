@@ -46,6 +46,8 @@ import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
 import { getDraftStorageKey } from "./chatInputDraft";
+import { wrapChatResponseUsageStream } from "./turnUsage";
+import { clearPendingModel } from "../../features/session-settings/sessionModel";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
@@ -243,6 +245,7 @@ vi.mock(
 
 vi.mock("../../features/session-settings/sessionModel", () => ({
   loadSessionModel: (...args: unknown[]) => mockGetActiveModels(...args),
+  clearPendingModel: vi.fn(),
   readPendingModel: () => null,
   migratePendingModel: vi.fn(),
   withPendingModel: (body: unknown) => body,
@@ -2611,8 +2614,8 @@ describe("ChatPage coverage", () => {
   });
 
   // ── customFetch: no active model → shows model prompt ─────────────────
-  it("customFetch shows model prompt when no active model", async () => {
-    mockGetActiveModels.mockResolvedValueOnce({
+  it.each(["hello", "/model reset"])("no model: blocks %s", async (text) => {
+    mockGetActiveModels.mockResolvedValue({
       active_llm: { provider_id: null, model: null },
     });
     renderWithProviders(<ChatPage />, {
@@ -2621,15 +2624,64 @@ describe("ChatPage coverage", () => {
     await screen.findByTestId("chat-ui");
     await act(async () => {});
 
-    if (capturedOptions?.api?.fetch) {
-      const result = await capturedOptions.api.fetch({
-        input: [{ role: "user", content: "hello" }],
-        signal: undefined,
-      });
-      // Should return a buildModelError response
-      expect(result).toBeTruthy();
-    }
+    const result = await capturedOptions.api.fetch({
+      input: [{ role: "user", content: text }],
+      signal: undefined,
+    });
+    expect(result.status).toBe(400);
   });
+
+  it.each(["/model reset", "/model openai:gpt-4o", "/model list"])(
+    "customFetch checks the model and syncs state as needed for %s",
+    async (command) => {
+      const onModelChanged = vi.fn();
+      window.addEventListener("session-model-changed", onModelChanged);
+
+      try {
+        renderWithProviders(<ChatPage />, {
+          initialEntries: ["/chat/test-session"],
+        });
+        await screen.findByTestId("chat-ui");
+        await act(async () => {});
+
+        mockGetActiveModels.mockClear();
+        vi.mocked(wrapChatResponseUsageStream).mockClear();
+        await capturedOptions.api.fetch({
+          chatSessionId: "test-session",
+          input: [{ role: "user", content: [{ type: "text", text: command }] }],
+          signal: undefined,
+        });
+        expect(mockGetActiveModels).toHaveBeenCalled();
+        expect(fetch).toHaveBeenCalledWith(
+          "http://localhost:3000/console/chat",
+          expect.objectContaining({ method: "POST" }),
+        );
+        const onComplete = vi.mocked(wrapChatResponseUsageStream).mock
+          .calls[0]?.[3];
+        expect(typeof onComplete).toBe("function");
+        expect(clearPendingModel).not.toHaveBeenCalled();
+        if (command === "/model reset") {
+          vi.mocked(sessionApi.getEffectiveSessionId).mockReturnValueOnce(
+            "resolved-session",
+          );
+        }
+        onComplete?.();
+        if (command === "/model list") {
+          expect(clearPendingModel).not.toHaveBeenCalled();
+          expect(onModelChanged).not.toHaveBeenCalled();
+        } else {
+          expect(clearPendingModel).toHaveBeenCalledWith(
+            "default",
+            command === "/model reset" ? "resolved-session" : "test-session",
+          );
+          expect(clearPendingModel).toHaveBeenCalledBefore(onModelChanged);
+          expect(onModelChanged).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        window.removeEventListener("session-model-changed", onModelChanged);
+      }
+    },
+  );
 
   it("sends a queued message as its chat is set by now, also from a page that another tab left behind", async () => {
     mockRequiresQwenPawModel.mockImplementation(

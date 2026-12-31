@@ -721,6 +721,11 @@ def convert_model_exception(  # pylint: disable=too-many-return-statements
     Returns:
         AgentRuntimeErrorException with original details preserved
     """
+    # Preserve authored provider/model configuration errors verbatim instead
+    # of wrapping them as generic execution errors or truncating guidance.
+    if isinstance(exc, (ProviderError, ModelNotFoundException)):
+        return exc
+
     # Build details with original exception info
     details = {
         "original_error_type": type(exc).__name__,

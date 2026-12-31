@@ -29,3 +29,49 @@ export function isSessionModelChangedFor(
     (detail.chatId ?? null) === (scope.chatId ?? null)
   );
 }
+
+type MessageInputItem = {
+  content?: unknown;
+};
+
+function extractLastMessageText(
+  input: ReadonlyArray<MessageInputItem> | undefined,
+): string {
+  if (!Array.isArray(input) || input.length === 0) return "";
+  const parts = input[input.length - 1]?.content;
+  if (typeof parts === "string") {
+    return parts;
+  }
+  if (Array.isArray(parts)) {
+    for (const part of parts) {
+      if (
+        part &&
+        typeof part === "object" &&
+        (part as { type?: unknown }).type === "text" &&
+        typeof (part as { text?: unknown }).text === "string"
+      ) {
+        return (part as { text: string }).text;
+      }
+    }
+  }
+  return "";
+}
+
+export function isMutatingModelSlashCommand(
+  input: ReadonlyArray<MessageInputItem> | undefined,
+): boolean {
+  const trimmed = extractLastMessageText(input).trim();
+  if (!/^\/model\s+/i.test(trimmed)) return false;
+  const args = trimmed.slice(6).trim().toLowerCase();
+  if (!args) return false;
+  if (
+    args === "list" ||
+    args === "help" ||
+    args === "-h" ||
+    args === "--help" ||
+    /^info(?:\s|$)/.test(args)
+  ) {
+    return false;
+  }
+  return true;
+}

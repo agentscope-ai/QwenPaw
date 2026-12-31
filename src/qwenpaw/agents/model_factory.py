@@ -47,7 +47,11 @@ from .utils.message_request_normalizer import (
     normalize_messages_for_model_request_async,
 )
 from .utils.image_freezing import MAX_SNAPSHOT_IMAGE_BYTES
-from ..exceptions import ProviderError, ModelFormatterError
+from ..exceptions import (
+    ModelFormatterError,
+    ModelNotFoundException,
+    ProviderError,
+)
 from ..providers import ProviderManager
 from ..providers.capability_baseline import get_provider_max_image_side
 from ..providers.provider import ModelInfo, agent_thinking_level
@@ -106,17 +110,77 @@ from ..utils.outbound_media import resolve_history_media
 _model_creation_observer = ContextVar("model_creation_observer", default=None)
 
 
-def _create_provider_model(provider, model_id, *, explicit=False):
-    if explicit:
-        provider.validate_chat_model_override(model_id)
-    provider.validate_chat_model(model_id)
-    observer = _model_creation_observer.get()
-    if observer is not None:
-        observer.before_create(provider)
-    model = provider.get_chat_model_instance(model_id)
-    if observer is not None:
-        observer.capture(model)
-    return model
+_SESSION_RECOVERY_HINT = (
+    f"Run /model reset to use the agent default, "
+    f"or /model <provider>:<model> to switch."
+)
+
+
+def _with_session_recovery_hint(
+    message: str,
+    *,
+    is_session_override: bool,
+) -> str:
+    """Append recovery advice for invalid saved conversation overrides."""
+    if not is_session_override or _SESSION_RECOVERY_HINT in message:
+        return message
+    trimmed = message.rstrip()
+    if not trimmed:
+        return _SESSION_RECOVERY_HINT
+    sep = f" " if trimmed.endswith((f".", f"!", f"?")) else f". "
+    return f"{trimmed}{sep}{_SESSION_RECOVERY_HINT}"
+
+
+def _attach_session_recovery_hint(
+    exc: ProviderError | ModelNotFoundException,
+    *,
+    is_session_override: bool,
+) -> ProviderError | ModelNotFoundException:
+    """Annotate a provider/model exception with session recovery advice."""
+    if not is_session_override:
+        return exc
+    updated = _with_session_recovery_hint(
+        exc.message or str(exc),
+        is_session_override=True,
+    )
+    exc.message = updated
+    exc.args = (updated,)
+    return exc
+
+
+def _create_provider_model(
+    provider,
+    model_id,
+    *,
+    explicit=False,
+    session_override=False,
+):
+    is_session_override = session_override and not explicit
+    try:
+        if explicit:
+            provider.validate_chat_model_override(model_id)
+        elif session_override:
+            validator = getattr(
+                provider,
+                f"validate_chat_model_override",
+                None,
+            )
+            if callable(validator):
+                validator(model_id)
+        provider.validate_chat_model(model_id)
+        observer = _model_creation_observer.get()
+        if observer is not None:
+            observer.before_create(provider)
+        model = provider.get_chat_model_instance(model_id)
+        if observer is not None:
+            observer.capture(model)
+        return model
+    except (ModelNotFoundException, ProviderError) as exc:
+        _attach_session_recovery_hint(
+            exc,
+            is_session_override=is_session_override,
+        )
+        raise
 
 
 # TODO(AgentScope compatibility): This is a temporary workaround for
@@ -2742,7 +2806,7 @@ class _AgentModelSettings:
     """Model routing settings loaded for one agent."""
 
     model_slot: Any = None
-    explicit_model_slot: bool = False
+    model_source: str | None = None
     retry_config: RetryConfig | None = None
     rate_limit_config: RateLimitConfig | None = None
     fallback_slots: list[Any] = field(default_factory=list)
@@ -2770,10 +2834,7 @@ def _load_agent_model_settings(
         settings.model_slot = agent_config.active_model
         source_getter = getattr(agent_config, f"active_model_source", None)
         model_source = source_getter() if callable(source_getter) else None
-        settings.explicit_model_slot = model_source in {
-            f"request",
-            f"session",
-        }
+        settings.model_source = model_source
         settings.thinking_level = getattr(
             agent_config,
             "thinking_level",
@@ -2930,17 +2991,26 @@ def _create_hub_model_and_formatter(
     model_slot,
     *,
     explicit,
+    session_override=False,
     catalog=None,
 ):
     """Share agent settings without adding retries or personal fallbacks."""
-    selected, catalog = managed_slot(
-        model_slot,
-        explicit=explicit,
-        catalog=catalog,
-    )
-    if selected is None:
-        raise ProviderError(message="No organization model available")
-    provider = managed_provider(catalog)
+    is_session_override = session_override and not explicit
+    try:
+        selected, catalog = managed_slot(
+            model_slot,
+            explicit=explicit,
+            catalog=catalog,
+        )
+        if selected is None:
+            raise ProviderError(message=f"No organization model available")
+        provider = managed_provider(catalog)
+    except (ModelNotFoundException, ProviderError) as exc:
+        _attach_session_recovery_hint(
+            exc,
+            is_session_override=is_session_override,
+        )
+        raise
 
     with agent_thinking_level(
         settings.thinking_level,
@@ -2950,6 +3020,7 @@ def _create_hub_model_and_formatter(
             provider,
             selected.model,
             explicit=explicit,
+            session_override=session_override,
         )
     _ensure_model_context_size(model, provider, selected.model)
     model_info = provider.resolve_model_info(selected.model)
@@ -3014,7 +3085,7 @@ def _resolve_effective_model_slot(
     agent_slot: Any,
     agent_label: str,
     is_hub: bool,
-    allow_disabled_fallback: bool = True,
+    model_source: str | None = None,
 ) -> tuple[Any, Any, Any]:
     """Resolve the effective model slot and provider before builder dispatch.
 
@@ -3023,6 +3094,7 @@ def _resolve_effective_model_slot(
     for an enabled personal provider.
     """
     explicit = request_slot is not None
+    is_session_override = model_source == f"session" and not explicit
     from_global = False
     model_slot = request_slot or agent_slot
 
@@ -3037,12 +3109,20 @@ def _resolve_effective_model_slot(
             return model_slot, None, None
 
     if not is_complete_model_slot(model_slot):
-        raise ProviderError(message=f"No active model configured")
+        raise ProviderError(
+            message=_with_session_recovery_hint(
+                f"No active model configured",
+                is_session_override=is_session_override,
+            ),
+        )
 
     provider = manager.get_provider(model_slot.provider_id)
     if provider is None:
         raise ProviderError(
-            message=f"Provider '{model_slot.provider_id}' not found.",
+            message=_with_session_recovery_hint(
+                f"Provider '{model_slot.provider_id}' not found.",
+                is_session_override=is_session_override,
+            ),
         )
     if provider.enabled:
         return model_slot, provider, None
@@ -3051,11 +3131,12 @@ def _resolve_effective_model_slot(
     # provider disabled after selection. Fall back to the global default
     # instead of failing every request, while keeping explicit per-request
     # and saved session model selections strict.
-    if explicit or not allow_disabled_fallback:
+    if explicit or model_source in {f"request", f"session"}:
         raise ProviderError(
-            message=(
+            message=_with_session_recovery_hint(
                 f"Provider '{model_slot.provider_id}' is disabled; "
-                f"choose another model for agent '{agent_label}'"
+                f"choose another model for agent '{agent_label}'.",
+                is_session_override=is_session_override,
             ),
         )
 
@@ -3133,13 +3214,14 @@ def create_model_and_formatter(
     request_override = resolve_model_slot_override(model_slot_override)
     request_slot = select_primary_model(None, request_model=request_override)
     explicit = request_slot is not None
+    session_override = settings.model_source == f"session" and not explicit
     is_hub = hub_mode()
     model_slot, provider, hub_catalog = _resolve_effective_model_slot(
         request_slot=request_slot,
         agent_slot=settings.model_slot,
         agent_label=agent_id or f"default",
         is_hub=is_hub,
-        allow_disabled_fallback=not settings.explicit_model_slot,
+        model_source=settings.model_source,
     )
 
     if provider is None:
@@ -3147,6 +3229,7 @@ def create_model_and_formatter(
             settings,
             model_slot,
             explicit=explicit,
+            session_override=session_override,
             catalog=hub_catalog,
         )
         if resize_images_to_max_bytes and isinstance(
@@ -3164,6 +3247,7 @@ def create_model_and_formatter(
             provider,
             model_slot.model,
             explicit=explicit,
+            session_override=session_override,
         )
     provider_id = _resolved_provider_id(provider, model_slot.provider_id)
     selected_model_id = model_slot.model

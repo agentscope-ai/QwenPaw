@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Bot, ChevronDown } from "lucide-react";
+import { AlertTriangle, Bot, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { AdvisorSetupPanel } from "@/components/LoopInput/AdvisorSetupPopover";
@@ -42,6 +42,7 @@ export function SessionModelPicker({
   // Advisor and external backends exclude each other: Advisor runs natively.
   const isNative = !externalBackend && !advisor;
   const native = useSessionThinking(scope, isNative);
+  const warning = isNative && native.warning;
   const advisorPair = useAdvisorPairLabel(advisor);
   const hasExternalModels = externalBackend?.capabilities?.model_selection;
   const external = useBackendModelSettings(
@@ -53,7 +54,9 @@ export function SessionModelPicker({
   const modelLabel = compactModelLabel(harnessId, fullModel);
   useHandoffTarget(
     harnessId,
-    advisor || fullModel === t("modelSelector.selectModel") ? "" : modelLabel,
+    advisor || warning || fullModel === t("modelSelector.selectModel")
+      ? ""
+      : modelLabel,
   );
   const effort = external.effort;
   const effortLabel =
@@ -119,18 +122,21 @@ export function SessionModelPicker({
         className={[
           styles.trigger,
           backendChoices && styles.switchableTrigger,
+          warning && styles.triggerWarning,
           advisor && pairStyles.pair,
         ]
           .filter(Boolean)
           .join(" ")}
         aria-expanded={open}
         aria-label={title}
-        aria-description={selection}
-        title={selection}
+        aria-description={warning || selection}
+        title={warning || selection}
         aria-haspopup="dialog"
         data-testid={advisor ? "advisor-models-pill" : undefined}
       >
-        {advisor && !backendChoices ? (
+        {warning ? (
+          <AlertTriangle size={16} aria-hidden="true" />
+        ) : advisor && !backendChoices ? (
           <Bot size={16} />
         ) : (
           <HarnessIcon id={harnessId} />

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { isSessionModelChangedFor } from "./sessionModelEvents";
+import {
+  isMutatingModelSlashCommand,
+  isSessionModelChangedFor,
+} from "./sessionModelEvents";
 
 const scope = { agentId: "agent", sessionId: "session", chatId: "chat" };
 
@@ -45,5 +48,45 @@ describe("isSessionModelChangedFor", () => {
         : new CustomEvent("session-model-changed");
 
     expect(isSessionModelChangedFor(event, scope)).toBe(true);
+  });
+});
+
+describe("isMutatingModelSlashCommand", () => {
+  it.each([
+    "/model reset",
+    "/model\treset",
+    "  /MODEL RESET  ",
+    "/model openai:gpt-4o",
+    "/model dashscope:qwen-max",
+  ])("returns true for mutating command %s", (text) => {
+    expect(
+      isMutatingModelSlashCommand([{ content: [{ type: "text", text }] }]),
+    ).toBe(true);
+    expect(isMutatingModelSlashCommand([{ content: text }])).toBe(true);
+  });
+
+  it.each([
+    "/model",
+    "/model   ",
+    "/model list",
+    "/model help",
+    "/model -h",
+    "/model --help",
+    "/model info",
+    "/model info openai:gpt-4o",
+    "/model info\topenai:gpt-4o",
+    "hello /model reset",
+    "/models reset",
+    "/skills",
+  ])("returns false for read-only or non-model text %s", (text) => {
+    expect(
+      isMutatingModelSlashCommand([{ content: [{ type: "text", text }] }]),
+    ).toBe(false);
+  });
+
+  it("returns false for empty or missing input", () => {
+    expect(isMutatingModelSlashCommand(undefined)).toBe(false);
+    expect(isMutatingModelSlashCommand([])).toBe(false);
+    expect(isMutatingModelSlashCommand([{}])).toBe(false);
   });
 });

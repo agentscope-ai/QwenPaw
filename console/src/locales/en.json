@@ -6705,6 +6705,9 @@
   "thinkingControl": {
     "default": "Default",
     "resetModel": "Restore default model",
+    "modelUnavailable": "Model unavailable",
+    "unavailableOverrideTitle": "Saved conversation model is unavailable",
+    "unavailableOverrideHint": "Restore the default model or pick another model below to resume this conversation.",
     "title": "Thinking intensity",
     "modelSettingHint": "Sets this model's default thinking intensity. Default follows model or provider settings; conversation and agent settings can override it. Saved changes apply to subsequent requests.",
     "reset": "Restore defaults",

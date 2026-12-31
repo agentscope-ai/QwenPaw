@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Spin, Tooltip } from "antd";
-import { ArrowLeft, RotateCcw } from "lucide-react";
+import { AlertTriangle, ArrowLeft, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { ThinkingIndicator } from "./ThinkingIndicator";
@@ -198,15 +198,22 @@ export function useSessionThinking(
     displayedValue.level === "inherit"
       ? view?.effective ?? displayedValue
       : displayedValue;
+  const isUnavailableOverride =
+    view?.model_source === "session" && !view?.model;
   const modelLabel =
     view?.model_name ||
     (view?.provider_id !== "hub-managed" ? view?.model : undefined) ||
-    t("modelSelector.selectModel");
+    (isUnavailableOverride
+      ? t("thinkingControl.modelUnavailable")
+      : t("modelSelector.selectModel"));
   // Mounting the full catalog also publishes a model change. Wait until the
   // active model lookup has finished before offering the empty-state picker.
   const showPicker = choosing || (view !== undefined && !view?.model);
   return {
     label: modelLabel,
+    warning: isUnavailableOverride
+      ? view.unavailable_reason || modelLabel
+      : undefined,
     indicator:
       view?.model && display.level !== "inherit" ? (
         <ThinkingIndicator control={view.control} value={display} />
@@ -224,20 +231,51 @@ export function useSessionThinking(
         <div className={showPicker ? styles.picker : styles.popover}>
           {showPicker ? (
             <>
-              {(view?.model || canReset) && (
-                <div className={styles.back}>
-                  {view?.model && (
-                    <button
-                      type="button"
-                      className={styles.iconButton}
-                      aria-label={t("common.back")}
-                      onClick={() => setChoosing(false)}
-                    >
-                      <ArrowLeft size={17} />
-                    </button>
-                  )}
-                  {resetModelButton}
+              {isUnavailableOverride ? (
+                <div className={styles.unavailableNotice} role="status">
+                  <div className={styles.unavailableHeader}>
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <div className={styles.unavailableText}>
+                      <div className={styles.unavailableTitle}>
+                        {t("thinkingControl.unavailableOverrideTitle")}
+                      </div>
+                      {view?.unavailable_model && (
+                        <div className={styles.unavailableModel}>
+                          {view.unavailable_model}
+                        </div>
+                      )}
+                      <div className={styles.unavailableReason}>
+                        {view?.unavailable_reason ||
+                          t("thinkingControl.unavailableOverrideHint")}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.unavailableReset}
+                    disabled={busy || saving || !canReset}
+                    onClick={() => void resetModel()}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    <span>{t("thinkingControl.resetModel")}</span>
+                  </button>
                 </div>
+              ) : (
+                (view?.model || canReset) && (
+                  <div className={styles.back}>
+                    {view?.model && (
+                      <button
+                        type="button"
+                        className={styles.iconButton}
+                        aria-label={t("common.back")}
+                        onClick={() => setChoosing(false)}
+                      >
+                        <ArrowLeft size={17} />
+                      </button>
+                    )}
+                    {resetModelButton}
+                  </div>
+                )
               )}
               <ModelSelector
                 embedded

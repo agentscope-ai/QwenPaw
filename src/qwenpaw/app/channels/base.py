@@ -79,7 +79,12 @@ from ...runtime.session_commands import (
     session_command,
 )
 from ...config.utils import load_config
-from ...exceptions import ReplyDeliveryError
+from ...exceptions import (
+    ConfigurationException,
+    ModelNotFoundException,
+    ProviderError,
+    ReplyDeliveryError,
+)
 from ..sessions.events import DEFAULT_SUBSCRIBER_QUEUE_MAX
 from ..sessions.runtime import AgentRun, current_run
 from ...utils.io_utils import run_async_to_completion, run_sync_io
@@ -2020,7 +2025,14 @@ class BaseChannel(ABC):
                 raise
             await deliver(
                 f"consume_error",
-                self._on_consume_error(request, to_handle, f"Internal error"),
+                self._on_consume_error(
+                    request,
+                    to_handle,
+                    self._format_consume_exception(
+                        e,
+                        fallback=f"Internal error",
+                    ),
+                ),
             )
             raise
         finally:
@@ -2599,11 +2611,33 @@ class BaseChannel(ABC):
                 self._on_consume_error(
                     request,
                     to_handle,
-                    f"An error occurred while processing your request.",
+                    self._format_consume_exception(
+                        exc,
+                        fallback=(
+                            f"An error occurred while processing "
+                            f"your request."
+                        ),
+                    ),
                 ),
             )
         finally:
             await self._finish_response_cycle(session_id)
+
+    @staticmethod
+    def _format_consume_exception(
+        exc: Exception,
+        *,
+        fallback: str,
+    ) -> str:
+        """Surface actionable configuration/provider errors to IM channels."""
+        if isinstance(exc, (ProviderError, ModelNotFoundException)) or (
+            isinstance(exc, ConfigurationException)
+            and exc.error_code == f"MODEL_NOT_CONFIGURED"
+        ):
+            detail = (getattr(exc, f"message", None) or str(exc)).strip()
+            if detail:
+                return f"Error: {detail}"
+        return fallback
 
     def _get_response_error_message(self, last_response: Any) -> Optional[str]:
         """

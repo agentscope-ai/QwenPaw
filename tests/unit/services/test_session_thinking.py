@@ -1194,3 +1194,328 @@ async def test_set_chat_model_returns_422_for_removed_hub_model(
             )
     assert failure.value.status_code == 422
     assert not (await manager.get_chat(chat.id)).meta.get(f"runtime_context")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (f"scenario", f"expected_model", f"expected_reason"),
+    [
+        (
+            f"disabled",
+            f"baidu:deepseek",
+            f"Provider 'baidu' is disabled",
+        ),
+        (
+            f"missing_provider",
+            f"missing:m1",
+            f"Provider 'missing' not found",
+        ),
+        (
+            f"missing_model",
+            f"openai:removed",
+            f"Model 'removed' is no longer available",
+        ),
+        (
+            f"decision_model",
+            f"openai:decider",
+            f"Model 'decider' is not a chat model",
+        ),
+    ],
+)
+async def test_thinking_view_reports_unavailable_session_override(
+    monkeypatch,
+    scenario,
+    expected_model,
+    expected_reason,
+):
+    """Stale session overrides report unavailable metadata for Console UI."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    providers = {
+        f"baidu": OpenAIProvider(
+            id=f"baidu",
+            name=f"Baidu",
+            enabled=False,
+            api_key=f"sk-test",
+            models=[ModelInfo(id=f"deepseek", name=f"DeepSeek")],
+        ),
+        f"openai": OpenAIProvider(
+            id=f"openai",
+            name=f"OpenAI",
+            enabled=True,
+            api_key=f"sk-test",
+            models=[
+                ModelInfo(
+                    id=f"decider",
+                    name=f"Decider",
+                    model_type=f"decision",
+                ),
+            ],
+        ),
+    }
+    manager_stub = SimpleNamespace(
+        active_model=None,
+        get_provider=providers.get,
+        get_active_model=lambda: None,
+        default_models={f"chat": None, f"decision": None},
+    )
+    provider_id, model_id = expected_model.split(f":", 1)
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        view = await thinking_view(
+            SimpleNamespace(agent_id=f"agent"),
+            model_override=ModelSlotConfig(
+                provider_id=provider_id,
+                model=model_id,
+            ),
+        )
+    assert view[f"provider_id"] is None
+    assert view[f"model"] is None
+    assert view[f"model_source"] == f"session"
+    assert view[f"unavailable_model"] == expected_model
+    assert view[f"unavailable_reason"] == expected_reason
+
+
+@pytest.mark.asyncio
+async def test_thinking_view_hides_hub_routing_id_when_session_model_gone(
+    monkeypatch,
+):
+    """Unavailable Hub session models report reason without routing UUID."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            return_value={f"models": []},
+        ),
+    ):
+        view = await thinking_view(
+            SimpleNamespace(agent_id=f"agent"),
+            model_override=ModelSlotConfig(
+                provider_id=f"hub-managed",
+                model=f"ddfc504d910c40d5afb25250933df0000",
+            ),
+        )
+    assert view[f"provider_id"] is None
+    assert view[f"model"] is None
+    assert view[f"model_source"] == f"session"
+    assert view[f"unavailable_model"] is None
+    assert view[f"unavailable_reason"] == (
+        f"Organization model is no longer available"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (f"model_kwargs", f"provider_api_key", f"expected_substr"),
+    [
+        (
+            {
+                f"availability_status": f"permission_denied",
+                f"availability_message": f"No permission",
+            },
+            f"sk-test",
+            f"No permission",
+        ),
+        (
+            {
+                f"availability_status": f"model_not_found",
+                f"availability_message": f"Unknown model",
+            },
+            f"sk-test",
+            f"Unknown model",
+        ),
+        (
+            {
+                f"availability_status": f"incompatible_api",
+                f"availability_message": f"Wrong API",
+            },
+            f"sk-test",
+            f"Wrong API",
+        ),
+        (
+            {f"remote_missing": True},
+            f"sk-test",
+            f"cannot be used",
+        ),
+        (
+            {f"requires_paid_confirmation": True},
+            f"sk-test",
+            f"cannot be used",
+        ),
+        (
+            {},
+            f"",
+            f"cannot be used",
+        ),
+    ],
+)
+async def test_thinking_view_validates_session_override_availability(
+    monkeypatch,
+    model_kwargs,
+    provider_api_key,
+    expected_substr,
+):
+    """Session overrides match runtime availability validation in Console."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    provider = OpenAIProvider(
+        id=f"openai",
+        name=f"OpenAI",
+        enabled=True,
+        api_key=provider_api_key,
+        models=[
+            ModelInfo(
+                id=f"m1",
+                name=f"Model 1",
+                **model_kwargs,
+            ),
+        ],
+    )
+    manager_stub = SimpleNamespace(
+        active_model=None,
+        get_provider=lambda pid: provider if pid == f"openai" else None,
+        get_active_model=lambda: None,
+        default_models={f"chat": None, f"decision": None},
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        view = await thinking_view(
+            SimpleNamespace(agent_id=f"agent"),
+            model_override=ModelSlotConfig(
+                provider_id=f"openai",
+                model=f"m1",
+            ),
+        )
+    assert view[f"provider_id"] is None
+    assert view[f"model"] is None
+    assert view[f"model_source"] == f"session"
+    assert view[f"unavailable_model"] == f"openai:m1"
+    assert expected_substr in (view[f"unavailable_reason"] or f"")
+
+
+@pytest.mark.asyncio
+async def test_thinking_view_keeps_default_model_behavior_without_override(
+    monkeypatch,
+):
+    """Default agent/global views stay unchanged when no override is set."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    slot = ModelSlotConfig(provider_id=f"openai", model=f"m1")
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=slot,
+    )
+    provider = OpenAIProvider(
+        id=f"openai",
+        name=f"OpenAI",
+        enabled=True,
+        api_key=f"sk-test",
+        models=[
+            ModelInfo(
+                id=f"m1",
+                name=f"Model 1",
+                availability_status=f"permission_denied",
+                remote_missing=True,
+            ),
+        ],
+    )
+    manager_stub = SimpleNamespace(
+        active_model=None,
+        get_provider=lambda pid: provider if pid == f"openai" else None,
+        get_active_model=lambda: None,
+        default_models={f"chat": None, f"decision": None},
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        view = await thinking_view(SimpleNamespace(agent_id=f"agent"))
+    assert view[f"provider_id"] == f"openai"
+    assert view[f"model"] == f"m1"
+    assert view[f"model_source"] == f"agent"
+    assert view[f"unavailable_model"] is None
+    assert view[f"unavailable_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_set_chat_model_rejects_unavailable_session_override(
+    tmp_path,
+    monkeypatch,
+):
+    """PUT /chats/{id}/model rejects permission_denied and remote_missing."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
+    chat = await manager.create_chat(ChatSpec(session_id=f"s", user_id=f"u"))
+    provider = OpenAIProvider(
+        id=f"openai",
+        name=f"OpenAI",
+        enabled=True,
+        api_key=f"sk-test",
+        models=[
+            ModelInfo(
+                id=f"denied",
+                name=f"Denied",
+                availability_status=f"permission_denied",
+            ),
+            ModelInfo(
+                id=f"missing-remote",
+                name=f"Missing Remote",
+                remote_missing=True,
+            ),
+        ],
+    )
+    manager_stub = SimpleNamespace(
+        active_model=None,
+        get_provider=lambda pid: provider if pid == f"openai" else None,
+        get_active_model=lambda: None,
+        default_models={f"chat": None, f"decision": None},
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+            return_value=manager_stub,
+        ),
+    ):
+        for model_id in (f"denied", f"missing-remote"):
+            with pytest.raises(HTTPException) as failure:
+                await set_chat_model(
+                    chat.id,
+                    ModelSlotConfig(provider_id=f"openai", model=model_id),
+                    manager,
+                    _workspace(agent_id=f"agent"),
+                )
+            assert failure.value.status_code == 422
+    assert not (await manager.get_chat(chat.id)).meta.get(f"runtime_context")
