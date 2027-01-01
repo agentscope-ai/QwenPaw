@@ -2,10 +2,11 @@
 import copy
 
 import click
+import httpx
 import pytest
 from click.testing import CliRunner
 
-from qwenpaw.app.crons.models import CronJobSpec
+from qwenpaw.app.crons.models import CronJobSpec, CronJobView
 from qwenpaw.cli.cron_cmd import (
     _base_url,
     _build_spec_from_cli,
@@ -259,6 +260,194 @@ def test_update_once_schedule_survives_rename():
     result = _update(spec, name="renamed")
 
     assert result["schedule"] == spec["schedule"]
+
+
+def test_update_cli_does_not_write_invalid_repeat_limit(monkeypatch):
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+    }
+    existing = CronJobSpec.model_validate(spec)
+    requests = []
+
+    def handle_request(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json=CronJobView(spec=existing).model_dump(mode="json"),
+        )
+
+    monkeypatch.setattr(
+        "qwenpaw.cli.cron_cmd.client",
+        lambda base_url: httpx.Client(
+            base_url="http://localhost/api/",
+            transport=httpx.MockTransport(handle_request),
+        ),
+    )
+    result = CliRunner().invoke(
+        cron_group,
+        ["update", "demo", "--repeat-every-days", "1", "--repeat-count", "3"],
+    )
+
+    assert result.exit_code == 2
+    assert "--repeat-end-type count" in result.output
+    assert [request.method for request in requests] == ["GET"]
+
+
+def test_update_rejects_repeat_count_without_count_end_type():
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+    }
+
+    with pytest.raises(click.UsageError, match="--repeat-end-type count"):
+        _update(spec, repeat_every_days=1, repeat_count=3)
+
+
+def test_update_repeat_count_preserves_existing_count_end_type():
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+        "repeat_every_days": 1,
+        "repeat_end_type": "count",
+        "repeat_count": 5,
+    }
+
+    result = _update(spec, repeat_count=3)
+
+    assert result["schedule"]["repeat_end_type"] == "count"
+    assert result["schedule"]["repeat_count"] == 3
+
+
+def test_update_rejects_repeat_until_without_until_end_type():
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+        "repeat_every_days": 1,
+        "repeat_end_type": "never",
+    }
+
+    with pytest.raises(click.UsageError, match="--repeat-end-type until"):
+        _update(spec, repeat_until="2030-01-03T09:00:00Z")
+
+
+def test_update_count_to_until_clears_existing_count():
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+        "repeat_every_days": 1,
+        "repeat_end_type": "count",
+        "repeat_count": 5,
+    }
+
+    result = _update(
+        spec,
+        repeat_end_type="until",
+        repeat_until="2030-01-03T09:00:00Z",
+    )
+
+    assert result["schedule"]["repeat_end_type"] == "until"
+    assert result["schedule"]["repeat_until"] == "2030-01-03T09:00:00Z"
+    assert result["schedule"]["repeat_count"] is None
+
+
+def test_update_until_to_count_clears_existing_deadline():
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+        "repeat_every_days": 1,
+        "repeat_end_type": "until",
+        "repeat_until": "2030-01-03T09:00:00Z",
+    }
+
+    result = _update(
+        spec,
+        repeat_end_type="count",
+        repeat_count=3,
+    )
+
+    assert result["schedule"]["repeat_end_type"] == "count"
+    assert result["schedule"]["repeat_count"] == 3
+    assert result["schedule"]["repeat_until"] is None
+
+
+def test_update_never_clears_existing_repeat_limits():
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+        "repeat_every_days": 1,
+        "repeat_end_type": "count",
+        "repeat_count": 3,
+    }
+
+    result = _update(spec, repeat_end_type="never")
+
+    assert result["schedule"]["repeat_end_type"] == "never"
+    assert result["schedule"]["repeat_count"] is None
+    assert result["schedule"]["repeat_until"] is None
+
+
+def test_update_rejects_repeat_options_for_cron_schedule():
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "cron",
+        "cron": "0 4 * * *",
+        "timezone": "UTC",
+    }
+
+    with pytest.raises(click.UsageError, match="only supported"):
+        _update(
+            spec,
+            repeat_every_days=1,
+            repeat_end_type="count",
+            repeat_count=3,
+        )
+
+
+@pytest.mark.parametrize(
+    ("repeat_end_type", "repeat_until", "repeat_count"),
+    [
+        ("count", "2030-01-03T09:00:00Z", None),
+        ("until", None, 3),
+        ("never", "2030-01-03T09:00:00Z", None),
+        ("never", None, 3),
+    ],
+)
+def test_update_rejects_conflicting_repeat_limits(
+    repeat_end_type: str,
+    repeat_until: str | None,
+    repeat_count: int | None,
+):
+    spec = _text_job_spec()
+    spec["schedule"] = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+        "repeat_every_days": 1,
+        "repeat_end_type": "never",
+    }
+
+    with pytest.raises(click.UsageError):
+        _update(
+            spec,
+            repeat_end_type=repeat_end_type,
+            repeat_until=repeat_until,
+            repeat_count=repeat_count,
+        )
 
 
 def test_update_text_to_agent_builds_request_from_prompt() -> None:
