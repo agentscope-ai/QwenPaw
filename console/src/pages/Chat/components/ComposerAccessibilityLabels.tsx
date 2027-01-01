@@ -62,7 +62,6 @@ function labelSdkComposerActions(
     send: string;
     stop: string;
   },
-  loading: boolean,
 ) {
   const actionButtons = Array.from(
     layout.querySelectorAll<HTMLButtonElement>("button"),
@@ -83,7 +82,12 @@ function labelSdkComposerActions(
 
     if (findAncestorByClassToken(button, SENDER_ACTIONS_CLASS_SUFFIX)) {
       button.setAttribute(COMPOSER_SUBMIT_ATTRIBUTE, "true");
-      button.setAttribute("aria-label", loading ? labels.stop : labels.send);
+      button.setAttribute(
+        "aria-label",
+        hasClassToken(button, "-sender-actions-btn-loading-button")
+          ? labels.stop
+          : labels.send,
+      );
     }
   }
 }
@@ -105,8 +109,7 @@ export default function ComposerAccessibilityLabels() {
       send: t("chat.composer.send"),
       stop: t("chat.composer.stop"),
     };
-    const applyLabels = () =>
-      labelSdkComposerActions(layout, labels, Boolean(loading));
+    const applyLabels = () => labelSdkComposerActions(layout, labels);
 
     applyLabels();
     const observer = new MutationObserver((records) => {

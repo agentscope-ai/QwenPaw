@@ -457,6 +457,41 @@ async def test_builtin_drivers_classify_invalid_target_via_real_rpc(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("channel_key", "route"),
+    [
+        ("azure_bot", {"is_group": True, "conversation_id": "original"}),
+        ("azure_bot", {"is_group": False, "conversation_id": "other"}),
+        ("yuanbao", {"chat_type": "group", "sender_id": "original"}),
+        ("yuanbao", {"chat_type": "c2c", "sender_id": "other"}),
+    ],
+)
+async def test_private_reply_rejects_changed_target_before_open(
+    tmp_path,
+    monkeypatch,
+    channel_key,
+    route,
+):
+    driver = _make_builtin_driver(channel_key, tmp_path)
+    monkeypatch.setattr(driver._platform, "resolve_target", lambda *_: route)
+    async with _rpc_harness(
+        tmp_path,
+        channel_key,
+        monkeypatch,
+        driver=driver,
+    ) as env:
+        with pytest.raises(ChannelDeliveryError) as error:
+            await env.proxy.send(
+                "session",
+                "private reply",
+                {"is_group": False, "conversation_id": "original"},
+            )
+        assert error.value.reason_code == "OUTBOUND_TARGET_UNKNOWN"
+        assert error.value.side_effect_possible is False
+        assert error.value.retryable is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(f"effect_budget", [True, False])
 async def test_channel_peer_whitelist_maps_bare_value_error(
     tmp_path,

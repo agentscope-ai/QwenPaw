@@ -60,7 +60,7 @@ def fixture_capture(monkeypatch):
         return 0
 
     fake_svc = SimpleNamespace(
-        cancel_all_pending_by_root_session=_noop_cancel,
+        cancel_pending_for_owner=_noop_cancel,
     )
     monkeypatch.setattr(
         approvals_pkg,

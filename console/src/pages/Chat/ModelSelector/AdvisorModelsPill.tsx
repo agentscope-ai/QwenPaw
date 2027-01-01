@@ -1,17 +1,11 @@
-import { Bot, ChevronDown } from "lucide-react";
-import { Tooltip } from "antd";
-import { useMemo, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { useMemo } from "react";
+import { useSyncAdvisorMode } from "@/stores/useSyncAdvisorMode";
 
 import { slotKey, type Slot } from "@/api/modules/advisorMode";
-import { AdvisorSetupPopover } from "@/components/LoopInput/AdvisorSetupPopover";
 import { useAdvisorMode } from "@/stores/advisorModeStore";
 import { ADVISOR_LOOP_MODE_ID } from "@/constants/loopMode";
 import { useLoopStore } from "@/stores/loopStore";
 import { useEligibleProviders } from "./useEligibleProviders";
-
-import styles from "@/features/thinking/thinking.module.less";
-import pillStyles from "./AdvisorModelsPill.module.less";
 
 /** Whether the current chat is an Advisor conversation (running, or a new
  * one with Advisor picked in the composer). */
@@ -24,19 +18,13 @@ export function useIsAdvisorConversation(): boolean {
   );
 }
 
-/**
- * Replaces the chat input's model control in an Advisor conversation. The
- * single "current model" would only be the advisor's default while the
- * worker runs on another model, so the pill shows the pair and opens the
- * same Advisor models panel the Loop mode menu uses.
- */
-export function AdvisorModelsPill({ compact = false }: { compact?: boolean }) {
-  const { t } = useTranslation();
+/** The pair an Advisor conversation runs on, as "advisor → worker". */
+export function useAdvisorPairLabel(enabled: boolean): string {
+  useSyncAdvisorMode(enabled);
   const { state } = useAdvisorMode();
-  const [open, setOpen] = useState(false);
-  const providers = useEligibleProviders(true);
+  const providers = useEligibleProviders(enabled);
 
-  const label = useMemo(() => {
+  return useMemo(() => {
     const names = new Map<string, string>();
     (providers ?? []).forEach((provider) =>
       provider.models.forEach((model) =>
@@ -52,35 +40,4 @@ export function AdvisorModelsPill({ compact = false }: { compact?: boolean }) {
     const worker = state.worker_model ? name(state.worker_model) : advisor;
     return `${advisor} \u2192 ${worker}`;
   }, [providers, state.advisor_model, state.worker_model]);
-
-  return (
-    <AdvisorSetupPopover
-      open={open}
-      onOpenChange={setOpen}
-      placement="bottomRight"
-    >
-      <Tooltip
-        title={`${t("loop.advisorSetup.pairTooltip")}: ${label}`}
-        mouseEnterDelay={0.5}
-      >
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={t("loop.advisorSetup.title")}
-          className={`${styles.trigger} ${pillStyles.pair} ${
-            compact ? styles.triggerCompact : ""
-          }`}
-          data-testid="advisor-models-pill"
-        >
-          <Bot size={16} />
-          {!compact && (
-            <>
-              <span data-composer-collapse-content>{label}</span>
-              <ChevronDown data-composer-collapse-content size={12} />
-            </>
-          )}
-        </button>
-      </Tooltip>
-    </AdvisorSetupPopover>
-  );
 }

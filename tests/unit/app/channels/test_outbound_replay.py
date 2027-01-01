@@ -249,7 +249,7 @@ def test_get_to_handle_from_request_falls_back_when_identity_empty(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(f"entry", [f"consume_request", f"stream_tracker"])
+@pytest.mark.parametrize("entry", ["consume_request", "stream_one"])
 async def test_live_reply_reuses_inbound_response_handle(
     tmp_path,
     monkeypatch,
@@ -306,7 +306,7 @@ async def test_live_reply_reuses_inbound_response_handle(
         )
         await proxy._consume_request(req, payload)
     else:
-        events = [item async for item in proxy._stream_with_tracker(payload)]
+        events = [item async for item in proxy.stream_one(payload)]
         assert events
 
     methods = [method for method, _ in rpc_calls]

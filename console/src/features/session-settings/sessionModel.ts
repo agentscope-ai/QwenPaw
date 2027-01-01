@@ -1,4 +1,5 @@
 import { clearPendingThinking } from "./pendingThinking";
+import { pendingBackend } from "./sessionBackend";
 import { request } from "@/api/request";
 import type { ActiveModelsInfo } from "@/api/types";
 import type { ThinkingView } from "../thinking/types";
@@ -63,13 +64,27 @@ export function withPendingModel(
     },
   };
 }
+function nativeModelPreviewUrl(model: SessionModel | null) {
+  return `/chats/thinking-default?${new URLSearchParams({
+    harness: "qwenpaw",
+    ...model,
+  })}`;
+}
+
+// Until its first message has saved the Harness, a chat answers for the
+// Agent's default one. A draft that selects the built-in agent is therefore
+// read as a new chat's is.
+function readsDraft(agent: string, scope: SessionModelScope) {
+  return (
+    !scope.chatId ||
+    pendingBackend(agent, scope.sessionId)?.backend_id === "qwenpaw"
+  );
+}
+
 export function modelViewUrl(agent: string, scope: SessionModelScope) {
-  if (scope.chatId)
+  if (scope.chatId && !readsDraft(agent, scope))
     return `/chats/${encodeURIComponent(scope.chatId)}/thinking`;
-  const model = readPendingModel(agent, scope.sessionId);
-  return `/chats/thinking-default${
-    model ? `?${new URLSearchParams({ ...model })}` : ""
-  }`;
+  return nativeModelPreviewUrl(readPendingModel(agent, scope.sessionId));
 }
 function activeModels(view: ThinkingView): ActiveModelsInfo {
   return {
@@ -88,10 +103,13 @@ export async function loadSessionThinkingView(
   scope: SessionModelScope,
 ): Promise<ThinkingView> {
   const pending = readPendingModel(agent, scope.sessionId);
+  const draft = readsDraft(agent, scope);
   const view = await request<ThinkingView>(modelViewUrl(agent, scope), {
     headers: { "X-Agent-Id": agent },
   });
-  if (!scope.chatId || !pending) return view;
+  // A preview of the draft acknowledges nothing: the model stays pending
+  // until the first message has carried it.
+  if (draft || !pending) return view;
   // A newly allocated chat can be read before the first turn saves its model.
   // Keep the submitted choice until the server acknowledges that exact model.
   if (
@@ -108,10 +126,9 @@ export async function loadSessionThinkingView(
     }
     return view;
   }
-  const preview = await request<ThinkingView>(
-    `/chats/thinking-default?${new URLSearchParams({ ...pending })}`,
-    { headers: { "X-Agent-Id": agent } },
-  );
+  const preview = await request<ThinkingView>(nativeModelPreviewUrl(pending), {
+    headers: { "X-Agent-Id": agent },
+  });
   return { ...preview, model_source: "session" };
 }
 
@@ -131,12 +148,9 @@ export async function saveSessionModel(
       clearPendingModel(agent, scope.sessionId);
       return loadSessionModel(agent, scope);
     }
-    const view = await request<ThinkingView>(
-      `/chats/thinking-default?${new URLSearchParams({ ...model })}`,
-      {
-        headers: { "X-Agent-Id": agent },
-      },
-    );
+    const view = await request<ThinkingView>(nativeModelPreviewUrl(model), {
+      headers: { "X-Agent-Id": agent },
+    });
     updatePendingSettings(agent, scope.sessionId, model);
     return activeModels(view);
   }

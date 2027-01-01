@@ -13,6 +13,7 @@ Request processing is handled by ``Runtime`` (see ``stream_query``).
 
 import asyncio
 import logging
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -26,10 +27,13 @@ from typing import (
 from ..._session_request import is_ephemeral_request
 from ...config.timezone import normalize_tz
 from ..._session_signals import TURN_COMMIT_KEY
-from ...schemas import AgentResponse, RunStatus
+from ...schemas import AgentRequest, AgentResponse, RunStatus
+from ...tool_calls import CancelReason
 from ...runtime import Runtime
-from ...runtime.steer import current_steer, SteerControl
-from ..chats.models import session_storage_identity
+from ...runtime.backends.session import (
+    own_console_chat,
+    resolve_chat_harness,
+)
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...config.utils import load_config
 from ...constant import WORKING_DIR
@@ -49,7 +53,11 @@ from .service_factories import (
     create_mail_monitor_service,
 )
 from .local_workspace import QwenPawLocalWorkspace
-from ..task_tracker import TaskTracker
+from ..visible_output import VisibleOutput
+from ..sessions import SessionRegistry
+from ..sessions.registry import RunUnavailableError
+from ..sessions.runtime import current_run, foreground_tool_cancellation
+from ..chats.harness_selection import require_usable, resolve_selection
 from ..chats.session import DatabaseSession
 from ..chats.transcript_catalog import TranscriptCatalog
 from ..chats.history_store import TranscriptHistoryStore
@@ -60,7 +68,11 @@ from ..chats.transcript_recorder import (
 from ..chats.utils import session_state_to_messages
 from ..crons.manager import CronManager
 from ..crons.repo.json_repo import JsonJobRepository
-from ...config.config import load_agent_config, load_agent_config_async
+from ...config.config import (
+    agent_backend_settings,
+    load_agent_config,
+    load_agent_config_async,
+)
 from ...utils.logging import sanitize_log_value
 from ...plugins._events import observe_stream as _sdk_observe_stream
 
@@ -212,9 +224,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
         self._mcp_feature_lock = asyncio.Lock()
         self._start_attempted = False
         self._manager = None  # Reference to MultiAgentManager
-        self._task_tracker = TaskTracker()
-        self.steer_runs: dict[tuple, Any] = {}
-        self._app_services: Any = None
+        self._sessions = SessionRegistry()
+        self.app_services: Any = None
         self._backend_runtime = None
 
         # Register all services
@@ -276,18 +287,24 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
     # Non-service state
     @property
-    def task_tracker(self) -> TaskTracker:
-        """Get task tracker for background chat and reconnect."""
-        return self._task_tracker
+    def sessions(self) -> SessionRegistry:
+        """Get the execution owners and output streams for this agent."""
+        return self._sessions
 
-    def set_task_tracker(self, task_tracker: TaskTracker) -> None:
-        """Reuse an agent task tracker before this workspace starts."""
+    async def deliver(self, envelope, native_request=None, context_grant=None):
+        """Deliver authenticated input, optionally with a context-only grant."""
+        from ..sessions.delivery import deliver
+
+        return await deliver(self, envelope, native_request, context_grant)
+
+    def set_sessions(self, sessions: SessionRegistry) -> None:
+        """Retain existing sessions across a workspace replacement."""
         if self._started:
             raise RuntimeError(
-                f"Cannot replace task tracker for started workspace "
+                f"Cannot replace sessions for started workspace "
                 f"'{self.agent_id}'",
             )
-        self._task_tracker = task_tracker
+        self._sessions = sessions
 
     @property
     def config(self):
@@ -457,47 +474,63 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
     def set_app_services(self, app_services: Any) -> None:
         """Inject the cross-workspace AppServiceManager reference."""
-        self._app_services = app_services
+        self.app_services = app_services
 
-    @_sdk_observe_stream
-    async def stream_query(self, request: Any) -> AsyncGenerator[Any, None]:
-        """Lease the session for the entire request, including final writes."""
-        available = getattr(self._manager, "assert_agent_available", None)
+    async def wait_execution_ready(self) -> None:
+        manager = getattr(self, "_manager", None)
+        available = getattr(manager, "assert_agent_available", None)
         if available is not None:
             available(self.agent_id)
-        wait_ready = getattr(self._manager, "wait_workspace_ready", None)
+        wait_ready = getattr(manager, "wait_workspace_ready", None)
         if wait_ready is not None:
             await wait_ready(self)
-        request = Runtime.normalize_request(request)
-        session_id = str(getattr(request, "session_id", "") or "")
-        identity = (
-            session_id,
-            str(getattr(request, "user_id", "") or session_id),
-            str(getattr(request, "channel", "") or ""),
+
+    async def chat_harness(self, config, chat):
+        """Resolve explicit selection, legacy ownership, then the agent default."""
+        return await resolve_chat_harness(
+            config.backend,
+            chat,
+            self.transcript_store,
+            getattr(self.session, "ensure_legacy_migrated", None),
         )
 
-        async def can_start():
-            if self.transcript_store is not None and await run_sync_io(
-                self.transcript_store.has_pending_session_deletion,
-                *identity,
-            ):
-                return False
-            manager = self.chat_manager
-            return manager is None or await manager.can_start_session(identity)
+    async def harness_project(self, config, chat, harness=None):
+        """Resolve the same primary project for submission and native forks.
 
-        async with self.task_tracker.session_execution(
-            identity,
-            can_start,
-            owner=self,
-        ):
-            stream = self._stream_query(request)
-            try:
-                async for item in stream:
-                    yield item
-            finally:
-                await stream.aclose()
+        A Harness without handoff runs in the workspace, as it always did:
+        its native sessions are found by the directory they started in.
+        Named here, it stays there whatever project is chosen.
+        """
+        capabilities = harness and self.backend_runtime.approval_capabilities(
+            harness,
+        )
+        if capabilities and not capabilities.session_handoff:
+            return self.workspace_dir
+        # A chat that no user opened in the Console runs in the workspace,
+        # as it always did.
+        if chat is not None and not own_console_chat(chat):
+            return self.workspace_dir
+        from ...services.project_directory import (
+            agent_project_dirs_from_config,
+            resolve_effective_project_dirs,
+            session_project_dirs_raw_from_meta,
+        )
 
-    async def _stream_query(
+        dirs = await run_sync_io(
+            resolve_effective_project_dirs,
+            self.workspace_dir,
+            agent_project_dirs=agent_project_dirs_from_config(config),
+            session_project_dirs=session_project_dirs_raw_from_meta(
+                chat.meta if chat else None,
+            ),
+        )
+        if not dirs.primary.exists:
+            raise ValueError(
+                f"Project directory unavailable: {dirs.primary_path}",
+            )
+        return dirs.primary_path
+
+    async def stream_query(
         self,
         request: Any,
     ) -> AsyncGenerator[Any, None]:
@@ -505,33 +538,218 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
         Drop-in replacement for the old ``Runner.stream_query()``.
         """
-        config = await load_agent_config_async(self.agent_id)
-        backend = config.backend
-        if backend != "qwenpaw":
-            request_context = dict(
-                getattr(request, "request_context", None) or {},
+        await self.wait_execution_ready()
+
+        request = Runtime.normalize_request(request)
+        if (
+            isinstance(request, AgentRequest)
+            and not request._channel_control
+            and current_run.get() is None
+        ):
+            stream = self.sessions.stream_direct(
+                self,
+                request,
+                self._stream_as_writer,
+                self.wait_execution_ready,
+                foreground_tool_cancellation(
+                    getattr(self, "app_services", None),
+                    self,
+                    request.session_id,
+                ),
             )
+        else:
+            stream = self._stream_as_writer(request)
+        async with aclosing(stream):
+            async for event in stream:
+                yield event
+
+    async def _stream_as_writer(self, request):
+        session_id = str(getattr(request, "session_id", "") or "")
+        identity = (
+            session_id,
+            str(getattr(request, "user_id", "") or session_id),
+            str(getattr(request, "channel", "") or ""),
+        )
+
+        run = current_run.get()
+        owner = None
+        if isinstance(request, AgentRequest):
+            # Session-owned adapters either pass the original request or
+            # build it in their stream (app tasks and cron).
+            owner = (
+                run
+                if run is not None
+                and not request._channel_control
+                and (
+                    run.request.payload is request
+                    or run.request.payload is None
+                )
+                else None
+            )
+            request._run_id = owner.run_id if owner else None
+            request._background_tool_results = (
+                owner.background_results if owner else None
+            )
+        token = current_run.set(None)
+        try:
+            writer = (
+                self.sessions.state_writer(identity)
+                if isinstance(request, AgentRequest)
+                and not request._channel_control
+                else nullcontext()
+            )
+            with self.sessions.session_execution(self) as bind:
+                bind(identity)
+                if self.transcript_store is not None and await run_sync_io(
+                    self.transcript_store.has_pending_session_deletion,
+                    *identity,
+                ):
+                    raise RunUnavailableError(
+                        "conversation deletion is pending",
+                    )
+                async with writer, aclosing(
+                    self._stream_query(request),
+                ) as stream:
+                    async for event in stream:
+                        if owner is not None:
+                            owner.observe_response(event)
+                        yield event
+        finally:
+            if isinstance(request, AgentRequest):
+                request._run_id = None
+                request._background_tool_results = None
+            current_run.reset(token)
+
+    @_sdk_observe_stream
+    async def _stream_query(self, request: Any) -> AsyncGenerator[Any, None]:
+        config = await load_agent_config_async(self.agent_id)
+        request_context = dict(getattr(request, "request_context", None) or {})
+        persistent_console = not is_ephemeral_request(request) and (
+            getattr(request, "channel", None) == "console"
+        )
+        chat = None
+        if persistent_console and self.chat_manager:
+            chat_id = await self.chat_manager.get_chat_id_by_session(
+                request.session_id,
+                request.channel,
+                request.user_id or request.session_id,
+            )
+            if chat_id:
+                chat = await self.chat_manager.get_chat(chat_id)
+        # Only a chat a user opened in the Console chooses how it runs.
+        if not own_console_chat(chat):
+            chat = None
+        # A message that waited in a queue is not held to what its page
+        # showed. It runs as the chat is set by now, and what it names of
+        # the chat is only what it was written for.
+        follows = (
+            bool(chat)
+            and request_context.get("follows_chat_selection") is True
+            # A turn the host runs keeps what the host set for it.
+            and not getattr(request, "_host_approval", False)
+        )
+        written = request_context.get("expected_approval")
+        expected = request_context.get("expected_session_backend")
+        backend, approval = await resolve_selection(
+            self,
+            chat,
+            config=config,
+            expected=None if follows else expected,
+            expected_approval=None if follows else written,
+        )
+        require_usable(approval)
+        moved = expected is not None and expected != backend
+        chat_settings = {}
+        resumes = False
+        if chat:
+            chat_settings = (chat.meta or {}).get("runtime_context") or {}
+        if follows and (
+            moved
+            or backend == "qwenpaw"
+            and not approval
+            and written not in (None, "inherited")
+        ):
+            # What it names for another Harness, or for a permission the
+            # chat has cleared since, says nothing to this run: the Agent's
+            # applies where the chat saved none.
+            request_context.pop("approval_level", None)
+            request_context.pop("backend_controls", None)
+            request.request_context = request_context
+        if backend != "qwenpaw":
             if request_context.get("source") == "portability_adaptation":
                 raise PermissionError(
                     "PawPort compatibility workers require the qwenpaw "
                     "backend",
                 )
-            settings = dict(getattr(config, "backend_settings", {}))
-            backend_controls = request_context.pop(
-                "backend_controls",
+            settings = agent_backend_settings(config, backend)
+            saved = (chat_settings.get("harness_settings") or {}).get(
+                backend,
                 {},
             )
-            if isinstance(backend_controls, dict):
-                settings.update(backend_controls)
+            # The Agent's level may not exist on the model this chat selected.
+            if saved.get("model") not in (None, settings.get("model")):
+                settings.pop("reasoning_effort", None)
+            for key in ("model", "reasoning_effort"):
+                if saved.get(key):
+                    settings[key] = saved[key]
+            controls = request_context.get("backend_controls")
+            if approval:
+                settings.update(approval.settings)
+            # What a run names, be it only a model, applies over that. Where
+            # the chat's permission decides, only a turn the host runs does.
+            if (
+                controls
+                and isinstance(controls, dict)
+                and (not approval or getattr(request, "_host_approval", False))
+            ):
+                settings.update(controls)
+            # /new and /clear leave the thread: they need neither its
+            # project nor a check of it. A session without such a chat has
+            # neither.
+            resumes = bool(chat) and not self.backend_runtime.leaves_thread(
+                block
+                for message in request.input or []
+                for block in message.content or []
+            )
+            cwd = (
+                await self.harness_project(config, chat, backend)
+                if resumes
+                else self.workspace_dir
+            )
             stream = self.backend_runtime.stream(
                 backend,
                 request,
                 settings,
-                cwd=self.workspace_dir,
+                cwd=cwd,
             )
         else:
-            rt = Runtime(workspace=self, app_services=self._app_services)
+            # A stale page or queued request cannot override the chat. A turn
+            # nobody watches keeps the level the host set.
+            if approval and not getattr(request, "_host_approval", False):
+                level = approval.key
+                if level == "JEV":
+                    from ...services.session_thinking import (
+                        decision_model_configured,
+                    )
+
+                    if not await run_sync_io(
+                        decision_model_configured,
+                        config,
+                        backend,
+                    ):
+                        level = "STRICT"
+                request.request_context = {
+                    **request_context,
+                    "approval_level": level,
+                }
+            rt = Runtime(
+                workspace=self,
+                app_services=self.app_services,
+                project_harness_history=bool(chat and self.transcript_store),
+            )
             stream = rt.run(request)
+        # ACP uses the empty channel to keep its existing storage partition.
+        request_channel = str(getattr(request, "channel", "") or "")
         transcript_store = (
             None if is_ephemeral_request(request) else self.transcript_store
         )
@@ -546,9 +764,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 "user_id": str(
                     getattr(request, "user_id", "") or request.session_id,
                 ),
-                "channel": str(
-                    getattr(request, "channel", "") or "",
-                ),
+                "channel": request_channel,
             }
             try:
                 if await asyncio.to_thread(
@@ -583,27 +799,24 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     exc_info=True,
                 )
                 raise
+            if resumes:
+                await self.backend_runtime.resume_binding(
+                    backend,
+                    identity,
+                    cwd=cwd,
+                    allow_legacy=True,
+                )
         recorder = TranscriptRecorder(
             store=transcript_store,
             request=request,
             legacy_messages=legacy_messages,
+            harness=backend if chat else None,
         )
         del legacy_messages
-        control = None
-        token = None
+        inbox = None
         failure = None
         lease = None
         lease_entered = False
-        # Channel-less entries (e.g. ACP) keep an empty identity so legacy
-        # session files stay at the sessions/ root; do not substitute a
-        # default like console/acp, which would rewrite past partitions.
-        request_channel = str(getattr(request, "channel", "") or "")
-        identity_key = session_storage_identity(
-            request.session_id,
-            request.user_id,
-            request_channel,
-        )
-
         cancelled_errors = (
             asyncio.CancelledError,
             GeneratorExit,
@@ -617,9 +830,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
         async def settle() -> None:
             nonlocal failure
-            if control is not None:
+            if inbox is not None:
                 # Stop admission without waiting on an in-flight commit.
-                control.closed = True
+                inbox.closed = True
             try:
                 await stream.aclose()
             except BaseException as exc:
@@ -629,29 +842,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     failure = exc
                 else:
                     logger.warning("Stream cleanup failed", exc_info=True)
-            if control is not None:
-                try:
-                    if recorder.ready:
-                        await control.close(
-                            "turn_finished"
-                            if failure is None
-                            else (
-                                "cancelled"
-                                if isinstance(
-                                    failure,
-                                    cancelled_errors,
-                                )
-                                else "failed"
-                            ),
-                        )
-                except BaseException as exc:
-                    if not recorder.finished and (
-                        failure is None
-                        or isinstance(failure, cancelled_errors)
-                    ):
-                        failure = exc
-                    logger.warning("Steer cleanup failed", exc_info=True)
-
+            if inbox is not None:
+                await inbox.close()
             try:
                 if failure is None:
                     await recorder.finish("completed")
@@ -683,15 +875,21 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 )
                 await run_sync_io(acquire_lease)
             await recorder.start()
-            if (
-                backend == "qwenpaw"
-                and request_channel == "console"
-                and recorder.ready
-            ):
-                control = SteerControl(recorder)
-                control.scope = f"{self.agent_id}:{identity_key}"
-                self.steer_runs[identity_key] = control
-                token = current_steer.set(control)
+            if backend == "qwenpaw" and recorder.ready:
+                inbox = getattr(request, "_run_inbox", None)
+                if chat:
+                    await run_sync_io(
+                        transcript_store.record_delivery,
+                        session_id=recorder._session_id,
+                        user_id=recorder._user_id,
+                        channel=request_channel,
+                        turn_id=recorder.turn_id,
+                        phase="dispatch",
+                        data={"harness": backend},
+                    )
+            if inbox is not None:
+                inbox.recorder = recorder
+            output = VisibleOutput()
             async for item in stream:
                 terminal = isinstance(item, AgentResponse) and item.status in (
                     RunStatus.Completed,
@@ -738,7 +936,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
                             logger.exception(
                                 "Auto checkpoint scheduling failed",
                             )
-                yield item
+                # Record the original before exposing display text to any reader.
+                for visible in output.events(item):
+                    yield visible
         except BaseException as exc:
             failure = exc
         finally:
@@ -748,14 +948,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 if failure is None or isinstance(failure, cancelled_errors):
                     failure = exc
             finally:
-                if control is not None:
-                    if self.steer_runs.get(identity_key) is control:
-                        self.steer_runs.pop(identity_key, None)
-                    if token is not None and current_steer.get() is control:
-                        try:
-                            current_steer.reset(token)
-                        except ValueError:
-                            current_steer.set(None)
                 if lease_entered:
                     try:
                         await run_async_to_completion(
@@ -1316,25 +1508,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
             )
 
     async def cancel_active_requests(self) -> None:
-        """Cancel this workspace's requests and finish their cleanup."""
-        tasks = list(
-            (
-                await self.task_tracker.snapshot_active_tasks(owner=self)
-            ).values(),
-        )
-        if asyncio.current_task() in tasks:
-            raise RuntimeError("A workspace request cannot await its own stop")
-
-        async def cancel_and_drain() -> None:
-            for task in tasks:
-                if not task.done() and (
-                    not isinstance(task, asyncio.Task) or not task.cancelling()
-                ):
-                    task.cancel("workspace shutdown")
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Repeated cancellation of the caller must not interrupt final writes.
-        await run_async_to_completion(cancel_and_drain())
+        """Cancel this workspace's runs and close any queue it still owns."""
+        await self.sessions.stop_owned_runs(self, CancelReason.SHUTDOWN)
+        manager = self._manager
+        if manager is None or manager.get_loaded_agent(self.agent_id) is self:
+            self.sessions.discard_retained_work()
 
     async def stop(
         self,
@@ -1363,10 +1541,17 @@ class Workspace:  # pylint: disable=too-many-public-methods
             f"{sanitize_log_value(self.agent_id)} (final={final})",
         )
 
+        from ...agents.memory.proactive.proactive_trigger import (
+            stop_workspace_monitors,
+        )
+
+        await stop_workspace_monitors(self)
         if final:
             # Keep services available until request persistence and cleanup
             # complete. Reloads drain naturally and must not cancel requests.
             await self.cancel_active_requests()
+        else:
+            self.sessions.discard_owned_notices(self)
 
         # Revoke this instance's plugin bindings while its managers are alive.
         # Reload candidates and draining old instances may share an agent id.

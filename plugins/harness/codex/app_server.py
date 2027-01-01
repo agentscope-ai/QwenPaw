@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 # Large ``thread/read`` responses exceed asyncio's 64 KiB default line limit.
 _STDIO_STREAM_LIMIT_BYTES = 128 * 1024 * 1024
 
+# How much may wait for one reader. The size is that of the lines as received.
+_MAX_WAITING_BYTES = _STDIO_STREAM_LIMIT_BYTES
+_MAX_WAITING_FRAMES = 32768
+
+# How long the app-server may take to exit by itself once its input ends.
+_STDIO_EXIT_SECONDS = 2
+
 ServerRequestHandler = Callable[
     [dict[str, Any]],
     Awaitable[dict[str, Any]],
@@ -32,6 +39,80 @@ ServerRequestHandler = Callable[
 
 class CodexAppServerError(SDKError):
     """Raised when the Codex app-server cannot satisfy a request."""
+
+    def __init__(self, message: str, *, rpc_code: int | None = None):
+        super().__init__(message)
+        self.rpc_code = rpc_code
+
+
+class CodexNotificationOverflowError(CodexAppServerError):
+    """Raised to a reader that fell too far behind to receive more."""
+
+
+class _Notifications:
+    """Ordered frames for one reader, ended by an error.
+
+    A slow reader delays neither RPC replies nor other readers. One that falls
+    too far behind receives what already waits for it, and then the error.
+    """
+
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process | None,
+        thread_id: str | None = None,
+    ) -> None:
+        # Where the frames come from. A client can be restarted meanwhile.
+        self.process = process
+        # Only frames of this thread are kept. None keeps every frame.
+        self.thread_id = thread_id
+        # Each with its size, which is counted for as long as it waits.
+        self._frames: asyncio.Queue[tuple[Any, int]] = asyncio.Queue()
+        self._waiting_bytes = 0
+
+    def offer(self, message: dict[str, Any], size: int) -> bool:
+        """Keep one frame, or end the queue and return False."""
+        if self.thread_id is not None:
+            params = message.get("params")
+            if (
+                not isinstance(params, dict)
+                or params.get("threadId") != self.thread_id
+            ):
+                return True
+        # One frame alone always fits: its line was within the stream limit.
+        waiting = self._frames.qsize()
+        if waiting and (
+            waiting >= _MAX_WAITING_FRAMES
+            or self._waiting_bytes + size > _MAX_WAITING_BYTES
+        ):
+            logger.warning(
+                "Codex notifications stopped for one reader: "
+                "%d frames, %d bytes waiting",
+                waiting,
+                self._waiting_bytes,
+            )
+            self.end(
+                CodexNotificationOverflowError(
+                    "Codex sent more output than QwenPaw could read in time. "
+                    "The rest was not received.",
+                ),
+            )
+            return False
+        self._waiting_bytes += size
+        self._frames.put_nowait((message, size))
+        return True
+
+    def end(self, error: CodexAppServerError) -> None:
+        """Raise this error to the reader once it has read what waits."""
+        self._frames.put_nowait((error, 0))
+
+    async def get(self) -> dict[str, Any]:
+        """Return the next frame, or raise the error that ended the queue."""
+        message, size = await self._frames.get()
+        self._waiting_bytes -= size
+        if isinstance(message, CodexAppServerError):
+            self.end(message)
+            raise type(message)(str(message))
+        return message
 
 
 class CodexAppServerClient:
@@ -51,12 +132,22 @@ class CodexAppServerClient:
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._pending: dict[int, asyncio.Future[Any]] = {}
-        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._subscribers: set[_Notifications] = set()
         self._server_tasks: set[asyncio.Task] = set()
         self._request_id = 0
+        self.thread_usage: dict[str, dict] = {}
         self._write_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._server_request_handler: ServerRequestHandler | None = None
+
+    @property
+    def connected(self) -> bool:
+        return (
+            self._process is not None
+            and self._process.returncode is None
+            and self._reader_task is not None
+            and not self._reader_task.done()
+        )
 
     @property
     def installed(self) -> bool:
@@ -70,6 +161,8 @@ class CodexAppServerClient:
 
     async def resolve(self) -> CodexBinaryResolution | None:
         """Perform bounded discovery only at an actual operation boundary."""
+        if self.connected:
+            return self._resolution
         self._resolution = await run_io(
             resolve_codex_binary_info,
             self._binary,
@@ -166,10 +259,12 @@ class CodexAppServerClient:
         self,
         method: str,
         params: dict[str, Any] | None = None,
+        *,
+        start_if_needed: bool = True,
     ) -> Any:
         """Send a request and await its correlated response."""
-        if self._process is None or self._process.returncode is not None:
-            if method == "initialize":
+        if not self.connected:
+            if not start_if_needed or method == "initialize":
                 raise CodexAppServerError("Codex app-server is not running")
             await self.start()
         self._request_id += 1
@@ -199,21 +294,24 @@ class CodexAppServerClient:
 
     async def notifications(self) -> AsyncIterator[dict[str, Any]]:
         """Yield notifications for one temporary subscriber."""
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
-        self._subscribers.add(queue)
+        queue = self.subscribe()
         try:
             while True:
                 yield await queue.get()
         finally:
-            self._subscribers.discard(queue)
+            self.unsubscribe(queue)
 
-    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
-        """Register and return a bounded notification queue."""
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
+    def subscribe(self, thread_id: str | None = None) -> _Notifications:
+        """Register and return a notification queue, for one thread if named."""
+        queue = _Notifications(self._process, thread_id)
         self._subscribers.add(queue)
         return queue
 
-    def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    def feeds(self, queue: _Notifications) -> bool:
+        """Whether the process that this queue was opened on still runs."""
+        return self.connected and queue.process is self._process
+
+    def unsubscribe(self, queue: _Notifications) -> None:
         """Remove a notification queue."""
         self._subscribers.discard(queue)
 
@@ -231,6 +329,7 @@ class CodexAppServerClient:
     async def _stop(self):
         process = self._process
         if process is not None:
+            await self._end_input(process)
             await stop_process(process)
             self._process = None
         tasks = [
@@ -249,9 +348,22 @@ class CodexAppServerClient:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._reader_task = self._stderr_task = None
         self._server_tasks.clear()
+        for queue in tuple(self._subscribers):
+            queue.end(CodexAppServerError("Codex app-server stopped"))
         self._subscribers.clear()
         self._fail_pending(CodexAppServerError("Codex app-server stopped"))
         self._pending.clear()
+
+    @staticmethod
+    async def _end_input(process):
+        """Let a running process exit by itself. ``stop_process`` ends others."""
+        if process.returncode is not None or process.stdin is None:
+            return
+        process.stdin.close()
+        try:
+            await asyncio.wait_for(process.wait(), _STDIO_EXIT_SECONDS)
+        except asyncio.TimeoutError:
+            pass
 
     async def _send(self, payload: dict[str, Any]) -> None:
         process = self._process
@@ -274,7 +386,7 @@ class CodexAppServerClient:
                 except json.JSONDecodeError:
                     logger.warning("Codex emitted invalid JSON")
                     continue
-                await self._dispatch(message)
+                await self._dispatch(message, len(line))
         except Exception as exc:  # pylint: disable=broad-except
             logger.exception("Codex app-server stdout reader failed")
             detail = str(exc).strip() or type(exc).__name__
@@ -283,6 +395,8 @@ class CodexAppServerClient:
             )
         finally:
             self._fail_pending(error)
+            for queue in tuple(self._subscribers):
+                queue.end(error)
 
     async def _read_stderr(self) -> None:
         process = self._process
@@ -292,15 +406,21 @@ class CodexAppServerClient:
             if line.strip():
                 logger.debug("Codex app-server emitted stderr output")
 
-    async def _dispatch(self, message: dict[str, Any]) -> None:
+    async def _dispatch(self, message: dict[str, Any], size: int) -> None:
         request_id = message.get("id")
         if request_id is not None and "method" not in message:
             future = self._pending.get(request_id)
             if future is None or future.done():
                 return
             if "error" in message:
-                detail = message["error"].get("message", "Unknown error")
-                future.set_exception(CodexAppServerError(f"{detail}"))
+                error = message["error"]
+                detail = error.get("message", "Unknown error")
+                future.set_exception(
+                    CodexAppServerError(
+                        str(detail),
+                        rpc_code=error.get("code"),
+                    ),
+                )
             else:
                 future.set_result(message.get("result"))
             return
@@ -309,11 +429,15 @@ class CodexAppServerClient:
             self._server_tasks.add(task)
             task.add_done_callback(self._server_request_done)
             return
+        # A resume can report usage before the turn starts subscribing.
+        if message.get("method") == "thread/tokenUsage/updated":
+            params = message.get("params") or {}
+            thread, usage = params.get("threadId"), params.get("tokenUsage")
+            if isinstance(thread, str) and isinstance(usage, dict):
+                self.thread_usage[thread] = usage
         for queue in tuple(self._subscribers):
-            try:
-                queue.put_nowait(message)
-            except asyncio.QueueFull:
-                logger.warning("Dropped Codex notification for slow client")
+            if not queue.offer(message, size):
+                self._subscribers.discard(queue)
 
     def _server_request_done(self, task):
         self._server_tasks.discard(task)

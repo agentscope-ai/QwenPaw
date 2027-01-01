@@ -272,7 +272,7 @@
   &[data-composer-responsive-item="model"]
     button
     > span[data-composer-collapse-content]:first-of-type {
-    max-width: 160px !important;
+    max-width: var(--composer-model-label-width, 160px) !important;
     flex-shrink: 1 !important;
     overflow: hidden;
     text-overflow: ellipsis;

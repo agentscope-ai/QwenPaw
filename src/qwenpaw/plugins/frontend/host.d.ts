@@ -404,6 +404,13 @@ export interface HarnessSettingsProps {
   value: Record<string, unknown>;
   onChange(value: Record<string, unknown>): void;
   open: boolean;
+  /**
+   * `value` is an unsaved draft of the device settings, where null is a field
+   * that the user cleared. Send `device_preview: true` with it to
+   * `/harnesses/{id}/status`, `login` and `logout`, or the host fills a
+   * cleared field with its saved value.
+   */
+  devicePreview?: boolean;
 }
 
 /** @since 1.1.0 */

@@ -169,6 +169,7 @@ class TelegramDriver(SharedResponseDriver):
             metadata={
                 **meta,
                 "session_id": session,
+                "supports_private_reply": meta.get("chat_type") == "private",
                 "user_id": value["user_id"],
                 "debounce_key": (
                     event_id

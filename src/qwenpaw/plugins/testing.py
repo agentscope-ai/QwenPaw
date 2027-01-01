@@ -206,7 +206,6 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
                         dependency_install_target=site,
                     ),
                 )
-            await self._app_services.start()
             return result
         except BaseException:
             if _ACTIVE_HOST is self:
@@ -285,6 +284,7 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
         self._http_app.state.multi_agent_manager = self._workspace_manager
         self._http_app.state.app_services = self._app_services
         self._http_app.state.plugin_registry = self._loader.registry
+        self._http_app.state.plugin_loader = self._loader
         self._loader.registry.set_plugin_http_app(self._http_app)
         return self
 
@@ -315,10 +315,10 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
             # Native channel producers still persist their completion after
             # leaving the SDK invocation. Keep this host's environment until
             # that workspace-owned tail finishes; do not cancel its I/O.
-            tasks = await workspace.task_tracker.snapshot_active_tasks(
+            tasks = await workspace.sessions.snapshot_active_tasks(
                 owner=workspace,
             )
-            if not await workspace.task_tracker.wait_tasks_done(
+            if not await workspace.sessions.wait_tasks_done(
                 list(tasks.values()),
                 timeout=5,
             ):

@@ -546,42 +546,32 @@ async def test_wait_for_approval_timeout_resolves_as_timeout():
 # ---------------------------------------------------------------------------
 
 
-async def test_cancel_stale_pending_for_tool_call_matches_only_same_id():
+async def test_replay_supersedes_only_the_same_owned_tool_call():
     svc = ApprovalService()
-    p1 = _seed_pending(
-        svc,
-        _make_pending(
-            "p1",
-            extra={"tool_call": {"id": "tc-1"}},
-        ),
-    )
-    _seed_pending(
-        svc,
-        _make_pending(
-            "p2",
-            extra={"tool_call": {"id": "tc-2"}},
-        ),
-    )
-    _seed_pending(
-        svc,
-        _make_pending("p3", extra={"tool_call": {"id": None}}),  # no id
-    )
-    cancelled = await svc.cancel_stale_pending_for_tool_call("s1", "tc-1")
-    assert cancelled == 1
-    remaining = await svc.get_all_pending_by_session("s1")
-    assert {p.request_id for p in remaining} == {"p2", "p3"}
-    # Cancelled record popped, marked superseded, future resolved TIMEOUT.
-    assert svc._pending.get("p1") is None
-    assert p1.status == "superseded"
-    assert p1.future.done()
-    assert p1.future.result() is ApprovalDecision.TIMEOUT
 
+    async def submit(agent, call_id):
+        return await svc.create_pending_summary(
+            session_id="s1",
+            root_session_id="root",
+            agent_id=agent,
+            owner_agent_id=agent,
+            channel="console",
+            user_id="user",
+            summary=ApprovalRequestSummary("tool", "test"),
+            extra={"tool_call": {"id": call_id}},
+        )
 
-async def test_cancel_stale_pending_for_tool_call_zero_when_no_match():
-    svc = ApprovalService()
-    _seed_pending(svc, _make_pending("p1"))
-    cancelled = await svc.cancel_stale_pending_for_tool_call("s1", "tc-x")
-    assert cancelled == 0
+    old = await submit("a", "tc")
+    other = await submit("b", "tc")
+    sibling = await submit("a", "other")
+    anonymous = await submit("a", None)
+    await submit("a", None)
+    current = await submit("a", "tc")
+    assert old.status == "superseded"
+    assert old.future.result() is ApprovalDecision.TIMEOUT
+    assert await svc.get_request(old.request_id) is None
+    for pending in (other, sibling, anonymous, current):
+        assert not pending.future.done()
 
 
 async def test_cancel_all_pending_by_root_session_denies_and_clears():
@@ -590,17 +580,42 @@ async def test_cancel_all_pending_by_root_session_denies_and_clears():
     svc = ApprovalService()
     p1 = _seed_pending(
         svc,
-        _make_pending("p1", root_session_id="root-A"),
+        _make_pending("p1", session_id="root-A", root_session_id="root-A"),
     )
     p2 = _seed_pending(
         svc,
-        _make_pending("p2", root_session_id="root-A"),
+        _make_pending("p2", root_session_id="root-A", agent_id="child"),
     )
     _seed_pending(
         svc,
         _make_pending("p3", root_session_id="root-B"),
     )
-    cancelled = await svc.cancel_all_pending_by_root_session("root-A")
+    other = _seed_pending(
+        svc,
+        _make_pending("p4", root_session_id="root-A", owner_agent_id="other"),
+    )
+    sibling = _make_pending(
+        "p5",
+        session_id="root-A",
+        root_session_id="root-A",
+    )
+    sibling.user_id = "u2"
+    _seed_pending(svc, sibling)
+    p2.root_actor = ("u1", "console")
+    p2.root_run_id = "first"
+    p2.user_id = "child"
+    later = _seed_pending(svc, _make_pending("p6", root_session_id="root-A"))
+    later.root_run_id = "second"
+    cancelled = await svc.cancel_pending_for_owner(
+        "root-A",
+        "agent-A",
+        user_id="u1",
+        channel="console",
+        run_id="first",
+    )
+    assert not later.future.done()
+    assert not sibling.future.done()
+    assert not other.future.done()
     assert cancelled == 2
     # root-A pendings are gone, root-B is untouched.
     assert await svc.get_request("p1") is None

@@ -358,6 +358,21 @@ class ProviderInfo(BaseModel):
         )
         return prefix + "*" * 6
 
+    def model_available(self, model: ModelInfo) -> bool:
+        """Separate endpoint access from billing and model quality."""
+        return (
+            not model.remote_missing
+            and not model.requires_paid_confirmation
+            and model.availability_status
+            not in {
+                f"permission_denied",
+                f"model_not_found",
+                f"incompatible_api",
+            }
+            and self.enabled
+            and (not self.require_api_key or bool(self.api_key))
+        )
+
 
 class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     """Represents a provider instance with its configuration."""
@@ -1463,21 +1478,6 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     ) -> Literal["free", "paid", "unknown"]:
         """Return billing evidence, never infer price from model capability."""
         return effective_billing(model)
-
-    def model_available(self, model: ModelInfo) -> bool:
-        """Separate endpoint access from billing and model quality."""
-        return (
-            not model.remote_missing
-            and not model.requires_paid_confirmation
-            and model.availability_status
-            not in {
-                f"permission_denied",
-                f"model_not_found",
-                f"incompatible_api",
-            }
-            and self.enabled
-            and (not self.require_api_key or bool(self.api_key))
-        )
 
     def model_recommendation(self, model: ModelInfo) -> Recommendation:
         """Apply reviewed ranking policy to this service offering."""

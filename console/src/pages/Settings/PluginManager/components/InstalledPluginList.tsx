@@ -1,3 +1,4 @@
+import { isPluginActive } from "../utils";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -68,7 +69,7 @@ export function InstalledPluginList({
   const isMobile = useIsMobile();
 
   const renderActivation = (plugin: PluginInfo) =>
-    !plugin.enabled || !plugin.loaded || plugin.status === "failed" ? (
+    !plugin.enabled || !isPluginActive(plugin) ? (
       <Button
         loading={enablingId === plugin.id}
         disabled={enablingId !== null && enablingId !== plugin.id}

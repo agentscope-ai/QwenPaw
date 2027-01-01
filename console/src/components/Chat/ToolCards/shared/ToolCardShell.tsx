@@ -119,6 +119,7 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
     content.id,
     isExecuting,
     content.name || title,
+    content.runId,
   );
   // Only calls the backend coordinator knows can be controlled.
   const showGear = isExecuting && !!sessionId && control.managed;
@@ -273,6 +274,7 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
         <OffloadBanner
           sessionId={sessionId}
           toolCallId={content.id}
+          runId={content.runId}
           toolName={content.name || title}
           offloadRemaining={control.offloadRemaining}
           killRemaining={control.killRemaining}

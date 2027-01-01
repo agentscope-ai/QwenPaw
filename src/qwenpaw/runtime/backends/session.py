@@ -17,12 +17,98 @@ from ..._session_signals import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
     TURN_COMMIT_KEY,
 )
+from ...exceptions import LegacyMigrationError
 from .._state_utils import StateProxy
-from ...schemas import AgentResponse, Message, MessageType
+from ..console_turn_state import (
+    CLIENT_ID,
+    prepare_console_regeneration,
+    rewind_legacy_harness_turn,
+)
+from ...schemas import AgentResponse, Message, MessageType, RunStatus
 from ...plugins.harnesses import HarnessHistoryItem, HarnessHistoryKind
 from ...utils.io_utils import run_sync_io
 
 _HISTORY_BATCH_SIZE = 16
+# Set in the meta of a chat that another agent or the host started.
+STARTED_BY_AGENT = "started_by_agent"
+
+
+def own_console_chat(chat) -> bool:
+    """Whether a user opened this chat in the Console.
+
+    Only such a chat chooses its Harness, model and permission, and
+    has its thread verified and replaced. A scheduled job's, a
+    subagent's, an app's or another channel's, and one that another
+    agent or the host started, runs as the Agent says, as it always
+    did.
+    """
+    from ...app.chats.resolver import is_app_owned_chat
+
+    return (
+        chat is not None
+        and getattr(chat, "channel", None) == "console"
+        and getattr(chat, "source", None) == "chat"
+        and not is_app_owned_chat(chat)
+        and not (chat.meta or {}).get(STARTED_BY_AGENT)
+        # An older chat has no such mark. Its ID, unless the calling agent
+        # chose another, names that agent, which is also its user.
+        and not chat.session_id.startswith(f"{chat.user_id}:to:")
+    )
+
+
+async def resolve_chat_harness(
+    agent_backend,
+    chat,
+    transcript_store,
+    migrated=None,
+):
+    """Prefer this chat's choice, then its legacy binding, then the agent."""
+    if own_console_chat(chat):
+        runtime = (chat.meta or {}).get("runtime_context") or {}
+        if runtime.get("backend"):
+            return runtime["backend"]
+        if not runtime.get("backend_initialized") and transcript_store:
+            # The binding is read from the chat's imported history.
+            if migrated is not None:
+                await migrated(
+                    session_id=chat.session_id,
+                    user_id=chat.user_id,
+                    channel=chat.channel,
+                )
+            legacy = await run_sync_io(
+                transcript_store.legacy_harness,
+                session_id=chat.session_id,
+                user_id=chat.user_id,
+                channel=chat.channel,
+            )
+            if legacy:
+                return legacy
+    return agent_backend
+
+
+async def session_harness(workspace, chat_id):
+    """The Harness a chat runs on, by the same rule as its page shows it.
+
+    A workspace without a transcript store or migration has no legacy
+    binding to read: the chat's choice decides, else the Agent. None when
+    the chat's history cannot be read. Its run then reports that as it
+    starts, and takes no input meanwhile.
+    """
+    manager = getattr(workspace, "chat_manager", None)
+    chat = await manager.get_chat(chat_id) if chat_id and manager else None
+    try:
+        return await resolve_chat_harness(
+            getattr(workspace.config, "backend", "qwenpaw"),
+            chat,
+            getattr(workspace, "transcript_store", None),
+            getattr(
+                getattr(workspace, "session", None),
+                "ensure_legacy_migrated",
+                None,
+            ),
+        )
+    except LegacyMigrationError:
+        return None
 
 
 class HarnessSessionBridge:
@@ -64,7 +150,7 @@ class HarnessSessionBridge:
                 history=history,
             )
 
-    async def append_turn(self, *, request, response, backend):
+    async def append_turn(self, *, request, response, backend, legacy=None):
         session_id = str(getattr(request, "session_id", "") or "default")
         user_id = str(getattr(request, "user_id", "") or session_id)
         channel = str(getattr(request, "channel", "") or "")
@@ -73,6 +159,7 @@ class HarnessSessionBridge:
                 request=request,
                 response=response,
                 backend=backend,
+                legacy=legacy,
             )
 
     async def clear(self, *, session_id, user_id, channel):
@@ -82,6 +169,50 @@ class HarnessSessionBridge:
                 user_id=user_id,
                 channel=channel,
             )
+
+    async def prepare_rewind(self, request, appended, *, turn_id, **identity):
+        """Find the turn being regenerated at the end of the saved context.
+
+        Returns what ids will not find when its replacement is saved: nothing
+        when they find the turn or it saved no context, and the turn itself
+        when it was saved before questions kept their ids. None when the
+        context holds the turn out of reach. ``appended`` reads what the turn
+        added to the context when it ended.
+        """
+        async with self._lock(**identity):
+            saved = await self._saved_agent(**identity)
+        if self._rewind(saved, request):
+            return []
+        turn = await run_sync_io(appended, turn_id=turn_id, **identity)
+        if turn is None:
+            return []
+        return turn if self._rewind(saved, request, turn) else None
+
+    async def _saved_agent(self, session_id, user_id, channel):
+        """Read the built-in agent's saved data. Its state is never missing."""
+        persisted = await self._session.get_session_state_dict(
+            session_id,
+            user_id,
+            channel,
+        )
+        agent = persisted.get("agent")
+        agent_data = dict(agent) if isinstance(agent, dict) else {}
+        if not isinstance(agent_data.get("state"), dict):
+            agent_data["state"] = AgentState().model_dump(mode="json")
+        return agent_data
+
+    @staticmethod
+    def _rewind(agent_data, request, legacy=None) -> bool:
+        """Take the turn being regenerated off the end of the saved context.
+
+        ``legacy`` is that turn as saved before questions kept their ids.
+        False, with the context unchanged, when it does not end with that turn.
+        """
+        try:
+            prepare_console_regeneration(agent_data, request, whole_turn=True)
+        except ValueError:
+            return rewind_legacy_harness_turn(agent_data, legacy)
+        return True
 
     async def _hydrate(
         self,
@@ -114,21 +245,28 @@ class HarnessSessionBridge:
         request: Any,
         response: AgentResponse,
         backend: str,
+        legacy: list[dict[str, Any]] | None = None,
     ) -> None:
         """Append one request and its normalized output atomically."""
         session_id = str(getattr(request, "session_id", "") or "default")
         user_id = str(getattr(request, "user_id", "") or session_id)
         channel = str(getattr(request, "channel", "") or "")
-        persisted = await self._session.get_session_state_dict(
-            session_id,
-            user_id,
-            channel,
-        )
-        agent = persisted.get("agent")
-        agent_data = dict(agent) if isinstance(agent, dict) else {}
-        state = agent_data.get("state")
-        if not isinstance(state, dict):
-            state = AgentState().model_dump(mode="json")
+        agent_data = await self._saved_agent(session_id, user_id, channel)
+        state = agent_data["state"]
+        request_context = getattr(request, "request_context", None) or {}
+        if legacy is not None:
+            # The turn to replace was found before sending. As with the
+            # built-in agent, a failed replacement keeps the saved turn and a
+            # successful one takes its place in the context.
+            if response.status != RunStatus.Completed:
+                return
+            # A context that does not end with the replaced turn never held
+            # it. One that holds it out of reach was refused before sending.
+            # A turn that was found then without its ids must still end it.
+            if not self._rewind(agent_data, request, legacy) and legacy:
+                raise ValueError(
+                    "The regeneration target is no longer the last turn",
+                )
         context = state.get("context")
         if not isinstance(context, list):
             context = []
@@ -137,9 +275,7 @@ class HarnessSessionBridge:
         state["context"] = context
 
         proxy = StateProxy()
-        agent_data["state"] = state
         proxy.data = agent_data
-        request_context = getattr(request, "request_context", None) or {}
         turn_id = request_context.get(TRANSCRIPT_TURN_ID_CONTEXT_KEY)
         save = self._session.save_session_state
         options: dict[str, Any] = {}
@@ -192,14 +328,19 @@ class HarnessSessionBridge:
             blocks = cls._content_blocks(getattr(item, "content", None))
             if not blocks:
                 continue
-            messages.append(
-                cls._msg_dump(
-                    name=role,
-                    role=role,
-                    content=blocks,
-                    backend=backend,
-                ),
+            # Native regeneration validates the last question by identity
+            # before filtering out copies of external turns.
+            receipt = (getattr(item, "metadata", None) or {}).get(CLIENT_ID)
+            message = cls._msg_dump(
+                name=role,
+                role=role,
+                content=blocks,
+                backend=backend,
+                extra={CLIENT_ID: receipt} if receipt else None,
             )
+            if getattr(item, "id", None):
+                message["id"] = item.id
+            messages.append(message)
         return messages
 
     async def _materialize_history(

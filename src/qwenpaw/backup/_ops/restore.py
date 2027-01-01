@@ -280,6 +280,25 @@ def _stage_skill_pool(zf: zipfile.ZipFile, staged_dirs: list[Path]) -> None:
     staged_dirs.append(skill_pool_dir)
 
 
+def _restore_checkpoint_dirs(workspace: Path, aid: str) -> None:
+    """Recreate empty Git directories omitted by file-only backups."""
+    git_dir = workspace / "checkpoints" / "shadow.git"
+    if not (git_dir / "HEAD").is_file() or not (git_dir / "config").is_file():
+        return
+
+    # Even a populated repository can have all its refs in packed-refs.
+    for name in ("objects", "refs"):
+        try:
+            (git_dir / name).mkdir(exist_ok=True)
+        except FileExistsError as exc:
+            raise BackupValidationError(
+                "checkpoint_directory_invalid",
+                f"Agent '{aid}' backup contains a file at "
+                f"checkpoints/shadow.git/{name}. Git requires a directory.",
+                {"agent_id": aid, "directory": name},
+            ) from exc
+
+
 def _stage_agents(
     zf: zipfile.ZipFile,
     agent_ids: list[str],
@@ -348,10 +367,11 @@ def _stage_agents(
                         "error": str(exc),
                     },
                 ) from exc
+        staged_dirs.append(dst)
+        _restore_checkpoint_dirs(staged_workspace, aid)
         # Online snapshots and session files can represent different moments.
         # Reconcile once after restore, before trusting completion metadata.
         invalidate_agent_migration(staged_workspace)
-        staged_dirs.append(dst)
         dst_map[aid] = dst
         if is_new:
             new_aids.append(aid)
