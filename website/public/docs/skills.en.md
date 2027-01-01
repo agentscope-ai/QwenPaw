@@ -416,6 +416,11 @@ skill run a predictable series of tool actions in one go, which is useful for
 fixed, repeatable work. Leave it disabled when the agent needs to adapt each
 step based on what it finds. If you're unsure, keep the agent's recommendation.
 
+When writing a batch by hand, call `run_tool_batch(actions="help")` to get
+the syntax guide and a runnable example of variables, step references, and
+loops. This call reads no batch file and runs no steps. You can pass the
+returned `example` object as the input to a separate `run_tool_batch` call.
+
 The plan also offers three testing levels. **No test** skips behavioral
 execution; static package and declared dependency checks still run.
 **Smoke test** tries the new Skill once on a small end-to-end task.

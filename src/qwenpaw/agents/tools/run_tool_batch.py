@@ -1097,6 +1097,58 @@ def _validate_maxstep(maxstep: int) -> int:
     return resolved_maxstep
 
 
+def _batch_guide() -> ToolChunk:
+    """Keep the syntax guide and runnable example out of the tool schema."""
+    return _json_tool_response(
+        {
+            "ok": True,
+            "guide": (
+                "Set tool_name to a registered tool or a control action. "
+                "Use arguments for its inputs. Each action can override "
+                "stop_on_error and set wait (seconds after the step).\n"
+                "File inputs: save the actions array or an object with an "
+                "actions key as JSON. For a read_file action, for example, "
+                'set file_path to "${args.source}" and pass '
+                'args={"source":"/data/a.txt"} when calling the batch. '
+                "All referenced args are required and expanded only when "
+                "loading a file.\n"
+                "Use ${steps.0.text} for the first action's text or "
+                "${steps.N.path} for a result field. N is the zero-based "
+                "action index, not the execution count. Loops use the latest "
+                "result at that index. A standalone placeholder keeps its "
+                "type; inside a string it becomes text.\n"
+                "set_var assigns a scalar or evaluates simple arithmetic; "
+                "read it with ${vars.name}. A goto jumps to a named label "
+                "if its condition is true (always if omitted). Each visit "
+                "counts towards maxstep.\n"
+                "Pass example as the next call's input to count to 3, then "
+                "double the counter's latest value to get 6."
+            ),
+            "example": {
+                "actions": [
+                    {"tool_name": "set_var", "arguments": {"expr": "i=0"}},
+                    {"tool_name": "label", "arguments": {"name": "count"}},
+                    {
+                        "tool_name": "set_var",
+                        "arguments": {"expr": "i=${vars.i}+1"},
+                    },
+                    {
+                        "tool_name": "goto",
+                        "arguments": {
+                            "label": "count",
+                            "condition": "${vars.i}<3",
+                        },
+                    },
+                    {
+                        "tool_name": "set_var",
+                        "arguments": {"expr": "double=${steps.2.value}*2"},
+                    },
+                ],
+            },
+        },
+    )
+
+
 # --- Main entry point -----------------------------------------------------
 
 
@@ -1113,131 +1165,27 @@ async def run_tool_batch(  # pylint: disable=too-many-return-statements
     last_only: bool = False,
     maxstep: int = DEFAULT_MAX_EXECUTION_STEPS,
 ) -> ToolChunk:
-    """Execute a batch of tool calls from a JSON file.
+    """Run tools sequentially. Use actions="help" for references and loops.
 
-    Load actions from a JSON batch file and execute them sequentially.
-    The JSON file should contain an ``actions`` array (or be a plain
-    array). Each action object contains:
-
-    - ``tool_name`` (str): Name of a registered tool function.
-      ``run_tool_batch`` also supports these built-in control-flow tools:
-
-      - ``label``
-        - ``name`` (str, required): Label name used as a jump target.
-
-      - ``goto``
-        - ``label`` (str, required): Target label name.
-        - ``condition`` (str, optional): Simple condition expression.
-          If omitted or empty, jump unconditionally. Supported forms include
-          ``true``, ``false``, ``1>2``, ``i<5``,
-          ``${vars.i}<${steps.0.value}``.
-
-      - ``set_var``
-        - ``expr`` (str, required): Simple assignment expression used
-          to update runtime variables. The right-hand side is intended
-          for scalar values and restricted arithmetic expressions only,
-          such as ``i=0``, ``i=i+1``, ``i=${vars.i}+1``,
-          ``i=(${vars.i}+1)*2``. It is not a general string-templating
-          assignment language.
-
-    - ``arguments`` (dict): Keyword arguments for the tool.
-    - ``stop_on_error`` (bool, optional): Override per-step.
-    - ``wait`` (float, optional): Seconds to sleep after this step.
-
-    Use ``${args.<name>}`` placeholders in argument values for parts
-    that vary at runtime. Every referenced argument path is required;
-    ``args`` may be omitted when the file contains no argument placeholders.
-    Use ``${steps.<index>.<path>}`` to reference an action by its zero-based
-    position in the batch JSON, not by the execution count. If a loop jumps
-    back to the same action, that action keeps the same ``steps.<index>``
-    reference; it resolves to that action's most recent execution result.
-    Use ``${vars.<name>}`` to reference runtime variables created by
-    ``set_var``. The brace-delimited syntax is required so that placeholders
-    are unambiguous inside mixed-content strings (e.g. shell commands).
-
-    Combine ``set_var``, ``goto``, and ``label`` to build loops — for
-    example, iterating over a dynamic list, retrying until a condition
-    is met, or coordinating multiple variables in a single pass.
-
-    Once a batch script is stable, set ``last_only=True`` to return only
-    the final step's result and reduce token consumption. To make the
-    most of this mode, consolidate useful output into a file or place a
-    summary step at the end of the actions list.
-
-    Usage::
-
-        run_tool_batch(
-            file_path="path/to/example.json",
-            args={"folder": "/data/reports"},
-            last_only=True,
-        )
-
-    Example — find PDFs and send each to the user
-    (``path/to/example.json``)::
-
-        {
-          "actions": [
-            {
-              "tool_name": "execute_shell_command",
-              "arguments": {
-                "command": "find ${args.folder} -name '*.pdf' | sort"
-              }
-            },
-            {
-              "tool_name": "execute_shell_command",
-              "arguments": {
-                "command": "echo '${steps.0.text}' | wc -l | tr -d ' '"
-              }
-            },
-            {"tool_name": "set_var",
-             "arguments": {"expr": "total=${steps.1.value}"}},
-            {"tool_name": "set_var",
-             "arguments": {"expr": "i=1"}},
-            {"tool_name": "label",
-             "arguments": {"name": "next_pdf"}},
-            {
-              "tool_name": "execute_shell_command",
-              "arguments": {
-                "command": "echo '${steps.0.text}' | sed -n '${vars.i}p'"
-              }
-            },
-            {
-              "tool_name": "send_file_to_user",
-              "arguments": {
-                "file_path": "${steps.5.text}"
-              }
-            },
-            {"tool_name": "set_var",
-             "arguments": {"expr": "i=${vars.i}+1"}},
-            {
-              "tool_name": "goto",
-              "arguments": {
-                "label": "next_pdf",
-                "condition": "${vars.i}<=${vars.total}"
-              }
-            }
-          ]
-        }
+    Provide either actions or file_path. Use 1-50 actions; no nested batches.
+    Example: {"actions":[{"tool_name":"get_current_time","arguments":{}}]}
 
     Args:
-        file_path: Absolute path to a JSON batch file.
-        args: Values to substitute ``${args.<name>}`` placeholders
-            in the batch file.
-        stop_on_error: Default stop-on-error behaviour for all steps.
-        last_only: If true, return a compact summary with ``ok`` and
-            ``last_step_result``, plus non-duplicated last text content
-            and all non-text blocks. Use this when the workflow is
-            stable to reduce token usage while preserving success/failure
-            status.
-        maxstep: Maximum number of executed steps after control-flow
-            jumps are applied. This prevents infinite loops. Defaults to
-            500.
+        actions: Array of actions (tool_name: string, arguments: object) or
+            its JSON string. "help" returns the guide without running steps.
+        file_path: Absolute path to a JSON file with an array or an actions key.
+        args: Values for required ${args.name} placeholders in a file.
+        stop_on_error: Stop on failure unless overridden by the action.
+        last_only: Return ok, last_step_result and attachments instead of
+            all step results.
+        maxstep: Positive execution limit including jumps (default 500).
 
     Returns:
-        ToolChunk containing a JSON summary TextBlock followed by
-        all content blocks collected from each step's ToolChunk
-        (ImageBlock, FileBlock, VideoBlock, etc.).
+        A JSON summary and collected content blocks, or the syntax guide.
     """
+    if actions == "help" and not file_path:
+        return _batch_guide()
+
     try:
         actions, maxstep = _prepare_batch_inputs(
             actions,
