@@ -579,7 +579,7 @@ For repeating `scheduled` tasks, additionally pass:
 - one end condition: `--repeat-end-type count --repeat-count N` or `--repeat-end-type until --repeat-until <ISO8601>`
 - or `--repeat-end-type never` for no end
 
-When updating a job with repeat limits, pass the matching `--repeat-end-type`; for example, `--repeat-count N` requires `--repeat-end-type count`. Conflicting end limits are rejected instead of being silently ignored.
+When updating a job with repeat limits, the merged schedule must have a matching `--repeat-end-type`. For example, `--repeat-count N` can be used alone when the existing schedule already ends by count; if the end type is missing or conflicts, pass `--repeat-end-type count`. The same applies to `--repeat-until` and `--repeat-end-type until`. Conflicting end limits are rejected instead of being silently ignored.
 
 **Option 2 — JSON file (complex or batch)**
 
