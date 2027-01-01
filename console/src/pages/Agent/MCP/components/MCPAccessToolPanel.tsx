@@ -1,6 +1,6 @@
-import React from "react";
-import { Plus as PlusOutlined } from "lucide-react";
-import { Button, Tag } from "@agentscope-ai/design";
+import React, { useState } from "react";
+import { Plus as PlusOutlined, Search } from "lucide-react";
+import { Button, Empty, Input, Tag } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import type {
   MCPAccessEffect,
@@ -41,6 +41,12 @@ export const MCPAccessToolPanel: React.FC<MCPAccessToolPanelProps> = ({
   effectLabel,
 }) => {
   const { t } = useTranslation();
+  const [query, setQuery] = useState("");
+  const searchLabel = t("tools.search", "Search tools");
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleGroups = groups.filter((group) =>
+    group.toolName.toLowerCase().includes(normalizedQuery),
+  );
 
   return (
     <div className={styles.accessToolsPanel}>
@@ -49,8 +55,21 @@ export const MCPAccessToolPanel: React.FC<MCPAccessToolPanelProps> = ({
           {t("mcp.access.toolSection")}
         </div>
       </div>
+      <Input
+        aria-label={searchLabel}
+        placeholder={searchLabel}
+        prefix={<Search size={16} aria-hidden />}
+        value={query}
+        allowClear
+        onChange={(event) => setQuery(event.target.value)}
+      />
       <div className={styles.accessToolGroups}>
-        {groups.map((group) => (
+        {visibleGroups.length === 0 && (
+          <Empty
+            description={t("tools.noSearchResults", "No matching tools")}
+          />
+        )}
+        {visibleGroups.map((group) => (
           <div key={group.toolName} className={styles.accessToolGroup}>
             <div className={styles.accessToolGroupHeader}>
               <div className={styles.accessToolInfo}>
