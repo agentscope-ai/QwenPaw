@@ -77,6 +77,30 @@ def join_pointer(parent: str, token: str) -> str:
     return f"/{escaped}" if not parent else f"{parent}/{escaped}"
 
 
+def _parse_array_index(token: str) -> int | None:
+    """Return a canonical RFC 6901 array index, or ``None`` when invalid.
+
+    RFC 6901 section 4 only allows ``0`` or a non-zero ASCII digit followed by
+    ASCII digits.  Bare ``int()`` would additionally accept signs, leading
+    zeros, whitespace, underscores, and non-ASCII digits.
+    """
+
+    if token != "0":
+        if (
+            not token
+            or token[0] not in "123456789"
+            or not token.isascii()
+            or not token.isdigit()
+        ):
+            return None
+    try:
+        return int(token)
+    except ValueError:
+        # Python limits very long integer strings; such an index cannot match
+        # any realistic list and must stay a malformed token, not a 500.
+        return None
+
+
 def value_at(document: Any, pointer: str, *, missing: Any = MISSING) -> Any:
     current = document
     for token in split_pointer(pointer):
@@ -86,11 +110,8 @@ def value_at(document: Any, pointer: str, *, missing: Any = MISSING) -> Any:
             current = current[token]
             continue
         if isinstance(current, list):
-            try:
-                index = int(token)
-            except (TypeError, ValueError):
-                return missing
-            if index < 0 or index >= len(current):
+            index = _parse_array_index(token)
+            if index is None or index >= len(current):
                 return missing
             current = current[index]
             continue
@@ -203,12 +224,16 @@ def _parent_and_token(document: Any, pointer: str) -> tuple[Any, str]:
         if isinstance(parent, dict) and token in parent:
             parent = parent[token]
         elif isinstance(parent, list):
-            try:
-                parent = parent[int(token)]
-            except (ValueError, IndexError) as exc:
+            index = _parse_array_index(token)
+            if index is None:
+                raise JsonPointerError(
+                    f"invalid array index in JSON Pointer parent: {pointer}",
+                )
+            if index >= len(parent):
                 raise JsonPointerError(
                     f"missing JSON Pointer parent: {pointer}",
-                ) from exc
+                )
+            parent = parent[index]
         else:
             raise JsonPointerError(f"missing JSON Pointer parent: {pointer}")
     return parent, tokens[-1]
@@ -255,12 +280,11 @@ def apply_changes(
                 parent[token] = copy.deepcopy(change.after)
             continue
         if isinstance(parent, list):
-            try:
-                index = int(token)
-            except ValueError as exc:
+            index = _parse_array_index(token)
+            if index is None:
                 raise JsonPointerError(
                     f"invalid array index: {change.pointer}",
-                ) from exc
+                )
             if change.kind == "delete":
                 if index < 0 or index >= len(parent):
                     raise JsonPointerError(
