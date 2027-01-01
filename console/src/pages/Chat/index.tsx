@@ -210,8 +210,6 @@ import {
   resolveLocalized,
   type ChatApprovalRendererItem,
   type ChatActionSpec,
-  type ChatToolRendererItem,
-  type ChatCardItem,
   type ChatRequestData,
   type WelcomeRenderProps,
 } from "../../plugins/registry/types";
@@ -265,7 +263,7 @@ import {
   resolveChatRequestSnapshot,
 } from "./sdkRequestSnapshot";
 import { DownloadableAudios } from "../../components/Chat/MediaDownload";
-import { withGenericFallback } from "../../components/Chat/ToolCards/adapters/v1Adapter";
+import { buildChatCards, buildCustomToolRenderConfig } from "./pluginRenderers";
 import FilesDrawer from "../../features/files-workspace/FilesDrawer";
 import SessionProjectDirectory from "../../features/project-directory/SessionProjectDirectory";
 import TerminalDock from "../../features/terminal/TerminalDock";
@@ -320,6 +318,14 @@ import {
   buildSubmissionBizParams,
   getSubmissionSessionId,
 } from "./submissionBizParams";
+
+const BASE_CHAT_CARDS = {
+  // CoPaw still owns assistant Markdown/media/artifact rendering. User
+  // request extensions use the SDK's public request seam above.
+  AgentScopeRuntimeResponseCard: HostResponseCard,
+  [HISTORY_MESSAGE_WINDOW_CARD]: HistoryMessageWindowCard,
+  Audios: DownloadableAudios,
+};
 
 interface ApprovalMessageData {
   requestId: string;
@@ -6032,6 +6038,16 @@ export default function ChatPage() {
     (sessionControls ||
       usesQwenPawBackend ||
       !!backendCapabilities?.model_selection);
+  const extCustomToolRender = extLists[ChatList.customToolRender];
+  const extCards = extLists[ChatList.cards];
+  const customToolRenderConfig = useMemo(
+    () => buildCustomToolRenderConfig(toolRenderConfig, extCustomToolRender),
+    [toolRenderConfig, extCustomToolRender],
+  );
+  const chatCards = useMemo(
+    () => buildChatCards(BASE_CHAT_CARDS, extCards),
+    [extCards],
+  );
   const options = useMemo(() => {
     const backendCommands = backendCapabilities?.commands ?? [];
     const approvalPresets = backendCapabilities?.approval_presets ?? [];
@@ -6691,44 +6707,6 @@ export default function ChatPage() {
         ),
       })),
     };
-
-    const wrapToolFC = <Props extends object>(
-      pluginId: string,
-      toolName: string,
-      FC: React.FC<Props>,
-    ) => {
-      const Wrapped: React.FC<Props> = (props) => (
-        <PluginSlotBoundary
-          slot={`customToolRender:${toolName}`}
-          pluginId={pluginId}
-        >
-          <FC {...props} />
-        </PluginSlotBoundary>
-      );
-      return Wrapped;
-    };
-    const pluginToolRenderers: Record<string, ChatToolRendererItem["render"]> =
-      {};
-    for (const e of extLists[ChatList.customToolRender]) {
-      pluginToolRenderers[e.item.toolName] = wrapToolFC(
-        e.pluginId,
-        e.item.toolName,
-        e.item.render,
-      );
-    }
-    const mergedToolRenderers = {
-      ...toolRenderConfig,
-      ...pluginToolRenderers,
-    };
-
-    const pluginCards: Record<string, ChatCardItem["render"]> = {};
-    for (const e of extLists[ChatList.cards]) {
-      pluginCards[e.item.cardName] = wrapToolFC(
-        e.pluginId,
-        e.item.cardName,
-        e.item.render,
-      );
-    }
 
     const baseSuggestions = [
       ...commandSuggestions,
@@ -7484,16 +7462,9 @@ export default function ChatPage() {
           );
         },
       },
-      customToolRenderConfig: withGenericFallback(mergedToolRenderers),
+      customToolRenderConfig,
       request: requestOptions,
-      cards: {
-        // CoPaw still owns assistant Markdown/media/artifact rendering. User
-        // request extensions use the SDK's public request seam above.
-        AgentScopeRuntimeResponseCard: HostResponseCard,
-        [HISTORY_MESSAGE_WINDOW_CARD]: HistoryMessageWindowCard,
-        Audios: DownloadableAudios,
-        ...pluginCards,
-      },
+      cards: chatCards,
       actions: {
         list: [
           {
@@ -7614,7 +7585,8 @@ export default function ChatPage() {
     isDark,
     previewTheme,
     multimodalCaps,
-    toolRenderConfig,
+    customToolRenderConfig,
+    chatCards,
     extScalar,
     extLists,
     consoleSkills,
