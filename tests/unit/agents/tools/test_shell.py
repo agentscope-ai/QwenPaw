@@ -867,6 +867,12 @@ async def test_execute_posix_host_bounds_continuously_growing_output(
         "qwenpaw.agents.tools.shell._SHELL_OUTPUT_MAX_BYTES",
         max_bytes,
     )
+    # rec 1: completion-time reads use the disk-cap-scaled snapshot budget;
+    # bound both so the snapshot cannot chase EOF past the test's budget.
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.shell._SHELL_SNAPSHOT_READ_BYTES",
+        max_bytes,
+    )
     pid_path = tmp_path / "background.pid"
     ready_path = tmp_path / "writer.ready"
     writer_code = (
@@ -1387,7 +1393,8 @@ class TestExecuteShellCommand:
 
             result = await execute_shell_command(command)
 
-        assert result.content[0].text == "A\nB"
+        # rec 2a: every result carries an explicit exit-code token
+        assert result.content[0].text == "A\nB\nexit_code: 0"
         assert execute_posix.call_args.args[0] == command
 
     @pytest.mark.asyncio
