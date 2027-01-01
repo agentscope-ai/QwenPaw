@@ -17,9 +17,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import jsonschema
 import pytest
 from agentscope.message import DataBlock, TextBlock, ToolResultState, URLSource
-from agentscope.tool import ToolChunk
+from agentscope.tool import FunctionTool, ToolChunk, Toolkit
 
 # Note: ``qwenpaw.agents.tools.run_tool_batch`` (the module) is shadowed by
 # the same-named function exported from ``qwenpaw.agents.tools``, so the
@@ -1058,6 +1059,39 @@ class TestPrepareBatchInputs:
             10,
         )
         assert actions == [{"tool_name": "x", "arguments": {"v": "done"}}]
+
+
+class TestBatchGuide:
+    async def test_schema_keeps_basic_usage_and_defers_the_guide(self):
+        toolkit = Toolkit(tools=[FunctionTool(rtb.run_tool_batch)])
+        (schema,) = await toolkit.get_tool_schemas()
+        description = schema["function"]["description"]
+        assert 'actions="help"' in description
+        assert '"tool_name"' in description
+        jsonschema.validate(
+            {"actions": "help"},
+            schema["function"]["parameters"],
+        )
+        # Budget the whole definition, including parameter descriptions.
+        compact = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+        assert len(compact.encode()) < 2000
+
+    async def test_guide_example_runs_without_files_or_registered_tools(self):
+        response = await rtb.run_tool_batch(actions="help")
+        assert response.state == ToolResultState.SUCCESS
+        help_payload = json.loads(rtb._extract_text(response))
+        assert "${args." in help_payload["guide"]
+
+        example = help_payload["example"]
+        result = await rtb.run_tool_batch(**example)
+        summary = json.loads(rtb._extract_text(result))
+        assert summary["ok"] is True
+        assert summary["results"][-1]["value"] == 6
+
+    async def test_help_does_not_override_file_path_validation(self):
+        response = await rtb.run_tool_batch(actions="help", file_path="a.json")
+        assert response.state == ToolResultState.ERROR
+        assert "not both" in rtb._extract_text(response)
 
 
 class TestEntryPointErrors:
