@@ -56,6 +56,12 @@ _WINDOWS_PROCESS_KILL_REAP_SECS = 5.0
 _SHELL_MAX_DISK_BYTES: int = int(
     os.environ.get("QWENPAW_SHELL_MAX_OUTPUT_BYTES", 10 * 1024 * 1024),
 )
+# Completion-time read budget for output snapshots: read the whole
+# post-capture snapshot (the temp files are bounded by the disk cap — the
+# process tree is killed past it) and apply the character-level truncation
+# policy at format time. The separate 1 MiB ``_SHELL_OUTPUT_MAX_BYTES``
+# stays the in-memory drain bound for timeout/cancel paths.
+_SHELL_SNAPSHOT_READ_BYTES = _SHELL_MAX_DISK_BYTES
 
 
 def _with_shell_guard(function):
@@ -909,20 +915,20 @@ def _execute_subprocess_sync(
         if stdout_reader is not None and stderr_reader is not None:
             stdout_str = _read_temp_output(
                 stdout_reader,
-                _SHELL_OUTPUT_MAX_BYTES,
+                _SHELL_SNAPSHOT_READ_BYTES,
             )
             stderr_str = _read_temp_output(
                 stderr_reader,
-                _SHELL_OUTPUT_MAX_BYTES,
+                _SHELL_SNAPSHOT_READ_BYTES,
             )
         else:
             stdout_str = _read_temp_file(
                 stdout_path,
-                _SHELL_OUTPUT_MAX_BYTES,
+                _SHELL_SNAPSHOT_READ_BYTES,
             )
             stderr_str = _read_temp_file(
                 stderr_path,
-                _SHELL_OUTPUT_MAX_BYTES,
+                _SHELL_SNAPSHOT_READ_BYTES,
             )
 
         if stopped:
@@ -1376,7 +1382,7 @@ async def _execute_posix_host(
         snapshot_task = asyncio.create_task(
             run_sync_io(
                 outputs.read_snapshot,
-                _SHELL_OUTPUT_MAX_BYTES,
+                _SHELL_SNAPSHOT_READ_BYTES,
             ),
         )
         try:
@@ -1419,6 +1425,87 @@ async def _execute_posix_host(
         finally:
             if outputs is not None:
                 await run_sync_io(outputs.cleanup)
+
+
+_SHELL_OUTPUT_CHAR_LIMIT_DEFAULT = 10_000
+_TRUNCATION_WARNING = (
+    "The output of your last command was too long. Produce less output: use "
+    "`head`/`tail`/`sed` to view a range, narrow your `grep`/`find` pattern, "
+    "or redirect to a file and search the file."
+)
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)",
+)
+
+
+def _strip_ansi_escapes(text: str) -> str:
+    """Remove CSI/OSC escape sequences so length limits measure real text."""
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def _shell_output_char_limit() -> int:
+    """Character budget for shell output fed to the model context."""
+    raw = os.environ.get("QWENPAW_SHELL_OUTPUT_CHARS")
+    if not raw:
+        return _SHELL_OUTPUT_CHAR_LIMIT_DEFAULT
+    try:
+        return int(raw)
+    except ValueError:
+        return _SHELL_OUTPUT_CHAR_LIMIT_DEFAULT
+
+
+def _shell_truncation_mode() -> str:
+    # "head_tail" preserves the tail where tracebacks end; "head" restores
+    # the pre-patch behaviour without a code rollback.
+    mode = (os.environ.get("QWENPAW_SHELL_TRUNCATION_MODE") or "").lower()
+    if mode in ("head", "head_tail"):
+        return mode
+    return "head_tail"
+
+
+def _truncate_cmd_output(
+    text: str,
+    *,
+    char_limit: Optional[int] = None,
+    truncation_mode: Optional[str] = None,
+) -> str:
+    """Apply the character truncation policy to assembled shell output.
+
+    Applied ONCE to the final text (stdout plus any ``[stderr]`` section
+    together) so a single limit governs the whole result. Slices are
+    character-based over already-decoded text, so multi-byte UTF-8
+    sequences are never split at a boundary.
+    """
+    text = _strip_ansi_escapes(text)
+    if char_limit is None:
+        char_limit = _shell_output_char_limit()
+    else:
+        char_limit = int(char_limit)
+    if char_limit <= 0:
+        return text
+    if truncation_mode is None:
+        truncation_mode = _shell_truncation_mode()
+    if len(text) <= char_limit:
+        return text
+    if truncation_mode == "head":
+        return (
+            f'<output_head>{text[:char_limit]}</output_head>\n'
+            f'<output_truncated elided_chars="{len(text) - char_limit}" '
+            f'elided_side="tail">\n'
+            f"{_TRUNCATION_WARNING}\n"
+            f"</output_truncated>"
+        )
+    half = char_limit // 2
+    head = text[:half]
+    tail = text[-half:]
+    elided = len(text) - char_limit
+    return (
+        f"<output_head>{head}</output_head>\n"
+        f'<output_truncated elided_chars="{elided}" elided_side="middle">\n'
+        f"{_TRUNCATION_WARNING}\n"
+        f"</output_truncated>\n"
+        f"<output_tail>{tail}</output_tail>"
+    )
 
 
 def resolve_shell_command_timeout(timeout: float = 60.0) -> float:
@@ -1598,7 +1685,8 @@ async def execute_shell_command(
                     TextBlock(
                         type="text",
                         text=(
-                            f"Command failed with exit code -1.\n[stderr]\n{stderr_msg}"
+                            f"Command failed with exit code -1."
+                            f"\n[stderr]\n{stderr_msg}\nexit_code: -1"
                         ),
                     ),
                 ],
@@ -1630,6 +1718,8 @@ async def execute_shell_command(
             if result.stderr:
                 parts.append(f"\n[stderr]\n{result.stderr}")
             response_text = "".join(parts)
+        response_text = _truncate_cmd_output(response_text)
+        response_text = f"{response_text}\nexit_code: {result.exit_code}"
         return ToolChunk(
             is_last=True,
             state=ToolResultState.SUCCESS,
@@ -1685,6 +1775,8 @@ async def execute_shell_command(
             if stderr_str:
                 response_parts.append(f"\n[stderr]\n{stderr_str}")
             response_text = "".join(response_parts)
+        response_text = _truncate_cmd_output(response_text)
+        response_text = f"{response_text}\nexit_code: {returncode}"
 
         return ToolChunk(
             is_last=True,

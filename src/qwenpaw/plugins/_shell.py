@@ -9,7 +9,10 @@ import re
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import ToolChunk
 
-from ..agents.tools.shell import resolve_shell_command_timeout
+from ..agents.tools.shell import (
+    _truncate_cmd_output,
+    resolve_shell_command_timeout,
+)
 from .context import RequestContext
 from ._identity import control_context
 from .errors import SDKAccessError, SDKError
@@ -157,14 +160,19 @@ class ShellRouter:
                     or not isinstance(result.stderr, str)
                 ):
                     raise SDKError("Shell backend must return ShellResult")
-                text = result.stdout[: 1024 * 1024]
+                text = result.stdout
                 if result.stderr:
-                    text += "\n[stderr]\n" + result.stderr[: 1024 * 1024]
+                    text += "\n[stderr]\n" + result.stderr
                 if result.exit_code:
                     text = (
                         f"Command failed with exit code {result.exit_code}.\n"
                         + text
                     )
+                text = _truncate_cmd_output(text)
+                text = (
+                    f"{text or 'Command executed successfully (no output).'}"
+                    f"\nexit_code: {result.exit_code}"
+                )
                 return ToolChunk(
                     is_last=True,
                     state=(
