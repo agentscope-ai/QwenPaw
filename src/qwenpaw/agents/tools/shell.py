@@ -1680,7 +1680,7 @@ async def execute_shell_command(
             stderr_msg = _cancel_stderr_message(timeout)
             return ToolChunk(
                 is_last=True,
-                state=ToolResultState.SUCCESS,
+                state=ToolResultState.ERROR,
                 content=[
                     TextBlock(
                         type="text",

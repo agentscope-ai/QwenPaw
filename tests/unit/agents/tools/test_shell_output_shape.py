@@ -152,3 +152,30 @@ async def test_multibyte_boundary_no_mojibake_end_to_end():
     )
     text = chunk_text(chunk)
     assert "\ufffd" not in text
+
+
+@pytest.mark.asyncio
+async def test_cancelled_sandbox_result_reconciles_state(tmp_path):
+    # TRIAGE rec 2a: the cancel/exception formatter's TEXT says the command
+    # failed with exit code -1; the ToolChunk must not claim SUCCESS.
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from agentscope.message import ToolResultState
+    from qwenpaw.sandbox.config import SandboxConfig, SandboxMode
+
+    config = SandboxConfig(
+        mode=SandboxMode.NONE,
+        workspace_dir=str(tmp_path),
+    )
+    with patch(
+        "qwenpaw.agents.tools.shell._execute_in_sandbox",
+        AsyncMock(side_effect=asyncio.CancelledError()),
+    ):
+        chunk = await execute_shell_command(
+            "echo hi",
+            title="probe sandbox cancel",
+            sandbox_config=config,
+        )
+    assert chunk.state == ToolResultState.ERROR
+    assert "exit_code: -1" in chunk_text(chunk)
