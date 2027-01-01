@@ -16,7 +16,11 @@ from domain.errors import CreatorError
 from services.project_files.commit import ProjectCommitBoundary
 from services.project_files.facade import CreatorFileServices
 from services.project_files.json_pointer import MISSING, hash_json_value
-from services.project_files.models import Project
+from services.project_files.models import (
+    PersonRecord,
+    Project,
+    ProjectSettings,
+)
 from services.runtime_files import IdempotencyRecordStore, IdempotencyStatus
 from services.runtime_files.models import ReviewBoundary
 
@@ -34,10 +38,15 @@ PROJECT_URL = "/projects/project-1/project"
 PATCH_SCOPE = "PATCH /projects/{projectId}/project"
 
 
-def _app(tmp_path):
+def _app(tmp_path, *, project=None):
     services = CreatorFileServices.create(tmp_path.resolve())
     snapshot = services.projects.create(
-        Project.new(project_id="project-1", name="Initial", description="old"),
+        project
+        or Project.new(
+            project_id="project-1",
+            name="Initial",
+            description="old",
+        ),
     )
     app = FastAPI()
     app.add_exception_handler(CreatorError, creator_error_handler)
@@ -334,6 +343,57 @@ def test_project_snapshot_etag_patch_and_disjoint_stale_merge(
         patch_description.json()["project"]["description"]
         == "User description"
     )
+
+
+def test_project_patch_rejects_non_rfc6901_plus_array_index(
+    tmp_path,
+    run_scenario,
+) -> None:
+    project = Project.new(
+        project_id="project-1",
+        name="Initial",
+        description="old",
+        settings=ProjectSettings(
+            persons=[
+                PersonRecord(
+                    person_id="p1",
+                    version_id="v1",
+                    description="first",
+                ),
+                PersonRecord(
+                    person_id="p2",
+                    version_id="v2",
+                    description="last",
+                ),
+            ],
+        ),
+    )
+    app, services, base = _app(tmp_path, project=project)
+    payload = _patch_payload(
+        "plus-index",
+        "mutated",
+        base,
+        path="/settings/persons/+1/description",
+        expected="last",
+        session="edit-plus",
+    )
+    headers = {"Idempotency-Key": "plus-index"}
+
+    async def scenario(client):
+        return await client.patch(
+            PROJECT_URL,
+            headers=headers,
+            json=payload,
+        )
+
+    response = run_scenario(app, scenario)
+    assert response.status_code == 409
+    assert response.json()["code"] == "CAS_CONFLICT"
+    snapshot = services.projects.read("project-1")
+    assert snapshot.generation == base.generation
+    assert [
+        person.description for person in snapshot.project.settings.persons
+    ] == ["first", "last"]
 
 
 def test_same_field_stale_patch_returns_cas_conflict(
