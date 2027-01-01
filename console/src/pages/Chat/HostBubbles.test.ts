@@ -37,7 +37,7 @@ describe("host card SDK contract", () => {
       const scope = result.current.props.children.props.children[0];
       expect(scope.type).toBe(ResponseExpansionId.Provider);
       expect(scope.props.value).toBe(responseProps.id);
-      return scope.props.children;
+      return scope.props.children.props.children;
     };
     const responseContent = getResponseContent();
 

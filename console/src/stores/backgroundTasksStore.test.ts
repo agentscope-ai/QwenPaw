@@ -1,17 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  backgroundTaskKey,
   selectTasksForSession,
   useBackgroundTasksStore,
 } from "./backgroundTasksStore";
 
-function resetStore() {
-  useBackgroundTasksStore.setState({ tasks: [] });
-}
-
 describe("backgroundTasksStore", () => {
-  beforeEach(() => {
-    resetStore();
-  });
+  beforeEach(() => useBackgroundTasksStore.setState({ tasks: [] }));
 
   it("addTask is idempotent per toolCallId", () => {
     const store = useBackgroundTasksStore.getState();
@@ -55,17 +50,6 @@ describe("backgroundTasksStore", () => {
     const tasks = useBackgroundTasksStore.getState().tasks;
     const forA = selectTasksForSession(tasks, "sid-a");
     expect(forA.map((t) => t.toolCallId)).toEqual(["tc-a"]);
-  });
-
-  it("selectTasksForSession returns empty while sessionId is pending", () => {
-    const store = useBackgroundTasksStore.getState();
-    store.addTask({
-      toolCallId: "tc-a",
-      toolName: "a",
-      sessionId: "sid-a",
-      startTime: 1,
-    });
-    const tasks = useBackgroundTasksStore.getState().tasks;
     expect(selectTasksForSession(tasks, "")).toEqual([]);
   });
 
@@ -83,7 +67,9 @@ describe("backgroundTasksStore", () => {
       sessionId: "s",
       startTime: 2,
     });
-    store.removeTasks(["tc-1"]);
+    store.removeTasks([
+      backgroundTaskKey({ sessionId: "s", toolCallId: "tc-1" }),
+    ]);
     expect(
       useBackgroundTasksStore.getState().tasks.map((t) => t.toolCallId),
     ).toEqual(["tc-2"]);

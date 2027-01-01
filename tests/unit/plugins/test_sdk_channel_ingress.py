@@ -20,7 +20,8 @@ from qwenpaw.app.channels.ingress import (
     ChannelIngressService,
     IngressLimits,
     _headers,
-    _websocket_accept_headers,
+    _WS_HEADERS,
+    _WS_RESPONSE_HEADERS,
 )
 from qwenpaw.app.routers.channel_callbacks import channel_callbacks_router
 from qwenpaw.plugins.channel_ingress import ChannelIngressRoute
@@ -117,8 +118,8 @@ def test_websocket_accept_headers_only_remove_server_owned_headers():
         (b"sErVeR", b"second"),
         forwarded[2],
     ]
-    assert _websocket_accept_headers(raw) == forwarded
-    assert _headers(raw, websocket=True) == raw
+    assert _headers(raw, _WS_RESPONSE_HEADERS) == forwarded
+    assert _headers(raw, _WS_HEADERS) == raw
 
 
 def signed(url, secret, body=b""):

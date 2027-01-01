@@ -15,6 +15,12 @@ interface BackendApprovalToggleProps {
   sessionId: string;
   presets: HarnessApprovalPreset[];
   onChange: (settings: Record<string, unknown>) => void;
+  sessionControl?: {
+    selected?: string | null;
+    /** A save in flight would drop a second choice. */
+    disabled?: boolean;
+    save: (preset: string) => void;
+  };
   className?: string;
   compact?: boolean;
 }
@@ -30,6 +36,7 @@ export default function BackendApprovalToggle({
   onChange,
   className,
   compact = false,
+  sessionControl,
 }: BackendApprovalToggleProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -40,22 +47,29 @@ export default function BackendApprovalToggle({
   onChangeRef.current = onChange;
 
   useEffect(() => {
+    if (sessionControl) return;
     const saved = localStorage.getItem(storageKey(backend, sessionId));
     const selected = presets.find((item) => item.id === saved) ?? presets[0];
     setSelectedId(selected?.id ?? "");
     onChangeRef.current(selected?.settings ?? {});
-  }, [backend, presets, sessionId]);
+  }, [backend, presets, sessionId, sessionControl]);
 
+  const current = sessionControl ? sessionControl.selected : selectedId;
   const selected =
-    presets.find((item) => item.id === selectedId) ?? defaultPreset;
+    presets.find((item) => item.id === current) ??
+    (sessionControl ? undefined : defaultPreset);
   const selectPreset = useCallback(
     (preset: HarnessApprovalPreset) => {
-      setSelectedId(preset.id);
       setOpen(false);
+      if (sessionControl) {
+        if (!sessionControl.disabled) sessionControl.save(preset.id);
+        return;
+      }
+      setSelectedId(preset.id);
       localStorage.setItem(storageKey(backend, sessionId), preset.id);
       onChangeRef.current(preset.settings);
     },
-    [backend, sessionId],
+    [backend, sessionId, sessionControl],
   );
   const items: MenuProps["items"] = useMemo(
     () =>
@@ -72,20 +86,29 @@ export default function BackendApprovalToggle({
     [presets, selectPreset],
   );
 
-  if (!selected) return null;
+  if (!presets.length) return null;
+  function permissionLabel() {
+    if (selected) return selected.name;
+    if (current === "unavailable") return t("harnessSettings.choosePermission");
+    return current === "inherited"
+      ? t("harnessSettings.permissionUnknown")
+      : t("agent.backend.customApproval");
+  }
+  const label = permissionLabel();
   const trigger = (
     <button
       className={[styles.trigger, className].filter(Boolean).join(" ")}
       aria-expanded={open}
       aria-haspopup="listbox"
       aria-label={t("agent.backend.approvalMode")}
+      disabled={sessionControl?.disabled}
       onClick={isMobile ? () => setOpen((current) => !current) : undefined}
       type="button"
     >
       <ShieldCheck size={13} />
       {!compact && (
         <>
-          <span data-composer-collapse-content>{selected.name}</span>
+          <span data-composer-collapse-content>{label}</span>
           <ChevronDown data-composer-collapse-content size={12} />
         </>
       )}
@@ -127,7 +150,7 @@ export default function BackendApprovalToggle({
             </div>
             <div className={drawerStyles.optionList} role="listbox">
               {presets.map((preset) => {
-                const presetSelected = preset.id === selected.id;
+                const presetSelected = preset.id === selected?.id;
                 return (
                   <button
                     type="button"
@@ -161,8 +184,9 @@ export default function BackendApprovalToggle({
   return (
     <Tooltip title={t("agent.backend.approvalMode")}>
       <Dropdown
-        menu={{ items, selectedKeys: [selected.id] }}
+        menu={{ items, selectedKeys: selected ? [selected.id] : [] }}
         trigger={["click"]}
+        disabled={sessionControl?.disabled}
         open={open}
         onOpenChange={setOpen}
       >

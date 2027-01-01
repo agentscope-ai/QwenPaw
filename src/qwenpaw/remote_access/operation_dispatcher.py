@@ -72,7 +72,12 @@ CONSOLE_API_ROOTS = frozenset(
     },
 )
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
-RESPONSE_HEADERS = ("content-disposition", "content-range", "accept-ranges")
+RESPONSE_HEADERS = (
+    "content-disposition",
+    "content-range",
+    "accept-ranges",
+    "x-qwenpaw-run-id",
+)
 RuntimeEndpoint = str | Callable[[], tuple[str, Mapping[str, str]]]
 
 

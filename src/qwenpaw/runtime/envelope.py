@@ -104,7 +104,11 @@ class Envelope:
     ``stream_query`` produced.
     """
 
-    def __init__(self, session_id: str = "") -> None:
+    def __init__(
+        self,
+        session_id: str = "",
+        run_id: str | None = None,
+    ) -> None:
         from ..schemas import (
             AgentResponse,
             Message,
@@ -121,6 +125,7 @@ class Envelope:
         )
         self._response.session_id = session_id
 
+        self._run_id = run_id
         self._message_id = _gen_msg_id()
         self._completed_message = Message(
             id=self._message_id,
@@ -138,8 +143,8 @@ class Envelope:
         self._tool_calls: Dict[str, Dict[str, Any]] = {}
         self._data_blocks: Dict[str, Dict[str, Any]] = {}
 
+        self._steer_events: dict[str, list[schemas.Message]] = {}
         self.input_anchor: str | None = None
-        self.steer_scope = ""
         self._seq_counter = 0
 
         self._error_text: str | None = None
@@ -175,10 +180,15 @@ class Envelope:
         self._completed_message.metadata[QWENPAW_MEDIA_OMITTED_KEY] = notice
 
     def _tag_seq(self, obj: Any) -> Any:
+        if obj is self._completed_message and obj._segment is None:
+            obj._segment = schemas.TextSegment()
+        elif (
+            isinstance(obj, schemas.TextContent)
+            and obj.msg_id == self._message_id
+        ):
+            obj._segment = self._completed_message._segment
         if isinstance(obj, schemas.Message) and self.input_anchor:
             metadata = dict(obj.metadata or {})
-            if self.steer_scope:
-                metadata["steer_scope"] = self.steer_scope
             if obj.role != schemas.Role.USER:
                 metadata.setdefault("after_user_message_id", self.input_anchor)
             obj.metadata = metadata
@@ -207,7 +217,7 @@ class Envelope:
         )
 
     async def _finalize_text_message(self) -> AsyncGenerator[Any, None]:
-        """Finalize the current text message before a tool call starts."""
+        """Finish this assistant segment and rotate to a fresh message."""
         from ..schemas import RunStatus
 
         self._completed_message.status = RunStatus.Completed
@@ -232,41 +242,50 @@ class Envelope:
     async def close_input_segment(self) -> AsyncGenerator[Any, None]:
         """Seal text before applying an input at a completed agent step."""
         if self._should_finalize_text_message():
+            self._completed_message.metadata = {
+                **(self._completed_message.metadata or {}),
+                "segment_end": "steering",
+            }
             async for item in self._finalize_text_message():
                 yield item
 
-    def prepare_steer(self, receipt: dict) -> schemas.Message:
-        """Reserve the normal stream identity before durable application."""
+    def prepare_steer(self, message, client_id):
+        """Reserve the normal stream position for the original authored input."""
         return self._tag_seq(
-            schemas.Message(
-                id=receipt["user_message_id"],
-                object="message",
-                name="user",
-                role=schemas.Role.USER,
-                type=schemas.MessageType.MESSAGE,
-                content=receipt["content"],
-                status=schemas.RunStatus.Completed,
-                metadata={
-                    "input_kind": "steer",
-                    "client_message_id": receipt["client_message_id"],
-                    "append_seq": receipt["append_seq"],
+            message.model_copy(
+                deep=True,
+                update={
+                    "object": "message",
+                    "name": "user",
+                    "status": schemas.RunStatus.Completed,
+                    "metadata": {
+                        **(message.metadata or {}),
+                        "input_kind": "steer",
+                        "client_message_id": client_id,
+                    },
                 },
             ),
         )
 
-    def bind_turn(self, turn_id: str, anchor: str, scope: str) -> None:
+    def bind_turn(self, turn_id: str, anchor: str) -> None:
         self.input_anchor = anchor
-        self.steer_scope = scope
         self._response.metadata = {
             "turn_id": turn_id,
-            "steer_scope": scope,
             "initial_user_message_id": anchor,
         }
 
-    def append_steer(self, message: schemas.Message) -> None:
-        """Publish a committed input without opening a second response."""
+    def publish_input_boundary(self, hint_id, prefix):
+        """Release a sealed segment at the SDK event that applied the input."""
+        for message in prefix:
+            if message._segment is not None:
+                message._segment.superseded = True
+        self._steer_events[hint_id] = prefix
+
+    def publish_steer(self, hint_id, message):
+        """Publish the authored message at the corresponding SDK hint event."""
         self._response.output.append(message)
         self.input_anchor = message.id
+        self._steer_events.setdefault(hint_id, []).append(message)
 
     # ------------------------------------------------------------------
     # Event translation
@@ -478,10 +497,11 @@ class Envelope:
             stub_content = DataContent(
                 type=ContentType.DATA,
                 data=FunctionCall(
+                    run_id=self._run_id,
                     call_id=call_id,
                     name=event.tool_call_name,
                     arguments="",
-                ).model_dump(),
+                ).model_dump(exclude_none=True),
                 delta=True,
                 index=0,
             )
@@ -532,10 +552,11 @@ class Envelope:
             final_content = DataContent(
                 type=ContentType.DATA,
                 data=FunctionCall(
+                    run_id=self._run_id,
                     call_id=call_id,
                     name=state["name"],
                     arguments=arguments,
-                ).model_dump(),
+                ).model_dump(exclude_none=True),
                 delta=False,
             )
             state["message"].add_content(new_content=final_content)
@@ -572,10 +593,11 @@ class Envelope:
             stub_content = DataContent(
                 type=ContentType.DATA,
                 data=FunctionCallOutput(
+                    run_id=self._run_id,
                     call_id=call_id,
                     name=state["name"],
                     output="",
-                ).model_dump(),
+                ).model_dump(exclude_none=True),
                 delta=False,
                 index=0,
             )
@@ -849,20 +871,9 @@ class Envelope:
             self._response.output.append(err_message)
             yield self._tag_seq(err_message)
 
-        # === HINT_BLOCK (P2-2: warn and drop) ===
-        # ``EventType.HINT_BLOCK`` does not exist in every agentscope version;
-        # guard the lookup so an unmatched event falls through to a no-op
-        # instead of raising AttributeError and killing the whole turn.
-        elif (_hb := getattr(EventType, "HINT_BLOCK", None)) is not None and (
-            evt_type == _hb.value
-        ):
-            source = getattr(event, "source", None) or ""
-            logger.warning(
-                "HintBlockEvent received but not rendered: "
-                "block_id=%s source=%s",
-                getattr(event, "block_id", "?"),
-                source,
-            )
+        elif evt_type == EventType.HINT_BLOCK.value:
+            for output in self._steer_events.pop(event.block_id, []):
+                yield _EventMetadataExcludedOutput(output)
 
     # ------------------------------------------------------------------
     # Tool result snapshot emission gate
@@ -908,8 +919,8 @@ class Envelope:
     # Tool result content builder
     # ------------------------------------------------------------------
 
-    @staticmethod
     def _build_tool_result_content(
+        self,
         call_id: str,
         state: Dict[str, Any],
         ContentType: Any,
@@ -938,10 +949,11 @@ class Envelope:
             tool_output = text_acc
 
         data_dict = FunctionCallOutput(
+            run_id=self._run_id,
             call_id=call_id,
             name=state["name"],
             output=tool_output,
-        ).model_dump()
+        ).model_dump(exclude_none=True)
         if tool_state is not None:
             data_dict["state"] = tool_state
 
@@ -983,7 +995,7 @@ class Envelope:
 
         # Heartbeats only keep the transport alive. Re-emitting the mutable
         # response would serialize every completed tool result and media block
-        # again, and TaskTracker retains each SSE event for reconnect replay.
+        # again, and SessionRegistry retains each SSE event for reconnect replay.
         # A long idle period after several screenshots could therefore retain
         # gigabytes of duplicate response snapshots.
         heartbeat = Event(object="message", type="heartbeat")
@@ -1123,10 +1135,11 @@ class Envelope:
                 content = DataContent(
                     type=ContentType.DATA,
                     data=FunctionCall(
+                        run_id=self._run_id,
                         call_id=call_id,
                         name=state["name"],
                         arguments=arguments,
-                    ).model_dump(),
+                    ).model_dump(exclude_none=True),
                     delta=False,
                     index=0,
                     msg_id=call_message.id,
@@ -1263,11 +1276,6 @@ class Envelope:
     @property
     def response(self) -> Any:
         return self._response
-
-    @property
-    def agent_ref(self) -> Any:
-        """Access point for the agent reference used in session save."""
-        return None
 
 
 __all__ = ["Envelope"]

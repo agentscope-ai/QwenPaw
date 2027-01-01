@@ -26,7 +26,7 @@ from .constants import (
     FEISHU_WS_MAX_RETRY_DELAY,
 )
 from .errors import FeishuDeliveryError
-from .utils import sender_display_string, short_session_id_from_full_id
+from .utils import short_session_id_from_full_id
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +216,12 @@ class FeishuDriver(SharedResponseDriver):
                 meta["feishu_receive_id"],
             ]
         if neutral is not None:
+            if (
+                meta.get("is_group") is False
+                and meta.get("conversation_id")
+                and neutral["user_id"]
+            ):
+                return ["open_id", neutral["user_id"]]
             session = neutral["session_id"]
             if session:
                 return self._receive_ids.get(session)
@@ -353,6 +359,8 @@ class FeishuDriver(SharedResponseDriver):
         group = value.get("chat_type") == "group"
         thread = str(value.get("thread_id") or "")
         meta = {
+            "supports_private_reply": value.get("chat_type") == "p2p"
+            and bool(chat),
             "feishu_message_id": message_id,
             "feishu_chat_id": chat,
             "feishu_chat_type": "group" if group else "p2p",
@@ -381,7 +389,6 @@ class FeishuDriver(SharedResponseDriver):
         await self._emit(
             event_id,
             "message",
-            sender_display_string(meta["user_name"], sender),
             sender,
             parts,
             meta,
@@ -422,12 +429,11 @@ class FeishuDriver(SharedResponseDriver):
             event_id,
             "approval_action",
             operator,
-            operator,
             [{"type": "text", "text": f"/approval {action} {request_id}"}],
             meta,
         )
 
-    async def _emit(self, event_id, kind, sender, actor, parts, meta):
+    async def _emit(self, event_id, kind, actor, parts, meta):
         meta = dict(meta)
         meta["debounce_key"] = meta["session_id"] + (
             ":" + meta["user_id"]
@@ -457,7 +463,7 @@ class FeishuDriver(SharedResponseDriver):
                 "type": "group" if meta["is_group"] else "dm",
                 "thread_id": meta.get("feishu_thread_id") or None,
             },
-            sender_id=sender,
+            sender_id=actor,
             acl_sender_id=actor,
             sender_name=meta.get("user_name", ""),
             content_parts=tuple(parts),
@@ -593,6 +599,8 @@ class FeishuDriver(SharedResponseDriver):
                 )
             final = operation == "stream.end"
             text = self._text(params)
+            if final and not text:
+                text = resource.get("text", "")
             if not await platform.update_stream(
                 resource,
                 text,

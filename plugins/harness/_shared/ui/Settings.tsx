@@ -31,7 +31,6 @@ export interface HarnessStatus {
 }
 
 export interface HarnessText {
-  hint: string;
   account: string;
   binary: string;
   binaryHelp: string;
@@ -74,6 +73,7 @@ export function Settings({
   value,
   onChange,
   open,
+  devicePreview,
   backendId,
   providerName,
   text,
@@ -89,7 +89,14 @@ export function Settings({
     connect,
     disconnect,
     copyPath,
-  } = useHarnessConnection({ value, open, backendId, text, loginMode });
+  } = useHarnessConnection({
+    value,
+    open,
+    devicePreview,
+    backendId,
+    text,
+    loginMode,
+  });
   const binaryId = React.useId();
   const identity = status?.account?.email ?? status?.account?.username;
   const kind = status?.account?.type;
@@ -102,7 +109,6 @@ export function Settings({
   return (
     <div className={`harness-settings harness-${backendId}-settings`}>
       <style>{settingsCss}</style>
-      <p className="providerHint">{text.hint}</p>
       <div className="binaryField">
         <label className="binaryLabel" htmlFor={binaryId}>
           {text.binary}

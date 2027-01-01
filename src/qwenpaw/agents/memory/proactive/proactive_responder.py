@@ -314,6 +314,9 @@ async def send_proactive_message_via_http(
                 ],
             },
         ],
+        # The chat this opens is not one the user opened. No calling agent
+        # is named, so the Console still announces the reply.
+        "request_context": {"_proactive": True},
     }
 
     headers = {"X-Agent-Id": active_agent_id}

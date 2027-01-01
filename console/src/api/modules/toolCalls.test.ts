@@ -42,9 +42,9 @@ describe("toolCallsApi", () => {
   });
 
   it("extendKill posts target=kill with seconds", async () => {
-    await toolCallsApi.extendKill("sid-1", "tc-1", 45);
+    await toolCallsApi.extendKill("sid-1", "tc-1", 45, "run+a");
     expect(request).toHaveBeenCalledWith(
-      "/tool-calls/sid-1/tc-1/extend-deadline",
+      "/tool-calls/sid-1/tc-1/extend-deadline?run_id=run%2Ba",
       {
         method: "POST",
         body: JSON.stringify({ target: "kill", seconds: 45 }),

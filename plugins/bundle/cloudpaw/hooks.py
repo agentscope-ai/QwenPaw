@@ -542,14 +542,6 @@ def setup_tool_and_prompt_hooks() -> None:
     """Monkey-patch the v2.0 ``AgentBuilder`` to add CloudPaw tools and
     prompt sections for the orchestrator agent.
 
-    qwenpaw v2.0 moved toolkit / system-prompt construction out of
-    ``QwenPawAgent`` (which now receives them externally from
-    :class:`AgentBuilder`). The v1 patches on ``QwenPawAgent._create_toolkit``
-    / ``_build_sys_prompt`` / ``interrupt`` are therefore dead; this function
-    targets the new :class:`AgentBuilder` entry points instead. The
-    ``interrupt``-time async-task cancellation patch was dropped because v2.0
-    tracks background tasks via :class:`TaskTracker` natively.
-
     Note: /a2a query rewrite is now handled by the A2AQueryRewriteHook
     registered via api.register_runtime_hook() in plugin.py, not here.
     """

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -20,107 +20,28 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from qwenpaw.app import task_artifacts, task_runtime, task_store
-from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.routers import console as console_mod
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
 from qwenpaw.schemas import AgentRequest
 
+from .console_task_support import (
+    COMPLETED_SSE,
+    chat_task_body,
+    create_task_app,
+)
 
-@pytest.fixture(autouse=True)
-def _isolated_task_store(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        task_store,
-        "_TASKS_PATH",
-        tmp_path / "background_tasks.json",
-    )
-    monkeypatch.setattr(
-        task_artifacts,
-        "_ARTIFACTS_DIR",
-        tmp_path / "task_artifacts",
-    )
-    yield
-
-
-@pytest.fixture
-def console_workspace(workspace_mock, monkeypatch):
-    console_channel = MagicMock(name="ConsoleChannel")
-    console_channel.resolve_session_id = MagicMock(
-        return_value="console:default",
-    )
-
-    async def _stream_one(_payload):
-        for _ in ():
-            yield ""
-
-    console_channel.stream_one = _stream_one
-    workspace_mock.channel_manager.get_channel = AsyncMock(
-        return_value=console_channel,
-    )
-    workspace_mock.console_channel = console_channel
-
-    chat = MagicMock(name="ChatSpec")
-    chat.id = "chat-1"
-    chat.name = "New Chat"
-    chat.meta = {}
-    workspace_mock.chat_manager = MagicMock(name="ChatManager")
-    workspace_mock.chat_manager.can_start_run = AsyncMock(return_value=True)
-    workspace_mock.chat_manager.get_or_create_chat = AsyncMock(
-        return_value=chat,
-    )
-    workspace_mock.chat_manager.mark_chat_finished = AsyncMock()
-    workspace_mock.task_tracker = TaskTracker()
-    workspace_mock.agent_id = "default"
-    workspace_mock.workspace_dir = "/tmp/qwenpaw-test-workspace"
-
-    monkeypatch.setattr(
-        "qwenpaw.config.config.load_agent_config",
-        lambda _agent_id: MagicMock(project_dir=None),
-    )
-    monkeypatch.setattr(
-        "qwenpaw.services.project_directory.resolve_effective_project_dir",
-        lambda *args, **kwargs: ("/tmp/project", "test"),
-    )
-    monkeypatch.setattr(
-        "qwenpaw.services.project_directory.session_project_dir",
-        lambda _meta: None,
-    )
-    monkeypatch.setattr(
-        console_mod,
-        "_persist_pending_project_dirs",
-        AsyncMock(side_effect=lambda _ws, chat_obj, _payload: chat_obj),
-    )
-    return workspace_mock
+pytestmark = pytest.mark.usefixtures("isolated_task_store")
 
 
 @pytest.fixture
 def app(manager_mock, console_workspace) -> FastAPI:
-    application = FastAPI()
-    application.state.multi_agent_manager = manager_mock
-    application.include_router(console_mod.router, prefix="/api")
-    return application
+    return create_task_app(manager_mock)
 
 
 @pytest.fixture
 def client(app: FastAPI) -> TestClient:
     return TestClient(app)
-
-
-def _chat_task_body(**extra: Any) -> dict[str, Any]:
-    body = {
-        "channel": "console",
-        "user_id": "default",
-        "session_id": "console:default",
-        "input": [
-            {
-                "role": "user",
-                "type": "message",
-                "content": [{"type": "text", "text": "hello"}],
-            },
-        ],
-    }
-    body.update(extra)
-    return body
 
 
 async def _seed_async(
@@ -169,7 +90,7 @@ def test_submit_persists_owner_target_and_metadata(
 ):
     response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(metadata={"batch": {"id": "b-1"}}),
+        json=chat_task_body(metadata={"batch": {"id": "b-1"}}),
     )
     assert response.status_code == 200, response.text
     task_id = response.json()["task_id"]
@@ -185,6 +106,7 @@ def test_submit_persists_owner_target_and_metadata(
     assert record["target_agent_id"] == "default"
     assert record["title"] == "hello"
     assert record["metadata"] == {"batch": {"id": "b-1"}}
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
     assert record["timeout_s"] == DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
     assert record["state"] in {
         task_store.STATE_RUNNING,
@@ -199,7 +121,7 @@ def test_submit_persists_explicit_caller_identity(
     """Nested tools can report the real caller user/channel separately."""
     response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(
+        json=chat_task_body(
             caller_session_id="console:real",
             caller_agent_id="agent-real",
             caller_user_id="user-real",
@@ -215,6 +137,164 @@ def test_submit_persists_explicit_caller_identity(
     assert record["caller_agent_id"] == "agent-real"
     assert record["caller_user_id"] == "user-real"
     assert record["caller_channel"] == "web"
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
+
+
+def test_derive_notify_policy_from_trusted_context():
+    derive = console_mod._derive_notify_policy
+
+    assert derive({"meta": {}}, parent_task_id=None) == (
+        task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"root_agent_id": "root"}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_spawn_subagent": True}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_caller_is_subagent": True}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_caller_is_subagent": "true"}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {
+                "meta": {
+                    "request_context": {"_caller_in_background_task": True},
+                },
+            },
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {
+                "meta": {
+                    "request_context": {
+                        "_caller_in_background_task": "true",
+                    },
+                },
+            },
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {
+                "meta": {
+                    "request_context": {"_caller_in_background_task": False},
+                },
+            },
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_background_task_id": "task-bg"}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_background_task_id": "   "}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_spawn_subagent": False}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert derive({"meta": {}}, parent_task_id="task-parent") == (
+        task_store.NOTIFY_POLICY_NONE
+    )
+
+
+def test_submit_ignores_request_body_notify_policy(
+    client: TestClient,
+    console_workspace,
+):
+    response = client.post(
+        "/api/console/chat/task",
+        json=chat_task_body(notify_policy=task_store.NOTIFY_POLICY_NONE),
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+
+    record = asyncio.run(task_store.get_task(task_id))
+    assert record is not None
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
+
+
+def test_submit_subagent_worker_ignores_request_body_notify_policy(
+    client: TestClient,
+    console_workspace,
+):
+    response = client.post(
+        "/api/console/chat/task",
+        json=chat_task_body(
+            notify_policy=task_store.NOTIFY_POLICY_USER,
+            request_context={
+                "_spawn_subagent": True,
+                "parent_session_id": "console:default",
+                "root_session_id": "console:default",
+            },
+        ),
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+
+    record = asyncio.run(task_store.get_task(task_id))
+    assert record is not None
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_NONE
+
+
+def test_submit_subagent_caller_does_not_notify(
+    client: TestClient,
+    console_workspace,
+):
+    """A task submitted from a foreground subagent's turn cannot wake it."""
+    response = client.post(
+        "/api/console/chat/task",
+        json=chat_task_body(
+            notify_policy=task_store.NOTIFY_POLICY_USER,
+            request_context={
+                "_caller_is_subagent": True,
+                "root_agent_id": "default",
+            },
+        ),
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+
+    record = asyncio.run(task_store.get_task(task_id))
+    assert record is not None
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_NONE
 
 
 def test_submit_is_idempotent_by_client_request_id(
@@ -223,13 +303,13 @@ def test_submit_is_idempotent_by_client_request_id(
 ):
     first = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(client_request_id="req-1"),
+        json=chat_task_body(client_request_id="req-1"),
     )
     assert first.status_code == 200, first.text
 
     second = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(client_request_id="req-1"),
+        json=chat_task_body(client_request_id="req-1"),
     )
     assert second.status_code == 200, second.text
     assert second.json()["task_id"] == first.json()["task_id"]
@@ -247,13 +327,13 @@ def test_submit_validates_metadata_and_ids(
 ):
     not_object = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(metadata=["nope"]),
+        json=chat_task_body(metadata=["nope"]),
     )
     assert not_object.status_code == 400
 
     too_many_keys = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(
+        json=chat_task_body(
             metadata={f"k{index}": index for index in range(65)},
         ),
     )
@@ -266,19 +346,19 @@ def test_submit_validates_metadata_and_ids(
         cursor = cursor["nested"]
     deep_response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(metadata=too_deep),
+        json=chat_task_body(metadata=too_deep),
     )
     assert deep_response.status_code == 400
 
     newline_id = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(client_request_id="req\n1"),
+        json=chat_task_body(client_request_id="req\n1"),
     )
     assert newline_id.status_code == 400
 
     missing_parent = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(parent_task_id="task-missing"),
+        json=chat_task_body(parent_task_id="task-missing"),
     )
     assert missing_parent.status_code == 404
 
@@ -290,7 +370,7 @@ def test_submit_derives_parent_lineage(
     parent = _seed("task-parent")
     response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(parent_task_id="task-parent"),
+        json=chat_task_body(parent_task_id="task-parent"),
     )
     assert response.status_code == 200, response.text
     child = asyncio.run(
@@ -300,11 +380,12 @@ def test_submit_derives_parent_lineage(
     assert child["parent_task_id"] == "task-parent"
     assert child["root_task_id"] == "task-parent"
     assert child["depth"] == parent["depth"] + 1
+    assert child["notify_policy"] == task_store.NOTIFY_POLICY_NONE
 
     _seed("task-foreign", caller_session_id="other")
     forbidden = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(parent_task_id="task-foreign"),
+        json=chat_task_body(parent_task_id="task-foreign"),
     )
     assert forbidden.status_code == 403
 
@@ -318,7 +399,7 @@ def test_submit_rejects_terminal_parent(
     _seed("task-parent", state=state)
     response = client.post(
         "/api/console/chat/task",
-        json=_chat_task_body(parent_task_id="task-parent"),
+        json=chat_task_body(parent_task_id="task-parent"),
     )
     assert response.status_code == 409, response.text
 
@@ -590,7 +671,7 @@ async def test_cancel_stops_live_runner(app: FastAPI, console_workspace):
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
+            json=chat_task_body(timeout=3600),
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
@@ -609,7 +690,7 @@ async def test_cancel_stops_live_runner(app: FastAPI, console_workspace):
         assert status.status_code == 200
         assert status.json()["state"] == "cancelled"
 
-    assert await console_workspace.task_tracker.get_status("chat-1") == "idle"
+    assert await console_workspace.sessions.get_status("chat-1") == "idle"
 
 
 @pytest.mark.asyncio
@@ -937,7 +1018,7 @@ async def test_submit_spills_large_result_to_artifact(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(),
+            json=chat_task_body(),
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
@@ -1032,8 +1113,7 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
     async def _capture(payload):
         captured["payload"] = payload
         started.set()
-        for _ in ():
-            yield ""
+        yield COMPLETED_SSE
 
     console_workspace.console_channel.stream_one = _capture
     transport = ASGITransport(app=app)
@@ -1043,7 +1123,7 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(
+            json=chat_task_body(
                 caller_session_id="root-session",
                 caller_agent_id="worker-agent",
             ),
@@ -1059,8 +1139,9 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
     # Only ownership moved; the run still targets the resolved session.
     assert record["target_session_id"] == "console:default"
     assert record["target_agent_id"] == "default"
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
 
-    run_context = captured["payload"]["meta"]["request_context"]
+    run_context = captured["payload"].request_context
     assert run_context["_background_task_id"] == task_id
 
 
@@ -1081,7 +1162,7 @@ async def test_nested_submission_derives_lineage_from_caller_scope(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(
+            json=chat_task_body(
                 caller_session_id="root-session",
                 parent_task_id="task-root",
             ),
@@ -1093,6 +1174,68 @@ async def test_nested_submission_derives_lineage_from_caller_scope(
     assert child["parent_task_id"] == "task-root"
     assert child["root_task_id"] == "task-root"
     assert child["depth"] == parent["depth"] + 1
+    assert child["notify_policy"] == task_store.NOTIFY_POLICY_NONE
+
+
+@pytest.mark.asyncio
+async def test_nested_submission_matches_parent_target_session(
+    app: FastAPI,
+    console_workspace,
+):
+    parent = await _seed_async(
+        "task-review",
+        caller_session_id="root-session",
+        target_session_id="review-session",
+        state=task_store.STATE_RUNNING,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=chat_task_body(
+                caller_session_id="review-session",
+                caller_agent_id="maxvision_review",
+                parent_task_id="task-review",
+            ),
+        )
+        assert response.status_code == 200, response.text
+        child = await task_store.get_task(response.json()["task_id"])
+
+    assert child["caller_session_id"] == "review-session"
+    assert child["caller_agent_id"] == "maxvision_review"
+    assert child["parent_task_id"] == "task-review"
+    assert child["root_task_id"] == "task-review"
+    assert child["depth"] == parent["depth"] + 1
+
+
+@pytest.mark.asyncio
+async def test_nested_submission_rejects_parent_caller_session(
+    app: FastAPI,
+    console_workspace,
+):
+    await _seed_async(
+        "task-review",
+        caller_session_id="root-session",
+        target_session_id="review-session",
+        state=task_store.STATE_RUNNING,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=chat_task_body(
+                caller_session_id="root-session",
+                parent_task_id="task-review",
+            ),
+        )
+
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -1112,7 +1255,7 @@ async def test_nested_submission_rejects_foreign_parent_callers(
     ) as ac:
         response = await ac.post(
             "/api/console/chat/task",
-            json=_chat_task_body(
+            json=chat_task_body(
                 caller_session_id="root-session",
                 parent_task_id="task-foreign",
             ),

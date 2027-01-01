@@ -20,15 +20,26 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...config.config import agent_backend_settings
+from ...plugins.harnesses import HarnessEvent
+from ...runtime.backends.approval import preview_switch
+from ...runtime.backends.session import own_console_chat
 from ...plugins.registry import PluginRegistry
-from ..task_tracker import RunUnavailableError
+from ..sessions.registry import RunUnavailableError
 from .session import DatabaseSession, LegacyConversationSnapshot
+from .harness_settings import (
+    SessionBackendUpdate,
+    chat_harness_view,
+    check_harness_admission,
+    save_session_backend,
+)
 from .provider_migration import (
     recover_codex_boundaries,
     recover_qoder_boundaries,
 )
 from .manager import ChatManager, MAX_BATCH_SIZE
 from .models import (
+    chat_identity,
     session_storage_identity,
     BatchArchiveResult,
     ChatGroup,
@@ -72,6 +83,7 @@ from ...services.session_thinking import (
 )
 from ...config.config import ModelSlotConfig
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
+from ...runtime.session_input import UserInput
 
 logger = logging.getLogger(__name__)
 
@@ -370,17 +382,15 @@ async def _delete_chat_data(
 async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
     """Delete chats with a reversible transcript commit boundary."""
     try:
-        async with workspace.task_tracker.prevent_new_runs(chat_ids):
+        async with workspace.sessions.close_chats(chat_ids):
             catalog = await mgr.list_chats(archived=None)
             targets = [chat for chat in catalog if chat.id in chat_ids]
-            for chat_id in chat_ids:
-                await workspace.task_tracker.request_stop(chat_id)
             data_targets = _unshared_chat_data_targets(targets, catalog)
             identities = [
                 (chat.session_id, chat.user_id, chat.channel)
                 for chat in data_targets
             ]
-            async with workspace.task_tracker.stop_session_writers(identities):
+            async with workspace.sessions.stop_session_writers(identities):
 
                 async def complete_delete() -> bool:
                     store = getattr(workspace, "transcript_store", None)
@@ -606,7 +616,7 @@ async def _recover_pending_deletions(workspace, chat_id) -> None:
                 (chat.session_id, chat.user_id, chat.channel)
                 for chat in targets
             ]
-            async with workspace.task_tracker.stop_session_writers(identities):
+            async with workspace.sessions.stop_session_writers(identities):
                 for target in operation["targets"]:
                     await run_sync_io(store.cleanup_deletion_target, target)
                 if targets:
@@ -631,7 +641,7 @@ async def _recover_pending_deletions(workspace, chat_id) -> None:
 
 async def recover_pending_forks(workspace) -> None:
     """Recover native forks only while no request owns a live fork."""
-    async with workspace.task_tracker.native_fork_lock:
+    async with workspace.sessions.native_fork_lock:
         await run_async_to_completion(_recover_pending_forks(workspace))
 
 
@@ -713,7 +723,8 @@ async def _recover_pending_forks(workspace, child_chat_id=None) -> None:
                 user_id=chat.user_id,
                 channel=chat.channel,
                 kind="session_bound",
-                data={
+                data=pending["binding"]
+                or {
                     "provider": pending["provider"],
                     "external_session_id": external_id,
                 },
@@ -829,9 +840,11 @@ class ProjectDirectoryUpdate(BaseModel):
 
 
 class ChatStatusResponse(BaseModel):
-    """Lightweight TaskTracker status for one chat."""
+    """Lightweight SessionRegistry status for one chat."""
 
     status: Literal["idle", "running"]
+    run_id: str | None = None
+    private_reply_id: str | None = None
 
 
 class ChatForkRequest(BaseModel):
@@ -1072,10 +1085,10 @@ async def list_chats(
     )
     if not include_app_owned:
         chats = [chat for chat in chats if not _is_app_owned_chat(chat)]
-    tracker = workspace.task_tracker
+    sessions = workspace.sessions
     result = []
     for spec in chats:
-        status = await tracker.get_status(spec.id)
+        status = await sessions.get_status(spec.id)
         result.append(spec.model_copy(update={"status": status}))
     return result
 
@@ -1115,168 +1128,14 @@ async def create_chat(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-class ChatSteerRequest(BaseModel):
-    turn_id: str = Field(min_length=1, max_length=256)
-    client_message_id: str = Field(min_length=1, max_length=128)
-    content: list[dict] = Field(min_length=1, max_length=32)
-
-
-def _history_steer_scope(workspace, chat: ChatSpec) -> str | None:
-    """Bind receipt reads to this chat, including copied fork history."""
-    if workspace.config.backend != "qwenpaw" or chat.channel != "console":
-        return None
-    identity = session_storage_identity(
-        chat.session_id,
-        chat.user_id,
-        chat.channel,
-    )
-    return f"{workspace.agent_id}:{identity}"
-
-
-async def _steer_chat(chat_id, mgr, workspace):
-    chat = await mgr.get_chat(chat_id)
-    if chat is None or _is_app_owned_chat(chat):
-        raise HTTPException(404, "Chat not found")
-    identity = dict(
-        session_id=chat.session_id,
-        user_id=chat.user_id,
-        channel=chat.channel,
-    )
-    key = session_storage_identity(**identity)
-    control = getattr(workspace, "steer_runs", {}).get(key)
-    return identity, control
-
-
-@router.get("/{chat_id}/steer")
-async def get_chat_steer(
-    chat_id: str,
-    turn_id: str | None = None,
-    mgr: ChatManager = Depends(get_chat_manager),
-    workspace=Depends(get_workspace),
-) -> dict:
-    identity, control = await _steer_chat(chat_id, mgr, workspace)
-    try:
-        receipts = await run_sync_io(
-            workspace.transcript_store.list_steers,
-            **identity,
-            turn_id=turn_id or (control.turn_id if control else None),
-            latest=True,
-            include_messages=True,
-        )
-        # Recover only turns observed before a new invocation can start.
-        control = getattr(workspace, "steer_runs", {}).get(
-            session_storage_identity(**identity),
-        )
-        abandoned = {
-            r["turn_id"]
-            for r in receipts
-            if r["status"] == "accepted"
-            and (control is None or r["turn_id"] != control.turn_id)
-        }
-        for lost_turn in abandoned:
-            await run_sync_io(
-                workspace.transcript_store.fail_steers,
-                **identity,
-                turn_id=lost_turn,
-                reason="invocation_lost",
-            )
-        if abandoned:
-            receipts = await run_sync_io(
-                workspace.transcript_store.list_steers,
-                **identity,
-                turn_id=turn_id or (control.turn_id if control else None),
-                latest=True,
-                include_messages=True,
-            )
-    except (KeyError, ValueError):
-        receipts = []
-    return {
-        "scope": (
-            f"{getattr(workspace, 'agent_id', '')}:"
-            f"{session_storage_identity(**identity)}"
-        ),
-        "turn_id": control.turn_id if control else None,
-        "needs_sync": bool(control)
-        or any(receipt["status"] == "accepted" for receipt in receipts),
-        "can_steer": bool(control and not control.unavailable),
-        "reason": control.unavailable if control else "no_active_turn",
-        "receipts": receipts,
-    }
-
-
-@router.post("/{chat_id}/steer")
-async def post_chat_steer(
-    chat_id: str,
-    payload: ChatSteerRequest,
-    mgr: ChatManager = Depends(get_chat_manager),
-    workspace=Depends(get_workspace),
-) -> dict:
-    identity, control = await _steer_chat(chat_id, mgr, workspace)
-    try:
-        receipts = await run_sync_io(
-            workspace.transcript_store.list_steers,
-            **identity,
-            turn_id=payload.turn_id,
-        )
-    except (KeyError, ValueError):
-        receipts = []
-    for receipt in receipts:
-        if receipt["client_message_id"] == payload.client_message_id:
-            if (
-                receipt["turn_id"] != payload.turn_id
-                or receipt["content"] != payload.content
-            ):
-                raise HTTPException(409, "idempotency_conflict")
-            return receipt
-    if control is None or control.turn_id != payload.turn_id:
-        raise HTTPException(409, "no_active_turn")
-    try:
-        return await control.accept(payload.client_message_id, payload.content)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
-async def _history_steer(messages, chat, mgr, workspace):
-    """Return page-owned receipts and current conversation sync state."""
-    if workspace.config.backend != "qwenpaw" or chat.channel != "console":
-        return None
-    try:
-        status = await get_chat_steer(chat.id, None, mgr, workspace)
-        receipts = (
-            await run_sync_io(
-                workspace.transcript_store.history_steers,
-                session_id=chat.session_id,
-                user_id=chat.user_id,
-                channel=chat.channel,
-                messages=messages,
-            )
-            if messages
-            else {}
-        )
-        return {
-            "active_turn_id": status["turn_id"],
-            "needs_sync": status["needs_sync"]
-            or any(
-                receipt["status"] == "accepted"
-                for values in receipts.values()
-                for receipt in values
-            ),
-            "receipts_by_turn": receipts,
-        }
-    except Exception:
-        logger.warning("History steer projection unavailable", exc_info=True)
-        raise HTTPException(503, "Conversation receipts unavailable")
-
-
 async def _enriched_history_page(page, chat, mgr, workspace, **options):
-    """Include receipt bytes in the page budget, keeping the same cursor."""
+    """Include fork capability metadata in the page budget, keeping the same cursor."""
     budget = options.get("max_bytes", 2 * 1024 * 1024)
     read_budget = budget
     native_capabilities = {}
     while True:
         result = ChatMessagePage(
             messages=page.messages,
-            steer=await _history_steer(page.messages, chat, mgr, workspace),
             turn_fork_capabilities=await _history_fork_capabilities(
                 page.messages,
                 chat,
@@ -1284,7 +1143,6 @@ async def _enriched_history_page(page, chat, mgr, workspace, **options):
                 workspace,
                 native_capabilities=native_capabilities,
             ),
-            steer_scope=_history_steer_scope(workspace, chat),
             **_history_metadata(page).model_dump(),
         )
         overflow = len(result.model_dump_json().encode()) - budget
@@ -1327,54 +1185,105 @@ async def _history_fork_capabilities(
         )
         and position.get("turn_id")
     )
-    capabilities = {}
-    if turn_ids and workspace.config.backend != "qwenpaw":
-        cache = {} if native_capabilities is None else native_capabilities
-        if "available" not in cache:
-            cache["available"] = set()
-            if not _is_app_owned_chat(chat):
-                try:
-                    cache["available"], _ = await _native_fork_turns(
-                        chat,
-                        workspace,
-                    )
-                except Exception:
-                    logger.warning(
-                        "History native fork capability unavailable",
-                        exc_info=True,
-                    )
-        return {turn: turn in cache["available"] for turn in turn_ids}
-    for turn_id in turn_ids:
-        try:
-            result = await get_fork_capability(
-                chat.id,
-                turn_id,
-                mgr,
-                workspace,
-            )
-            capabilities[turn_id] = result["can_fork"]
-        except Exception:
-            logger.warning(
-                "History fork capability unavailable for turn %s",
-                turn_id,
-                exc_info=True,
-            )
-            capabilities[turn_id] = False
-    return capabilities
+    if not turn_ids or _is_app_owned_chat(chat):
+        return dict.fromkeys(turn_ids, False)
+    cache = {} if native_capabilities is None else native_capabilities
+    by_turn = cache.setdefault("by_turn", {})
+    try:
+        if "state" not in cache:
+            cache["state"] = await _chat_fork_state(workspace, chat)
+        for turn_id in turn_ids:
+            if turn_id not in by_turn:
+                by_turn[turn_id] = await _turn_fork_capability(
+                    workspace,
+                    chat,
+                    turn_id,
+                    cache["state"],
+                )
+    except Exception:
+        logger.warning("History fork capability unavailable", exc_info=True)
+    return {
+        turn: by_turn.get(turn, {}).get("can_fork", False) for turn in turn_ids
+    }
 
 
-@router.get("/{chat_id}/fork-capability")
-async def get_fork_capability(
-    chat_id: str,
-    turn_id: str,
-    mgr: ChatManager = Depends(get_chat_manager),
-    workspace=Depends(get_workspace),
-) -> dict:
-    """Report boundary readiness; actual forks validate stored state too."""
-    chat = await mgr.get_chat(chat_id)
+async def _console_chat(manager, chat_id):
+    chat = await manager.get_chat(chat_id)
     if chat is None or _is_app_owned_chat(chat):
         raise HTTPException(404, "Chat not found")
-    backend = workspace.config.backend
+    return chat
+
+
+async def _chat_fork_state(workspace, chat):
+    return await run_sync_io(
+        workspace.transcript_store.read_provider_state,
+        **chat_identity(chat),
+    )
+
+
+def _turn_harness(workspace, chat, state, turn_id):
+    """Who answered a turn. One whose facts name nobody is from before a
+    chat chose its Harness: the Agent's answered it, as it answers every
+    turn of a chat that chooses none."""
+    if not own_console_chat(chat):
+        return workspace.config.backend
+    return (
+        state.get("turn_harnesses", {}).get(turn_id)
+        or workspace.config.backend
+    )
+
+
+async def _recover_legacy_boundaries(workspace, chat, backend, state, asked):
+    """Match imported turns to native ones, once for each read of the facts.
+
+    Qoder's files and the Codex thread of any other session are read as
+    they always were. Reading the Codex thread starts a CLI: in a chat that
+    a user opened in the Console, only where a fork is ``asked`` for.
+    Otherwise the turns that it could match are returned. Once such a chat
+    has a new thread, its imported turns are not in the thread to read. One
+    whose thread was cleared has none to read.
+    """
+    unmatched = state.setdefault("unmatched", {})
+    if backend in unmatched:
+        return unmatched[backend]
+    hint = unmatched[backend] = set()
+    binding = state.get("binding") or {}
+    if binding.get("provider") != backend:
+        return hint
+    store, identity = workspace.transcript_store, chat_identity(chat)
+    own = own_console_chat(chat)
+    if backend == "qoder":
+        try:
+            await run_sync_io(recover_qoder_boundaries, store, identity)
+        except (OSError, ValueError, ImportError):
+            logger.warning("Cannot recover Qoder boundaries", exc_info=True)
+    elif backend != "codex":
+        return hint
+    elif own and (
+        binding.get("namespace")
+        or binding.get("cwd")
+        or not binding.get("external_session_id")
+    ):
+        return hint
+    elif own and not asked:
+        imported = await run_sync_io(store.read_legacy_turn_blocks, **identity)
+        hint.update(set(imported) - set(state["boundaries"]))
+        return hint
+    else:
+        try:
+            await recover_codex_boundaries(
+                store,
+                identity,
+                workspace.backend_runtime,
+            )
+        except (OSError, ValueError, RuntimeError):
+            logger.warning("Cannot recover Codex boundaries", exc_info=True)
+    state.update(await _chat_fork_state(workspace, chat))
+    return hint
+
+
+async def _turn_fork_capability(workspace, chat, turn_id, state, asked=False):
+    backend = _turn_harness(workspace, chat, state, turn_id)
     if backend == "qwenpaw":
         try:
             available = await run_sync_io(
@@ -1390,66 +1299,58 @@ async def get_fork_capability(
             "can_fork": available,
             "reason": None if available else "Incomplete turn boundary",
         }
-    available, reason = await _native_fork_turns(chat, workspace)
-    return {
-        "can_fork": turn_id in available,
-        "reason": None if turn_id in available else reason,
-    }
-
-
-async def _native_fork_turns(chat, workspace):
-    """Recover native boundaries once for one capability snapshot."""
-    backend = workspace.config.backend
     descriptor = PluginRegistry().backend_registry.describe(backend)
     if descriptor is None or descriptor.status != "available":
-        return set(), "Backend is unavailable"
+        return {"can_fork": False, "reason": "Backend is unavailable"}
     mode = descriptor.capabilities.fork_mode
     if mode == "none":
-        return set(), "Backend cannot fork"
-    if backend == "qoder":
-        try:
-            await run_sync_io(
-                recover_qoder_boundaries,
-                workspace.transcript_store,
-                dict(
-                    session_id=chat.session_id,
-                    user_id=chat.user_id,
-                    channel=chat.channel,
-                ),
-            )
-        except (OSError, ValueError, ImportError):
-            logger.warning("Cannot recover Qoder boundaries", exc_info=True)
-    if backend == "codex":
-        try:
-            await recover_codex_boundaries(
-                workspace.transcript_store,
-                dict(
-                    session_id=chat.session_id,
-                    user_id=chat.user_id,
-                    channel=chat.channel,
-                ),
-                backend_runtime=workspace.backend_runtime,
-            )
-        except (OSError, ValueError, RuntimeError):
-            logger.warning("Cannot recover Codex boundaries", exc_info=True)
-    state = await run_sync_io(
-        workspace.transcript_store.read_provider_state,
-        session_id=chat.session_id,
-        user_id=chat.user_id,
-        channel=chat.channel,
-    )
-    available = {
-        turn_id
-        for turn_id, anchor in state["boundaries"].items()
-        if anchor["provider"] == backend
-    }
-    if mode == "latest":
-        available.intersection_update(
-            {
-                next(reversed(state["boundaries"]), None),
-            },
+        return {"can_fork": False, "reason": "Backend cannot fork"}
+    unmatched = ()
+    if turn_id.startswith("legacy:") and turn_id not in state["boundaries"]:
+        unmatched = await _recover_legacy_boundaries(
+            workspace,
+            chat,
+            backend,
+            state,
+            asked,
         )
-    return available, "This turn has no completed native fork boundary"
+    boundaries = state["boundaries"]
+    available = (boundaries.get(turn_id) or {}).get("provider") == backend
+    if available and mode == "latest":
+        available = turn_id == next(
+            (
+                turn
+                for turn in reversed(boundaries)
+                if boundaries[turn]["provider"] == backend
+            ),
+            None,
+        )
+    # Asking to fork such a turn is what matches it.
+    available = available or turn_id in unmatched
+    return {
+        "can_fork": available,
+        "reason": None
+        if available
+        else "This turn has no completed native fork boundary",
+    }
+
+
+@router.get("/{chat_id}/fork-capability")
+async def get_fork_capability(
+    chat_id: str,
+    turn_id: str,
+    mgr: ChatManager = Depends(get_chat_manager),
+    workspace=Depends(get_workspace),
+) -> dict:
+    """Report availability for the Harness that actually produced this turn."""
+    chat = await _console_chat(mgr, chat_id)
+    return await _turn_fork_capability(
+        workspace,
+        chat,
+        turn_id,
+        await _chat_fork_state(workspace, chat),
+        asked=True,
+    )
 
 
 @router.post("/{chat_id}/fork", response_model=ChatSpec)
@@ -1460,15 +1361,46 @@ async def fork_chat_at_turn(
     workspace=Depends(get_workspace),
 ) -> ChatSpec:
     """Serialize native fork ownership through registration and recovery."""
-    if workspace.config.backend == "qwenpaw":
-        return await _fork_chat_at_turn(chat_id, payload, mgr, workspace)
-    async with workspace.task_tracker.native_fork_lock:
-        return await run_async_to_completion(
-            _fork_chat_at_turn(chat_id, payload, mgr, workspace),
-        )
+    try:
+        with workspace.sessions.session_execution(workspace) as bind:
+            if workspace.config.backend == "qwenpaw":
+                try:
+                    return await _fork_chat_at_turn(
+                        chat_id,
+                        payload,
+                        mgr,
+                        workspace,
+                        bind,
+                    )
+                except _HarnessTurn:
+                    pass
+            async with workspace.sessions.native_fork_lock:
+                return await run_async_to_completion(
+                    _fork_chat_at_turn(
+                        chat_id,
+                        payload,
+                        mgr,
+                        workspace,
+                        bind,
+                        native=True,
+                    ),
+                )
+    except RunUnavailableError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
-async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
+class _HarnessTurn(Exception):
+    """A Harness answered the turn, in a chat of the built-in Agent."""
+
+
+async def _fork_chat_at_turn(
+    chat_id,
+    payload,
+    mgr,
+    workspace,
+    bind,
+    native=False,
+) -> ChatSpec:
     """Create an independent conversation at a verified turn boundary."""
     parent = await mgr.get_chat(chat_id)
     if parent is None or _is_app_owned_chat(parent):
@@ -1480,13 +1412,18 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
             detail="Conversation storage is not available",
         )
 
+    bind((parent.session_id, parent.user_id, parent.channel))
     await workspace.session.ensure_legacy_migrated(
         session_id=parent.session_id,
         user_id=parent.user_id,
         channel=parent.channel,
     )
 
-    backend = workspace.config.backend
+    state = await _chat_fork_state(workspace, parent)
+    backend = _turn_harness(workspace, parent, state, payload.turn_id)
+    if backend != "qwenpaw" and not native:
+        # Its fork is serialized. Nothing was changed so far.
+        raise _HarnessTurn
     boundary = None
     if backend != "qwenpaw":
         pending = await run_sync_io(
@@ -1522,16 +1459,27 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
         )
         boundary = state["boundaries"][payload.turn_id]
 
+    child_meta = {
+        key: value
+        for key, value in parent.meta.items()
+        if key != "deletion_pending"
+    }
+    if own_console_chat(parent) and (
+        backend != "qwenpaw"
+        or backend != workspace.config.backend
+        or (child_meta.get("runtime_context") or {}).get("backend")
+    ):
+        child_meta["runtime_context"] = {
+            **(child_meta.get("runtime_context") or {}),
+            "backend": backend,
+            "backend_initialized": True,
+        }
     child = ChatSpec(
         name=parent.name,
         session_id=f"fork-{uuid4()}",
         user_id=parent.user_id,
         channel=parent.channel,
-        meta={
-            key: value
-            for key, value in parent.meta.items()
-            if key != "deletion_pending"
-        },
+        meta=child_meta,
         source=parent.source,
         group_id=parent.group_id,
         parent_chat_id=parent.id,
@@ -1556,6 +1504,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                     target_channel=child.channel,
                     target_storage_id=child.storage_id,
                     native_context=boundary is not None,
+                    keeps_runtime=own_console_chat(parent),
                 )
             except KeyError as exc:
                 raise HTTPException(404, str(exc)) from exc
@@ -1573,9 +1522,9 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                     store.mark_pending_fork_calling,
                     forked.id,
                 )
-                settings = dict(workspace.config.backend_settings)
+                settings = agent_backend_settings(workspace.config, backend)
                 try:
-                    external_id = await workspace.backend_runtime.call(
+                    result = await workspace.backend_runtime.call(
                         backend,
                         "fork_session",
                         settings,
@@ -1584,6 +1533,14 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                         channel=parent.channel,
                         boundary=boundary,
                     )
+                    confirmed = isinstance(result, HarnessEvent)
+                    binding_data = (
+                        dict(result.data)
+                        if confirmed
+                        else {"external_session_id": result}
+                    )
+                    binding_data["provider"] = backend
+                    external_id = binding_data["external_session_id"]
                 except BaseException:
                     await run_sync_io(store.finish_pending_fork, forked.id)
                     raise
@@ -1592,6 +1549,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                         store.mark_pending_fork_bound,
                         forked.id,
                         external_id,
+                        binding_data if confirmed else None,
                     )
                 except BaseException:
                     try:
@@ -1601,10 +1559,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                             user_id=forked.user_id,
                             channel=forked.channel,
                             kind="session_bound",
-                            data={
-                                "provider": backend,
-                                "external_session_id": external_id,
-                            },
+                            data=binding_data,
                         )
                     except Exception:
                         logger.error(
@@ -1618,10 +1573,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                     user_id=forked.user_id,
                     channel=forked.channel,
                     kind="session_bound",
-                    data={
-                        "provider": backend,
-                        "external_session_id": external_id,
-                    },
+                    data=binding_data,
                 )
             created = await mgr.create_chat(forked)
             if boundary is not None:
@@ -1658,18 +1610,9 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                 ) from exc
             raise
 
-    async def can_start_fork() -> bool:
-        return await mgr.get_chat(chat_id) is not None
-
-    identity = (parent.session_id, parent.user_id, parent.channel)
-    try:
-        async with workspace.task_tracker.session_execution(
-            identity,
-            can_start_fork,
-        ):
-            return await run_async_to_completion(complete_fork())
-    except RunUnavailableError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    if await mgr.get_chat(chat_id) is None:
+        raise RunUnavailableError("conversation no longer exists")
+    return await run_async_to_completion(complete_fork())
 
 
 # ----- Chat group endpoints -----
@@ -1781,10 +1724,10 @@ async def batch_archive_chats(
     workspace=Depends(get_workspace),
 ):
     """Batch archive chats. Running chats are skipped."""
-    tracker = workspace.task_tracker
+    sessions = workspace.sessions
     return await mgr.batch_archive(
         chat_ids=payload.chat_ids,
-        get_status=tracker.get_status,
+        get_status=sessions.get_status,
     )
 
 
@@ -1807,7 +1750,7 @@ async def archive_chat(
 
     Returns 409 if the chat is currently running.
     """
-    status = await workspace.task_tracker.get_status(chat_id)
+    status = await workspace.sessions.get_status(chat_id)
     try:
         result = await mgr.archive_chat(chat_id, check_status=status)
     except ValueError as e:
@@ -2012,6 +1955,7 @@ async def get_default_thinking(
     provider_id: str | None = None,
     model: str | None = None,
     workspace=Depends(get_workspace),
+    harness: Literal["qwenpaw"] | None = None,
 ):
     """Expose the agent default for a not-yet-created session."""
     selected = (
@@ -2019,7 +1963,11 @@ async def get_default_thinking(
         if provider_id and model
         else None
     )
-    return await thinking_view(workspace, model_override=selected)
+    return await thinking_view(
+        workspace,
+        model_override=selected,
+        native_draft=harness == "qwenpaw",
+    )
 
 
 @router.get(f"/{{chat_id}}/thinking")
@@ -2036,6 +1984,7 @@ async def get_chat_thinking(
         workspace,
         model_override=session_model(chat.meta),
         meta=chat.meta,
+        chat=chat,
     )
 
 
@@ -2051,7 +2000,12 @@ async def set_chat_thinking(
     chat = await mgr.get_chat(chat_id)
     if chat is None:
         raise HTTPException(404, f"Chat not found")
-    view = await thinking_view(workspace, preference, session_model(chat.meta))
+    view = await thinking_view(
+        workspace,
+        preference,
+        session_model(chat.meta),
+        chat=chat,
+    )
     if model_key is not None and model_key != view[f"model_key"]:
         raise HTTPException(409, f"Session model changed; reload its settings")
     if preference.level != f"inherit" and view[f"reason"] is not None:
@@ -2067,6 +2021,7 @@ async def set_chat_thinking(
         workspace,
         model_override=session_model(chat.meta),
         meta=chat.meta,
+        chat=chat,
     )
 
 
@@ -2078,7 +2033,10 @@ async def set_chat_model(
     workspace=Depends(get_workspace),
 ):
     """Select the model for this conversation only."""
-    view = await thinking_view(workspace, model_override=model)
+    chat = await mgr.get_chat(chat_id)
+    if chat is None:
+        raise HTTPException(404, f"Chat not found")
+    view = await thinking_view(workspace, model_override=model, chat=chat)
     if model is not None and (view[f"provider_id"], view[f"model"]) != (
         model.provider_id,
         model.model,
@@ -2094,20 +2052,194 @@ async def set_chat_model(
         workspace,
         model_override=session_model(chat.meta),
         meta=chat.meta,
+        chat=chat,
     )
 
 
 # ----- Existing CRUD endpoints -----
 
 
-@router.get("/{chat_id}/status", response_model=ChatStatusResponse)
+class HarnessSwitchPreview(BaseModel):
+    """Unsaved chats have only the local draft. Never use it to authorize a write."""
+
+    chat_id: str | None = None
+    source: str = Field(min_length=1, max_length=128)
+    target: str = Field(min_length=1, max_length=128)
+    draft_presets: dict[str, str] = Field(default_factory=dict)
+
+
+@router.post("/harness/preview")
+async def preview_chat_harness(
+    body: HarnessSwitchPreview,
+    workspace=Depends(get_workspace),
+):
+    if body.chat_id is not None:
+        chat = await _console_chat(workspace.chat_manager, body.chat_id)
+        source = await workspace.chat_harness(workspace.config, chat)
+        runtime = (chat.meta or {}).get("runtime_context") or {}
+    else:
+        source = body.source
+        runtime = {
+            "harness_settings": {
+                name: {"approval_preset": preset}
+                for name, preset in body.draft_presets.items()
+            },
+        }
+    return preview_switch(
+        workspace.config,
+        workspace.backend_runtime.approval_capabilities,
+        runtime,
+        source,
+        body.target,
+    )
+
+
+@router.get("/{chat_id}/regeneration-input")
+async def get_regeneration_input(
+    chat_id: str,
+    turn_id: str,
+    workspace=Depends(get_workspace),
+):
+    chat = await _console_chat(workspace.chat_manager, chat_id)
+    identity = chat_identity(chat)
+    await workspace.session.ensure_legacy_migrated(**identity)
+    harness = await workspace.chat_harness(workspace.config, chat)
+    original = await run_sync_io(
+        workspace.transcript_store.regeneration_input,
+        **identity,
+        turn_id=turn_id,
+        # Only the built-in agent takes a turn up again from a correction
+        # that was sent while the turn ran.
+        questions_only=harness != "qwenpaw",
+    )
+    if original is None:
+        raise HTTPException(
+            409,
+            "The regeneration target is no longer the last turn",
+        )
+    return {**original, "effective_harness": harness}
+
+
+@router.get("/{chat_id}/harness")
+async def get_chat_harness(
+    chat_id: str,
+    workspace=Depends(get_workspace),
+    draft: bool = False,
+):
+    chat = await _console_chat(workspace.chat_manager, chat_id)
+    return await chat_harness_view(workspace, chat, draft=draft)
+
+
+@router.put("/{chat_id}/harness")
+async def set_chat_harness(
+    chat_id: str,
+    body: SessionBackendUpdate,
+    workspace=Depends(get_workspace),
+):
+    chat = await _console_chat(workspace.chat_manager, chat_id)
+    updated = await save_session_backend(workspace, chat, body)
+    return await chat_harness_view(workspace, updated)
+
+
+@router.get("/{chat_id}/harness/admission")
+async def get_harness_admission(
+    chat_id: str,
+    expected: str | None = None,
+    expected_approval: str | None = None,
+    workspace=Depends(get_workspace),
+):
+    chat = await _console_chat(workspace.chat_manager, chat_id)
+    return await check_harness_admission(
+        workspace,
+        chat,
+        expected=expected,
+        expected_approval=expected_approval,
+    )
+
+
+class HarnessReplacementRequest(BaseModel):
+    harness: str
+    revision: str = Field(min_length=64, max_length=64)
+    project: str
+
+
+@router.post("/{chat_id}/harness/replacement", status_code=204)
+async def authorize_harness_replacement(
+    chat_id: str,
+    payload: HarnessReplacementRequest,
+    workspace=Depends(get_workspace),
+):
+    """Keep the draft and old binding, recording only the user's decision."""
+    chat = await _console_chat(workspace.chat_manager, chat_id)
+    try:
+        async with workspace.sessions.edit_idle_chat(chat) as idle:
+            if not idle:
+                raise HTTPException(
+                    409,
+                    "Wait for the current turn to finish.",
+                )
+            chat = await _console_chat(workspace.chat_manager, chat_id)
+            admission = await check_harness_admission(workspace, chat)
+            identity = chat_identity(chat)
+            state = await run_sync_io(
+                workspace.transcript_store.harness_resume_state,
+                harness=payload.harness,
+                **identity,
+            )
+            token = {"revision": payload.revision, "project": payload.project}
+            if admission["harness"] != payload.harness:
+                raise HTTPException(409, "The chat Harness changed.")
+            if not admission["issue"]:
+                pending = state.replacement or {}
+                if (
+                    pending.get("revision") == payload.revision
+                    and pending.get("cwd") == payload.project
+                ):
+                    return
+            if (admission["issue"] or {}).get("replacement") != token:
+                raise HTTPException(
+                    409,
+                    "Review the current chat and project again.",
+                )
+            await run_sync_io(
+                workspace.transcript_store.authorize_harness_replacement,
+                harness=payload.harness,
+                revision=payload.revision,
+                cwd=payload.project,
+                **identity,
+            )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get(
+    "/{chat_id}/status",
+    response_model=ChatStatusResponse,
+    response_model_exclude_unset=True,
+)
 async def get_chat_status(
     chat_id: str,
     workspace=Depends(get_workspace),
+    request: Request = None,
+    reply_channel: str | None = None,
 ) -> ChatStatusResponse:
-    """Return agent-scoped run status without reading chat persistence."""
-    status = await workspace.task_tracker.get_status(chat_id)
-    return ChatStatusResponse(status=status)
+    """Read live status and an optional private reply destination."""
+    from ..channels.private_reply import resolve_private_reply
+
+    route = await resolve_private_reply(
+        workspace,
+        reply_channel,
+        chat_id,
+        request,
+    )
+    run = workspace.sessions.active_run(chat_id)
+    status = ChatStatusResponse(
+        status="running" if run else "idle",
+        run_id=run.run_id if run else None,
+    )
+    if route:
+        status.private_reply_id = route.id
+    return status
 
 
 @router.get("/{chat_id}/messages", response_model=ChatMessagePage)
@@ -2333,7 +2465,11 @@ async def get_chat(
 
     from ...config.config import load_agent_config_async
 
-    status = await workspace.task_tracker.get_status(chat_id)
+    # Bind reconnect to the run observed before history I/O. A successor
+    # starting during the read must refresh history before attaching.
+    run = workspace.sessions.active_run(chat_id)
+    status = "running" if run else "idle"
+    run_id = run.run_id if run else None
     config = await load_agent_config_async(workspace.agent_id)
     backend = config.backend
 
@@ -2368,12 +2504,6 @@ async def get_chat(
                 messages = list(page.messages) + messages
             return ChatHistory(
                 messages=messages,
-                steer=await _history_steer(
-                    messages,
-                    chat_spec,
-                    mgr,
-                    workspace,
-                ),
                 turn_fork_capabilities=await _history_fork_capabilities(
                     messages,
                     chat_spec,
@@ -2381,7 +2511,7 @@ async def get_chat(
                     workspace,
                 ),
                 status=status,
-                steer_scope=_history_steer_scope(workspace, chat_spec),
+                run_id=run_id,
                 history=ChatHistoryMetadata(),
                 context_state=context_state,
             )
@@ -2396,10 +2526,9 @@ async def get_chat(
         )
         return ChatHistory(
             messages=enriched.messages,
-            steer=enriched.steer,
             turn_fork_capabilities=enriched.turn_fork_capabilities,
             status=status,
-            steer_scope=enriched.steer_scope,
+            run_id=run_id,
             history=ChatHistoryMetadata(
                 has_more=enriched.has_more,
                 next_before=enriched.next_before,
@@ -2414,6 +2543,7 @@ async def get_chat(
                 return ChatHistory(
                     messages=snapshot.messages,
                     status=status,
+                    run_id=run_id,
                     history=ChatHistoryMetadata(migration_pending=True),
                     context_state=None,
                 )
@@ -2421,6 +2551,7 @@ async def get_chat(
             return ChatHistory(
                 messages=[],
                 status=status,
+                run_id=run_id,
                 history=ChatHistoryMetadata(),
                 context_state=context_state,
             )
@@ -2453,21 +2584,67 @@ async def get_chat(
                 exc_info=True,
             )
 
-    if not state:
-        return ChatHistory(
-            messages=[],
-            status=status,
-            history=ChatHistoryMetadata(),
-            context_state=context_state,
-        )
-
-    messages = await asyncio.to_thread(session_state_to_messages, state)
+    messages = (
+        await asyncio.to_thread(session_state_to_messages, state)
+        if state
+        else []
+    )
+    if status == "running" and chat_spec.channel == "console":
+        _append_running_console_input(messages, run)
     return ChatHistory(
         messages=messages,
         status=status,
+        run_id=run_id,
         history=ChatHistoryMetadata(),
         context_state=context_state,
     )
+
+
+def _append_running_console_input(messages, run):
+    """Show the active Console question until persistence includes it."""
+    if run is None or not run.used_route:
+        return
+    envelope = run.request.envelope
+    if (
+        envelope is None
+        or envelope.source.channel != "console"
+        or not isinstance(envelope.payload, UserInput)
+    ):
+        return
+    saved = [
+        message.metadata or {}
+        for message in messages
+        if message.role == "user"
+    ]
+    saved_client_ids = {
+        client_id
+        for metadata in saved
+        if isinstance(
+            client_id := (metadata.get("metadata") or {}).get(
+                QWENPAW_CLIENT_MESSAGE_ID_KEY,
+            ),
+            str,
+        )
+    }
+    saved_original_ids = {metadata.get("original_id") for metadata in saved}
+    for message in envelope.payload.messages:
+        metadata = message.metadata or {}
+        client_id = metadata.get(QWENPAW_CLIENT_MESSAGE_ID_KEY)
+        if message.id in saved_original_ids or (
+            isinstance(client_id, str) and client_id in saved_client_ids
+        ):
+            continue
+        messages.append(
+            message.model_copy(
+                update={
+                    "metadata": {
+                        "original_id": message.id,
+                        "timestamp": envelope.received_at.isoformat(),
+                        "metadata": metadata,
+                    },
+                },
+            ).completed(),
+        )
 
 
 @router.put("/{chat_id}", response_model=ChatSpec)

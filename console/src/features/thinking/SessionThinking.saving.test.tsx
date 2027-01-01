@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/test/common_setup";
-import { SessionThinking } from "./SessionThinking";
+import { SessionModelPicker as SessionThinking } from "../../pages/Chat/ModelSelector/SessionModelPicker";
 import { sessionThinkingApi } from "./sessionThinkingApi";
 import type { ThinkingPreference, ThinkingView } from "./types";
 

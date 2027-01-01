@@ -203,15 +203,6 @@
 .harness-settings .accountAction {
   flex: 0 0 auto;
 }
-.harness-settings .providerHint {
-  margin: 0 0 12px;
-  color: var(--abf-text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-
-
 .harness-settings .binaryField > .ant-input-affix-wrapper {
   width: 100%;
 }
