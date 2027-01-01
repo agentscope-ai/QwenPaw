@@ -316,3 +316,173 @@ def test_update_agent_text_with_malformed_input_rebuilds():
 
     content2 = result2["request"]["input"][0]["content"][0]
     assert content2["text"] == "fresh prompt"
+
+
+# --- cron update repeat-limit validation (issue #9600) ---
+
+
+def _scheduled_job_spec(**schedule_overrides) -> dict:
+    spec = _text_job_spec()
+    schedule = {
+        "type": "once",
+        "run_at": "2030-01-01T09:00:00Z",
+        "timezone": "UTC",
+        "repeat_every_days": None,
+        "repeat_end_type": None,
+        "repeat_until": None,
+        "repeat_count": None,
+    }
+    schedule.update(schedule_overrides)
+    spec["schedule"] = schedule
+    return spec
+
+
+def test_update_repeat_count_without_end_type_is_rejected():
+    """#9600: --repeat-count alone must not silently become 'never'."""
+    with pytest.raises(
+        click.UsageError,
+        match="--repeat-count requires --repeat-every-days and "
+        "--repeat-end-type count",
+    ):
+        _update(
+            _scheduled_job_spec(),
+            repeat_every_days=1,
+            repeat_count=3,
+        )
+
+
+def test_update_repeat_until_on_never_schedule_is_rejected():
+    """#9600: --repeat-until on a 'never' schedule must not be dropped."""
+    spec = _scheduled_job_spec(
+        repeat_every_days=1,
+        repeat_end_type="never",
+    )
+
+    with pytest.raises(
+        click.UsageError,
+        match="--repeat-until requires --repeat-every-days and "
+        "--repeat-end-type until",
+    ):
+        _update(spec, repeat_until="2030-01-04T09:00:00Z")
+
+
+def test_update_repeat_count_with_explicit_never_is_rejected():
+    spec = _scheduled_job_spec(
+        repeat_every_days=1,
+        repeat_end_type="count",
+        repeat_count=5,
+    )
+
+    with pytest.raises(click.UsageError, match="--repeat-count requires"):
+        _update(spec, repeat_end_type="never", repeat_count=3)
+
+
+def test_update_repeat_end_type_without_repeat_is_rejected():
+    with pytest.raises(
+        click.UsageError,
+        match="--repeat-end-type requires --repeat-every-days",
+    ):
+        _update(_scheduled_job_spec(), repeat_end_type="count")
+
+
+def test_update_repeat_options_on_cron_schedule_are_rejected():
+    with pytest.raises(
+        click.UsageError,
+        match="--repeat-\\* options are only supported",
+    ):
+        _update(
+            _text_job_spec(),
+            repeat_every_days=1,
+            repeat_end_type="count",
+            repeat_count=3,
+        )
+
+
+def test_update_repeat_count_partial_update_in_count_mode():
+    """Already in count mode: changing only --repeat-count stays valid."""
+    spec = _scheduled_job_spec(
+        repeat_every_days=1,
+        repeat_end_type="count",
+        repeat_count=5,
+    )
+
+    result = _update(spec, repeat_count=3)
+
+    assert result["schedule"]["repeat_end_type"] == "count"
+    assert result["schedule"]["repeat_count"] == 3
+
+
+def test_update_repeat_until_partial_update_in_until_mode():
+    spec = _scheduled_job_spec(
+        repeat_every_days=1,
+        repeat_end_type="until",
+        repeat_until="2030-01-03T09:00:00Z",
+    )
+
+    result = _update(spec, repeat_until="2030-01-05T09:00:00Z")
+
+    assert result["schedule"]["repeat_end_type"] == "until"
+    assert result["schedule"]["repeat_until"] == "2030-01-05T09:00:00Z"
+
+
+def test_update_repeat_limit_with_matching_end_type():
+    result = _update(
+        _scheduled_job_spec(),
+        repeat_every_days=1,
+        repeat_end_type="count",
+        repeat_count=3,
+    )
+
+    assert result["schedule"]["repeat_every_days"] == 1
+    assert result["schedule"]["repeat_end_type"] == "count"
+    assert result["schedule"]["repeat_count"] == 3
+
+
+def test_update_cli_rejects_dropped_repeat_count_without_put(monkeypatch):
+    """The CLI must fail before sending the PUT (#9600)."""
+    import qwenpaw.cli.cron_cmd as cron_cmd
+
+    spec = _scheduled_job_spec()
+    calls = []
+
+    class _Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"spec": spec}
+
+    class _Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, path, headers=None):
+            calls.append(("GET", path))
+            return _Response()
+
+        def put(self, path, json=None, headers=None):
+            calls.append(("PUT", path))
+            return _Response()
+
+    monkeypatch.setattr(cron_cmd, "client", lambda base_url: _Client())
+
+    result = CliRunner().invoke(
+        cron_group,
+        [
+            "update",
+            "job-1",
+            "--repeat-every-days",
+            "1",
+            "--repeat-count",
+            "3",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "--repeat-count requires" in result.output
+    assert calls == [("GET", "/cron/jobs/job-1")]

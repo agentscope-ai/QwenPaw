@@ -602,6 +602,57 @@ def create_job(
         print_json(r.json())
 
 
+def _validate_update_repeat(
+    schedule: dict,
+    repeat_every_days: Optional[int],
+    repeat_end_type: Optional[str],
+    repeat_until: Optional[str],
+    repeat_count: Optional[int],
+) -> None:
+    """Reject explicit repeat options the merged schedule would drop.
+
+    The API model silently clears repeat fields that do not match the
+    merged schedule (e.g. ``repeat_count`` under end type ``never``),
+    so an explicit limit that cannot take effect must fail here,
+    before the PUT, instead of turning a finite job into an unbounded
+    one (#9600).  Checks run against the merged schedule, so valid
+    partial updates (e.g. changing only ``--repeat-count`` on a job
+    already in count mode) keep working.
+    """
+    if (
+        repeat_every_days is None
+        and repeat_end_type is None
+        and repeat_until is None
+        and repeat_count is None
+    ):
+        return
+    if schedule.get("type") != "once":
+        raise click.UsageError(
+            "--repeat-* options are only supported when "
+            "--schedule-type is 'scheduled'",
+        )
+    merged_every_days = schedule.get("repeat_every_days")
+    merged_end_type = schedule.get("repeat_end_type")
+    if repeat_end_type is not None and merged_every_days is None:
+        raise click.UsageError(
+            "--repeat-end-type requires --repeat-every-days",
+        )
+    if repeat_until is not None and (
+        merged_end_type != "until" or merged_every_days is None
+    ):
+        raise click.UsageError(
+            "--repeat-until requires --repeat-every-days and "
+            "--repeat-end-type until",
+        )
+    if repeat_count is not None and (
+        merged_end_type != "count" or merged_every_days is None
+    ):
+        raise click.UsageError(
+            "--repeat-count requires --repeat-every-days and "
+            "--repeat-end-type count",
+        )
+
+
 def _resolve_update_spec(
     spec: Dict[str, Any],
     task_type: Optional[str],
@@ -666,6 +717,13 @@ def _resolve_update_spec(
         sch["repeat_until"] = repeat_until
     if repeat_count is not None:
         sch["repeat_count"] = repeat_count
+    _validate_update_repeat(
+        schedule=sch,
+        repeat_every_days=repeat_every_days,
+        repeat_end_type=repeat_end_type,
+        repeat_until=repeat_until,
+        repeat_count=repeat_count,
+    )
 
     # --- dispatch ---
     dsp = payload.setdefault("dispatch", {})
