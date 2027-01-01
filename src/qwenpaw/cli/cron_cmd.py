@@ -667,6 +667,51 @@ def _resolve_update_spec(
     if repeat_count is not None:
         sch["repeat_count"] = repeat_count
 
+    if repeat_end_type == "count":
+        if repeat_until is not None:
+            raise click.UsageError(
+                "--repeat-until cannot be used with "
+                "--repeat-end-type count",
+            )
+        sch["repeat_until"] = None
+    elif repeat_end_type == "until":
+        if repeat_count is not None:
+            raise click.UsageError(
+                "--repeat-count cannot be used with "
+                "--repeat-end-type until",
+            )
+        sch["repeat_count"] = None
+    elif repeat_end_type == "never":
+        if repeat_until is not None or repeat_count is not None:
+            raise click.UsageError(
+                "--repeat-until and --repeat-count require a bounded "
+                "repeat end type",
+            )
+        sch["repeat_until"] = None
+        sch["repeat_count"] = None
+
+    if any(
+        value is not None
+        for value in (
+            repeat_every_days,
+            repeat_end_type,
+            repeat_until,
+            repeat_count,
+        )
+    ):
+        if sch.get("type") != "once":
+            raise click.UsageError(
+                "--repeat-* options are only supported when "
+                "--schedule-type is 'scheduled'",
+            )
+        _validate_and_apply_scheduled_repeat(
+            schedule=sch,
+            repeat_every_days=sch.get("repeat_every_days"),
+            repeat_end_type=sch.get("repeat_end_type"),
+            repeat_until=sch.get("repeat_until"),
+            repeat_count=sch.get("repeat_count"),
+        )
+
     # --- dispatch ---
     dsp = payload.setdefault("dispatch", {})
     if channel is not None:

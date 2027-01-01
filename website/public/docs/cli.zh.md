@@ -564,6 +564,8 @@ qwenpaw cron create \
 - 结束条件二选一：`--repeat-end-type count --repeat-count N` 或 `--repeat-end-type until --repeat-until <ISO8601>`
 - 或使用 `--repeat-end-type never`（不设结束）
 
+更新重复日程时，合并后的日程必须具有匹配的 `--repeat-end-type`。例如，已有日程已按次数结束时，可以只传 `--repeat-count N`；若结束类型缺失或与限制冲突，再显式传入 `--repeat-end-type count`。`--repeat-until` 与 `--repeat-end-type until` 也是如此。互相冲突的结束条件会直接报错，不会静默忽略。
+
 **方式二——JSON 文件（适合复杂或批量）**
 
 ```bash
