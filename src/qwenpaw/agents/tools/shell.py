@@ -466,17 +466,32 @@ class _PosixTempOutputs:
     stderr_file: BinaryIO | None = None
     stdout_path: str | None = None
     stderr_path: str | None = None
+    merged: bool = False
 
     @classmethod
-    def create(cls) -> "_PosixTempOutputs":
+    def create(cls, separate_stderr: bool = True) -> "_PosixTempOutputs":
         outputs = cls()
         try:
-            outputs.stdout_file, outputs.stdout_path = _open_temp_output(
-                "qwenpaw_out_",
-            )
-            outputs.stderr_file, outputs.stderr_path = _open_temp_output(
-                "qwenpaw_err_",
-            )
+            if separate_stderr:
+                outputs.stdout_file, outputs.stdout_path = _open_temp_output(
+                    "qwenpaw_out_",
+                )
+                outputs.stderr_file, outputs.stderr_path = _open_temp_output(
+                    "qwenpaw_err_",
+                )
+            else:
+                # Rec 2b merged capture: one shared open file description —
+                # the child's fd 1 and fd 2 point at the same offset, so
+                # writes interleave in arrival order and the tuple's stdout
+                # carries the faithful ordering. Still a regular file, so
+                # the no-pipe-inheritance design survives.
+                (
+                    outputs.stdout_file,
+                    outputs.stdout_path,
+                ) = _open_temp_output("qwenpaw_all_")
+                outputs.stderr_file = outputs.stdout_file
+                outputs.stderr_path = outputs.stdout_path
+                outputs.merged = True
             return outputs
         except BaseException:
             outputs.cleanup()
@@ -506,6 +521,7 @@ class _PosixTempOutputs:
         stderr = (
             _read_temp_file(self.stderr_path, max_bytes)
             if self.stderr_path is not None
+            and self.stderr_path != self.stdout_path
             else ""
         )
         return stdout, stderr
@@ -698,7 +714,7 @@ def _check_output_disk_size(
             total += os.fstat(stderr_reader.fileno()).st_size
         except OSError:
             pass
-    elif stderr_path is not None:
+    elif stderr_path is not None and stderr_path != stdout_path:
         try:
             total += os.stat(stderr_path).st_size
         except OSError:
@@ -1292,6 +1308,7 @@ async def _execute_posix_host(
     timeout: float,
     env: dict[str, str],
     shell_executable: str | None,
+    merge_streams: bool = False,
 ) -> tuple[int, str, str]:
     """Execute a POSIX host command without pipe-inheritance hangs.
 
@@ -1316,7 +1333,10 @@ async def _execute_posix_host(
     async def start() -> None:
         """Acquire resources before allowing cancellation to propagate."""
         nonlocal outputs, proc
-        outputs = await run_sync_io(_PosixTempOutputs.create)
+        outputs = await run_sync_io(
+            _PosixTempOutputs.create,
+            not merge_streams,
+        )
         if outputs.stdout_file is None or outputs.stderr_file is None:
             raise RuntimeError("Temporary output files were not created")
 
@@ -1413,7 +1433,13 @@ async def _execute_posix_host(
             stderr_suffix = _cancel_stderr_message(timeout)
             returncode = -1
         if stderr_suffix:
-            if stderr_str:
+            if merge_streams:
+                stdout_str = (
+                    f"{stdout_str}\n{stderr_suffix}"
+                    if stdout_str
+                    else stderr_suffix
+                )
+            elif stderr_str:
                 stderr_str += f"\n{stderr_suffix}"
             else:
                 stderr_str = stderr_suffix
@@ -1461,6 +1487,22 @@ def _shell_truncation_mode() -> str:
     if mode in ("head", "head_tail"):
         return mode
     return "head_tail"
+
+
+def _shell_merge_streams_default() -> bool:
+    """Stream presentation default: merged (order-faithful) or attributed."""
+    raw = (os.environ.get("QWENPAW_SHELL_MERGE_STREAMS") or "").lower()
+    if raw == "attributed":
+        return False
+    return True
+
+
+def _shell_wants_merge(separate_stderr: Optional[bool]) -> bool:
+    if separate_stderr is True:
+        return False
+    if separate_stderr is False:
+        return True
+    return _shell_merge_streams_default()
 
 
 def _truncate_cmd_output(
@@ -1546,6 +1588,7 @@ async def execute_shell_command(
     timeout: float = 60.0,
     cwd: Optional[Path] = None,
     sandbox_config: Optional[Any] = None,
+    separate_stderr: Optional[bool] = None,
 ) -> ToolChunk:
     """Execute a shell command and return its output.
 
@@ -1735,6 +1778,10 @@ async def execute_shell_command(
         "[sandbox] SKIP: sandbox_config is None, executing directly",
     )
 
+    # Rec 2b: merged stream capture preserves real-world ordering (what the
+    # model reasons with). Attribution stays available via separate_stderr.
+    merged = _shell_wants_merge(separate_stderr) and sys.platform != "win32"
+
     try:
         if sys.platform == "win32":
             (
@@ -1759,9 +1806,19 @@ async def execute_shell_command(
                 timeout,
                 env,
                 shell_executable,
+                merged,
             )
 
-        if returncode == 0:
+        if merged:
+            if returncode == 0:
+                response_text = (
+                    stdout_str or "Command executed successfully (no output)."
+                )
+            else:
+                response_text = f"Command failed with exit code {returncode}."
+                if stdout_str:
+                    response_text += f"\n{stdout_str}"
+        elif returncode == 0:
             if stdout_str:
                 response_text = stdout_str
             else:
