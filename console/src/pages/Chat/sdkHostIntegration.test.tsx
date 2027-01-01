@@ -30,6 +30,10 @@ import {
   type IAgentScopeRuntimeWebUIMessage,
 } from "@agentscope-ai/chat";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
+import {
+  useChatListSnapshot,
+  useChatScalarSnapshot,
+} from "@/plugins/registry/useChatExtensions";
 import { composer } from "@/plugins/hostSdk/composer";
 import { ApiError } from "@/api/request";
 import i18n from "../../i18n";
@@ -147,14 +151,17 @@ vi.mock("../../contexts/ApprovalContext", () => ({
   }),
 }));
 
-vi.mock("../../plugins/PluginContext", () => ({
-  usePlugins: () => ({
-    plugins: [],
-    registerPlugin: vi.fn(),
-    toolRenderConfig: {},
-  }),
-  PluginContext: { Provider: ({ children }: any) => children },
-}));
+vi.mock("../../plugins/PluginContext", () => {
+  const toolRenderConfig = {};
+  return {
+    usePlugins: () => ({
+      plugins: [],
+      registerPlugin: vi.fn(),
+      toolRenderConfig,
+    }),
+    PluginContext: { Provider: ({ children }: any) => children },
+  };
+});
 
 vi.mock("./components/ChatSessionInitializer", () => ({
   default: () => null,
@@ -3310,5 +3317,104 @@ describe("ChatPage coverage", () => {
         trigger: null,
       },
     );
+  });
+
+  it("keeps customToolRenderConfig and plugin cards stable across unrelated options recomputations", async () => {
+    const prevScalarImpl = vi
+      .mocked(useChatScalarSnapshot)
+      .getMockImplementation();
+    const prevListImpl = vi.mocked(useChatListSnapshot).getMockImplementation();
+
+    vi.mocked(useChatScalarSnapshot).mockImplementation(() =>
+      useSyncExternalStore(
+        (cb) => chatExtensions.subscribe(cb),
+        () => chatExtensions.getScalarSnapshot(),
+      ),
+    );
+    vi.mocked(useChatListSnapshot).mockImplementation(() =>
+      useSyncExternalStore(
+        (cb) => chatExtensions.subscribe(cb),
+        () => chatExtensions.getListSnapshot(),
+      ),
+    );
+
+    const QuestionModal = () => <input data-testid="question-modal" />;
+    const CustomCard = () => <div data-testid="custom-card" />;
+    const QuestionModalV2 = () => <div data-testid="question-modal-v2" />;
+
+    try {
+      const disposeTool = chatExtensions.addToolRender(
+        "plugin-q",
+        "question_modal",
+        QuestionModal,
+      );
+      chatExtensions.addCard("plugin-c", "custom_card", CustomCard);
+
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {});
+
+      const initialOptions = capturedOptions;
+      const initialToolConfig = initialOptions.customToolRenderConfig;
+      const initialQuestionModal = initialToolConfig.question_modal;
+      const initialCards = initialOptions.cards;
+      const initialCustomCard = initialCards.custom_card;
+
+      expect(typeof initialQuestionModal).toBe("function");
+      expect(typeof initialCustomCard).toBe("function");
+
+      // Trigger an unrelated ChatPage options recomputation (scalar change)
+      await act(async () => {
+        chatExtensions.setScalar(
+          "other-plugin",
+          "welcome.greeting",
+          "Updated Greeting",
+        );
+      });
+
+      expect(capturedOptions).not.toBe(initialOptions);
+      expect(capturedOptions.customToolRenderConfig).toBe(initialToolConfig);
+      expect(capturedOptions.customToolRenderConfig.question_modal).toBe(
+        initialQuestionModal,
+      );
+      expect(capturedOptions.cards).toBe(initialCards);
+      expect(capturedOptions.cards.custom_card).toBe(initialCustomCard);
+
+      // Trigger an unrelated list mutation; existing wrapped FCs must stay ===
+      await act(async () => {
+        chatExtensions.addAction("other-plugin", {
+          id: "unrelated-action",
+          onClick: () => {},
+        });
+      });
+
+      expect(capturedOptions.customToolRenderConfig.question_modal).toBe(
+        initialQuestionModal,
+      );
+      expect(capturedOptions.cards.custom_card).toBe(initialCustomCard);
+
+      // Replacing the plugin's tool renderer updates the component identity
+      await act(async () => {
+        disposeTool.dispose();
+        chatExtensions.addToolRender(
+          "plugin-q",
+          "question_modal",
+          QuestionModalV2,
+        );
+      });
+
+      expect(capturedOptions.customToolRenderConfig.question_modal).not.toBe(
+        initialQuestionModal,
+      );
+    } finally {
+      if (prevScalarImpl) {
+        vi.mocked(useChatScalarSnapshot).mockImplementation(prevScalarImpl);
+      }
+      if (prevListImpl) {
+        vi.mocked(useChatListSnapshot).mockImplementation(prevListImpl);
+      }
+    }
   });
 });
