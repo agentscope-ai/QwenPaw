@@ -36,14 +36,25 @@ def write_tree_entry(root: Path, entry: SkillTreeEntry) -> None:
     os.chmod(output, 0o700 if entry.mode & stat.S_IXUSR else 0o600)
 
 
+_IS_WINDOWS = os.name == "nt"
+
+
 def _identity(info: os.stat_result) -> tuple[int, ...]:
-    return (
+    identity = (
         info.st_dev,
         info.st_ino,
         info.st_size,
         info.st_mtime_ns,
-        info.st_ctime_ns,
     )
+    if _IS_WINDOWS:
+        # On Windows st_ctime is the creation time, not a metadata-change
+        # time, and for a freshly written file lstat() and fstat() can
+        # disagree on it even though nothing changed. Including it makes
+        # read_regular_file() reject stable files as "changed while being
+        # read"; dev/ino/size/mtime still detect genuine replacements and
+        # concurrent edits.
+        return identity
+    return (*identity, info.st_ctime_ns)
 
 
 def read_regular_file(
